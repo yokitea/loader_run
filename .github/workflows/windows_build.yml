@@ -1,0 +1,51 @@
+name: Build Windows App
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-win:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Build Windows Executable
+        run: |
+          python build.py
+          
+      - name: Zip Windows Executable
+        run: |
+          Compress-Archive -Path dist\LoaderFlow.exe -DestinationPath dist\LoaderFlow_Windows.zip
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoaderFlow-Windows
+          path: dist\LoaderFlow_Windows.zip
+
+      - name: Create Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist\LoaderFlow_Windows.zip
+          generate_release_notes: true
