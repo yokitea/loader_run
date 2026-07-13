@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>LoaderFlow - Shoot List Report</title>
+    <style>
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: #121214;
+            color: #e1e1e6;
+            margin: 0;
+            padding: 24px;
+        }
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 2px solid #29292e;
+            padding-bottom: 16px;
+            margin-bottom: 24px;
+        }
+        h1 {
+            margin: 0;
+            font-size: 28px;
+            color: #04d361;
+            font-weight: 700;
+        }
+        .meta-summary {
+            font-size: 14px;
+            color: #a8a8b3;
+        }
+        .clip-card {
+            background: #202024;
+            border: 1px solid #29292e;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            padding: 16px;
+            display: flex;
+            gap: 20px;
+        }
+        .clip-card.OK { border-left: 6px solid #04d361; }
+        .clip-card.ALT { border-left: 6px solid #fba84a; }
+        .clip-card.NG { border-left: 6px solid #f75a68; }
+        
+        .thumbnail-container {
+            width: 280px;
+            height: 158px;
+            background: #121214;
+            border-radius: 6px;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border: 1px solid #29292e;
+        }
+        .thumbnail-container img {
+            width: 100%;
+            height: auto;
+            object-fit: cover;
+        }
+        .no-image {
+            color: #7c7c8a;
+            font-size: 12px;
+            text-transform: uppercase;
+        }
+        .clip-info {
+            flex-grow: 1;
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 10px;
+        }
+        .clip-info-header {
+            grid-column: span 2;
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            border-bottom: 1px solid #29292e;
+            padding-bottom: 6px;
+            margin-bottom: 4px;
+        }
+        .clip-name {
+            font-size: 18px;
+            font-weight: 600;
+            color: #ffffff;
+        }
+        .rating-badge {
+            padding: 4px 10px;
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: 700;
+            text-transform: uppercase;
+        }
+        .rating-badge.ok { background-color: #015f27; color: #04d361; }
+        .rating-badge.alt { background-color: #794002; color: #fba84a; }
+        .rating-badge.ng { background-color: #7a1921; color: #f75a68; }
+        .rating-badge.none { background-color: #29292e; color: #a8a8b3; }
+        
+        .meta-field {
+            font-size: 14px;
+        }
+        .meta-field span {
+            color: #7c7c8a;
+            font-size: 12px;
+            display: block;
+            text-transform: uppercase;
+            margin-bottom: 2px;
+        }
+        .meta-notes {
+            grid-column: span 2;
+            background: #121214;
+            padding: 8px;
+            border-radius: 4px;
+            font-size: 14px;
+            color: #e1e1e6;
+            margin-top: 6px;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <h1>LoaderFlow</h1>
+            <div class="meta-summary">Shoot List Report</div>
+        </div>
+        <div class="meta-summary" style="text-align: right;">
+            <div>Total Clips: <strong>3</strong></div>
+            <div>Generated: <strong>2026-07-12 20:52:36</strong></div>
+        </div>
+    </div>
+    
+    <div class="clips-container">
+
+        <div class="clip-card OK">
+            <div class="thumbnail-container">
+                <img src='A001C001_260712_R3X2_Still.jpg' alt='Still'>
+            </div>
+            <div class="clip-info">
+                <div class="clip-info-header">
+                    <div class="clip-name">A001C001_260712_R3X2.mov</div>
+                    <span class="rating-badge ok">OK</span>
+                </div>
+                <div class="meta-field">
+                    <span>Scene / Take</span>
+                    SCENE: <strong>10</strong> | TAKE: <strong>1</strong>
+                </div>
+                <div class="meta-field">
+                    <span>Timecode Range</span>
+                    10:14:05:00 &rarr; 10:14:08:00
+                </div>
+                <div class="meta-field">
+                    <span>Duration & FPS</span>
+                    3.00s @ 24.000 fps
+                </div>
+                <div class="meta-field">
+                    <span>Resolution</span>
+                    640x360
+                </div>
+                <div class='meta-notes'><span>Notes</span>Circle take, performance good</div>
+            </div>
+        </div>
+        
+        <div class="clip-card ALT">
+            <div class="thumbnail-container">
+                <img src='A001C002_260712_R3X2_Still.jpg' alt='Still'>
+            </div>
+            <div class="clip-info">
+                <div class="clip-info-header">
+                    <div class="clip-name">A001C002_260712_R3X2.mov</div>
+                    <span class="rating-badge alt">ALT</span>
+                </div>
+                <div class="meta-field">
+                    <span>Scene / Take</span>
+                    SCENE: <strong>10</strong> | TAKE: <strong>2</strong>
+                </div>
+                <div class="meta-field">
+                    <span>Timecode Range</span>
+                    10:14:15:12 &rarr; 10:14:19:12
+                </div>
+                <div class="meta-field">
+                    <span>Duration & FPS</span>
+                    4.00s @ 24.000 fps
+                </div>
+                <div class="meta-field">
+                    <span>Resolution</span>
+                    640x360
+                </div>
+                <div class='meta-notes'><span>Notes</span>Slightly out of focus at the end</div>
+            </div>
+        </div>
+        
+        <div class="clip-card NG">
+            <div class="thumbnail-container">
+                <img src='A001C003_260712_R3X2_Still.jpg' alt='Still'>
+            </div>
+            <div class="clip-info">
+                <div class="clip-info-header">
+                    <div class="clip-name">A001C003_260712_R3X2.mov</div>
+                    <span class="rating-badge ng">NG</span>
+                </div>
+                <div class="meta-field">
+                    <span>Scene / Take</span>
+                    SCENE: <strong>10</strong> | TAKE: <strong>3</strong>
+                </div>
+                <div class="meta-field">
+                    <span>Timecode Range</span>
+                    10:15:02:18 &rarr; 10:15:07:18
+                </div>
+                <div class="meta-field">
+                    <span>Duration & FPS</span>
+                    5.00s @ 24.000 fps
+                </div>
+                <div class="meta-field">
+                    <span>Resolution</span>
+                    640x360
+                </div>
+                <div class='meta-notes'><span>Notes</span>Boom mic in shot</div>
+            </div>
+        </div>
+        
+    </div>
+</body>
+</html>

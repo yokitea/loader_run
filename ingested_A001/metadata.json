@@ -1,0 +1,61 @@
+{
+    "clips": [
+        {
+            "id": "clip_001",
+            "name": "A001C001_260712_R3X2.mov",
+            "original_path": "test_card_A001\\A001C001_260712_R3X2.mov",
+            "ingested_path": "ingested_A001\\A001C001_260712_R3X2.mov",
+            "proxy_path": "ingested_A001\\proxies\\A001C001_260712_R3X2_Proxy.mov",
+            "still_path": "ingested_A001\\stills\\A001C001_260712_R3X2_Still.jpg",
+            "checksum": "99bc5378c02e7aae4a5e9ad4f4b5248b",
+            "duration_seconds": 3.0,
+            "resolution": "640x360",
+            "fps": 24.0,
+            "fps_str": "24/1",
+            "start_tc": "10:14:05:00",
+            "end_tc": "10:14:08:00",
+            "scene": "10",
+            "take": "1",
+            "rating": "OK",
+            "notes": "Circle take, performance good"
+        },
+        {
+            "id": "clip_002",
+            "name": "A001C002_260712_R3X2.mov",
+            "original_path": "test_card_A001\\A001C002_260712_R3X2.mov",
+            "ingested_path": "ingested_A001\\A001C002_260712_R3X2.mov",
+            "proxy_path": "ingested_A001\\proxies\\A001C002_260712_R3X2_Proxy.mov",
+            "still_path": "ingested_A001\\stills\\A001C002_260712_R3X2_Still.jpg",
+            "checksum": "7b605b96210163e53bdd0d5f300e7df3",
+            "duration_seconds": 4.0,
+            "resolution": "640x360",
+            "fps": 24.0,
+            "fps_str": "24/1",
+            "start_tc": "10:14:15:12",
+            "end_tc": "10:14:19:12",
+            "scene": "10",
+            "take": "2",
+            "rating": "ALT",
+            "notes": "Slightly out of focus at the end"
+        },
+        {
+            "id": "clip_003",
+            "name": "A001C003_260712_R3X2.mov",
+            "original_path": "test_card_A001\\A001C003_260712_R3X2.mov",
+            "ingested_path": "ingested_A001\\A001C003_260712_R3X2.mov",
+            "proxy_path": "ingested_A001\\proxies\\A001C003_260712_R3X2_Proxy.mov",
+            "still_path": "ingested_A001\\stills\\A001C003_260712_R3X2_Still.jpg",
+            "checksum": "f7dfbb3c75c0dc7d4a489bcce5ab1061",
+            "duration_seconds": 5.0,
+            "resolution": "640x360",
+            "fps": 24.0,
+            "fps_str": "24/1",
+            "start_tc": "10:15:02:18",
+            "end_tc": "10:15:07:18",
+            "scene": "10",
+            "take": "3",
+            "rating": "NG",
+            "notes": "Boom mic in shot"
+        }
+    ]
+}

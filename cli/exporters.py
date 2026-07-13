@@ -1,0 +1,857 @@
+import os
+import json
+import xml.etree.ElementTree as ET
+from xml.dom import minidom
+from cli.ingest import get_tc_fps, tc_to_frames, frames_to_tc
+
+def export_json(clips_data, output_path, project_metadata=None):
+    """Saves the clips metadata list to a JSON file."""
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    data = {"clips": clips_data}
+    
+    if project_metadata is not None:
+        data["project_metadata"] = project_metadata
+    elif os.path.exists(output_path):
+        # Preserve existing project metadata if none is provided
+        try:
+            with open(output_path, "r") as f:
+                old_data = json.load(f)
+                if "project_metadata" in old_data:
+                    data["project_metadata"] = old_data["project_metadata"]
+        except Exception:
+            pass
+            
+    with open(output_path, "w") as f:
+        json.dump(data, f, indent=4)
+    print(f"Exported JSON metadata to: {output_path}")
+
+def export_edl(clips_data, output_path):
+    """Generates a CMX 3600 EDL (Edit Decision List) for OK/good takes."""
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    
+    # Filter only OK takes
+    ok_clips = [c for c in clips_data if c.get("rating") == "OK"]
+    if not ok_clips:
+        # Fallback to all clips if no OK rating
+        ok_clips = clips_data
+        
+    lines = [
+        "TITLE: LOADERFLOW_ROUGH_CUT",
+        "FCM: NON-DROP FRAME",
+        ""
+    ]
+    
+    timeline_frames = 0
+    fps_base = 24 # Default to 24 fps for timeline
+    
+    for idx, clip in enumerate(ok_clips):
+        fps = clip.get("fps", 24.0)
+        fps_b = get_tc_fps(fps)
+        if idx == 0:
+            fps_base = fps_b
+            
+        start_tc = clip.get("start_tc", "00:00:00:00")
+        end_tc = clip.get("end_tc", "00:00:00:00")
+        duration_sec = clip.get("duration_seconds", 0.0)
+        duration_frames = int(round(duration_sec * fps_b))
+        
+        # Calculate timeline record in/out
+        # Record starts at 01:00:00:00 (standard EDL timeline start)
+        rec_start_frames = tc_to_frames("01:00:00:00", fps_base) + timeline_frames
+        rec_end_frames = rec_start_frames + duration_frames
+        
+        rec_start_tc = frames_to_tc(rec_start_frames, fps_base)
+        rec_end_tc = frames_to_tc(rec_end_frames, fps_base)
+        
+        # Truncate clip name for EDL reel ID (8 chars max, alphanumeric)
+        reel_id = os.path.splitext(clip["name"])[0][:8].upper()
+        # Ensure it has no special characters
+        reel_id = "".join(c for c in reel_id if c.isalnum())
+        if not reel_id:
+            reel_id = f"AX{idx+1:03d}"
+            
+        # Format CMX 3600 line
+        # 001  REELID   V     C        10:14:05:00 10:14:08:00 01:00:00:00 01:00:03:00
+        line_num = f"{idx + 1:03d}"
+        lines.append(f"{line_num}  {reel_id:<8} V     C        {start_tc} {end_tc} {rec_start_tc} {rec_end_tc}")
+        lines.append(f"* FROM CLIP: {clip['name']}")
+        if clip.get("scene") or clip.get("take"):
+            lines.append(f"* SCENE: {clip.get('scene', '-')} TAKE: {clip.get('take', '-')}")
+        lines.append("")
+        
+        timeline_frames += duration_frames
+        
+    with open(output_path, "w") as f:
+        f.write("\n".join(lines))
+    print(f"Exported EDL to: {output_path}")
+
+def export_html_report(clips_data, output_path, project_metadata=None):
+    """Generates a premium HTML Shoot List Report with still thumbnails and metadata."""
+    if project_metadata is None: project_metadata = {}
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    
+    html = """<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>LoaderFlow - Shoot List Report</title>
+    <style>
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: #121214;
+            color: #e1e1e6;
+            margin: 0;
+            padding: 24px;
+        }
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            border-bottom: 2px solid #29292e;
+            padding-bottom: 16px;
+            margin-bottom: 24px;
+        }
+        h1 {
+            margin: 0;
+            font-size: 28px;
+            color: #04d361;
+            font-weight: 700;
+        }
+        .meta-summary {
+            font-size: 14px;
+            color: #a8a8b3;
+            margin-top: 4px;
+        }
+        .project-details {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px 32px;
+            margin-top: 16px;
+            font-size: 14px;
+            color: #a8a8b3;
+        }
+        .project-details strong {
+            color: #e1e1e6;
+            margin-left: 8px;
+        }
+        .clip-card {
+            background: #202024;
+            border: 1px solid #29292e;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            padding: 16px;
+            display: flex;
+            gap: 20px;
+        }
+        .clip-card.OK { border-left: 6px solid #04d361; }
+        .clip-card.ALT { border-left: 6px solid #fba84a; }
+        .clip-card.NG { border-left: 6px solid #f75a68; }
+        
+        .thumbnail-container {
+            width: 280px;
+            height: 158px;
+            background: #121214;
+            border-radius: 6px;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border: 1px solid #29292e;
+        }
+        .thumbnail-container img {
+            width: 100%;
+            height: auto;
+            object-fit: cover;
+        }
+        .no-image {
+            color: #7c7c8a;
+            font-size: 12px;
+        }
+        .clip-info {
+            flex: 1;
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
+        }
+        .clip-info-header {
+            grid-column: 1 / -1;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid #29292e;
+            padding-bottom: 8px;
+        }
+        .clip-name {
+            font-size: 18px;
+            font-weight: 600;
+            color: #ffffff;
+        }
+        .rating-badge {
+            padding: 4px 10px;
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: 700;
+            background: #323238;
+            color: #a8a8b3;
+        }
+        .rating-badge.ok { background: rgba(4, 211, 97, 0.2); color: #04d361; border: 1px solid #04d361; }
+        .rating-badge.alt { background: rgba(251, 168, 74, 0.2); color: #fba84a; border: 1px solid #fba84a; }
+        .rating-badge.ng { background: rgba(247, 90, 104, 0.2); color: #f75a68; border: 1px solid #f75a68; }
+        .meta-field {
+            font-size: 13px;
+            color: #e1e1e6;
+        }
+        .meta-field span {
+            display: block;
+            color: #7c7c8a;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 4px;
+        }
+        .meta-notes {
+            grid-column: 1 / -1;
+            background: #121214;
+            padding: 12px;
+            border-radius: 6px;
+            font-size: 14px;
+            color: #e1e1e6;
+            margin-top: 6px;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <h1>LoaderFlow</h1>
+            <div class="meta-summary">Shoot List Report</div>
+            {project_details_html}
+        </div>
+        <div class="meta-summary" style="text-align: right;">
+            <div>Total Clips: <strong>{total_clips}</strong></div>
+            <div>Generated: <strong>{gen_date}</strong></div>
+        </div>
+    </div>
+    
+    <div class="clips-container">
+"""
+    import datetime
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    
+    project_details_html = ""
+    if project_metadata and any(project_metadata.values()):
+        project_details_html = '<div class="project-details">'
+        if project_metadata.get("project_title"): project_details_html += f'<div>TITLE:<strong>{project_metadata["project_title"]}</strong></div>'
+        if project_metadata.get("director"): project_details_html += f'<div>DIR:<strong>{project_metadata["director"]}</strong></div>'
+        if project_metadata.get("dop"): project_details_html += f'<div>DOP:<strong>{project_metadata["dop"]}</strong></div>'
+        if project_metadata.get("loader"): project_details_html += f'<div>LOADER:<strong>{project_metadata["loader"]}</strong></div>'
+        if project_metadata.get("shoot_date"): project_details_html += f'<div>DATE:<strong>{project_metadata["shoot_date"]}</strong></div>'
+        if project_metadata.get("location"): project_details_html += f'<div>LOC:<strong>{project_metadata["location"]}</strong></div>'
+        project_details_html += '</div>'
+        
+    html = html.replace("{total_clips}", str(len(clips_data))).replace("{gen_date}", now_str).replace("{project_details_html}", project_details_html)
+    
+    for clip in clips_data:
+        still_rel_path = ""
+        if clip.get("still_path"):
+            # Make path relative to report file for portability
+            still_rel_path = f"stills/{os.path.basename(clip['still_path'])}"
+            
+        badge_class = clip.get("rating", "").lower() or "none"
+        card_class = clip.get("rating", "") or "NONE"
+        
+        still_html = f"<img src='{still_rel_path}' alt='Still'>" if still_rel_path and os.path.exists(clip["still_path"]) else "<span class='no-image'>No Still Grab</span>"
+        
+        notes_html = f"<div class='meta-notes'><span>Notes</span>{clip['notes']}</div>" if clip.get("notes") else ""
+        
+        html += f"""
+        <div class="clip-card {card_class}">
+            <div class="thumbnail-container">
+                {still_html}
+            </div>
+            <div class="clip-info">
+                <div class="clip-info-header">
+                    <div class="clip-name">{clip['name']}</div>
+                    <span class="rating-badge {badge_class}">{clip.get('rating') or 'UNRATED'}</span>
+                </div>
+                <div class="meta-field">
+                    <span>Scene / Take</span>
+                    SCENE: <strong>{clip.get('scene') or '-'}</strong> | TAKE: <strong>{clip.get('take') or '-'}</strong>
+                </div>
+                <div class="meta-field">
+                    <span>Timecode Range</span>
+                    {clip.get('start_tc')} &rarr; {clip.get('end_tc')}
+                </div>
+                <div class="meta-field">
+                    <span>Duration & FPS</span>
+                    {clip.get('duration_seconds'):.2f}s @ {clip.get('fps'):.3f} fps
+                </div>
+                <div class="meta-field">
+                    <span>Resolution</span>
+                    {clip.get('resolution')}
+                </div>
+                {notes_html}
+            </div>
+        </div>
+        """
+        
+    html += """
+    </div>
+</body>
+</html>
+"""
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(html)
+    print(f"Exported HTML Shoot List Report to: {output_path}")
+
+def export_gallery_report(clips_data, output_path, project_metadata=None):
+    if project_metadata is None: project_metadata = {}
+    
+    import json
+    import os
+    import datetime
+    
+    project_details_html = ""
+    if project_metadata and any(project_metadata.values()):
+        project_details_html = '<div class="project-details">'
+        if project_metadata.get("project_title"): project_details_html += f'<div>PROJECT:<strong>{project_metadata["project_title"]}</strong></div>'
+        if project_metadata.get("director"): project_details_html += f'<div>DIR:<strong>{project_metadata["director"]}</strong></div>'
+        if project_metadata.get("dop"): project_details_html += f'<div>DOP:<strong>{project_metadata["dop"]}</strong></div>'
+        if project_metadata.get("loader"): project_details_html += f'<div>LOADER:<strong>{project_metadata["loader"]}</strong></div>'
+        if project_metadata.get("shoot_date"): project_details_html += f'<div>DATE:<strong>{project_metadata["shoot_date"]}</strong></div>'
+        if project_metadata.get("location"): project_details_html += f'<div>LOC:<strong>{project_metadata["location"]}</strong></div>'
+        project_details_html += '</div>'
+
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    clips_json = json.dumps(clips_data)
+    
+    html = '''<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LoaderFlow Gallery Report</title>
+    <style>
+        :root {
+            --bg-dark: #121214;
+            --panel-bg: #202024;
+            --border-color: #323238;
+            --text-main: #e1e1e6;
+            --text-muted: #a8a8b3;
+            --accent-gold: #fba84a;
+        }
+        body {
+            background-color: var(--bg-dark);
+            color: var(--text-main);
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+        
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            padding: 20px 40px;
+            background-color: var(--panel-bg);
+            border-bottom: 1px solid var(--border-color);
+        }
+        .header-title-container h1 {
+            margin: 0;
+            font-size: 24px;
+            color: var(--text-main);
+            font-weight: 600;
+        }
+        .header-title-container h1 span { color: var(--accent-gold); }
+        
+        .project-details {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px 24px;
+            margin-top: 12px;
+            font-size: 13px;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+        .project-details strong { color: var(--text-main); margin-left: 6px; }
+        
+        .meta-tags {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 8px;
+            color: var(--text-muted);
+            font-size: 13px;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+        .meta-tags span strong { color: var(--text-main); }
+        
+        .main-stage {
+            flex-grow: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+            overflow: hidden;
+        }
+        
+        .view-controls {
+            margin-bottom: 15px;
+            display: flex;
+            gap: 10px;
+            background: var(--panel-bg);
+            padding: 6px;
+            border-radius: 8px;
+            border: 1px solid var(--border-color);
+        }
+        
+        .view-btn {
+            background: transparent;
+            border: none;
+            color: var(--text-muted);
+            padding: 6px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: 600;
+            font-size: 13px;
+            transition: all 0.2s;
+        }
+        .view-btn:hover { color: var(--text-main); }
+        .view-btn.active {
+            background: #323238;
+            color: var(--text-main);
+        }
+        .view-btn.active-split {
+            background: var(--accent-gold);
+            color: var(--bg-dark);
+        }
+        
+        .image-container {
+            width: 100%;
+            max-width: 1400px;
+            height: 65vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            background: #000;
+            border-radius: 12px;
+            border: 1px solid var(--border-color);
+            overflow: hidden;
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+            position: relative;
+        }
+        
+        .image-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            display: none;
+        }
+        .image-layer.active { display: block; }
+        
+        .split-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: none;
+        }
+        .split-container.active { display: block; }
+        
+        .split-image {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+        .split-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 50%;
+            height: 100%;
+            overflow: hidden;
+        }
+        .split-overlay img {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+        
+        .slider-handle {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            width: 4px;
+            background: var(--accent-gold);
+            left: 50%;
+            transform: translateX(-50%);
+            cursor: ew-resize;
+            z-index: 10;
+        }
+        
+        .slider-handle::after {
+            content: '↕';
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%) rotate(90deg);
+            width: 30px;
+            height: 30px;
+            background: var(--accent-gold);
+            color: var(--bg-dark);
+            border-radius: 50%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 18px;
+            font-weight: bold;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+        }
+        
+        .no-image {
+            color: var(--text-muted);
+            font-size: 18px;
+            display: none;
+        }
+        
+        .active-meta {
+            margin-top: 15px;
+            display: flex;
+            gap: 20px;
+            color: var(--text-muted);
+            font-size: 14px;
+            background: var(--panel-bg);
+            padding: 10px 20px;
+            border-radius: 20px;
+            border: 1px solid var(--border-color);
+        }
+        .active-meta strong { color: var(--accent-gold); }
+        
+        .thumbnail-strip {
+            height: 120px;
+            background-color: var(--panel-bg);
+            border-top: 1px solid var(--border-color);
+            display: flex;
+            gap: 10px;
+            padding: 10px 20px;
+            overflow-x: auto;
+            align-items: center;
+        }
+        
+        .thumbnail {
+            flex: 0 0 auto;
+            width: 177px;
+            height: 100px;
+            border-radius: 8px;
+            overflow: hidden;
+            border: 2px solid transparent;
+            cursor: pointer;
+            opacity: 0.6;
+            transition: all 0.2s;
+            background: #000;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            position: relative;
+        }
+        .thumbnail img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+        
+        .thumbnail:hover { opacity: 0.8; }
+        
+        .thumbnail.active {
+            opacity: 1;
+            border-color: var(--accent-gold);
+            transform: scale(1.05);
+        }
+        
+        .thumbnail .clip-label {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            background: rgba(0,0,0,0.7);
+            color: white;
+            font-size: 10px;
+            padding: 4px;
+            text-align: center;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: var(--bg-dark); }
+        ::-webkit-scrollbar-thumb { background: #3f3f46; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #52525b; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div class="header-title-container">
+            <h1>LoaderFlow <span>Camera Test Catalog</span></h1>
+            {project_details_html}
+        </div>
+        <div class="meta-tags">
+            <span>Total Clips: <strong>{total_clips}</strong></span>
+            <span>Generated: <strong>{gen_date}</strong></span>
+        </div>
+    </div>
+    
+    <div class="main-stage">
+        <div class="view-controls" id="view-controls" style="display: none;">
+            <button class="view-btn active" data-view="lut1">LUT 1</button>
+            <button class="view-btn" data-view="log">Log</button>
+            <button class="view-btn" data-view="lut2">LUT 2</button>
+            <button class="view-btn" data-view="split">Compare (Split)</button>
+        </div>
+        
+        <div class="image-container" id="img-container">
+            <img id="img-log" class="image-layer" src="" alt="Log">
+            <img id="img-lut1" class="image-layer active" src="" alt="LUT 1">
+            <img id="img-lut2" class="image-layer" src="" alt="LUT 2">
+            
+            <div class="split-container" id="split-container">
+                <!-- Background Image (LUT 2 or Log) -->
+                <img class="split-image" id="split-bg" src="">
+                <!-- Foreground Image (LUT 1) -->
+                <div class="split-overlay" id="split-overlay">
+                    <img id="split-fg" src="">
+                </div>
+                <div class="slider-handle" id="slider-handle"></div>
+            </div>
+            
+            <div id="no-image-text" class="no-image">No Image Available</div>
+        </div>
+        
+        <div class="active-meta">
+            <span id="meta-name">Clip: <strong>-</strong></span>
+            <span id="meta-scenetake">Scene/Take: <strong>-</strong></span>
+            <span id="meta-res">Res: <strong>-</strong></span>
+        </div>
+    </div>
+    
+    <div class="thumbnail-strip" id="thumb-strip">
+    </div>
+
+    <script>
+        const clips = {clips_json};
+        
+        const viewControls = document.getElementById('view-controls');
+        const viewBtns = document.querySelectorAll('.view-btn');
+        
+        const imgLog = document.getElementById('img-log');
+        const imgLut1 = document.getElementById('img-lut1');
+        const imgLut2 = document.getElementById('img-lut2');
+        const splitContainer = document.getElementById('split-container');
+        const splitBg = document.getElementById('split-bg');
+        const splitFg = document.getElementById('split-fg');
+        const splitOverlay = document.getElementById('split-overlay');
+        const sliderHandle = document.getElementById('slider-handle');
+        const imgContainer = document.getElementById('img-container');
+        
+        const noImageText = document.getElementById('no-image-text');
+        const metaName = document.getElementById('meta-name');
+        const metaSceneTake = document.getElementById('meta-scenetake');
+        const metaRes = document.getElementById('meta-res');
+        const thumbStrip = document.getElementById('thumb-strip');
+        
+        let currentClip = null;
+        let currentView = 'lut1';
+        let isDragging = false;
+        
+        function updateView() {
+            if(!currentClip) return;
+            
+            imgLog.classList.remove('active');
+            imgLut1.classList.remove('active');
+            imgLut2.classList.remove('active');
+            splitContainer.classList.remove('active');
+            
+            if(!currentClip.stills || Object.keys(currentClip.stills).length === 0) {
+                noImageText.style.display = 'block';
+                viewControls.style.display = 'none';
+                return;
+            }
+            
+            noImageText.style.display = 'none';
+            viewControls.style.display = 'flex';
+            
+            // Check availability for buttons
+            document.querySelector('[data-view="log"]').style.display = currentClip.stills.log ? 'block' : 'none';
+            document.querySelector('[data-view="lut1"]').style.display = currentClip.stills.lut1 ? 'block' : 'none';
+            document.querySelector('[data-view="lut2"]').style.display = currentClip.stills.lut2 ? 'block' : 'none';
+            
+            // Determine fallback if current view is not available for this clip
+            if(!currentClip.stills[currentView] && currentView !== 'split') {
+                if(currentClip.stills.lut1) currentView = 'lut1';
+                else if(currentClip.stills.log) currentView = 'log';
+                else if(currentClip.stills.lut2) currentView = 'lut2';
+                
+                viewBtns.forEach(btn => {
+                    if(btn.dataset.view === currentView) btn.classList.add('active');
+                    else btn.classList.remove('active');
+                });
+            }
+            
+            if(currentView === 'log') {
+                imgLog.src = currentClip.stills.log;
+                imgLog.classList.add('active');
+            } else if(currentView === 'lut1') {
+                imgLut1.src = currentClip.stills.lut1;
+                imgLut1.classList.add('active');
+            } else if(currentView === 'lut2') {
+                imgLut2.src = currentClip.stills.lut2;
+                imgLut2.classList.add('active');
+            } else if(currentView === 'split') {
+                splitContainer.classList.add('active');
+                // Compare LUT1 with LUT2 if available, else LUT1 with Log
+                if(currentClip.stills.lut1 && currentClip.stills.lut2) {
+                    splitFg.src = currentClip.stills.lut1;
+                    splitBg.src = currentClip.stills.lut2;
+                } else if(currentClip.stills.lut1 && currentClip.stills.log) {
+                    splitFg.src = currentClip.stills.lut1;
+                    splitBg.src = currentClip.stills.log;
+                } else {
+                    // Fallback
+                    splitFg.src = currentClip.stills.lut1 || currentClip.stills.log;
+                    splitBg.src = currentClip.stills.lut1 || currentClip.stills.log;
+                }
+                
+                // Hack for object-positioning in overlay
+                splitFg.style.width = imgContainer.clientWidth + 'px';
+            }
+        }
+        
+        // Window resize handler to keep split screen aligned
+        window.addEventListener('resize', () => {
+            if(currentView === 'split') {
+                splitFg.style.width = imgContainer.clientWidth + 'px';
+            }
+        });
+        
+        viewBtns.forEach(btn => {
+            btn.onclick = () => {
+                viewBtns.forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                currentView = btn.dataset.view;
+                updateView();
+            };
+        });
+        
+        function setActiveClip(index) {
+            currentClip = clips[index];
+            
+            document.querySelectorAll('.thumbnail').forEach((el, i) => {
+                if(i === index) el.classList.add('active');
+                else el.classList.remove('active');
+            });
+            
+            metaName.innerHTML = `Clip: <strong>${currentClip.name}</strong>`;
+            metaSceneTake.innerHTML = `Scene/Take: <strong>${currentClip.scene || '-'} / ${currentClip.take || '-'}</strong>`;
+            metaRes.innerHTML = `Res: <strong>${currentClip.resolution} (${currentClip.fps} fps)</strong>`;
+            
+            updateView();
+        }
+        
+        clips.forEach((clip, index) => {
+            const thumb = document.createElement('div');
+            thumb.className = 'thumbnail';
+            thumb.onclick = () => setActiveClip(index);
+            
+            let thumbPath = '';
+            if(clip.stills && clip.stills.lut1) thumbPath = clip.stills.lut1;
+            else if(clip.stills && clip.stills.log) thumbPath = clip.stills.log;
+            
+            if(thumbPath) {
+                const img = document.createElement('img');
+                img.src = thumbPath;
+                thumb.appendChild(img);
+            } else {
+                thumb.innerHTML = '<span style="color:#7c7c8a; font-size:10px;">No Image</span>';
+            }
+            
+            const label = document.createElement('div');
+            label.className = 'clip-label';
+            label.innerText = clip.name;
+            thumb.appendChild(label);
+            
+            thumbStrip.appendChild(thumb);
+        });
+        
+        // Split Slider Logic
+        function onDrag(e) {
+            if(!isDragging) return;
+            const rect = imgContainer.getBoundingClientRect();
+            let x = (e.clientX || e.touches[0].clientX) - rect.left;
+            x = Math.max(0, Math.min(x, rect.width));
+            const percentage = (x / rect.width) * 100;
+            
+            sliderHandle.style.left = `${percentage}%`;
+            splitOverlay.style.width = `${percentage}%`;
+        }
+        
+        sliderHandle.addEventListener('mousedown', () => isDragging = true);
+        sliderHandle.addEventListener('touchstart', () => isDragging = true, {passive: true});
+        window.addEventListener('mouseup', () => isDragging = false);
+        window.addEventListener('touchend', () => isDragging = false);
+        window.addEventListener('mousemove', onDrag);
+        window.addEventListener('touchmove', onDrag, {passive: true});
+        
+        if(clips.length > 0) setActiveClip(0);
+    </script>
+</body>
+</html>
+'''
+    import datetime
+    import os
+    import json
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    
+    js_clips = []
+    for c in clips_data:
+        stills = {}
+        # Parse new still_paths dict
+        if "still_paths" in c and isinstance(c["still_paths"], dict):
+            for k, p in c["still_paths"].items():
+                if os.path.exists(p):
+                    stills[k] = f"stills/{os.path.basename(p)}"
+        # Fallback to old still_path format
+        elif "still_path" in c and c["still_path"] and os.path.exists(c["still_path"]):
+            stills["lut1"] = f"stills/{os.path.basename(c['still_path'])}"
+            
+        js_clips.append({
+            "name": c.get("name", "Unknown"),
+            "scene": c.get("scene", ""),
+            "take": c.get("take", ""),
+            "resolution": c.get("resolution", "Unknown"),
+            "fps": c.get("fps_str", "24"),
+            "stills": stills
+        })
+        
+    html = html.replace("{total_clips}", str(len(clips_data)))
+    html = html.replace("{gen_date}", now_str)
+    html = html.replace("{clips_json}", json.dumps(js_clips))
+    html = html.replace("{project_details_html}", project_details_html)
+    
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(html)
+    print(f"Exported HTML Gallery Report to: {output_path}")
