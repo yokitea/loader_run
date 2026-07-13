@@ -10,7 +10,14 @@ on:
 
 jobs:
   build-mac:
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            suffix: M-Series
+          - os: macos-13
+            suffix: Intel
 
     steps:
       - name: Checkout Code
@@ -34,18 +41,18 @@ jobs:
         run: |
           cd dist
           # Make sure executable is named correctly without .exe on Mac
-          mv LoaderFlow LoaderFlow_Mac
-          zip -r LoaderFlow_Mac.zip LoaderFlow_Mac
+          mv LoaderFlow LoaderFlow_Mac_${{ matrix.suffix }}
+          zip -r LoaderFlow_Mac_${{ matrix.suffix }}.zip LoaderFlow_Mac_${{ matrix.suffix }}
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LoaderFlow-Mac
-          path: dist/LoaderFlow_Mac.zip
+          name: LoaderFlow-Mac-${{ matrix.suffix }}
+          path: dist/LoaderFlow_Mac_${{ matrix.suffix }}.zip
 
       - name: Create Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/LoaderFlow_Mac.zip
+          files: dist/LoaderFlow_Mac_${{ matrix.suffix }}.zip
           generate_release_notes: true
