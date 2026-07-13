@@ -13,7 +13,15 @@ def get_base_path():
     return os.path.dirname(os.path.abspath(__file__))
 
 def open_browser():
-    time.sleep(2)
+    import urllib.request
+    import urllib.error
+    print("Waiting for server to start before opening browser...")
+    for _ in range(30):
+        try:
+            urllib.request.urlopen("http://127.0.0.1:8000/", timeout=1)
+            break
+        except Exception:
+            time.sleep(0.5)
     print("Opening browser...")
     webbrowser.open("http://127.0.0.1:8000")
 
