@@ -97,8 +97,9 @@ def main():
             import_metadata_to_resolve(sys.argv[2])
             sys.exit(0)
         elif sys.argv[1] == "--resolve-transcode":
-            from resolve.resolve_transcode import transcode_in_resolve
-            transcode_in_resolve(sys.argv[2])
+            from resolve.resolve_transcode import main as resolve_transcode_main
+            sys.argv.pop(1)
+            resolve_transcode_main()
             sys.exit(0)
 
     root_dir = get_base_path()
