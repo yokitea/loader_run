@@ -20,6 +20,8 @@ jobs:
         include:
           - os: macos-latest
             suffix: M-Series
+          - os: macos-13
+            suffix: Intel
 
     steps:
       - name: Checkout Code
