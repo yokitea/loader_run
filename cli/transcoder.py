@@ -114,11 +114,12 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
         escaped_lut = escape_ffmpeg_path(lut_path)
         filters.append(f"lut3d='{escaped_lut}'")
         
+    middle_tc_escaped = middle_tc.replace(':', '\\:')
     filters.extend([
         # Top-Left: Clip Name
         f"drawtext={font_prefix}text='{clip_name}':x=20:y=20:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
         # Top-Right: Timecode
-        f"drawtext={font_prefix}text='{middle_tc.replace(':', '\\:')}':x=w-tw-20:y=20:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
+        f"drawtext={font_prefix}text='{middle_tc_escaped}':x=w-tw-20:y=20:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
         # Bottom-Left: Scene/Take
         f"drawtext={font_prefix}text='SCENE\\: {scene} | TAKE\\: {take}':x=20:y=h-th-20:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
         # Bottom-Right: Rating
