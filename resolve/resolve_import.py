@@ -96,6 +96,7 @@ def import_metadata_to_resolve(metadata_folder):
     resolve = get_resolve()
     print("Connected:", resolve)
     safe_flush()
+    if not resolve:
         print("="*60, file=sys.stderr)
         print("ERROR: Could not connect to DaVinci Resolve.", file=sys.stderr)
         print("Please check that:", file=sys.stderr)
