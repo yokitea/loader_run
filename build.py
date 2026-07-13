@@ -58,7 +58,7 @@ def main():
     download_ffmpeg()
     
     print("\n2. Building Frontend (Vite)...")
-    subprocess.run("npm run build", cwd=os.path.join(root_dir, "frontend"), shell=True)
+    subprocess.run("npm install && npm run build", cwd=os.path.join(root_dir, "frontend"), shell=True, check=True)
     
     print("\n3. Installing Dependencies & PyInstaller...")
     subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], cwd=root_dir, check=True)
