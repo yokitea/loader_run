@@ -23,7 +23,43 @@ def open_browser():
         except Exception:
             time.sleep(0.5)
     print("Opening browser...")
-    webbrowser.open("http://127.0.0.1:8000")
+    url = "http://127.0.0.1:8000"
+    
+    # Try to open in Chrome / Edge App Mode for a standalone feel
+    opened_app_mode = False
+    
+    import subprocess
+    import shutil
+    import sys
+    
+    # List of common executables for chromium-based browsers
+    browser_names = []
+    if sys.platform.startswith("win"):
+        browser_names = [
+            "chrome", 
+            "msedge", 
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+        ]
+    elif sys.platform.startswith("darwin"):
+        browser_names = [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+        ]
+        
+    for b in browser_names:
+        executable = shutil.which(b) if not os.path.isabs(b) else b
+        if executable and os.path.exists(executable):
+            try:
+                subprocess.Popen([executable, f"--app={url}"])
+                opened_app_mode = True
+                break
+            except Exception:
+                pass
+                
+    if not opened_app_mode:
+        webbrowser.open(url)
 
 def check_beta_license():
     import json
