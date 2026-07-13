@@ -5,6 +5,7 @@ import time
 import webbrowser
 import threading
 import multiprocessing
+import uvicorn
 
 def get_base_path():
     if getattr(sys, 'frozen', False):
@@ -110,7 +111,6 @@ def main():
     # Start browser in a background thread so it opens after uvicorn starts
     threading.Thread(target=open_browser, daemon=True).start()
     
-    import uvicorn
     # Use the import string for auto-reloading if not frozen, but directly run if frozen
     uvicorn.run("api.main:app", host="127.0.0.1", port=8000, reload=not getattr(sys, 'frozen', False))
 
