@@ -6,31 +6,44 @@ import zipfile
 import shutil
 
 def download_ffmpeg():
-    # URL for a static FFmpeg build for Windows (BtbN)
-    url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+    is_mac = sys.platform.startswith("darwin")
+    if is_mac:
+        url = "https://evermeet.cx/ffmpeg/getrelease/zip"
+    else:
+        url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+        
     zip_path = "ffmpeg.zip"
     extract_path = "ffmpeg_temp"
     final_path = "ffmpeg"
     
-    if os.path.exists(final_path) and os.path.exists(os.path.join(final_path, "bin", "ffmpeg.exe")):
+    ffmpeg_exe = "ffmpeg" if is_mac else "ffmpeg.exe"
+    if os.path.exists(final_path) and os.path.exists(os.path.join(final_path, "bin", ffmpeg_exe)):
         print("FFmpeg already downloaded.")
         return
         
     print("Downloading FFmpeg... (This might take a few minutes depending on your internet connection)")
-    urllib.request.urlretrieve(url, zip_path)
+    # For mac we might need a custom user agent to avoid 403
+    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+    with urllib.request.urlopen(req) as response, open(zip_path, 'wb') as out_file:
+        shutil.copyfileobj(response, out_file)
     
     print("Extracting FFmpeg...")
     with zipfile.ZipFile(zip_path, 'r') as zip_ref:
         zip_ref.extractall(extract_path)
         
     print("Organizing FFmpeg...")
-    # Find the extracted folder (e.g. ffmpeg-master-latest-win64-gpl)
-    extracted_folder = os.path.join(extract_path, os.listdir(extract_path)[0])
-    
     if os.path.exists(final_path):
         shutil.rmtree(final_path)
         
-    shutil.move(extracted_folder, final_path)
+    if is_mac:
+        os.makedirs(os.path.join(final_path, "bin"), exist_ok=True)
+        # evermeet zip has `ffmpeg` right in the root
+        shutil.move(os.path.join(extract_path, "ffmpeg"), os.path.join(final_path, "bin", "ffmpeg"))
+        # Make it executable
+        os.chmod(os.path.join(final_path, "bin", "ffmpeg"), 0o755)
+    else:
+        extracted_folder = os.path.join(extract_path, os.listdir(extract_path)[0])
+        shutil.move(extracted_folder, final_path)
     
     # Cleanup
     os.remove(zip_path)

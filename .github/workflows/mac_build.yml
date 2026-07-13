@@ -1,0 +1,51 @@
+name: Build macOS App
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-mac:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Build Mac Executable
+        run: |
+          python build.py
+          
+      - name: Zip Mac Executable
+        run: |
+          cd dist
+          # Make sure executable is named correctly without .exe on Mac
+          mv LoaderFlow LoaderFlow_Mac
+          zip -r LoaderFlow_Mac.zip LoaderFlow_Mac
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoaderFlow-Mac
+          path: dist/LoaderFlow_Mac.zip
+
+      - name: Create Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/LoaderFlow_Mac.zip
+          generate_release_notes: true
