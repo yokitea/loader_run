@@ -345,13 +345,23 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
             script_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "resolve", "resolve_transcode.py")
             import subprocess
             
-            # Resolve API calls are intercepted by start_app.py (which is the entrypoint)
-            if getattr(sys, 'frozen', False):
-                cmd = [sys.executable, "--resolve-transcode", dest_dir]
+            fuscript = None
+            if sys.platform.startswith("win"):
+                fuscript = r"C:\Program Files\Blackmagic Design\DaVinci Resolve\fuscript.exe"
+            elif sys.platform.startswith("darwin"):
+                fuscript = "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/MacOS/fuscript"
+                if not os.path.exists(fuscript):
+                    fuscript = "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/fuscript"
+            
+            if fuscript and os.path.exists(fuscript):
+                cmd = [fuscript, "-l", "python3", script_path, dest_dir]
             else:
-                start_app_path = os.path.join(get_base_path(), "start_app.py")
-                cmd = [sys.executable, start_app_path, "--resolve-transcode", dest_dir]
-                
+                if getattr(sys, 'frozen', False):
+                    cmd = [sys.executable, "--resolve-transcode", dest_dir]
+                else:
+                    start_app_path = os.path.join(get_base_path(), "start_app.py")
+                    cmd = [sys.executable, start_app_path, "--resolve-transcode", dest_dir]
+                    
             if rename_proxy:
                 cmd.append("--rename")
             cmd.extend(["--quality", quality])
@@ -512,11 +522,25 @@ def run_export(req: ExportRequest):
 
 @app.post("/api/resolve")
 def run_resolve(req: ExportRequest):
-    if getattr(sys, 'frozen', False):
-        cmd = [sys.executable, "--resolve-import", req.dest_dir]
+    script_path = os.path.join(get_base_path(), "resolve", "resolve_import.py")
+    
+    fuscript = None
+    if sys.platform.startswith("win"):
+        fuscript = r"C:\Program Files\Blackmagic Design\DaVinci Resolve\fuscript.exe"
+    elif sys.platform.startswith("darwin"):
+        fuscript = "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/MacOS/fuscript"
+        if not os.path.exists(fuscript):
+            fuscript = "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/fuscript"
+    
+    if fuscript and os.path.exists(fuscript):
+        cmd = [fuscript, "-l", "python3", script_path, req.dest_dir]
     else:
-        start_app_path = os.path.join(get_base_path(), "start_app.py")
-        cmd = [sys.executable, start_app_path, "--resolve-import", req.dest_dir]
+        if getattr(sys, 'frozen', False):
+            cmd = [sys.executable, "--resolve-import", req.dest_dir]
+        else:
+            start_app_path = os.path.join(get_base_path(), "start_app.py")
+            cmd = [sys.executable, start_app_path, "--resolve-import", req.dest_dir]
+
         
     try:
         import subprocess

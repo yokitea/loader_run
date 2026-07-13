@@ -103,8 +103,14 @@ def main():
     proxy_dir = os.path.join(dest_dir, "proxies")
     os.makedirs(proxy_dir, exist_ok=True)
         
+    def safe_flush():
+        try:
+            sys.stdout.flush()
+        except AttributeError:
+            pass
+            
     print(f"PROGRESS: 0 | Initializing render jobs...")
-    sys.stdout.flush()
+    safe_flush()
     
     job_ids = []
     
@@ -166,7 +172,7 @@ def main():
         sys.exit(1)
         
     print(f"PROGRESS: 5 | Starting render in DaVinci Resolve...")
-    sys.stdout.flush()
+    safe_flush()
     
     if not project.StartRendering():
         print("ERROR: Failed to start rendering in DaVinci Resolve.")
@@ -190,10 +196,10 @@ def main():
             avg_percent = total_percent / valid_jobs
             mapped_progress = 5 + (avg_percent * 0.95)
             print(f"PROGRESS: {mapped_progress:.1f} | Rendering in DaVinci Resolve: {avg_percent:.1f}%")
-            sys.stdout.flush()
+            safe_flush()
             
     print("PROGRESS: 100 | Render Complete")
-    sys.stdout.flush()
+    safe_flush()
     
 if __name__ == "__main__":
     main()
