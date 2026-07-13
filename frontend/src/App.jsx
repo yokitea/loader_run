@@ -233,11 +233,27 @@ function App() {
     return null
   }
 
+  const handleQuit = async () => {
+    if (confirm("Are you sure you want to quit LoaderFlow?")) {
+      try {
+        await fetch('http://127.0.0.1:8000/api/exit', { method: 'POST' });
+      } catch (e) {
+        console.error("Exit failed:", e);
+      }
+      window.close();
+    }
+  }
+
   return (
     <div className="app-container">
-      <header>
-        <h1>🎬 LoaderFlow <span style={{fontSize: '0.45em', color: 'var(--primary)', verticalAlign: 'middle', border: '1px solid var(--primary)', padding: '2px 8px', borderRadius: '12px', marginLeft: '10px', textTransform: 'uppercase', letterSpacing: '1px'}}>Beta 1</span></h1>
-        <div style={{ color: 'var(--text-muted)' }}>Desktop Assistant & NLE Connector</div>
+      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div>
+          <h1>🎬 LoaderFlow <span style={{fontSize: '0.45em', color: 'var(--primary)', verticalAlign: 'middle', border: '1px solid var(--primary)', padding: '2px 8px', borderRadius: '12px', marginLeft: '10px', textTransform: 'uppercase', letterSpacing: '1px'}}>Beta 1</span></h1>
+          <div style={{ color: 'var(--text-muted)' }}>Desktop Assistant & NLE Connector</div>
+        </div>
+        <button onClick={handleQuit} style={{ backgroundColor: '#ff4444', color: 'white', border: 'none', padding: '8px 16px', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}>
+          ⏻ Quit
+        </button>
       </header>
 
       <div className="tabs-header">

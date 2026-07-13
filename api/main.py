@@ -157,6 +157,16 @@ def run_ingest(job_id: str, src_dir: str, dest_dir: str, project_metadata: dict 
     except Exception as e:
         job_progress[job_id] = {"status": "error", "progress": 0, "description": str(e)}
 
+@app.post("/api/exit")
+def exit_app():
+    import threading
+    def shutdown():
+        import time
+        time.sleep(0.5)
+        os._exit(0)
+    threading.Thread(target=shutdown).start()
+    return {"status": "success", "message": "Shutting down"}
+
 @app.post("/api/ingest")
 async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
     import uuid
