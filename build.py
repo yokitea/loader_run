@@ -80,7 +80,13 @@ def main():
     download_ffmpeg()
     
     print("\n2. Building Frontend (Vite)...")
-    subprocess.run("npm install && npm run build", cwd=os.path.join(root_dir, "frontend"), shell=True, check=True)
+    if shutil.which("npm"):
+        subprocess.run("npm install && npm run build", cwd=os.path.join(root_dir, "frontend"), shell=True, check=True)
+    else:
+        if os.path.exists(os.path.join(root_dir, "frontend", "dist")):
+            print("Warning: 'npm' not found. Using existing 'frontend/dist' build.")
+        else:
+            raise RuntimeError("Error: 'npm' not found and 'frontend/dist' does not exist. Cannot build frontend.")
     
     print("\n3. Installing Dependencies & PyInstaller...")
     subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], cwd=root_dir, check=True)
@@ -91,8 +97,8 @@ def main():
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm",
-        "--onefile",
-        "--console",
+        "--onedir" if sys.platform.startswith("darwin") else "--onefile",
+        "--windowed" if sys.platform.startswith("darwin") else "--console",
         "--name", "LoaderFlow",
         "--add-data", f"frontend/dist{os.pathsep}frontend/dist",
         "--add-data", f"resolve{os.pathsep}resolve",

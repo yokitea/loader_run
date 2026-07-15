@@ -44,9 +44,9 @@ jobs:
       - name: Zip Mac Executable
         run: |
           cd dist
-          # Make sure executable is named correctly without .exe on Mac
-          mv LoaderFlow LoaderFlow_Mac_${{ matrix.suffix }}
-          zip -r LoaderFlow_Mac_${{ matrix.suffix }}.zip LoaderFlow_Mac_${{ matrix.suffix }}
+          # Rename and zip the macOS App Bundle
+          mv LoaderFlow.app LoaderFlow_Mac_${{ matrix.suffix }}.app
+          zip -r LoaderFlow_Mac_${{ matrix.suffix }}.zip LoaderFlow_Mac_${{ matrix.suffix }}.app
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
