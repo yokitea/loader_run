@@ -17,7 +17,7 @@ def get_base_path():
 # Add project root to path
 sys.path.append(get_base_path())
 
-from cli.utils import add_ffmpeg_to_path, generate_proxy_filename
+from cli.utils import add_ffmpeg_to_path, generate_proxy_filename, clean_ffmpeg_lut
 from cli.ingest import scan_and_ingest
 from cli.transcoder import transcode_video, grab_still_from_proxy
 from cli.exporters import export_json, export_edl, export_html_report
@@ -82,16 +82,28 @@ job_progress = {}
 @app.get("/api/fs/list")
 def list_fs(path: str = ""):
     if not path:
-        # Default to drives on Windows
-        import string
-        from ctypes import windll
-        drives = []
-        bitmask = windll.kernel32.GetLogicalDrives()
-        for letter in string.ascii_uppercase:
-            if bitmask & 1:
-                drives.append(f"{letter}:\\")
-            bitmask >>= 1
-        return {"current_path": "", "items": [{"name": d, "path": d, "is_dir": True} for d in drives]}
+        if sys.platform.startswith("win"):
+            # Default to drives on Windows
+            import string
+            from ctypes import windll
+            drives = []
+            bitmask = windll.kernel32.GetLogicalDrives()
+            for letter in string.ascii_uppercase:
+                if bitmask & 1:
+                    drives.append(f"{letter}:\\")
+                bitmask >>= 1
+            return {"current_path": "", "items": [{"name": d, "path": d, "is_dir": True} for d in drives]}
+        else:
+            # macOS / Linux default entry points
+            items = []
+            home = os.path.expanduser("~")
+            if os.path.exists(home):
+                items.append({"name": "Home Folder", "path": home.replace('\\', '/'), "is_dir": True})
+            if os.path.exists("/"):
+                items.append({"name": "Root (/) ", "path": "/", "is_dir": True})
+            if sys.platform.startswith("darwin") and os.path.exists("/Volumes"):
+                items.append({"name": "Volumes (External Drives)", "path": "/Volumes", "is_dir": True})
+            return {"current_path": "", "items": items}
     
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="Path not found")
@@ -254,24 +266,7 @@ def update_tag(req: TagRequest):
     export_json(clips, metadata_path)
     return {"status": "success"}
 
-def clean_ffmpeg_lut(lut_path, dest_dir):
-    if not lut_path or not os.path.exists(lut_path):
-        return None
-    try:
-        import uuid
-        clean_path = os.path.join(dest_dir, f"temp_lut_{uuid.uuid4().hex[:8]}.cube")
-        with open(lut_path, 'r', encoding='utf-8', errors='ignore') as f_in:
-            with open(clean_path, 'w', encoding='utf-8') as f_out:
-                for line in f_in:
-                    # FFmpeg lut3d chokes on these headers exported by DaVinci Resolve
-                    if line.startswith("LUT_3D_INPUT_RANGE") or line.startswith("TITLE") or line.startswith("LUT_1D"):
-                        f_out.write(f"# {line}")
-                    else:
-                        f_out.write(line)
-        return clean_path
-    except Exception as e:
-        print(f"Warning: Failed to clean LUT {lut_path}: {e}")
-        return lut_path
+
 
 def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", rename_proxy: bool = False, quality: str = "proxy"):
     try:
@@ -326,22 +321,22 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     if res_log: stills["log"] = res_log
                     
                     # 2. Grab LUT 1
-                    if lut:
+                    if clean_lut1:
                         res_lut1 = grab_still_from_proxy(
                             proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                             start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
                             scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                            notes=c.get("notes", ""), lut_path=lut, output_suffix="LUT1"
+                            notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1"
                         )
                         if res_lut1: stills["lut1"] = res_lut1
                         
                     # 3. Grab LUT 2
-                    if lut2:
+                    if clean_lut2:
                         res_lut2 = grab_still_from_proxy(
                             proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                             start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
                             scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                            notes=c.get("notes", ""), lut_path=lut2, output_suffix="LUT2"
+                            notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
                         )
                         if res_lut2: stills["lut2"] = res_lut2
                         

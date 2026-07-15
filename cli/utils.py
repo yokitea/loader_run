@@ -45,3 +45,23 @@ def generate_proxy_filename(clip, rename=False):
         return f"{base_name}_Proxy"
     
     return "_".join(parts)
+
+def clean_ffmpeg_lut(lut_path, dest_dir):
+    if not lut_path or not os.path.exists(lut_path):
+        return None
+    try:
+        import uuid
+        clean_path = os.path.join(dest_dir, f"temp_lut_{uuid.uuid4().hex[:8]}.cube")
+        with open(lut_path, 'r', encoding='utf-8', errors='ignore') as f_in:
+            with open(clean_path, 'w', encoding='utf-8') as f_out:
+                for line in f_in:
+                    # FFmpeg lut3d chokes on these headers exported by DaVinci Resolve
+                    if line.startswith("LUT_3D_INPUT_RANGE") or line.startswith("TITLE") or line.startswith("LUT_1D"):
+                        f_out.write(f"# {line}")
+                    else:
+                        f_out.write(line)
+        return clean_path
+    except Exception as e:
+        print(f"Warning: Failed to clean LUT {lut_path}: {e}")
+        return lut_path
+

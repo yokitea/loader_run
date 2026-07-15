@@ -107,15 +107,15 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     }
     r_color = rating_colors.get(rating, "white")
     
-    filters = []
-    
-    # Apply LUT first if provided
+    # Build LUT filter
+    lut_filter = None
     if lut_path and os.path.exists(lut_path):
         escaped_lut = escape_ffmpeg_path(lut_path)
-        filters.append(f"lut3d='{escaped_lut}'")
-        
+        lut_filter = f"lut3d='{escaped_lut}'"
+    
+    # Build drawtext filters
     middle_tc_escaped = middle_tc.replace(':', '\\:')
-    filters.extend([
+    drawtext_filters = [
         # Top-Left: Clip Name
         f"drawtext={font_prefix}text='{clip_name}':x=20:y=20:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
         # Top-Right: Timecode
@@ -124,39 +124,56 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
         f"drawtext={font_prefix}text='SCENE\\: {scene} | TAKE\\: {take}':x=20:y=h-th-20:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
         # Bottom-Right: Rating
         f"drawtext={font_prefix}text='RATING\\: {rating}':x=w-tw-20:y=h-th-20:fontsize=18:fontcolor={r_color}:box=1:boxcolor=black@0.6:boxborderw=4"
-    ])
+    ]
     
-    filter_graph = ",".join(filters)
-    
-    cmd = [
+    base_cmd = [
         "ffmpeg",
         "-y",
         "-ss", f"{middle_time:.3f}",
         "-i", proxy_path,
         "-vframes", "1",
-        "-vf", filter_graph,
-        "-q:v", "2", # High quality JPEG
-        still_path
     ]
+    quality_args = ["-q:v", "2"]
     
+    # --- Attempt 1: Full filter chain (LUT + drawtext overlays) ---
+    all_filters = []
+    if lut_filter:
+        all_filters.append(lut_filter)
+    all_filters.extend(drawtext_filters)
+    
+    cmd = base_cmd + ["-vf", ",".join(all_filters)] + quality_args + [still_path]
     try:
         subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         return still_path
-    except subprocess.CalledProcessError as e:
-        print(f"Warning: Failed to grab still with overlay: {e}. Trying simple grab without text...", file=sys.stderr)
-        # Fallback to simple grab without overlay if drawtext fails (e.g. font issues)
-        fallback_cmd = [
-            "ffmpeg",
-            "-y",
-            "-ss", f"{middle_time:.3f}",
-            "-i", proxy_path,
-            "-vframes", "1",
-            "-q:v", "2",
-            still_path
-        ]
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pass
+    
+    # --- Attempt 2: LUT only (drawtext may not be available in this FFmpeg build) ---
+    if lut_filter:
+        cmd_lut_only = base_cmd + ["-vf", lut_filter] + quality_args + [still_path]
         try:
-            subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            subprocess.run(cmd_lut_only, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            print(f"Note: Applied LUT without text overlay (drawtext filter unavailable).", file=sys.stderr)
             return still_path
-        except (subprocess.CalledProcessError, FileNotFoundError) as e2:
-            print(f"Error: Failed fallback still grab: {e2}", file=sys.stderr)
-            return None
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            pass
+    
+    # --- Attempt 3: Drawtext only (no LUT, in case lut3d fails) ---
+    cmd_text_only = base_cmd + ["-vf", ",".join(drawtext_filters)] + quality_args + [still_path]
+    try:
+        subprocess.run(cmd_text_only, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        print(f"Note: Grabbed still with text overlay but without LUT.", file=sys.stderr)
+        return still_path
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pass
+    
+    # --- Attempt 4: Plain grab (no filters at all) ---
+    cmd_plain = base_cmd + quality_args + [still_path]
+    try:
+        subprocess.run(cmd_plain, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        print(f"Warning: Grabbed plain still without LUT or text overlay.", file=sys.stderr)
+        return still_path
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        print(f"Error: All still grab attempts failed: {e}", file=sys.stderr)
+        return None
+

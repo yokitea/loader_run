@@ -9,7 +9,7 @@ from rich.table import Table
 # Add project root to path to allow absolute imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from cli.utils import add_ffmpeg_to_path, generate_proxy_filename
+from cli.utils import add_ffmpeg_to_path, generate_proxy_filename, clean_ffmpeg_lut
 from cli.ingest import scan_and_ingest
 from cli.transcoder import transcode_video, grab_still_from_proxy
 from cli.exporters import export_json, export_edl, export_html_report
@@ -158,6 +158,8 @@ def transcode(dest, lut, rename, quality):
     os.makedirs(proxy_dir, exist_ok=True)
     os.makedirs(stills_dir, exist_ok=True)
     
+    clean_lut = clean_ffmpeg_lut(lut, dest)
+    
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
@@ -199,7 +201,7 @@ def transcode(dest, lut, rename, quality):
                 take=c.get("take", ""),
                 rating=c.get("rating", ""),
                 notes=c.get("notes", ""),
-                lut_path=lut
+                lut_path=clean_lut
             )
             progress.update(still_task, completed=1)
             
@@ -211,6 +213,10 @@ def transcode(dest, lut, rename, quality):
                 
     # Update metadata.json with proxy and still paths
     export_json(clips, metadata_path)
+    
+    if clean_lut and os.path.exists(clean_lut) and clean_lut != lut:
+        os.remove(clean_lut)
+        
     console.print("\n[bold green]Transcoding phase completed successfully![/bold green]")
 
 @cli.command()
