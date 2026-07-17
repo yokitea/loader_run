@@ -35,15 +35,63 @@ def escape_ffmpeg_path(path):
     p = p.replace(":", "\\:")
     return p
 
-def transcode_video(input_path, output_path, quality="proxy"):
+def transcode_video(input_path, output_path, quality="proxy", thermal_safe=True, lut_path=None, clip_info=None):
     """Transcodes input video using FFmpeg. Handles proxy vs final quality codecs based on OS."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     
     cmd = [
         "ffmpeg",
-        "-y",
-        "-i", input_path
+        "-y"
     ]
+    
+    if thermal_safe:
+        # Limit CPU threads to half available, minimum 2
+        thread_count = max(2, (os.cpu_count() or 4) // 2)
+        cmd.extend([
+            "-hwaccel", "none",  # Explicitly disable HWAccel to avoid VideoToolbox/OpenCL hangs on old AMD GPUs
+            "-threads", str(thread_count)
+        ])
+        
+    cmd.extend([
+        "-i", input_path
+    ])
+    
+    vf_filters = []
+    if lut_path and os.path.exists(lut_path):
+        escaped_lut = escape_ffmpeg_path(lut_path)
+        vf_filters.append(f"lut3d='{escaped_lut}'")
+        
+    if clip_info:
+        font_path = get_font_file()
+        font_prefix = f"fontfile='{escape_ffmpeg_path(font_path)}':" if font_path else ""
+        
+        clip_name = str(clip_info.get("name", "")).replace("'", "").replace(":", "")
+        scene = str(clip_info.get("scene", "")).replace("'", "").replace(":", "") or "-"
+        take = str(clip_info.get("take", "")).replace("'", "").replace(":", "") or "-"
+        rating = str(clip_info.get("rating", "")).upper() or "NO RATING"
+        start_tc = clip_info.get("start_tc", "00:00:00:00")
+        fps = clip_info.get("fps", "25")
+        
+        rating_colors = {
+            "OK": "green",
+            "ALT": "yellow",
+            "NG": "red"
+        }
+        r_color = rating_colors.get(rating, "white")
+        
+        start_tc_escaped = start_tc.replace(':', '\\:')
+        fontsize = "36"
+        
+        drawtext_filters = [
+            f"drawtext={font_prefix}text='{clip_name}':x=20:y=20:fontsize={fontsize}:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
+            f"drawtext={font_prefix}timecode='{start_tc_escaped}':rate={fps}:x=w-tw-20:y=20:fontsize={fontsize}:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
+            f"drawtext={font_prefix}text='SCENE\\: {scene} | TAKE\\: {take}':x=20:y=h-th-20:fontsize={fontsize}:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
+            f"drawtext={font_prefix}text='RATING\\: {rating}':x=w-tw-20:y=h-th-20:fontsize={fontsize}:fontcolor={r_color}:box=1:boxcolor=black@0.6:boxborderw=4"
+        ]
+        vf_filters.extend(drawtext_filters)
+        
+    if vf_filters:
+        cmd.extend(["-vf", ",".join(vf_filters)])
         
     if sys.platform.startswith("win"):
         # Windows: DNxHR
@@ -67,7 +115,17 @@ def transcode_video(input_path, output_path, quality="proxy"):
         ])
     
     try:
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        # Lower process priority for Thermal Safe mode
+        preexec_fn = None
+        creationflags = 0
+        
+        if thermal_safe:
+            if sys.platform.startswith("win"):
+                creationflags = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS
+            else:
+                preexec_fn = lambda: os.nice(15)
+                
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, preexec_fn=preexec_fn, creationflags=creationflags)
         return True
     except (subprocess.CalledProcessError, FileNotFoundError) as e:
         print(f"Error transcoding {input_path}: {e}", file=sys.stderr)
@@ -152,11 +210,13 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     if lut_filter:
         cmd_lut_only = base_cmd + ["-vf", lut_filter] + quality_args + [still_path]
         try:
-            subprocess.run(cmd_lut_only, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            subprocess.run(cmd_lut_only, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=True)
             print(f"Note: Applied LUT without text overlay (drawtext filter unavailable).", file=sys.stderr)
             return still_path
-        except (subprocess.CalledProcessError, FileNotFoundError):
-            pass
+        except subprocess.CalledProcessError as e:
+            print(f"ERROR in Attempt 2: {e.stdout}", file=sys.stderr)
+        except FileNotFoundError as e:
+            print(f"ERROR in Attempt 2: {e}", file=sys.stderr)
     
     # --- Attempt 3: Drawtext only (no LUT, in case lut3d fails) ---
     cmd_text_only = base_cmd + ["-vf", ",".join(drawtext_filters)] + quality_args + [still_path]

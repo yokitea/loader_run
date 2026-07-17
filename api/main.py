@@ -20,7 +20,7 @@ sys.path.append(get_base_path())
 from cli.utils import add_ffmpeg_to_path, generate_proxy_filename, clean_ffmpeg_lut
 from cli.ingest import scan_and_ingest
 from cli.transcoder import transcode_video, grab_still_from_proxy
-from cli.exporters import export_json, export_edl, export_html_report
+from cli.exporters import export_json, export_edl, export_html_report, export_fcpxml, export_pdf_report, export_ale
 
 app = FastAPI(title="LoaderFlow API")
 
@@ -41,30 +41,40 @@ class PathRequest(BaseModel):
 
 class IngestRequest(BaseModel):
     src_dir: str
-    dest_dir: str
+    dest_dirs: List[str]
     project_title: Optional[str] = None
+    project_type: Optional[str] = "movie"
+    episode: Optional[str] = None
+    project_code: Optional[str] = None
     director: Optional[str] = None
     dop: Optional[str] = None
     loader: Optional[str] = None
     shoot_date: Optional[str] = None
     location: Optional[str] = None
+    ingest_type: Optional[str] = "camera"
 
 class TranscodeRequest(BaseModel):
     dest_dir: str
     lut: Optional[str] = None
     lut2: Optional[str] = None
     engine: str = "ffmpeg"
+    project_type: Optional[str] = "movie"
     project_title: Optional[str] = None
     director: Optional[str] = None
     dop: Optional[str] = None
     loader: Optional[str] = None
     shoot_date: Optional[str] = None
     location: Optional[str] = None
-    rename_proxy: bool = False
-    quality: str = "proxy"
+    rename_proxy: Optional[bool] = False
+    quality: Optional[str] = "proxy"
+    thermal_safe: Optional[bool] = True
 
-class ExportRequest(BaseModel):
+class FcpExportRequest(BaseModel):
     dest_dir: str
+
+class ExportFCPRequest(BaseModel):
+    dest_dir: str
+    target_dir: str
 
 class TagRequest(BaseModel):
     dest_dir: str
@@ -144,30 +154,70 @@ async def websocket_progress(websocket: WebSocket):
     except WebSocketDisconnect:
         pass
 
-def run_ingest(job_id: str, src_dir: str, dest_dir: str, project_metadata: dict = None):
-    job_progress[job_id] = {"status": "running", "progress": 0, "description": "Starting ingest..."}
+def run_ingest(job_id: str, src_dir: str, dest_dirs: List[str], project_metadata: dict = None):
+    # Initialize per-destination progress
+    progress_dict = {}
+    for d in dest_dirs:
+        progress_dict[d] = {"status": "running", "progress": 0, "description": "Starting ingest..."}
+        
+    job_progress[job_id] = {"overall_status": "running", "destinations": progress_dict}
+
     try:
-        def progress_cb(filename, current, total, phase):
-            percent_per_file = 100 / total
-            copied_percent = (current - 1) * percent_per_file
-            if phase == "copying":
-                p = copied_percent + (percent_per_file * 0.5)
-                desc = f"Copying {filename} ({current}/{total})"
-            else:
-                p = current * percent_per_file
+        def progress_cb(dest, filename, current, total, phase, sub_progress=0):
+            percent_per_file = 100 / (total if total > 0 else 1)
+            base_percent = (current - 1) * percent_per_file
+            
+            if phase in ["copying", "verifying", "hashing"]:
+                # sub_progress maps 0-100 to 0-90% of the file's allocation
+                p = base_percent + ((sub_progress / 100.0) * 0.9 * percent_per_file)
+                if phase == "copying":
+                    desc = f"Copying {filename} ({current}/{total})"
+                elif phase == "hashing":
+                    desc = f"Hashing {filename} ({current}/{total})"
+                else:
+                    desc = f"Verifying {filename} ({current}/{total})"
+            else: # analyzing
+                p = base_percent + percent_per_file
                 desc = f"Analyzing {filename} ({current}/{total})"
             
-            job_progress[job_id] = {"status": "running", "progress": p, "description": desc}
+            job_progress[job_id]["destinations"][dest] = {"status": "running", "progress": p, "description": desc}
 
-        clips = scan_and_ingest(src_dir, dest_dir, progress_cb)
+        ingest_type = project_metadata.get("ingest_type", "camera") if project_metadata else "camera"
+        
+        # Determine ingested and stills dirs for all destinations
+        ingested_raw_dirs = [os.path.join(d, "ingested_audio" if ingest_type == "sound" else "ingested_raw") for d in dest_dirs]
+        stills_dir = os.path.join(dest_dirs[0], "stills") # We only extract stills to the primary destination to save time
+        
+        clips = scan_and_ingest(src_dir, ingested_raw_dirs, progress_cb, stills_dir=stills_dir, ingest_type=ingest_type)
+        
         if clips:
-            metadata_path = os.path.join(dest_dir, "metadata.json")
-            export_json(clips, metadata_path, project_metadata)
-            job_progress[job_id] = {"status": "completed", "progress": 100, "description": "Ingestion complete!", "clips_count": len(clips)}
+            metadata_name = "audio_metadata.json" if ingest_type == "sound" else "metadata.json"
+            for d in dest_dirs:
+                metadata_path = os.path.join(d, metadata_name)
+                export_json(clips, metadata_path, project_metadata)
+                
+                # Generate Reports
+                reports_dir = os.path.join(d, "reports")
+                os.makedirs(reports_dir, exist_ok=True)
+                
+                pdf_report_path = os.path.join(reports_dir, f"LoaderFlow_DIT_Report_{ingest_type}.pdf")
+                export_pdf_report(clips, pdf_report_path, project_metadata)
+                
+                ale_report_path = os.path.join(reports_dir, f"LoaderFlow_Metadata_{ingest_type}.ale")
+                export_ale(clips, ale_report_path, project_metadata)
+                
+                job_progress[job_id]["destinations"][d] = {"status": "completed", "progress": 100, "description": f"{ingest_type.capitalize()} Ingestion complete!", "clips_count": len(clips)}
+            job_progress[job_id]["overall_status"] = "completed"
+            # To remain compatible with the rest of the app, store clips_count at root level too
+            job_progress[job_id]["clips_count"] = len(clips)
         else:
-            job_progress[job_id] = {"status": "error", "progress": 0, "description": "No video clips found."}
+            job_progress[job_id]["overall_status"] = "error"
+            for d in dest_dirs:
+                job_progress[job_id]["destinations"][d] = {"status": "error", "progress": 0, "description": f"No {ingest_type} clips found."}
     except Exception as e:
-        job_progress[job_id] = {"status": "error", "progress": 0, "description": str(e)}
+        job_progress[job_id]["overall_status"] = "error"
+        for d in dest_dirs:
+            job_progress[job_id]["destinations"][d] = {"status": "error", "progress": 0, "description": str(e)}
 
 @app.post("/api/exit")
 def exit_app():
@@ -182,17 +232,55 @@ def exit_app():
 @app.post("/api/ingest")
 async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
     import uuid
+    if not req.project_title:
+        raise HTTPException(status_code=400, detail="Project Title is required")
+        
+    safe_project_title = req.project_title.replace(" ", "_")
+    if not req.dest_dirs or len(req.dest_dirs) == 0:
+        raise HTTPException(status_code=400, detail="At least one Destination Directory is required")
+
+    project_dirs = []
+    
+    for dest_dir in req.dest_dirs:
+        project_dir = dest_dir
+        basename = os.path.basename(dest_dir)
+        if basename != safe_project_title and basename != req.project_title:
+            project_dir = os.path.join(dest_dir, safe_project_title)
+            
+        if req.project_type == "series" and req.episode:
+            ep_code = req.project_code or "PROJ"
+            episode_folder_name = f"{ep_code}_Eps{req.episode}"
+            project_dir = os.path.join(project_dir, episode_folder_name)
+            
+        os.makedirs(project_dir, exist_ok=True)
+        os.makedirs(os.path.join(project_dir, "ingested_raw"), exist_ok=True)
+        os.makedirs(os.path.join(project_dir, "ingested_audio"), exist_ok=True)
+        os.makedirs(os.path.join(project_dir, "proxies"), exist_ok=True)
+        os.makedirs(os.path.join(project_dir, "final_transcode"), exist_ok=True)
+        os.makedirs(os.path.join(project_dir, "stills"), exist_ok=True)
+        os.makedirs(os.path.join(project_dir, "export_xml"), exist_ok=True)
+        os.makedirs(os.path.join(project_dir, "reports"), exist_ok=True)
+        os.makedirs(os.path.join(project_dir, "davinci_project"), exist_ok=True)
+        os.makedirs(os.path.join(project_dir, "reports"), exist_ok=True)
+        
+        project_dirs.append(project_dir)
+    
     job_id = str(uuid.uuid4())
     pm = {
         "project_title": req.project_title or "",
+        "project_type": req.project_type or "movie",
+        "episode": req.episode or "",
+        "project_code": req.project_code or "",
         "director": req.director or "",
         "dop": req.dop or "",
         "loader": req.loader or "",
         "shoot_date": req.shoot_date or "",
-        "location": req.location or ""
+        "location": req.location or "",
+        "ingest_type": req.ingest_type or "camera"
     }
-    background_tasks.add_task(run_ingest, job_id, req.src_dir, req.dest_dir, pm)
-    return {"job_id": job_id}
+    background_tasks.add_task(run_ingest, job_id, req.src_dir, project_dirs, pm)
+    # Return the first project_dir as the main reference for the UI
+    return {"job_id": job_id, "project_dir": project_dirs[0], "project_dirs": project_dirs}
 
 @app.get("/api/metadata")
 def get_metadata(dest_dir: str):
@@ -220,6 +308,10 @@ def scan_database(project_root: str):
                 project_metadata = data.get("project_metadata", {})
                 shoot_date = project_metadata.get("shoot_date", "")
                 project_title = project_metadata.get("project_title", "")
+                location = project_metadata.get("location", "")
+                director = project_metadata.get("director", "")
+                dop = project_metadata.get("dop", "")
+                episode = project_metadata.get("episode", "")
                 
                 clips = data.get("clips", [])
                 for clip in clips:
@@ -227,6 +319,10 @@ def scan_database(project_root: str):
                     clip["folder_location"] = root_dir
                     clip["shoot_date"] = shoot_date
                     clip["project_title"] = project_title
+                    clip["location"] = location
+                    clip["director"] = director
+                    clip["dop"] = dop
+                    clip["episode"] = episode
                     
                     # Convert paths to be relative or accessible via API if needed
                     # but they are absolute already, so frontend can use /api/file
@@ -268,7 +364,7 @@ def update_tag(req: TagRequest):
 
 
 
-def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", rename_proxy: bool = False, quality: str = "proxy"):
+def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", rename_proxy: bool = False, quality: str = "proxy", thermal_safe: bool = True):
     try:
         job_progress[job_id] = {"status": "running", "progress": 0, "description": f"Starting transcode using {engine}..."}
         
@@ -300,13 +396,21 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 proxy_path = os.path.join(proxy_dir, f"{proxy_basename}.mov")
                 still_path = os.path.join(stills_dir, f"{proxy_basename}_Still.jpg")
                 
-                p_base = (idx / len(clips)) * 100
+                # Transcode logic (Proxy / Final)
+                base_prog = (idx / len(clips)) * 100
+                job_progress[job_id] = {"status": "running", "progress": base_prog, "description": f"Transcoding {idx+1}/{len(clips)}: {clip_name} to {quality.upper()}"}
+                success = transcode_video(
+                    c["ingested_path"], 
+                    proxy_path, 
+                    quality, 
+                    thermal_safe,
+                    lut_path=clean_lut1,
+                    clip_info=c
+                )
                 
-                job_progress[job_id] = {"status": "running", "progress": p_base, "description": f"Transcoding {clip_name} to {quality.upper()}..."}
-                success = transcode_video(c["ingested_path"], proxy_path, quality)
                 if success:
                     c["proxy_path"] = proxy_path
-                    job_progress[job_id] = {"status": "running", "progress": p_base + (100/len(clips)*0.5), "description": f"Grabbing stills for {clip_name}..."}
+                    job_progress[job_id] = {"status": "running", "progress": base_prog + (100/len(clips)*0.5), "description": f"Grabbing stills for {clip_name}..."}
                     
                     stills = {}
                     
@@ -476,6 +580,9 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
 
 @app.post("/api/transcode")
 async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTasks):
+    if req.project_type == "series" and not req.lut:
+        raise HTTPException(status_code=400, detail="LUT is required for Series project type")
+        
     # Save project metadata to metadata.json
     metadata_path = os.path.join(req.dest_dir, "metadata.json")
     if os.path.exists(metadata_path):
@@ -495,13 +602,14 @@ async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTas
         except Exception as e:
             print(f"Warning: Could not update project metadata: {e}")
 
-    import uuid
-    job_id = str(uuid.uuid4())
-    background_tasks.add_task(run_transcode, job_id, req.dest_dir, req.lut, req.lut2, req.engine, req.rename_proxy, req.quality)
+    # Start background task
+    job_id = f"transcode_{int(time.time())}"
+    job_progress[job_id] = {"status": "running", "progress": 0, "description": "Initializing..."}
+    background_tasks.add_task(run_transcode, job_id, req.dest_dir, req.lut, req.lut2, req.engine, req.rename_proxy, req.quality, req.thermal_safe)
     return {"job_id": job_id}
 
 @app.post("/api/export")
-def run_export(req: ExportRequest):
+def run_export(req: FcpExportRequest):
     metadata_path = os.path.join(req.dest_dir, "metadata.json")
     if not os.path.exists(metadata_path):
         raise HTTPException(status_code=404, detail="metadata.json not found")
@@ -515,20 +623,66 @@ def run_export(req: ExportRequest):
         
     project_metadata = data.get("project_metadata", {})
         
-    edl_path = os.path.join(req.dest_dir, "timeline.edl")
+    audio_clips = []
+    audio_metadata_path = os.path.join(req.dest_dir, "audio_metadata.json")
+    if os.path.exists(audio_metadata_path):
+        with open(audio_metadata_path, "r") as f:
+            audio_data = json.load(f)
+            audio_clips = audio_data.get("clips", [])
+        
+    reports_dir = os.path.join(req.dest_dir, "reports")
+    xml_dir = os.path.join(req.dest_dir, "export_xml")
+    os.makedirs(reports_dir, exist_ok=True)
+    os.makedirs(xml_dir, exist_ok=True)
+
+    edl_path = os.path.join(xml_dir, "timeline.edl")
     export_edl(clips, edl_path)
     
-    html_path = os.path.join(req.dest_dir, "shoot_list_report.html")
+    fcpxml_ok_path = os.path.join(xml_dir, "timeline_ok.fcpxml")
+    export_fcpxml(clips, fcpxml_ok_path, ok_only=True, audio_clips_data=audio_clips)
+    
+    fcpxml_all_path = os.path.join(xml_dir, "timeline_all.fcpxml")
+    export_fcpxml(clips, fcpxml_all_path, ok_only=False, audio_clips_data=audio_clips)
+    
+    html_path = os.path.join(reports_dir, "shoot_list_report.html")
     export_html_report(clips, html_path, project_metadata)
     
-    gallery_path = os.path.join(req.dest_dir, "gallery_report.html")
+    gallery_path = os.path.join(reports_dir, "gallery_report.html")
     from cli.exporters import export_gallery_report
     export_gallery_report(clips, gallery_path, project_metadata)
     
-    return {"status": "success", "edl_path": edl_path, "html_path": html_path, "gallery_path": gallery_path}
+    return {"status": "success", "edl_path": edl_path, "fcpxml_ok_path": fcpxml_ok_path, "fcpxml_all_path": fcpxml_all_path, "html_path": html_path, "gallery_path": gallery_path}
+
+@app.post("/api/export_fcp")
+def run_export_fcp(req: ExportFCPRequest):
+    metadata_path = os.path.join(req.dest_dir, "metadata.json")
+    if not os.path.exists(metadata_path):
+        raise HTTPException(status_code=404, detail="metadata.json not found")
+        
+    with open(metadata_path, "r") as f:
+        data = json.load(f)
+        
+    clips = data.get("clips", [])
+    if not clips:
+        raise HTTPException(status_code=400, detail="No clips found")
+        
+    audio_clips = []
+    audio_metadata_path = os.path.join(req.dest_dir, "audio_metadata.json")
+    if os.path.exists(audio_metadata_path):
+        with open(audio_metadata_path, "r") as f:
+            audio_data = json.load(f)
+            audio_clips = audio_data.get("clips", [])
+            
+    fcpxml_ok_path = os.path.join(req.target_dir, "timeline_ok.fcpxml")
+    export_fcpxml(clips, fcpxml_ok_path, ok_only=True, audio_clips_data=audio_clips)
+    
+    fcpxml_all_path = os.path.join(req.target_dir, "timeline_all.fcpxml")
+    export_fcpxml(clips, fcpxml_all_path, ok_only=False, audio_clips_data=audio_clips)
+    
+    return {"status": "success", "fcpxml_ok_path": fcpxml_ok_path, "fcpxml_all_path": fcpxml_all_path}
 
 @app.post("/api/resolve")
-def run_resolve(req: ExportRequest):
+def run_resolve(req: FcpExportRequest):
     script_path = os.path.join(get_base_path(), "resolve", "resolve_import.py")
     
     if sys.platform.startswith("darwin"):
