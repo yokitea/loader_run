@@ -10,6 +10,12 @@ def add_ffmpeg_to_path():
         meipass_ffmpeg = os.path.join(sys._MEIPASS, "ffmpeg", "bin")
         if os.path.exists(meipass_ffmpeg):
             os.environ["PATH"] = meipass_ffmpeg + os.pathsep + os.environ["PATH"]
+    else:
+        # Development mode: check project directory
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        dev_ffmpeg = os.path.join(base_dir, "ffmpeg", "bin")
+        if os.path.exists(dev_ffmpeg):
+            os.environ["PATH"] = dev_ffmpeg + os.pathsep + os.environ["PATH"]
             
     # Check if ffmpeg is already callable
     try:

@@ -12,7 +12,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from cli.utils import add_ffmpeg_to_path, generate_proxy_filename, clean_ffmpeg_lut
 from cli.ingest import scan_and_ingest
 from cli.transcoder import transcode_video, grab_still_from_proxy
-from cli.exporters import export_json, export_edl, export_html_report
+from cli.exporters import export_json, export_edl, export_html_report, export_fcpxml
 
 console = Console()
 
@@ -241,11 +241,19 @@ def export(dest):
     edl_path = os.path.join(dest, "timeline.edl")
     export_edl(clips, edl_path)
     
-    html_path = os.path.join(dest, "shoot_list_report.html")
-    export_html_report(clips, html_path)
+    fcpxml_ok_path = os.path.join(dest, "timeline_ok.fcpxml")
+    export_fcpxml(clips, fcpxml_ok_path, ok_only=True)
     
-    console.print("\n[bold green]All reports exported successfully![/bold green]")
+    fcpxml_all_path = os.path.join(dest, "timeline_all.fcpxml")
+    export_fcpxml(clips, fcpxml_all_path, ok_only=False)
+    
+    html_path = os.path.join(dest, "shoot_list_report.html")
+    export_html_report(clips, html_path, project_metadata)
+    
     console.print(f"  EDL Timeline: [blue]{edl_path}[/blue]")
+    console.print(f"  FCPXML (OK Takes): [blue]{fcpxml_ok_path}[/blue]")
+    console.print(f"  FCPXML (All Clips): [blue]{fcpxml_all_path}[/blue]")
+    console.print(f"  HTML Report: [blue]{html_path}[/blue]")
     console.print(f"  Shoot List Report: [blue]{html_path}[/blue]")
 
 if __name__ == "__main__":

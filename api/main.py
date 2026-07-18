@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import Optional, List, Dict
 import threading
+import time
 
 def get_base_path():
     if getattr(sys, 'frozen', False):
@@ -71,6 +72,12 @@ class TranscodeRequest(BaseModel):
 
 class FcpExportRequest(BaseModel):
     dest_dir: str
+    project_title: Optional[str] = None
+    director: Optional[str] = None
+    dop: Optional[str] = None
+    loader: Optional[str] = None
+    shoot_date: Optional[str] = None
+    location: Optional[str] = None
 
 class ExportFCPRequest(BaseModel):
     dest_dir: str
@@ -148,7 +155,7 @@ async def websocket_progress(websocket: WebSocket):
                     state = job_progress.get(job_id)
                     if state:
                         await websocket.send_json(state)
-                        if state.get("status") in ["completed", "error"]:
+                        if state.get("status") in ["completed", "error"] or state.get("overall_status") in ["completed", "error"]:
                             break
                     await asyncio.sleep(0.5)
     except WebSocketDisconnect:
@@ -282,6 +289,13 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
     # Return the first project_dir as the main reference for the UI
     return {"job_id": job_id, "project_dir": project_dirs[0], "project_dirs": project_dirs}
 
+@app.get("/api/status/{job_id}")
+def get_job_status(job_id: str):
+    state = job_progress.get(job_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return state
+
 @app.get("/api/metadata")
 def get_metadata(dest_dir: str):
     metadata_path = os.path.join(dest_dir, "metadata.json")
@@ -399,13 +413,21 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 # Transcode logic (Proxy / Final)
                 base_prog = (idx / len(clips)) * 100
                 job_progress[job_id] = {"status": "running", "progress": base_prog, "description": f"Transcoding {idx+1}/{len(clips)}: {clip_name} to {quality.upper()}"}
+                
+                def update_progress(seconds):
+                    dur = c.get("duration_seconds", 0.0)
+                    if dur > 0:
+                        pct = (seconds / dur) * (100 / len(clips)) * 0.5
+                        job_progress[job_id]["progress"] = base_prog + pct
+                        
                 success = transcode_video(
                     c["ingested_path"], 
                     proxy_path, 
                     quality, 
                     thermal_safe,
                     lut_path=clean_lut1,
-                    clip_info=c
+                    clip_info=c,
+                    progress_callback=update_progress
                 )
                 
                 if success:
@@ -617,6 +639,23 @@ def run_export(req: FcpExportRequest):
     with open(metadata_path, "r") as f:
         data = json.load(f)
         
+    # Update project metadata with current UI values
+    data["project_metadata"] = {
+        "project_title": req.project_title or data.get("project_metadata", {}).get("project_title", ""),
+        "director": req.director or data.get("project_metadata", {}).get("director", ""),
+        "dop": req.dop or data.get("project_metadata", {}).get("dop", ""),
+        "loader": req.loader or data.get("project_metadata", {}).get("loader", ""),
+        "shoot_date": req.shoot_date or data.get("project_metadata", {}).get("shoot_date", ""),
+        "location": req.location or data.get("project_metadata", {}).get("location", "")
+    }
+    
+    # Save back to file
+    try:
+        with open(metadata_path, "w") as f:
+            json.dump(data, f, indent=4)
+    except Exception as e:
+        print(f"Warning: Could not save updated metadata during export: {e}")
+        
     clips = data.get("clips", [])
     if not clips:
         raise HTTPException(status_code=400, detail="No clips found")
@@ -650,6 +689,13 @@ def run_export(req: FcpExportRequest):
     gallery_path = os.path.join(reports_dir, "gallery_report.html")
     from cli.exporters import export_gallery_report
     export_gallery_report(clips, gallery_path, project_metadata)
+    
+    pdf_path = os.path.join(reports_dir, "DIT_Report.pdf")
+    try:
+        from cli.exporters import export_pdf_report
+        export_pdf_report(clips, pdf_path, project_metadata)
+    except Exception as e:
+        print(f"Warning: PDF export failed: {e}")
     
     return {"status": "success", "edl_path": edl_path, "fcpxml_ok_path": fcpxml_ok_path, "fcpxml_all_path": fcpxml_all_path, "html_path": html_path, "gallery_path": gallery_path}
 
@@ -713,6 +759,81 @@ def run_resolve(req: FcpExportRequest):
             err_msg = "Could not connect to DaVinci Resolve. Please make sure DaVinci Resolve is OPEN and running!"
         raise HTTPException(status_code=500, detail=f"Resolve import failed: {err_msg}")
 
+class ReportActionRequest(BaseModel):
+    dest_dir: str
+    report_type: Optional[str] = None
+    target_dir: Optional[str] = None
+
+@app.post("/api/reports/open")
+def open_report(req: ReportActionRequest):
+    import subprocess
+    reports_dir = os.path.join(req.dest_dir, "reports")
+    if req.report_type == 'pdf':
+        file_path = os.path.join(reports_dir, "DIT_Report.pdf")
+    elif req.report_type == 'html_shoot':
+        file_path = os.path.join(reports_dir, "shoot_list_report.html")
+    elif req.report_type == 'html_gallery':
+        file_path = os.path.join(reports_dir, "gallery_report.html")
+    else:
+        raise HTTPException(status_code=400, detail="Invalid report type")
+
+    if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="Report not found")
+        
+    try:
+        if sys.platform.startswith("darwin"):
+            subprocess.run(["open", file_path])
+        elif sys.platform.startswith("win"):
+            os.startfile(file_path)
+        else:
+            subprocess.run(["xdg-open", file_path])
+        return {"status": "success"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/reports/copy")
+def copy_reports(req: ReportActionRequest):
+    if not req.target_dir:
+        raise HTTPException(status_code=400, detail="Target directory required")
+        
+    reports_dir = os.path.join(req.dest_dir, "reports")
+    if not os.path.exists(reports_dir):
+        raise HTTPException(status_code=404, detail="Reports directory not found")
+        
+    try:
+        import shutil
+        import re
+        
+        folder_name = "LoaderFlow_Reports"
+        metadata_path = os.path.join(req.dest_dir, "metadata.json")
+        if os.path.exists(metadata_path):
+            with open(metadata_path, "r") as f:
+                data = json.load(f)
+                project_title = data.get("project_metadata", {}).get("project_title", "")
+                if project_title:
+                    clean_title = re.sub(r'[^a-zA-Z0-9_\-]', '_', project_title)
+                    folder_name = f"LoaderFlow_Reports_{clean_title}"
+                    
+        dest_reports = os.path.join(req.target_dir, folder_name)
+        
+        # If it already exists, remove it first to overwrite, or copy tree with dirs_exist_ok
+        if os.path.exists(dest_reports):
+            shutil.rmtree(dest_reports)
+            
+        shutil.copytree(reports_dir, dest_reports)
+        
+        # Also copy export_xml
+        xml_dir = os.path.join(req.dest_dir, "export_xml")
+        if os.path.exists(xml_dir):
+            dest_xml = os.path.join(dest_reports, "export_xml")
+            if os.path.exists(dest_xml):
+                shutil.rmtree(dest_xml)
+            shutil.copytree(xml_dir, dest_xml)
+            
+        return {"status": "success", "copied_to": dest_reports}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.get("/api/file")
 def get_file(path: str):
     from fastapi.responses import FileResponse
@@ -725,17 +846,40 @@ def serve_workspace_file(b64_dest_dir: str, rest_of_path: str):
     import base64
     from fastapi.responses import FileResponse
     try:
+        # Add padding back if it was stripped
+        pad = len(b64_dest_dir) % 4
+        if pad:
+            b64_dest_dir += "=" * (4 - pad)
         dest_dir = base64.urlsafe_b64decode(b64_dest_dir).decode("utf-8")
         file_path = os.path.join(dest_dir, rest_of_path)
         if not os.path.exists(file_path):
             raise HTTPException(status_code=404, detail="File not found")
         return FileResponse(file_path)
     except Exception as e:
-        raise HTTPException(status_code=400, detail="Invalid workspace path")
+        raise HTTPException(status_code=400, detail=f"Invalid workspace path: {str(e)}")
 
 frontend_dist = os.path.join(get_base_path(), "frontend", "dist")
 if os.path.exists(frontend_dist):
-    app.mount("/", StaticFiles(directory=frontend_dist, html=True), name="static")
+    from fastapi.responses import FileResponse
+    from starlette.middleware.base import BaseHTTPMiddleware
+    from starlette.responses import Response
+    
+    class NoCacheMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
+            return response
+    
+    app.add_middleware(NoCacheMiddleware)
+    
+    @app.get("/")
+    async def serve_index():
+        return FileResponse(os.path.join(frontend_dist, "index.html"), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+    
+    # Mount the rest of the dist folder (assets, etc.)
+    app.mount("/", StaticFiles(directory=frontend_dist, html=False), name="static")
 
 if __name__ == "__main__":
     import uvicorn

@@ -2,64 +2,15 @@ import os
 import sys
 import subprocess
 import time
-import webbrowser
 import threading
 import multiprocessing
 import uvicorn
+import webview
 
 def get_base_path():
     if getattr(sys, 'frozen', False):
         return sys._MEIPASS
     return os.path.dirname(os.path.abspath(__file__))
-
-def open_browser():
-    import urllib.request
-    import urllib.error
-    print("Waiting for server to start before opening browser...")
-    for _ in range(30):
-        try:
-            urllib.request.urlopen("http://127.0.0.1:8000/", timeout=1)
-            break
-        except Exception:
-            time.sleep(0.5)
-    print("Opening browser...")
-    url = "http://127.0.0.1:8000"
-    
-    # Try to open in Chrome / Edge App Mode for a standalone feel
-    opened_app_mode = False
-    
-    import subprocess
-    import shutil
-    import sys
-    
-    # List of common executables for chromium-based browsers
-    browser_names = []
-    if sys.platform.startswith("win"):
-        browser_names = [
-            "chrome", 
-            "msedge", 
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-        ]
-    elif sys.platform.startswith("darwin"):
-        browser_names = [
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
-        ]
-        
-    for b in browser_names:
-        executable = shutil.which(b) if not os.path.isabs(b) else b
-        if executable and os.path.exists(executable):
-            try:
-                subprocess.Popen([executable, f"--app={url}"])
-                opened_app_mode = True
-                break
-            except Exception:
-                pass
-                
-    if not opened_app_mode:
-        webbrowser.open(url)
 
 def check_beta_license():
     import json
@@ -114,6 +65,9 @@ def show_expired_message():
     except Exception:
         print("BETA EXPIRED: Masa berlaku 30 hari habis.")
 
+def run_server():
+    uvicorn.run("api.main:app", host="127.0.0.1", port=8000, reload=False)
+
 def main():
     multiprocessing.freeze_support()
     
@@ -153,11 +107,53 @@ def main():
             
     print("Starting LoaderFlow API server...")
     
-    # Start browser in a background thread so it opens after uvicorn starts
-    threading.Thread(target=open_browser, daemon=True).start()
+    # Start server in a background thread
+    server_thread = threading.Thread(target=run_server, daemon=True)
+    server_thread.start()
     
-    # Use the import string for auto-reloading if not frozen, but directly run if frozen
-    uvicorn.run("api.main:app", host="127.0.0.1", port=8000, reload=not getattr(sys, 'frozen', False))
+    # Wait for server to start
+    import urllib.request
+    print("Waiting for server to start...")
+    for _ in range(30):
+        try:
+            urllib.request.urlopen("http://127.0.0.1:8000/", timeout=1)
+            break
+        except Exception:
+            time.sleep(0.5)
+
+    print("Opening native window...")
+    # Create the pywebview window with a dark background to match the theme seamlessly
+    # Use versioned URL so WebKit must fetch fresh content on every dev restart
+    import time as _time
+    _v = int(_time.time())
+    
+    window = webview.create_window(
+        'LoaderFlow', 
+        f'http://127.0.0.1:8000?v={_v}', 
+        width=1280, 
+        height=800,
+        background_color='#161616',
+        text_select=False,
+        fullscreen=True
+    )
+    
+    # Clear pywebview WebKit cache to force fresh JS load after rebuilds
+    import shutil
+    pywebview_cache = os.path.expanduser("~/Library/Caches/pywebview")
+    if os.path.exists(pywebview_cache) and not getattr(sys, 'frozen', False):
+        try:
+            shutil.rmtree(pywebview_cache)
+        except Exception:
+            pass  # Non-critical, proceed anyway
+    
+    try:
+        # On macOS, pywebview must run in the main thread
+        webview.start(debug=False)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        print("Shutting down...")
+        os._exit(0)
 
 if __name__ == "__main__":
     main()

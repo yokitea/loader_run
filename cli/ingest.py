@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 import math
+import uuid
 
 # --- Timecode Helpers ---
 
@@ -45,8 +46,8 @@ def calculate_end_tc(start_tc, duration_seconds, fps):
 
 # --- ffprobe Metadata Extraction ---
 
-def extract_metadata(file_path):
-    """Uses ffprobe to extract video metadata: duration, framerate, resolution, timecode."""
+def extract_metadata(file_path, ingest_type="camera"):
+    """Uses ffprobe to extract media metadata: duration, framerate, resolution, timecode."""
     cmd = [
         "ffprobe",
         "-v", "error",
@@ -62,29 +63,37 @@ def extract_metadata(file_path):
         print(f"Warning: Failed to run ffprobe on {file_path}. Details: {e}", file=sys.stderr)
         return None
 
-    # Find the video stream
-    video_stream = None
+    # Find the target stream (video or audio)
+    target_stream = None
+    codec_type = "video" if ingest_type == "camera" else "audio"
+    
     for stream in data.get("streams", []):
-        if stream.get("codec_type") == "video":
-            video_stream = stream
+        if stream.get("codec_type") == codec_type:
+            target_stream = stream
             break
 
-    if not video_stream:
+    if not target_stream:
         return None
 
     # Get duration
     duration = float(data.get("format", {}).get("duration", 0))
     if duration == 0:
-        duration = float(video_stream.get("duration", 0))
+        duration = float(target_stream.get("duration", 0))
 
-    # Get resolution
-    width = video_stream.get("width")
-    height = video_stream.get("height")
-    resolution = f"{width}x{height}" if width and height else "Unknown"
-
-    # Get framerate
-    r_frame_rate = video_stream.get("r_frame_rate", "24/1")
-    fps = parse_fps(r_frame_rate)
+    if ingest_type == "camera":
+        # Get resolution and fps for video
+        width = target_stream.get("width")
+        height = target_stream.get("height")
+        resolution = f"{width}x{height}" if width and height else "Unknown"
+        r_frame_rate = target_stream.get("r_frame_rate", "24/1")
+        fps = parse_fps(r_frame_rate)
+    else:
+        # Defaults for audio
+        resolution = "Audio"
+        r_frame_rate = target_stream.get("r_frame_rate", "24/1")
+        if r_frame_rate == "0/0" or not r_frame_rate:
+            r_frame_rate = "24/1"
+        fps = parse_fps(r_frame_rate)
 
     # Extract timecode
     start_tc = None
@@ -92,9 +101,9 @@ def extract_metadata(file_path):
     format_tags = data.get("format", {}).get("tags", {})
     start_tc = format_tags.get("timecode")
     
-    # 2. Check video stream tags
+    # 2. Check stream tags
     if not start_tc:
-        stream_tags = video_stream.get("tags", {})
+        stream_tags = target_stream.get("tags", {})
         start_tc = stream_tags.get("timecode")
         
     # 3. Check other stream tags (e.g. data stream for timecode)
@@ -122,27 +131,72 @@ def extract_metadata(file_path):
 
 # --- Copy & Verification ---
 
-def copy_file_with_checksum(src_path, dest_path):
-    """Copies a file from src to dest while computing the MD5 checksum."""
-    md5_hash = hashlib.md5()
+def copy_file_with_checksum(src_path, dest_paths, progress_callback=None, filename="", file_idx=0, total_files=0):
+    """Copies a file from src to multiple dests simultaneously and verifies it using xxHash (or MD5 fallback)."""
+    try:
+        import xxhash
+        src_hash_obj = xxhash.xxh64()
+        dest_hash_objs = {dp: xxhash.xxh64() for dp in dest_paths}
+        hash_name = "xxhash"
+    except ImportError:
+        import hashlib
+        src_hash_obj = hashlib.md5()
+        dest_hash_objs = {dp: hashlib.md5() for dp in dest_paths}
+        hash_name = "md5"
+
+    for dp in dest_paths:
+        os.makedirs(os.path.dirname(dp), exist_ok=True)
+        
     total_size = os.path.getsize(src_path)
+
+    # PASS 1: Copy and hash source (reading once, writing to all)
     bytes_copied = 0
-
-    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-
     with open(src_path, "rb") as fsrc:
-        with open(dest_path, "wb") as fdest:
+        dest_files = [open(dp, "wb") for dp in dest_paths]
+        try:
             while True:
-                # Read in 1MB chunks
-                buf = fsrc.read(1024 * 1024)
+                buf = fsrc.read(4 * 1024 * 1024)
                 if not buf:
                     break
-                fdest.write(buf)
-                md5_hash.update(buf)
-                bytes_copied += len(buf)
                 
-    checksum = md5_hash.hexdigest()
-    return checksum
+                src_hash_obj.update(buf)
+                for fdest in dest_files:
+                    fdest.write(buf)
+                
+                bytes_copied += len(buf)
+                if progress_callback and total_size > 0:
+                    cb_percent = (bytes_copied / total_size) * 100
+                    for dp in dest_paths:
+                        # Since we copy in parallel, we report copying progress as 0-100 for hashing
+                        # but we still need to verify.
+                        progress_callback(os.path.dirname(os.path.dirname(dp)), filename, file_idx, total_files, "copying", cb_percent)
+        finally:
+            for fdest in dest_files:
+                fdest.close()
+
+    src_hash = src_hash_obj.hexdigest()
+
+    # Pass 2: Verify all destinations
+    for dp in dest_paths:
+        bytes_verified = 0
+        dest_hash_obj = dest_hash_objs[dp]
+        with open(dp, "rb") as fdest:
+            while True:
+                buf = fdest.read(4 * 1024 * 1024)
+                if not buf:
+                    break
+                dest_hash_obj.update(buf)
+                bytes_verified += len(buf)
+                if progress_callback and total_size > 0:
+                    cb_percent = (bytes_verified / total_size) * 100
+                    progress_callback(os.path.dirname(os.path.dirname(dp)), filename, file_idx, total_files, "verifying", cb_percent)
+                    
+        dest_hash = dest_hash_obj.hexdigest()
+        if src_hash != dest_hash:
+            os.remove(dp)
+            raise ValueError(f"Checksum mismatch for {filename} on drive {dp}! (Src: {src_hash}, Dest: {dest_hash})")
+
+    return src_hash, hash_name
 
 def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fps, clip_name, scene, take, rating, notes, lut_path=None, output_suffix=None):
     """
@@ -233,20 +287,58 @@ def extract_quick_thumbnail(video_path, still_path, duration_seconds):
         print(f"Warning: Failed to extract thumbnail for {video_path}: {e}", file=sys.stderr)
         return False
 
-def scan_and_ingest(src_dir, dest_dir, progress_callback=None):
-    """Scans the src_dir for camera video files, copies them to dest_dir with verification, and extracts metadata."""
-    supported_extensions = (".mov", ".mxf", ".mp4", ".r3d")
+def generate_mhl(dest_dir, hash_name, clips):
+    import datetime
+    import socket
+    mhl_date = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    
+    xml_lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<hashlist version="1.1">',
+        '  <creatorinfo>',
+        f'    <hostname>{socket.gethostname()}</hostname>',
+        '    <tool>LoaderFlow MHL Generator</tool>',
+        '  </creatorinfo>'
+    ]
+    
+    for clip in clips:
+        # Get relative path for MHL
+        # The MHL file will be at the root of the project dir (e.g. dest_dir)
+        # So we need the path relative to dest_dir
+        rel_path = os.path.relpath(clip['ingested_path'], dest_dir)
+        xml_lines.extend([
+            '  <hash>',
+            f'    <file>{rel_path}</file>',
+            f'    <{hash_name}>{clip["checksum"]}</{hash_name}>',
+            f'    <size>{os.path.getsize(clip["ingested_path"])}</size>',
+            f'    <lastmodificationdate>{mhl_date}</lastmodificationdate>',
+            '  </hash>'
+        ])
+    
+    xml_lines.append('</hashlist>')
+    
+    mhl_path = os.path.join(dest_dir, f"LoaderFlow_{mhl_date.replace(':', '')}.mhl")
+    with open(mhl_path, "w") as f:
+        f.write("\n".join(xml_lines))
+
+
+def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None, ingest_type="camera"):
+    """Scans the src_dir for media files, copies them to multiple dest_dirs with verification, and extracts metadata."""
+    supported_extensions = (".mov", ".mxf", ".mp4", ".r3d", ".braw") if ingest_type == "camera" else (".wav", ".mp3", ".aif")
     ingested_clips = []
 
     if not os.path.exists(src_dir):
         raise FileNotFoundError(f"Source directory '{src_dir}' does not exist.")
 
-    os.makedirs(dest_dir, exist_ok=True)
+    for dest_dir in dest_dirs:
+        os.makedirs(dest_dir, exist_ok=True)
 
     # Walk directory to find video files
     video_files = []
     for root, _, files in os.walk(src_dir):
         for file in files:
+            if file.startswith('.'):
+                continue
             if file.lower().endswith(supported_extensions):
                 video_files.append(os.path.join(root, file))
 
@@ -258,41 +350,85 @@ def scan_and_ingest(src_dir, dest_dir, progress_callback=None):
     # Ingest each file
     for idx, src_file in enumerate(video_files):
         filename = os.path.basename(src_file)
-        dest_file = os.path.join(dest_dir, filename)
+        dest_files = [os.path.join(dest_dir, filename) for dest_dir in dest_dirs]
 
         if progress_callback:
-            progress_callback(filename, idx + 1, len(video_files), "copying")
+            for dest_dir in dest_dirs:
+                # Pass dest_dir directly to match the dictionary keys in job_progress
+                progress_callback(dest_dir, filename, idx + 1, len(video_files), "copying", 0)
 
-        # Copy & get checksum
-        checksum = copy_file_with_checksum(src_file, dest_file)
+        # Copy & get checksum (parallel write, individual verify)
+        checksum, hash_name = copy_file_with_checksum(src_file, dest_files, progress_callback, filename, idx + 1, len(video_files))
 
         if progress_callback:
-            progress_callback(filename, idx + 1, len(video_files), "analyzing")
+            for dest_dir in dest_dirs:
+                progress_callback(dest_dir, filename, idx + 1, len(video_files), "analyzing", 100.0)
 
-        # Extract metadata
-        meta = extract_metadata(dest_file)
-        if not meta:
-            meta = {
-                "duration_seconds": 0.0,
-                "resolution": "Unknown",
-                "fps": 24.0,
-                "fps_str": "24/1",
-                "start_tc": "00:00:00:00",
-                "end_tc": "00:00:00:00"
-            }
+        # Extract metadata (only need to extract from the first destination)
+        meta = extract_metadata(dest_files[0], ingest_type)
+        if not meta or meta.get("duration_seconds", 0) == 0.0:
+            if not meta:
+                meta = {
+                    "duration_seconds": 0.0,
+                    "resolution": "Unknown",
+                    "fps": 24.0,
+                    "fps_str": "24/1",
+                    "start_tc": "00:00:00:00",
+                    "end_tc": "00:00:00:00"
+                }
+                
+            # Fallbacks for RAW formats if ffprobe fails or is missing
+            if ingest_type == "camera":
+                lower_name = filename.lower()
+                if lower_name.endswith('.r3d'):
+                    try:
+                        from cli.transcoders.red_wrapper import get_r3d_info
+                        r_info = get_r3d_info(dest_files[0])
+                        meta["resolution"] = f"{r_info['width']}x{r_info['height']}"
+                        meta["fps"] = float(r_info['framerate'])
+                    except:
+                        pass
+                else:
+                    try:
+                        from cli.transcoders.arri_wrapper import is_arri_file, get_arri_info
+                        if is_arri_file(dest_files[0]):
+                            a_info = get_arri_info(dest_files[0])
+                            meta["resolution"] = f"{a_info['width']}x{a_info['height']}"
+                            meta["fps"] = float(a_info['framerate'])
+                            meta["start_tc"] = a_info['start_tc']
+                            if a_info['duration_frames'] > 0 and meta["fps"] > 0:
+                                meta["duration_seconds"] = a_info['duration_frames'] / meta["fps"]
+                                meta["end_tc"] = calculate_end_tc(meta["start_tc"], meta["duration_seconds"], meta["fps"])
+                    except Exception as e:
+                        print(f"ARRI Metadata extraction failed: {e}", file=sys.stderr)
+                
+                if lower_name.endswith('.braw'):
+                    try:
+                        from cli.transcoders.braw_wrapper import get_braw_info
+                        b_info = get_braw_info(dest_files[0])
+                        meta["resolution"] = f"{b_info['width']}x{b_info['height']}"
+                        meta["fps"] = float(b_info['framerate'])
+                        meta["start_tc"] = b_info['start_tc']
+                        if b_info['frame_count'] > 0 and meta["fps"] > 0:
+                            meta["duration_seconds"] = b_info['frame_count'] / meta["fps"]
+                            meta["end_tc"] = calculate_end_tc(meta["start_tc"], meta["duration_seconds"], meta["fps"])
+                    except Exception as e:
+                        print(f"BRAW Metadata extraction failed: {e}", file=sys.stderr)
+        # Extract quick preview thumbnail (only for video, only for first destination)
+        still_path = ""
+        if ingest_type == "camera":
+            base_name, _ = os.path.splitext(filename)
+            actual_stills_dir = stills_dir if stills_dir else os.path.join(os.path.dirname(dest_dirs[0]), "stills")
+            still_path = os.path.join(actual_stills_dir, f"{base_name}_Still.jpg")
+            extract_quick_thumbnail(dest_files[0], still_path, meta["duration_seconds"])
 
-        # Extract quick preview thumbnail
-        base_name, _ = os.path.splitext(filename)
-        stills_dir = os.path.join(dest_dir, "stills")
-        still_path = os.path.join(stills_dir, f"{base_name}_Still.jpg")
-        extract_quick_thumbnail(dest_file, still_path, meta["duration_seconds"])
-
+        # Create clip data
         clip_data = {
-            "id": f"clip_{idx + 1:03d}",
+            "id": str(uuid.uuid4()),
             "name": filename,
             "original_path": src_file,
-            "ingested_path": dest_file,
-            "proxy_path": "",  # To be filled during transcode
+            "ingested_path": dest_files[0], # Frontend relies on primary ingested path
+            "proxy_path": "",
             "still_path": still_path if os.path.exists(still_path) else "",
             "checksum": checksum,
             "duration_seconds": meta["duration_seconds"],
@@ -310,15 +446,15 @@ def scan_and_ingest(src_dir, dest_dir, progress_callback=None):
         }
         ingested_clips.append(clip_data)
 
-        # Write checksum file alongside the copy
-        checksum_file = dest_file + ".md5"
-        with open(checksum_file, "w") as f_chk:
-            f_chk.write(f"{checksum}  {filename}\n")
-
-    # Generate ingestion manifest MD5 report in the destination directory
-    manifest_path = os.path.join(dest_dir, "ingest_manifest.md5")
-    with open(manifest_path, "w") as f_man:
+    # Generate MHL report in each project root
+    for dest_dir in dest_dirs:
+        project_root = os.path.dirname(dest_dir)
+        # Create a modified clips list pointing to this specific destination's path for MHL size checking
+        local_clips = []
         for clip in ingested_clips:
-            f_man.write(f"{clip['checksum']}  {clip['name']}\n")
+            local_clip = clip.copy()
+            local_clip['ingested_path'] = os.path.join(dest_dir, clip['name'])
+            local_clips.append(local_clip)
+        generate_mhl(project_root, hash_name, local_clips)
 
     return ingested_clips

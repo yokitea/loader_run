@@ -29,39 +29,111 @@ def get_font_file():
 
 def escape_ffmpeg_path(path):
     """Escapes paths for use in FFmpeg filter graphs (escapes colons and backslashes)."""
-    # Replace single backslashes with forward slashes
     p = path.replace("\\", "/")
-    # Escape colons (especially for Windows drive letters C:)
     p = p.replace(":", "\\:")
     return p
 
-def transcode_video(input_path, output_path, quality="proxy", thermal_safe=True, lut_path=None, clip_info=None):
-    """Transcodes input video using FFmpeg. Handles proxy vs final quality codecs based on OS."""
+_has_drawtext_cache = None
+def has_drawtext():
+    global _has_drawtext_cache
+    if _has_drawtext_cache is None:
+        try:
+            res = subprocess.run(["ffmpeg", "-filters"], capture_output=True, text=True)
+            _has_drawtext_cache = "drawtext" in res.stdout
+            if not _has_drawtext_cache:
+                print("WARNING: FFMPEG build does not support 'drawtext'. Text overlays will be skipped.", file=sys.stderr)
+        except:
+            _has_drawtext_cache = False
+    return _has_drawtext_cache
+
+def transcode_video(input_path, output_path, quality="proxy", thermal_safe=False, lut_path=None, clip_info=None, progress_callback=None):
+    """
+    Transcodes a video file. If it's an R3D file, it uses red_transcoder to decode raw frames
+    and pipes them to ffmpeg for ProRes/DNxHR encoding.
+    """
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     
-    cmd = [
-        "ffmpeg",
-        "-y"
-    ]
+    cmd = ["ffmpeg", "-y"]
     
-    if thermal_safe:
-        # Limit CPU threads to half available, minimum 2
-        thread_count = max(2, (os.cpu_count() or 4) // 2)
+    from cli.transcoders.arri_wrapper import is_arri_file, transcode_arri
+    from cli.transcoders.braw_wrapper import is_braw_file, transcode_braw
+    
+    # RAW Handling
+    is_r3d = input_path.lower().endswith('.r3d')
+    is_arri = is_arri_file(input_path, manufacturer=clip_info.get("cameraUnit") if clip_info else None)
+    is_braw = is_braw_file(input_path)
+    
+    raw_decoder = None
+    arri_intermediate = None
+    
+    if is_braw:
+        try:
+            from cli.transcoders.braw_wrapper import get_braw_info, get_braw_decode_command
+            braw_info = clip_info if (clip_info and clip_info.get("width")) else get_braw_info(input_path)
+            
+            dec_w = braw_info["width"]
+            dec_h = braw_info["height"]
+            fps = braw_info.get("framerate", 24)
+            
+            decode_cmd = get_braw_decode_command(input_path)
+            raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            
+            cmd.extend([
+                "-f", "rawvideo",
+                "-pix_fmt", "rgba",
+                "-s", f"{dec_w}x{dec_h}",
+                "-r", str(fps),
+                "-i", "pipe:0"
+            ])
+        except Exception as e:
+            print(f"Failed to start BRAW transcoder for {input_path}: {e}", file=sys.stderr)
+            return False
+            
+    elif is_r3d:
+        try:
+            from cli.transcoders.red_wrapper import get_r3d_info
+            r3d_info = get_r3d_info(input_path)
+            
+            res_str = "half" if quality == "proxy" else "quarter"
+            dec_w = r3d_info["width"] // 2 if res_str == "half" else r3d_info["width"] // 4
+            dec_h = r3d_info["height"] // 2 if res_str == "half" else r3d_info["height"] // 4
+            fps = r3d_info["framerate"]
+            
+            transcoder_path = os.path.join(os.path.dirname(__file__), "transcoders", "red", "red_transcoder")
+            lib_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "RED", "R3DSDK", "R3DSDKv9_2_1", "Redistributable", "mac")
+            decode_cmd = [transcoder_path, "--decode", "--libpath", lib_path, input_path, "--res", res_str]
+            raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            
+            cmd.extend([
+                "-f", "rawvideo",
+                "-pix_fmt", "rgb48le",
+                "-s", f"{dec_w}x{dec_h}",
+                "-r", str(fps),
+                "-i", "pipe:0"
+            ])
+        except Exception as e:
+            print(f"Failed to start RED transcoder for {input_path}: {e}", file=sys.stderr)
+            return False
+    elif is_arri:
+        try:
+            arri_intermediate = transcode_arri(input_path, output_path, quality, progress_callback)
+            cmd.extend(["-i", arri_intermediate])
+        except Exception as e:
+            print(f"Failed to transcode ARRIRAW for {input_path}: {e}", file=sys.stderr)
+            if arri_intermediate and os.path.exists(arri_intermediate):
+                os.remove(arri_intermediate)
+            return False
+    else:
         cmd.extend([
-            "-hwaccel", "none",  # Explicitly disable HWAccel to avoid VideoToolbox/OpenCL hangs on old AMD GPUs
-            "-threads", str(thread_count)
+            "-i", input_path
         ])
-        
-    cmd.extend([
-        "-i", input_path
-    ])
     
     vf_filters = []
     if lut_path and os.path.exists(lut_path):
         escaped_lut = escape_ffmpeg_path(lut_path)
         vf_filters.append(f"lut3d='{escaped_lut}'")
         
-    if clip_info:
+    if clip_info and has_drawtext():
         font_path = get_font_file()
         font_prefix = f"fontfile='{escape_ffmpeg_path(font_path)}':" if font_path else ""
         
@@ -94,7 +166,6 @@ def transcode_video(input_path, output_path, quality="proxy", thermal_safe=True,
         cmd.extend(["-vf", ",".join(vf_filters)])
         
     if sys.platform.startswith("win"):
-        # Windows: DNxHR
         profile = "dnxhr_sq" if quality == "proxy" else "dnxhr_hqx"
         cmd.extend([
             "-c:v", "dnxhd",
@@ -104,8 +175,7 @@ def transcode_video(input_path, output_path, quality="proxy", thermal_safe=True,
             output_path
         ])
     else:
-        # Mac/Linux: ProRes
-        profile = "0" if quality == "proxy" else "3" # ProRes Proxy (0) vs ProRes 422 HQ (3)
+        profile = "0" if quality == "proxy" else "3" 
         cmd.extend([
             "-c:v", "prores_ks",
             "-profile:v", profile,
@@ -115,9 +185,10 @@ def transcode_video(input_path, output_path, quality="proxy", thermal_safe=True,
         ])
     
     try:
-        # Lower process priority for Thermal Safe mode
         preexec_fn = None
         creationflags = 0
+        
+        stdin = raw_decoder.stdout if raw_decoder else None
         
         if thermal_safe:
             if sys.platform.startswith("win"):
@@ -125,10 +196,48 @@ def transcode_video(input_path, output_path, quality="proxy", thermal_safe=True,
             else:
                 preexec_fn = lambda: os.nice(15)
                 
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, preexec_fn=preexec_fn, creationflags=creationflags)
+        # If we have a progress callback, we need to read stderr, otherwise pipe it to DEVNULL
+        stderr_target = subprocess.PIPE if progress_callback else subprocess.DEVNULL
+                
+        proc = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.DEVNULL, stderr=stderr_target, preexec_fn=preexec_fn, creationflags=creationflags, text=True, bufsize=1)
+        
+        if raw_decoder and raw_decoder.stdout:
+            raw_decoder.stdout.close()
+            
+        if progress_callback and proc.stderr:
+            import re
+            time_regex = re.compile(r"time=(\d+):(\d+):(\d+\.\d+)")
+            for line in proc.stderr:
+                match = time_regex.search(line)
+                if match:
+                    h, m, s = match.groups()
+                    total_seconds = int(h) * 3600 + int(m) * 60 + float(s)
+                    progress_callback(total_seconds)
+            
+        proc.wait()
+        
+        if raw_decoder:
+            raw_decoder.wait()
+            if raw_decoder.returncode != 0:
+                err = raw_decoder.stderr.read().decode() if raw_decoder.stderr else "Unknown RAW decoding error"
+                print(f"RAW Decoder error: {err}", file=sys.stderr)
+                return False
+                
+        if proc.returncode != 0:
+            print(f"Error transcoding {input_path}: ffmpeg exit code {proc.returncode}", file=sys.stderr)
+            return False
+            
+        if arri_intermediate and os.path.exists(arri_intermediate):
+            os.remove(arri_intermediate)
+            
         return True
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+    except (subprocess.CalledProcessError, FileNotFoundError, Exception) as e:
         print(f"Error transcoding {input_path}: {e}", file=sys.stderr)
+        if 'arri_intermediate' in locals() and arri_intermediate and os.path.exists(arri_intermediate):
+            try:
+                os.remove(arri_intermediate)
+            except:
+                pass
         return False
 
 def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fps, clip_name, scene, take, rating, notes=None, lut_path=None, output_suffix=None):
@@ -139,25 +248,19 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
 
     os.makedirs(os.path.dirname(still_path), exist_ok=True)
     
-    # Calculate middle time in seconds
     middle_time = duration_seconds / 2.0
     
-    # Calculate middle timecode
-    # Import functions from ingest
     from cli.ingest import calculate_end_tc
     middle_tc = calculate_end_tc(start_tc, middle_time, fps)
     
-    # Build text filters
     font_path = get_font_file()
     font_prefix = f"fontfile='{escape_ffmpeg_path(font_path)}':" if font_path else ""
     
-    # Clean inputs to prevent CLI parser errors
     clip_name = clip_name.replace("'", "").replace(":", "")
     scene = str(scene).replace("'", "").replace(":", "") or "-"
     take = str(take).replace("'", "").replace(":", "") or "-"
     rating = str(rating).upper() or "NO RATING"
     
-    # Rating color
     rating_colors = {
         "OK": "green",
         "ALT": "yellow",
@@ -165,29 +268,23 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     }
     r_color = rating_colors.get(rating, "white")
     
-    # Build LUT filter
     lut_filter = None
     if lut_path and os.path.exists(lut_path):
         escaped_lut = escape_ffmpeg_path(lut_path)
         lut_filter = f"lut3d='{escaped_lut}'"
     
-    # Build drawtext filters
     middle_tc_escaped = middle_tc.replace(':', '\\:')
     drawtext_filters = [
-        # Top-Left: Clip Name
         f"drawtext={font_prefix}text='{clip_name}':x=20:y=20:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
-        # Top-Right: Timecode
         f"drawtext={font_prefix}text='{middle_tc_escaped}':x=w-tw-20:y=20:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
-        # Bottom-Left: Scene/Take
         f"drawtext={font_prefix}text='SCENE\\: {scene} | TAKE\\: {take}':x=20:y=h-th-20:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
-        # Bottom-Right: Rating
         f"drawtext={font_prefix}text='RATING\\: {rating}':x=w-tw-20:y=h-th-20:fontsize=18:fontcolor={r_color}:box=1:boxcolor=black@0.6:boxborderw=4"
     ]
     
     base_cmd = [
         "ffmpeg",
         "-y",
-        "-ss", f"{middle_time:.3f}",
+        "-ss", str(middle_time),
         "-i", proxy_path,
         "-vframes", "1",
     ]
@@ -197,43 +294,40 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     all_filters = []
     if lut_filter:
         all_filters.append(lut_filter)
-    all_filters.extend(drawtext_filters)
+    if has_drawtext():
+        all_filters.extend(drawtext_filters)
     
-    cmd = base_cmd + ["-vf", ",".join(all_filters)] + quality_args + [still_path]
-    try:
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-        return still_path
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        pass
+    if all_filters:
+        cmd_full = base_cmd + ["-vf", ",".join(all_filters)] + quality_args + [still_path]
+        try:
+            subprocess.run(cmd_full, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            return still_path
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            pass
     
-    # --- Attempt 2: LUT only (drawtext may not be available in this FFmpeg build) ---
+    # --- Attempt 2: LUT only ---
     if lut_filter:
         cmd_lut_only = base_cmd + ["-vf", lut_filter] + quality_args + [still_path]
         try:
-            subprocess.run(cmd_lut_only, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=True)
-            print(f"Note: Applied LUT without text overlay (drawtext filter unavailable).", file=sys.stderr)
+            subprocess.run(cmd_lut_only, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             return still_path
-        except subprocess.CalledProcessError as e:
-            print(f"ERROR in Attempt 2: {e.stdout}", file=sys.stderr)
-        except FileNotFoundError as e:
-            print(f"ERROR in Attempt 2: {e}", file=sys.stderr)
-    
-    # --- Attempt 3: Drawtext only (no LUT, in case lut3d fails) ---
-    cmd_text_only = base_cmd + ["-vf", ",".join(drawtext_filters)] + quality_args + [still_path]
-    try:
-        subprocess.run(cmd_text_only, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-        print(f"Note: Grabbed still with text overlay but without LUT.", file=sys.stderr)
-        return still_path
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        pass
-    
-    # --- Attempt 4: Plain grab (no filters at all) ---
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            pass
+            
+    # --- Attempt 3: Drawtext only ---
+    if has_drawtext():
+        cmd_text_only = base_cmd + ["-vf", ",".join(drawtext_filters)] + quality_args + [still_path]
+        try:
+            subprocess.run(cmd_text_only, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            return still_path
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            pass
+            
+    # --- Attempt 4: Plain grab ---
     cmd_plain = base_cmd + quality_args + [still_path]
     try:
         subprocess.run(cmd_plain, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-        print(f"Warning: Grabbed plain still without LUT or text overlay.", file=sys.stderr)
         return still_path
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
-        print(f"Error: All still grab attempts failed: {e}", file=sys.stderr)
+    except (subprocess.CalledProcessError, FileNotFoundError):
         return None
 

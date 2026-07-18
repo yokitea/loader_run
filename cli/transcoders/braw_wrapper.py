@@ -1,0 +1,107 @@
+import os
+import subprocess
+
+def get_braw_transcoder_path():
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    transcoder_path = os.path.join(base_dir, "braw", "braw_transcoder")
+    
+    # On Windows, we might append .exe if needed, but currently this is Mac focused.
+    if os.name == 'nt':
+        transcoder_path += ".exe"
+        
+    if os.path.exists(transcoder_path):
+        return transcoder_path
+    return None
+
+def is_braw_file(file_path):
+    ext = os.path.splitext(file_path)[1].lower()
+    return ext == '.braw'
+
+def get_braw_info(braw_path):
+    transcoder_path = get_braw_transcoder_path()
+    if not transcoder_path:
+        raise FileNotFoundError("braw_transcoder executable not found.")
+        
+    cmd = [transcoder_path, "--info", braw_path]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"braw_transcoder failed: {result.stderr}")
+        
+    output = result.stdout.strip()
+    
+    # Due to some objc warnings on macOS, we should grab the last non-empty line
+    lines = [line.strip() for line in output.split('\n') if line.strip()]
+    if not lines:
+        raise RuntimeError("braw_transcoder returned empty output.")
+        
+    info_line = lines[-1]
+    parts = info_line.split(',')
+    
+    if len(parts) < 5:
+        raise ValueError(f"Unexpected braw_transcoder output: {info_line}")
+        
+    width = int(parts[0])
+    height = int(parts[1])
+    fps = float(parts[2])
+    frame_count = int(parts[3])
+    start_tc = parts[4]
+    
+    return {
+        "width": width,
+        "height": height,
+        "framerate": fps,
+        "frame_count": frame_count,
+        "start_tc": start_tc
+    }
+
+def get_braw_decode_command(input_path):
+    transcoder_path = get_braw_transcoder_path()
+    if not transcoder_path:
+        raise FileNotFoundError("braw_transcoder executable not found.")
+    return [transcoder_path, input_path]
+
+def transcode_braw(input_path, output_proxy_path, clip_info):
+    """
+    Decodes BRAW using braw_transcoder and pipes raw RGBA frames to FFMPEG.
+    """
+    braw_cmd = get_braw_decode_command(input_path)
+    
+    width = clip_info.get('width')
+    height = clip_info.get('height')
+    framerate = clip_info.get('framerate', 24)
+    
+    if not width or not height:
+        info = get_braw_info(input_path)
+        width = info['width']
+        height = info['height']
+        framerate = info['framerate']
+        
+    ffmpeg_cmd = [
+        "ffmpeg", "-y",
+        "-f", "rawvideo",
+        "-pixel_format", "rgba",
+        "-video_size", f"{width}x{height}",
+        "-framerate", str(framerate),
+        "-i", "pipe:0",  # Read from stdin
+        "-c:v", "prores_ks",
+        "-profile:v", "0", # Proxy
+        "-pix_fmt", "yuv422p10le",
+        "-vendor", "apl0",
+        output_proxy_path
+    ]
+    
+    try:
+        braw_proc = subprocess.Popen(braw_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        ffmpeg_proc = subprocess.Popen(ffmpeg_cmd, stdin=braw_proc.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        
+        # Allow braw_proc to receive a SIGPIPE if ffmpeg exits
+        braw_proc.stdout.close()
+        
+        stdout_data, stderr_data = ffmpeg_proc.communicate()
+        braw_proc.wait()
+        
+        if ffmpeg_proc.returncode != 0:
+            raise RuntimeError(f"FFmpeg failed during BRAW transcode: {stderr_data.decode('utf-8', errors='ignore')}")
+            
+    except Exception as e:
+        raise RuntimeError(f"BRAW transcode pipeline failed: {e}")

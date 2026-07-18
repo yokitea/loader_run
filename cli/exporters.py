@@ -7,20 +7,43 @@ from cli.ingest import get_tc_fps, tc_to_frames, frames_to_tc
 def export_json(clips_data, output_path, project_metadata=None):
     """Saves the clips metadata list to a JSON file."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    data = {"clips": clips_data}
+    existing_clips = []
+    data = {}
     
-    if project_metadata is not None:
-        data["project_metadata"] = project_metadata
-    elif os.path.exists(output_path):
-        # Preserve existing project metadata if none is provided
+    if os.path.exists(output_path):
         try:
             with open(output_path, "r") as f:
                 old_data = json.load(f)
-                if "project_metadata" in old_data:
-                    data["project_metadata"] = old_data["project_metadata"]
+                existing_clips = old_data.get("clips", [])
+                data = old_data
         except Exception:
             pass
             
+    existing_names = {c["name"]: i for i, c in enumerate(existing_clips)}
+    
+    for new_clip in clips_data:
+        if new_clip["name"] in existing_names:
+            idx = existing_names[new_clip["name"]]
+            old_clip = existing_clips[idx]
+            
+            # Preserve user tags and proxy paths
+            preserved_keys = ["card", "scene", "shot", "take", "rating", "notes", "proxy_path", "still_path", "still_paths"]
+            preserved_data = {k: old_clip[k] for k in preserved_keys if k in old_clip and old_clip[k]}
+            
+            old_clip.update(new_clip)
+            
+            # Restore preserved data
+            for k, v in preserved_data.items():
+                if v: # Only restore if it was truthy
+                    old_clip[k] = v
+        else:
+            existing_clips.append(new_clip)
+            
+    data["clips"] = existing_clips
+    
+    if project_metadata is not None:
+        data["project_metadata"] = project_metadata
+        
     with open(output_path, "w") as f:
         json.dump(data, f, indent=4)
     print(f"Exported JSON metadata to: {output_path}")
@@ -84,6 +107,117 @@ def export_edl(clips_data, output_path):
     with open(output_path, "w") as f:
         f.write("\n".join(lines))
     print(f"Exported EDL to: {output_path}")
+
+def get_overlapping_audio(video_clip, audio_clips_data, fps_base):
+    if not audio_clips_data: return []
+    v_start = tc_to_frames(video_clip.get("start_tc", "00:00:00:00"), fps_base)
+    v_dur = int(video_clip.get("duration_seconds", 0) * fps_base)
+    v_end = v_start + v_dur
+    
+    overlaps = []
+    for a in audio_clips_data:
+        a_start = tc_to_frames(a.get("start_tc", "00:00:00:00"), fps_base)
+        a_dur = int(a.get("duration_seconds", 0) * fps_base)
+        a_end = a_start + a_dur
+        
+        if v_start < a_end and a_start < v_end:
+            overlaps.append({
+                "clip": a,
+                "offset_frames": a_start - v_start,
+                "start_frames": a_start,
+                "dur_frames": a_dur
+            })
+    return overlaps
+
+def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None):
+    """Generates an FCPXML v1.9 for Final Cut Pro and DaVinci Resolve."""
+    import math
+    import urllib.parse
+    
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    
+    target_clips = clips_data
+    if ok_only:
+        target_clips = [c for c in clips_data if c.get("rating") == "OK"]
+        if not target_clips:
+            target_clips = clips_data # Fallback
+            
+    root = ET.Element("fcpxml", version="1.9")
+    resources = ET.SubElement(root, "resources")
+    
+    fps_base = 24.0
+    if target_clips:
+        fps_base = get_tc_fps(target_clips[0].get("fps", 24.0))
+        
+    frame_dur_val = "1001/24000s" if abs(fps_base - 23.976) < 0.1 else f"1/{int(math.ceil(fps_base))}s"
+    
+    format_res = ET.SubElement(resources, "format", id="r1", name=f"FFVideoFormat1080p{int(fps_base)}", frameDuration=frame_dur_val, width="1920", height="1080")
+    
+    for idx, clip in enumerate(target_clips):
+        asset_id = f"r{idx+2}"
+        
+        file_path = clip.get("transcoded_path")
+        if not file_path and clip.get("folder_location"):
+             file_path = os.path.join(clip["folder_location"], clip["name"])
+             
+        file_url = ""
+        if file_path:
+            # Ensure proper URL encoding for file path
+            file_url = "file://localhost" + urllib.parse.quote(file_path)
+            
+        dur_sec = clip.get("duration_seconds", 0.0)
+        # Using 30000/1001 base for safety across framerates
+        asset_node = ET.SubElement(resources, "asset", id=asset_id, name=clip["name"], src=file_url, hasVideo="1", hasAudio="1")
+
+    if audio_clips_data:
+        for idx, a_clip in enumerate(audio_clips_data):
+            asset_id = f"aud_r{idx+1}"
+            a_file_path = a_clip.get("original_path") or a_clip.get("ingested_path")
+            a_url = "file://localhost" + urllib.parse.quote(a_file_path) if a_file_path else ""
+            ET.SubElement(resources, "asset", id=asset_id, name=a_clip["name"], src=a_url, hasAudio="1")
+
+    library = ET.SubElement(root, "library")
+    event = ET.SubElement(library, "event", name="LoaderFlow Ingest")
+    project = ET.SubElement(event, "project", name="Rough Cut (OK Takes)" if ok_only else "Rough Cut (All Clips)")
+    sequence = ET.SubElement(project, "sequence", format="r1", tcStart="0s", tcFormat="NDF")
+    spine = ET.SubElement(sequence, "spine")
+    
+    for idx, clip in enumerate(target_clips):
+        asset_id = f"r{idx+2}"
+        dur_sec = clip.get("duration_seconds", 0.0)
+        
+        # Calculate offset in the spine (accumulative)
+        # FCPXML spine places them back to back automatically, we just need duration
+        dur_str = f"{int(dur_sec * 30000)}/30000s"
+        
+        overlaps = get_overlapping_audio(clip, audio_clips_data, fps_base)
+        
+        if overlaps:
+            sync_clip = ET.SubElement(spine, "sync-clip", name=f"{clip['name']} Sync")
+            v_start_frames = tc_to_frames(clip.get("start_tc", "00:00:00:00"), fps_base)
+            v_start_str = f"{int(v_start_frames * 30000 / fps_base)}/30000s"
+            ET.SubElement(sync_clip, "asset-clip", ref=asset_id, name=clip["name"], start=v_start_str, duration=dur_str, offset="0s")
+            
+            for i, ov in enumerate(overlaps):
+                a_asset_id = f"aud_r{audio_clips_data.index(ov['clip'])+1}"
+                a_start_sec = ov["start_frames"] / fps_base
+                a_start_str = f"{int(a_start_sec * 30000)}/30000s"
+                
+                a_dur_sec = ov["dur_frames"] / fps_base
+                a_dur_str = f"{int(a_dur_sec * 30000)}/30000s"
+                
+                off_sec = ov["offset_frames"] / fps_base
+                off_str = f"{int(off_sec * 30000)}/30000s"
+                
+                ET.SubElement(sync_clip, "asset-clip", ref=a_asset_id, name=ov['clip']["name"], lane=str(-1 - i), start=a_start_str, duration=a_dur_str, offset=off_str)
+        else:
+            ET.SubElement(spine, "asset-clip", ref=asset_id, name=clip["name"], duration=dur_str)
+
+    xmlstr = minidom.parseString(ET.tostring(root)).toprettyxml(indent="  ")
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(xmlstr)
+    print(f"Exported FCPXML to: {output_path}")
+
 
 def export_html_report(clips_data, output_path, project_metadata=None):
     """Generates a premium HTML Shoot List Report with still thumbnails and metadata."""
@@ -255,7 +389,7 @@ def export_html_report(clips_data, output_path, project_metadata=None):
         still_rel_path = ""
         if clip.get("still_path"):
             # Make path relative to report file for portability
-            still_rel_path = f"stills/{os.path.basename(clip['still_path'])}"
+            still_rel_path = f"../stills/{os.path.basename(clip['still_path'])}"
             
         badge_class = clip.get("rating", "").lower() or "none"
         card_class = clip.get("rating", "") or "NONE"
@@ -303,6 +437,184 @@ def export_html_report(clips_data, output_path, project_metadata=None):
     with open(output_path, "w", encoding="utf-8") as f:
         f.write(html)
     print(f"Exported HTML Shoot List Report to: {output_path}")
+
+def export_pdf_report(clips_data, output_path, project_metadata=None):
+    """Generates a PDF DIT Report using xhtml2pdf."""
+    try:
+        from xhtml2pdf import pisa
+    except ImportError:
+        print("xhtml2pdf not installed, skipping PDF generation.")
+        return
+
+    if project_metadata is None: project_metadata = {}
+    d = os.path.dirname(output_path)
+    if d: os.makedirs(d, exist_ok=True)
+    
+    html = """<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>LoaderFlow - DIT Report</title>
+    <style>
+        @page {
+            size: A4;
+            margin: 1cm;
+        }
+        body {
+            font-family: Helvetica, Arial, sans-serif;
+            font-size: 11px;
+            color: #333333;
+        }
+        .header {
+            border-bottom: 2px solid #333;
+            padding-bottom: 10px;
+            margin-bottom: 15px;
+        }
+        h1 {
+            margin: 0;
+            font-size: 24px;
+            color: #000;
+        }
+        .project-details {
+            margin-top: 10px;
+        }
+        .clip-card {
+            border: 1px solid #ccc;
+            margin-bottom: 10px;
+            padding: 8px;
+        }
+        .thumbnail-container {
+            width: 160px;
+            float: left;
+            margin-right: 15px;
+        }
+        .thumbnail-container img {
+            width: 160px;
+            max-height: 90px;
+        }
+        .clip-info {
+            float: left;
+            width: 480px;
+        }
+        .clear {
+            clear: both;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        td {
+            padding: 2px 0;
+        }
+        .label {
+            font-weight: bold;
+            color: #555;
+            width: 80px;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>LoaderFlow DIT Report</h1>
+        <div class="project-details">
+            <table>
+"""
+    if project_metadata:
+        html += f"<tr><td class='label'>Project:</td><td>{project_metadata.get('project_title', '-')}</td><td class='label'>Director:</td><td>{project_metadata.get('director', '-')}</td></tr>"
+        html += f"<tr><td class='label'>Date:</td><td>{project_metadata.get('shoot_date', '-')}</td><td class='label'>DoP:</td><td>{project_metadata.get('dop', '-')}</td></tr>"
+        html += f"<tr><td class='label'>Location:</td><td>{project_metadata.get('location', '-')}</td><td class='label'>Loader:</td><td>{project_metadata.get('loader', '-')}</td></tr>"
+        
+    html += f"""
+            </table>
+        </div>
+    </div>
+"""
+    for clip in clips_data:
+        still_abs_path = ""
+        if clip.get("still_path") and os.path.exists(clip["still_path"]):
+            still_abs_path = os.path.abspath(clip["still_path"])
+        
+        still_html = f"<img src='{still_abs_path}'/>" if still_abs_path else "<span>No Image</span>"
+        notes = clip.get('notes', '-') or '-'
+        
+        html += f"""
+    <div class="clip-card">
+        <div class="thumbnail-container">{still_html}</div>
+        <div class="clip-info">
+            <table>
+                <tr><td colspan="4"><strong>{clip['name']}</strong> (Rating: {clip.get('rating') or 'UNRATED'})</td></tr>
+                <tr>
+                    <td class="label">Scene:</td><td>{clip.get('scene', '-')}</td>
+                    <td class="label">Take:</td><td>{clip.get('take', '-')}</td>
+                </tr>
+                <tr>
+                    <td class="label">Start TC:</td><td>{clip.get('start_tc', '-')}</td>
+                    <td class="label">End TC:</td><td>{clip.get('end_tc', '-')}</td>
+                </tr>
+                <tr>
+                    <td class="label">Duration:</td><td>{clip.get('duration_seconds', 0):.1f}s</td>
+                    <td class="label">Format:</td><td>{clip.get('resolution', '-')} @ {clip.get('fps', 0):.2f}fps</td>
+                </tr>
+                <tr><td class="label">Notes:</td><td colspan="3">{notes}</td></tr>
+            </table>
+        </div>
+        <div class="clear"></div>
+    </div>
+"""
+    html += "</body></html>"
+    
+    with open(output_path, "w+b") as result_file:
+        pisa_status = pisa.CreatePDF(html, dest=result_file)
+        
+    if pisa_status.err:
+        print(f"Error generating PDF: {pisa_status.err}")
+    else:
+        print(f"Exported PDF Report to: {output_path}")
+
+def export_ale(clips_data, output_path, project_metadata=None):
+    """Generates an Avid Log Exchange (ALE) file for metadata handoff."""
+    if project_metadata is None: project_metadata = {}
+    d = os.path.dirname(output_path)
+    if d: os.makedirs(d, exist_ok=True)
+    
+    fps = "24"
+    if clips_data:
+        fps = str(int(round(clips_data[0].get("fps", 24))))
+
+    lines = []
+    lines.append("Heading")
+    lines.append("FIELD_DELIM\tTABS")
+    lines.append(f"PROJECT\t{project_metadata.get('project_title', 'LoaderFlow')}")
+    lines.append("VIDEO_FORMAT\t1080")
+    lines.append("AUDIO_FORMAT\t48kHz")
+    lines.append(f"FPS\t{fps}")
+    lines.append("")
+    lines.append("Column")
+    
+    columns = ["Name", "Tracks", "Start", "End", "FPS", "Resolution", "Scene", "Take", "Rating", "LUT", "Notes"]
+    lines.append("\t".join(columns))
+    lines.append("")
+    lines.append("Data")
+    
+    for clip in clips_data:
+        name = os.path.splitext(clip['name'])[0]
+        tracks = "V"
+        start = clip.get('start_tc', '00:00:00:00')
+        end = clip.get('end_tc', '00:00:00:00')
+        cfps = str(round(clip.get('fps', 24), 3))
+        res = clip.get('resolution', '')
+        scene = str(clip.get('scene', ''))
+        take = str(clip.get('take', ''))
+        rating = str(clip.get('rating', ''))
+        lut = "LoaderFlow_LUT" if clip.get('rating') == 'OK' else ""  # Example mapping
+        notes = str(clip.get('notes', '')).replace('\n', ' ').replace('\t', ' ')
+        
+        row = [name, tracks, start, end, cfps, res, scene, take, rating, lut, notes]
+        lines.append("\t".join(row))
+        
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    print(f"Exported ALE to: {output_path}")
 
 def export_gallery_report(clips_data, output_path, project_metadata=None):
     if project_metadata is None: project_metadata = {}
@@ -833,10 +1145,10 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         if "still_paths" in c and isinstance(c["still_paths"], dict):
             for k, p in c["still_paths"].items():
                 if os.path.exists(p):
-                    stills[k] = f"stills/{os.path.basename(p)}"
+                    stills[k] = f"../stills/{os.path.basename(p)}"
         # Fallback to old still_path format
         elif "still_path" in c and c["still_path"] and os.path.exists(c["still_path"]):
-            stills["lut1"] = f"stills/{os.path.basename(c['still_path'])}"
+            stills["lut1"] = f"../stills/{os.path.basename(c['still_path'])}"
             
         js_clips.append({
             "name": c.get("name", "Unknown"),

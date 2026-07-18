@@ -1,25 +1,7 @@
-# Python
-__pycache__/
-*.pyc
-venv/
-.env
-
-# Node / React
-node_modules/
-frontend/dist/
-
-# Build artifacts
+.venv/
 dist/
 build/
-*.spec
-ffmpeg/
-ffmpeg_temp/
-ffmpeg.zip
-
-# IDEs
-.vscode/
-.idea/
-
-# OS files
+__pycache__/
+frontend/node_modules/
+*.dmg
 .DS_Store
-Thumbs.db

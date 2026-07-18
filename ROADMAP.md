@@ -51,8 +51,15 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [x] **Multi-Destination Offload**: Ingest simultan (paralel) ke beberapa drive (Primary, Backup, LTO).
 - [x] **PDF Reporting**: Otomatisasi generate DIT/Offload Report dalam bentuk PDF.
 - [x] **Metadata Handoff (ALE/CDL)**: Ekspor format Avid Log Exchange (.ale) dan Color Decision List (.cdl).
-- [ ] **Native RAW Integration (BRAW, R3D, ARRIRAW)**: Mengintegrasikan SDK resmi pabrikan ke dalam *engine background* LoaderFlow (bypass Resolve).
-  - *Catatan Lisensi: BRAW & R3D SDK bersifat tertutup (Proprietary). Harus sangat hati-hati jika dicampur dengan kode GPL (lihat Phase 6).*
+- [x] **Native RAW Integration (BRAW, R3D, ARRIRAW)**: Mengintegrasikan SDK resmi pabrikan ke dalam *engine*
+  - [x] Custom RED Transcoder (`cli/transcoders/red_wrapper.py`)
+    - [x] Deteksi file `.r3d`
+    - [x] Modifikasi `ingest.py` dan `transcoder.py` untuk mengolah Red SDK pipeline
+    - [x] Render proxy RED RAW (Debayer) ke ProRes / DNxHR dengan Burn-in.
+  - [x] Custom ARRI Transcoder (`cli/transcoders/arri_wrapper.py`)
+    - [x] Gunakan `art-cmd` / `arrirawhde` untuk decoding dan proxy extraction.
+  - [ ] BRAW (Blackmagic RAW) Integration (Opsional, jika dibutuhkan)
+  - *Catatan Lisensi: R3D SDK (dan BRAW) bersifat Proprietary (tertutup). Program custom transcoder ini harus berdiri sendiri dan TIDAK BOLEH di-*link* secara statis dengan komponen berlisensi GPL (seperti library internal FFmpeg). Penggunaan sistem "piping" ke program FFmpeg eksternal akan memastikan lisensi tertutup SDK tidak tercampur dengan GPL (aman secara legal, lihat Phase 6).*
 
 ---
 
@@ -64,10 +71,18 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
   - *Tugas:* Tetap harus menyertakan dokumen lisensi GPL FFmpeg di dalam aplikasi, dan mencantumkan sumber *source code* FFmpeg yang digunakan.
 - [ ] **Audit Python Dependencies**:
   - Mengecek ulang daftar di `requirements.txt` (FastAPI, PyInstaller, dll). Pastikan mayoritas menggunakan lisensi longgar yang ramah komersial seperti **MIT, BSD, atau Apache 2.0**. Hindari *library* berlisensi GPL atau AGPL murni jika memungkinkan.
-- [ ] **Evaluasi Lisensi SDK Kamera (BRAW / RED)**:
-  - SDK dari Blackmagic dan RED gratis digunakan, TAPI lisensinya *Proprietary* (Tertutup). Jika di masa depan kita membuat *custom transcoder* C++ untuk BRAW, kode tersebut **tidak boleh** digabung/di-*link* secara statis dengan komponen GPL apapun. Harus murni MIT/Proprietary.
-- [ ] **Pemilihan Lisensi LoaderFlow**:
-  - Menentukan apakah LoaderFlow akan dirilis secara komersial penuh (Proprietary/Closed-source) atau menggunakan lisensi Open-Source permisif (seperti MIT/Apache) dengan model bisnis *Donation* / *Premium Support*.
+- [ ] **Evaluasi Lisensi SDK Kamera (BRAW / RED / ARRI)**:
+  - SDK dari Blackmagic, RED, dan ARRI gratis digunakan, TAPI lisensinya *Proprietary* (Tertutup). Jika di masa depan kita membuat *custom transcoder* C++ untuk BRAW, kode tersebut **tidak boleh** digabung/di-*link* secara statis dengan komponen GPL apapun. Harus murni MIT/Proprietary.
+- [ ] **Pemilihan Lisensi LoaderFlow & About Page**:
+  - Menentukan apakah LoaderFlow akan dirilis secara komersial penuh (Proprietary/Closed-source) atau menggunakan lisensi Open-Source permisif (seperti MIT/Apache).
+  - *Tugas:* Membuat halaman khusus **About** di dalam UI LoaderFlow yang memuat semua *acknowledgment* bagi para pemegang lisensi (FFmpeg, xhtml2pdf, React, FastAPI, Red SDK, dll).
 
 ---
-*Document last updated: 17 July 2026*
+
+## Phase 7: Automated Updates & Vendor Sync
+*Fokus: Memastikan software tidak usang saat vendor merilis pembaruan.*
+
+- [ ] **Source SDK Updater Mechanism**: Harus disiapkan modul yang bisa mendeteksi versi SDK kamera (BRAW, RED, ARRIRAW) terbaru langsung dari *source aslinya*, atau minimal memberi notifikasi ke pengguna untuk *update pipeline transcoder* agar *support* metadata terbaru.
+
+---
+*Document last updated: 18 July 2026*

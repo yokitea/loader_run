@@ -1,0 +1,193 @@
+#include <iostream>
+#include <string>
+#include <chrono>
+#include <thread>
+#include <atomic>
+#include <mach-o/dyld.h>
+#include "sdk/Include/BlackmagicRawAPI.h"
+#include <CoreFoundation/CoreFoundation.h>
+
+#define VERIFY(condition) if (FAILED(condition)) { std::cerr << "Failed at " << __LINE__ << std::endl; return 1; }
+
+static const BlackmagicRawResourceFormat s_resourceFormat = blackmagicRawResourceFormatRGBAU8;
+static std::atomic<int> s_jobsInFlight{0};
+static const int s_maxJobsInFlight = 1; // 1 to ensure ordered stdout piping
+
+struct UserData {
+    uint64_t frameIndex;
+};
+
+class CameraCodecCallback : public IBlackmagicRawCallback {
+public:
+    explicit CameraCodecCallback() = default;
+    virtual ~CameraCodecCallback() = default;
+    
+    virtual void ReadComplete(IBlackmagicRawJob* readJob, HRESULT result, IBlackmagicRawFrame* frame) {
+        UserData* userData = nullptr;
+        if (FAILED(readJob->GetUserData((void**)&userData))) return;
+        
+        IBlackmagicRawJob* decodeJob = nullptr;
+        if (result == S_OK) result = frame->SetResourceFormat(s_resourceFormat);
+        if (result == S_OK) result = frame->CreateJobDecodeAndProcessFrame(nullptr, nullptr, &decodeJob);
+        if (result == S_OK) result = decodeJob->SetUserData(userData);
+        if (result == S_OK) result = decodeJob->Submit();
+        
+        if (result != S_OK) {
+            if (decodeJob) decodeJob->Release();
+            delete userData;
+        }
+        readJob->Release();
+    }
+    
+    virtual void ProcessComplete(IBlackmagicRawJob* job, HRESULT result, IBlackmagicRawProcessedImage* processedImage) {
+        UserData* userData = nullptr;
+        if (FAILED(job->GetUserData((void**)&userData))) return;
+        
+        if (result == S_OK) {
+            uint32_t width = 0, height = 0, sizeBytes = 0;
+            void* imageData = nullptr;
+            
+            processedImage->GetWidth(&width);
+            processedImage->GetHeight(&height);
+            processedImage->GetResourceSizeBytes(&sizeBytes);
+            processedImage->GetResource(&imageData);
+            
+            if (imageData && sizeBytes > 0) {
+                // Write directly to stdout
+                std::cout.write(reinterpret_cast<const char*>(imageData), sizeBytes);
+                std::cout.flush();
+            }
+        }
+        
+        delete userData;
+        job->Release();
+        --s_jobsInFlight;
+    }
+    
+    virtual void DecodeComplete(IBlackmagicRawJob*, HRESULT) {}
+    virtual void TrimProgress(IBlackmagicRawJob*, float) {}
+    virtual void TrimComplete(IBlackmagicRawJob*, HRESULT) {}
+    virtual void SidecarMetadataParseWarning(IBlackmagicRawClip*, CFStringRef, uint32_t, CFStringRef) {}
+    virtual void SidecarMetadataParseError(IBlackmagicRawClip*, CFStringRef, uint32_t, CFStringRef) {}
+    virtual void PreparePipelineComplete(void*, HRESULT) {}
+    
+    virtual HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, LPVOID*) { return E_NOTIMPL; }
+    virtual ULONG STDMETHODCALLTYPE AddRef(void) { return 0; }
+    virtual ULONG STDMETHODCALLTYPE Release(void) { return 0; }
+};
+
+int main(int argc, char* argv[]) {
+    if (argc < 2) {
+        std::cerr << "Usage: " << argv[0] << " [--info] <file.braw>" << std::endl;
+        return 1;
+    }
+    
+    bool infoOnly = false;
+    std::string filePath;
+    
+    if (std::string(argv[1]) == "--info") {
+        infoOnly = true;
+        if (argc < 3) return 1;
+        filePath = argv[2];
+    } else {
+        filePath = argv[1];
+    }
+    
+    CFStringRef clipName = CFStringCreateWithCString(NULL, filePath.c_str(), kCFStringEncodingUTF8);
+    
+    // Get executable path
+    IBlackmagicRawFactory* factory = nullptr;
+    char execPath[1024];
+    uint32_t size = sizeof(execPath);
+    if (_NSGetExecutablePath(execPath, &size) == 0) {
+        char realPath[1024];
+        if (realpath(execPath, realPath) != NULL) {
+            std::string execDir = std::string(realPath);
+            size_t lastSlash = execDir.find_last_of('/');
+            if (lastSlash != std::string::npos) {
+                execDir = execDir.substr(0, lastSlash);
+            }
+            std::string sdkPath = execDir + "/sdk";
+            CFStringRef sdkPathRef = CFStringCreateWithCString(NULL, sdkPath.c_str(), kCFStringEncodingUTF8);
+            factory = CreateBlackmagicRawFactoryInstanceFromPath(sdkPathRef);
+            CFRelease(sdkPathRef);
+        }
+    }
+    
+    if (!factory) {
+        // Fallback to standard instantiation if it's already in the environment paths
+        factory = CreateBlackmagicRawFactoryInstance();
+    }
+    
+    if (!factory) {
+        std::cerr << "Failed to create IBlackmagicRawFactory (SDK not loaded?)" << std::endl;
+        return 1;
+    }
+    
+    IBlackmagicRaw* codec = nullptr;
+    if (FAILED(factory->CreateCodec(&codec))) return 1;
+    
+    IBlackmagicRawClip* clip = nullptr;
+    if (FAILED(codec->OpenClip(clipName, &clip))) {
+        std::cerr << "Failed to open clip: " << filePath << std::endl;
+        return 1;
+    }
+    
+    uint32_t width = 0, height = 0;
+    float fps = 0.0f;
+    uint64_t frameCount = 0;
+    CFStringRef tcRef = nullptr;
+    
+    clip->GetWidth(&width);
+    clip->GetHeight(&height);
+    clip->GetFrameRate(&fps);
+    clip->GetFrameCount(&frameCount);
+    clip->GetTimecodeForFrame(0, &tcRef);
+    
+    char tcStr[64] = "00:00:00:00";
+    if (tcRef) {
+        CFStringGetCString(tcRef, tcStr, sizeof(tcStr), kCFStringEncodingUTF8);
+        CFRelease(tcRef);
+    }
+    
+    if (infoOnly) {
+        std::cout << width << "," << height << "," << fps << "," << frameCount << "," << tcStr << std::endl;
+        return 0;
+    }
+    
+    // Transcode mode
+    CameraCodecCallback callback;
+    codec->SetCallback(&callback);
+    
+    for (uint64_t i = 0; i < frameCount; ++i) {
+        while (s_jobsInFlight >= s_maxJobsInFlight) {
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+        
+        IBlackmagicRawJob* jobRead = nullptr;
+        if (SUCCEEDED(clip->CreateJobReadFrame(i, &jobRead))) {
+            UserData* userData = new UserData();
+            userData->frameIndex = i;
+            jobRead->SetUserData(userData);
+            
+            if (SUCCEEDED(jobRead->Submit())) {
+                ++s_jobsInFlight;
+            } else {
+                delete userData;
+                jobRead->Release();
+            }
+        }
+    }
+    
+    codec->FlushJobs();
+    while (s_jobsInFlight > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    
+    if (clip) clip->Release();
+    if (codec) codec->Release();
+    if (factory) factory->Release();
+    CFRelease(clipName);
+    
+    return 0;
+}

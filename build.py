@@ -99,7 +99,7 @@ def main():
         "--noconfirm",
         "--onedir" if sys.platform.startswith("darwin") else "--onefile",
         "--windowed" if sys.platform.startswith("darwin") else "--console",
-        "--name", "LoaderFlow",
+        "--name", "LoaderFlow", "--icon", "Icon/loaderflow_final.icns" if sys.platform.startswith("darwin") else "ICON_LOADERFLOW_FINAL.png",
         "--add-data", f"frontend/dist{os.pathsep}frontend/dist",
         "--add-data", f"resolve{os.pathsep}resolve",
         "--add-data", f"cli{os.pathsep}cli",
@@ -126,8 +126,21 @@ def main():
         "start_app.py"
     ]
     subprocess.run(cmd, check=True)
+    
+    print("\n5. Packaging Wiping Utility & Fix Scripts...")
+    scripts_to_copy = [
+        "LoaderFlow_Wipe_Traces.command", 
+        "LoaderFlow_Fix_Mac_Block.command",
+        "LoaderFlow_User_Guide.md"
+    ]
+    for script in scripts_to_copy:
+        if os.path.exists(script):
+            dist_script = os.path.join("dist", script)
+            shutil.copy2(script, dist_script)
+            print(f"Copied {script} to dist folder.")
+    
     print("\n=== Build Complete! ===")
-    print("Check the 'dist' folder for LoaderFlow.exe")
+    print("Check the 'dist' folder for LoaderFlow.exe (or .app)")
 
 if __name__ == "__main__":
     main()
