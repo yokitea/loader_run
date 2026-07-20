@@ -53,6 +53,7 @@ class IngestRequest(BaseModel):
     shoot_date: Optional[str] = None
     location: Optional[str] = None
     ingest_type: Optional[str] = "camera"
+    card_name: Optional[str] = None
 
 class TranscodeRequest(BaseModel):
     dest_dir: str
@@ -68,7 +69,11 @@ class TranscodeRequest(BaseModel):
     location: Optional[str] = None
     rename_proxy: Optional[bool] = False
     quality: Optional[str] = "proxy"
+    resolution: Optional[str] = "same"
     thermal_safe: Optional[bool] = True
+    auto_cst: Optional[bool] = False
+    proxy_structure: Optional[str] = "flat"
+    stills_structure: Optional[str] = "flat"
 
 class FcpExportRequest(BaseModel):
     dest_dir: str
@@ -161,7 +166,7 @@ async def websocket_progress(websocket: WebSocket):
     except WebSocketDisconnect:
         pass
 
-def run_ingest(job_id: str, src_dir: str, dest_dirs: List[str], project_metadata: dict = None):
+def run_ingest(job_id: str, src_dir: str, dest_dirs: List[str], ingest_type: str = "camera", card_name: str = None, project_metadata: dict = None):
     # Initialize per-destination progress
     progress_dict = {}
     for d in dest_dirs:
@@ -189,22 +194,30 @@ def run_ingest(job_id: str, src_dir: str, dest_dirs: List[str], project_metadata
             
             job_progress[job_id]["destinations"][dest] = {"status": "running", "progress": p, "description": desc}
 
-        ingest_type = project_metadata.get("ingest_type", "camera") if project_metadata else "camera"
+        # Determine ingested_raw_dirs
+        stills_dir = os.path.join(dest_dirs[0], "stills")
         
-        # Determine ingested and stills dirs for all destinations
-        ingested_raw_dirs = [os.path.join(d, "ingested_audio" if ingest_type == "sound" else "ingested_raw") for d in dest_dirs]
-        stills_dir = os.path.join(dest_dirs[0], "stills") # We only extract stills to the primary destination to save time
+        base_folder = "ingested_audio" if ingest_type == "sound" else "ingested_raw"
+        ingested_raw_dirs = []
+        for d in dest_dirs:
+            p = os.path.join(d, base_folder)
+            if card_name:
+                p = os.path.join(p, card_name.replace(" ", "_"))
+            ingested_raw_dirs.append(p)
         
-        clips = scan_and_ingest(src_dir, ingested_raw_dirs, progress_cb, stills_dir=stills_dir, ingest_type=ingest_type)
+        clips = scan_and_ingest(src_dir, ingested_raw_dirs, progress_cb, stills_dir=stills_dir, ingest_type=ingest_type, card_name=card_name.replace(" ", "_") if card_name else None)
         
         if clips:
             metadata_name = "audio_metadata.json" if ingest_type == "sound" else "metadata.json"
             for d in dest_dirs:
-                metadata_path = os.path.join(d, metadata_name)
+                # We need to find the base project dir to save metadata. 
+                # If we used card_name, the metadata should ideally be in the project root, not inside card_name folder.
+                target_dir = os.path.dirname(os.path.dirname(ingested_raw_dirs[dest_dirs.index(d)])) if card_name else os.path.dirname(ingested_raw_dirs[dest_dirs.index(d)])
+                metadata_path = os.path.join(target_dir, metadata_name)
                 export_json(clips, metadata_path, project_metadata)
                 
                 # Generate Reports
-                reports_dir = os.path.join(d, "reports")
+                reports_dir = os.path.join(target_dir, "reports")
                 os.makedirs(reports_dir, exist_ok=True)
                 
                 pdf_report_path = os.path.join(reports_dir, f"LoaderFlow_DIT_Report_{ingest_type}.pdf")
@@ -215,7 +228,6 @@ def run_ingest(job_id: str, src_dir: str, dest_dirs: List[str], project_metadata
                 
                 job_progress[job_id]["destinations"][d] = {"status": "completed", "progress": 100, "description": f"{ingest_type.capitalize()} Ingestion complete!", "clips_count": len(clips)}
             job_progress[job_id]["overall_status"] = "completed"
-            # To remain compatible with the rest of the app, store clips_count at root level too
             job_progress[job_id]["clips_count"] = len(clips)
         else:
             job_progress[job_id]["overall_status"] = "error"
@@ -225,6 +237,49 @@ def run_ingest(job_id: str, src_dir: str, dest_dirs: List[str], project_metadata
         job_progress[job_id]["overall_status"] = "error"
         for d in dest_dirs:
             job_progress[job_id]["destinations"][d] = {"status": "error", "progress": 0, "description": str(e)}
+
+
+class PreviewRequest(BaseModel):
+    clip_path: str
+    mode: str = "fullscreen"
+
+@app.post("/api/preview")
+def preview_clip(req: PreviewRequest):
+    if not os.path.exists(req.clip_path):
+        raise HTTPException(status_code=404, detail="File not found")
+        
+    import subprocess
+    import sys
+    if req.mode == "decklink":
+        raise HTTPException(status_code=501, detail="Decklink preview is pending hardware installation.")
+    else:
+        try:
+            try:
+                subprocess.run(["ffplay", "-version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                has_ffplay = True
+            except (subprocess.CalledProcessError, FileNotFoundError):
+                has_ffplay = False
+                
+            if has_ffplay:
+                subprocess.Popen(["ffplay", "-fs", "-autoexit", req.clip_path])
+            else:
+                if sys.platform.startswith("darwin"):
+                    subprocess.Popen(["open", "-a", "QuickTime Player", req.clip_path])
+                    def full_screen_applescript():
+                        import time
+                        time.sleep(1.5)
+                        subprocess.run(["osascript", "-e", 'tell application "QuickTime Player" to present document 1'])
+                        subprocess.run(["osascript", "-e", 'tell application "QuickTime Player" to play document 1'])
+                    import threading
+                    threading.Thread(target=full_screen_applescript).start()
+                elif sys.platform.startswith("win"):
+                    os.startfile(req.clip_path)
+                else:
+                    subprocess.Popen(["xdg-open", req.clip_path])
+            return {"status": "success"}
+        except Exception as e:
+            raise HTTPException(status_code=500, detail="Error: " + str(e))
+
 
 @app.post("/api/exit")
 def exit_app():
@@ -250,15 +305,21 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
     
     for dest_dir in req.dest_dirs:
         project_dir = dest_dir
-        basename = os.path.basename(dest_dir)
-        if basename != safe_project_title and basename != req.project_title:
-            project_dir = os.path.join(dest_dir, safe_project_title)
-            
+        
         if req.project_type == "series" and req.episode:
             ep_code = req.project_code or "PROJ"
-            episode_folder_name = f"{ep_code}_Eps{req.episode}"
-            project_dir = os.path.join(project_dir, episode_folder_name)
+            episode_folder_name = f"{ep_code}_Eps{req.episode.replace(' ', '_')}"
             
+            if os.path.basename(dest_dir) == episode_folder_name and os.path.basename(os.path.dirname(dest_dir)) == safe_project_title:
+                pass
+            else:
+                project_dir = os.path.join(dest_dir, safe_project_title, episode_folder_name)
+        else:
+            if os.path.basename(dest_dir) == safe_project_title:
+                pass
+            else:
+                project_dir = os.path.join(dest_dir, safe_project_title)
+        
         os.makedirs(project_dir, exist_ok=True)
         os.makedirs(os.path.join(project_dir, "ingested_raw"), exist_ok=True)
         os.makedirs(os.path.join(project_dir, "ingested_audio"), exist_ok=True)
@@ -268,7 +329,6 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
         os.makedirs(os.path.join(project_dir, "export_xml"), exist_ok=True)
         os.makedirs(os.path.join(project_dir, "reports"), exist_ok=True)
         os.makedirs(os.path.join(project_dir, "davinci_project"), exist_ok=True)
-        os.makedirs(os.path.join(project_dir, "reports"), exist_ok=True)
         
         project_dirs.append(project_dir)
     
@@ -283,9 +343,10 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
         "loader": req.loader or "",
         "shoot_date": req.shoot_date or "",
         "location": req.location or "",
-        "ingest_type": req.ingest_type or "camera"
+        "project_dirs": project_dirs,
+        "card_name": req.card_name
     }
-    background_tasks.add_task(run_ingest, job_id, req.src_dir, project_dirs, pm)
+    background_tasks.add_task(run_ingest, job_id, req.src_dir, project_dirs, req.ingest_type, req.card_name, pm)
     # Return the first project_dir as the main reference for the UI
     return {"job_id": job_id, "project_dir": project_dirs[0], "project_dirs": project_dirs}
 
@@ -378,7 +439,7 @@ def update_tag(req: TagRequest):
 
 
 
-def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", rename_proxy: bool = False, quality: str = "proxy", thermal_safe: bool = True):
+def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, auto_cst: bool = False, proxy_structure: str = "flat", stills_structure: str = "flat"):
     try:
         job_progress[job_id] = {"status": "running", "progress": 0, "description": f"Starting transcode using {engine}..."}
         
@@ -393,7 +454,11 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
         if not clips:
             raise Exception("No clips found in metadata.")
             
-        proxy_dir = os.path.join(dest_dir, "proxies")
+        if project_type == "series":
+            proxy_dir = os.path.join(dest_dir, "final_transcode")
+        else:
+            proxy_dir = os.path.join(dest_dir, "proxies")
+            
         stills_dir = os.path.join(dest_dir, "stills")
         os.makedirs(proxy_dir, exist_ok=True)
         os.makedirs(stills_dir, exist_ok=True)
@@ -406,9 +471,57 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
         if engine == "ffmpeg":
             for idx, c in enumerate(clips):
                 clip_name = c["name"]
-                proxy_basename = generate_proxy_filename(c, rename_proxy)
-                proxy_path = os.path.join(proxy_dir, f"{proxy_basename}.mov")
-                still_path = os.path.join(stills_dir, f"{proxy_basename}_Still.jpg")
+                
+                name_suffix = "_Final" if project_type == "series" else "_Proxy"
+                proxy_basename = generate_proxy_filename(c, rename_proxy, suffix=name_suffix)
+                
+                # Structure Logic
+                card = c.get("card", "")
+                if not card:
+                    # Fallback logic if card was not provided during ingest
+                    ingested_path = c.get("ingested_path", "")
+                    if ingested_path:
+                        # Depending on folder structure, card could be parent of parent etc.
+                        # We try to find the folder directly inside 'ingested_raw' or 'ingested_audio'
+                        parts = ingested_path.replace("\\", "/").split("/")
+                        for i, part in enumerate(parts):
+                            if part in ("ingested_raw", "ingested_audio") and i + 1 < len(parts):
+                                card = parts[i+1]
+                                break
+                        if not card or card == "PRIVATE":
+                             card = "Unknown_Card"
+                    else:
+                        card = "Unknown_Card"
+                        
+                scene = str(c.get("scene", "")).replace("/", "-").replace("\\", "-") or "No_Scene"
+                take = str(c.get("take", "")).replace("/", "-").replace("\\", "-") or "No_Take"
+                
+                if proxy_structure == "by_card":
+                    clip_proxy_dir = os.path.join(proxy_dir, card)
+                    os.makedirs(clip_proxy_dir, exist_ok=True)
+                    proxy_path = os.path.join(clip_proxy_dir, f"{proxy_basename}.mov")
+                    symlink_path = None
+                elif proxy_structure == "by_scene_take":
+                    clip_proxy_dir_actual = os.path.join(proxy_dir, card)
+                    clip_proxy_dir_scene = os.path.join(proxy_dir, f"Scene_{scene}", f"Take_{take}")
+                    os.makedirs(clip_proxy_dir_actual, exist_ok=True)
+                    os.makedirs(clip_proxy_dir_scene, exist_ok=True)
+                    proxy_path = os.path.join(clip_proxy_dir_actual, f"{proxy_basename}.mov")
+                    symlink_path = os.path.join(clip_proxy_dir_scene, f"{proxy_basename}.mov")
+                else:
+                    clip_proxy_dir = proxy_dir
+                    proxy_path = os.path.join(clip_proxy_dir, f"{proxy_basename}.mov")
+                    symlink_path = None
+                    
+                if stills_structure == "by_card":
+                    still_base_path = os.path.join(stills_dir, card)
+                elif stills_structure == "by_scene_take":
+                    still_base_path = os.path.join(stills_dir, f"Scene_{scene}", f"Take_{take}")
+                else:
+                    still_base_path = stills_dir
+                os.makedirs(still_base_path, exist_ok=True)
+                
+                still_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                 
                 # Transcode logic (Proxy / Final)
                 base_prog = (idx / len(clips)) * 100
@@ -424,7 +537,9 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     c["ingested_path"], 
                     proxy_path, 
                     quality, 
+                    resolution,
                     thermal_safe,
+                    auto_cst,
                     lut_path=clean_lut1,
                     clip_info=c,
                     progress_callback=update_progress
@@ -432,12 +547,18 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 
                 if success:
                     c["proxy_path"] = proxy_path
+                    if symlink_path and not os.path.exists(symlink_path):
+                        try:
+                            os.symlink(proxy_path, symlink_path)
+                            c["proxy_path_symlink"] = symlink_path
+                        except Exception as e:
+                            print(f"Warning: Failed to create symlink: {e}")
                     job_progress[job_id] = {"status": "running", "progress": base_prog + (100/len(clips)*0.5), "description": f"Grabbing stills for {clip_name}..."}
                     
                     stills = {}
                     
                     # 1. Grab Log (No LUT)
-                    log_path = os.path.join(stills_dir, f"{proxy_basename}_Still.jpg")
+                    log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                     res_log = grab_still_from_proxy(
                         proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                         start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
@@ -481,23 +602,24 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 if not os.path.exists(fuscript):
                     fuscript = "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/fuscript"
                 if os.path.exists(fuscript):
-                    cmd = [fuscript, "-l", "python3", script_path, dest_dir]
+                    cmd = [fuscript, "-l", "python3", script_path, dest_dir, "--quality", quality, "--resolution", resolution]
                 else:
                     if getattr(sys, 'frozen', False):
-                        cmd = [sys.executable, "--resolve-transcode", dest_dir]
+                        cmd = [sys.executable, "--resolve-transcode", dest_dir, "--quality", quality, "--resolution", resolution]
                     else:
                         start_app_path = os.path.join(get_base_path(), "start_app.py")
-                        cmd = [sys.executable, start_app_path, "--resolve-transcode", dest_dir]
+                        cmd = [sys.executable, start_app_path, "--resolve-transcode", dest_dir, "--quality", quality, "--resolution", resolution]
             else:
                 if getattr(sys, 'frozen', False):
-                    cmd = [sys.executable, "--resolve-transcode", dest_dir]
+                    cmd = [sys.executable, "--resolve-transcode", dest_dir, "--quality", quality, "--resolution", resolution]
                 else:
                     start_app_path = os.path.join(get_base_path(), "start_app.py")
-                    cmd = [sys.executable, start_app_path, "--resolve-transcode", dest_dir]
+                    cmd = [sys.executable, start_app_path, "--resolve-transcode", dest_dir, "--quality", quality, "--resolution", resolution]
                     
             if rename_proxy:
                 cmd.append("--rename")
-            cmd.extend(["--quality", quality])
+            if auto_cst:
+                cmd.append("--auto-cst")
                 
             process = subprocess.Popen(
                 cmd,
@@ -528,8 +650,57 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
             for idx, c in enumerate(clips):
                 clip_name = c["name"]
                 proxy_basename = generate_proxy_filename(c, rename_proxy)
-                proxy_path = os.path.join(proxy_dir, f"{proxy_basename}.mov")
-                still_path = os.path.join(stills_dir, f"{proxy_basename}_Still.jpg")
+                
+                card = c.get("card", "")
+                if not card:
+                    ingested_path = c.get("ingested_path", "")
+                    if ingested_path:
+                        card = os.path.basename(os.path.dirname(ingested_path))
+                    else:
+                        card = "Unknown_Card"
+                        
+                scene = str(c.get("scene", "")).replace("/", "-").replace("\\", "-") or "No_Scene"
+                take = str(c.get("take", "")).replace("/", "-").replace("\\", "-") or "No_Take"
+                
+                flat_proxy_path = os.path.join(proxy_dir, f"{proxy_basename}.mov")
+                
+                if proxy_structure == "by_card":
+                    clip_proxy_dir = os.path.join(proxy_dir, card)
+                    os.makedirs(clip_proxy_dir, exist_ok=True)
+                    proxy_path = os.path.join(clip_proxy_dir, f"{proxy_basename}.mov")
+                    symlink_path = None
+                elif proxy_structure == "by_scene_take":
+                    clip_proxy_dir_actual = os.path.join(proxy_dir, card)
+                    clip_proxy_dir_scene = os.path.join(proxy_dir, f"Scene_{scene}", f"Take_{take}")
+                    os.makedirs(clip_proxy_dir_actual, exist_ok=True)
+                    os.makedirs(clip_proxy_dir_scene, exist_ok=True)
+                    proxy_path = os.path.join(clip_proxy_dir_actual, f"{proxy_basename}.mov")
+                    symlink_path = os.path.join(clip_proxy_dir_scene, f"{proxy_basename}.mov")
+                else:
+                    clip_proxy_dir = proxy_dir
+                    proxy_path = flat_proxy_path
+                    symlink_path = None
+                    
+                if os.path.exists(flat_proxy_path) and flat_proxy_path != proxy_path:
+                    try:
+                        os.rename(flat_proxy_path, proxy_path)
+                    except Exception:
+                        proxy_path = flat_proxy_path
+                        
+                if symlink_path and os.path.exists(proxy_path) and not os.path.exists(symlink_path):
+                    try:
+                        os.symlink(proxy_path, symlink_path)
+                        c["proxy_path_symlink"] = symlink_path
+                    except Exception as e:
+                        print(f"Warning: Failed to create symlink: {e}")
+                        
+                if stills_structure == "by_card":
+                    still_base_path = os.path.join(stills_dir, card)
+                elif stills_structure == "by_scene_take":
+                    still_base_path = os.path.join(stills_dir, f"Scene_{scene}", f"Take_{take}")
+                else:
+                    still_base_path = stills_dir
+                os.makedirs(still_base_path, exist_ok=True)
                 
                 if os.path.exists(proxy_path):
                     c["proxy_path"] = proxy_path
@@ -538,7 +709,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     stills = {}
                     
                     # 1. Grab Log (No LUT)
-                    log_path = os.path.join(stills_dir, f"{proxy_basename}_Still.jpg")
+                    log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                     res_log = grab_still_from_proxy(
                         proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                         start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
@@ -627,7 +798,22 @@ async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTas
     # Start background task
     job_id = f"transcode_{int(time.time())}"
     job_progress[job_id] = {"status": "running", "progress": 0, "description": "Initializing..."}
-    background_tasks.add_task(run_transcode, job_id, req.dest_dir, req.lut, req.lut2, req.engine, req.rename_proxy, req.quality, req.thermal_safe)
+    background_tasks.add_task(
+        run_transcode, 
+        job_id, 
+        req.dest_dir, 
+        req.lut, 
+        req.lut2, 
+        req.engine, 
+        req.project_type,
+        req.rename_proxy,
+        req.quality,
+        req.resolution,
+        req.thermal_safe,
+        req.auto_cst,
+        req.proxy_structure,
+        req.stills_structure
+    )
     return {"job_id": job_id}
 
 @app.post("/api/export")
@@ -814,25 +1000,70 @@ def copy_reports(req: ReportActionRequest):
                     clean_title = re.sub(r'[^a-zA-Z0-9_\-]', '_', project_title)
                     folder_name = f"LoaderFlow_Reports_{clean_title}"
                     
-        dest_reports = os.path.join(req.target_dir, folder_name)
+        dest_deliverables = os.path.join(req.target_dir, folder_name)
         
-        # If it already exists, remove it first to overwrite, or copy tree with dirs_exist_ok
-        if os.path.exists(dest_reports):
-            shutil.rmtree(dest_reports)
+        # If it already exists, remove it first to overwrite
+        if os.path.exists(dest_deliverables):
+            shutil.rmtree(dest_deliverables)
             
-        shutil.copytree(reports_dir, dest_reports)
+        os.makedirs(dest_deliverables, exist_ok=True)
         
+        shutil.copytree(reports_dir, os.path.join(dest_deliverables, "reports"))
+        
+        # Also copy stills for HTML report portability
+        stills_dir = os.path.join(req.dest_dir, "stills")
+        if os.path.exists(stills_dir):
+            shutil.copytree(stills_dir, os.path.join(dest_deliverables, "stills"))
+            
         # Also copy export_xml
         xml_dir = os.path.join(req.dest_dir, "export_xml")
         if os.path.exists(xml_dir):
-            dest_xml = os.path.join(dest_reports, "export_xml")
-            if os.path.exists(dest_xml):
-                shutil.rmtree(dest_xml)
-            shutil.copytree(xml_dir, dest_xml)
+            shutil.copytree(xml_dir, os.path.join(dest_deliverables, "export_xml"))
             
-        return {"status": "success", "copied_to": dest_reports}
+        # Copy MHL files from the root
+        import glob
+        mhl_files = glob.glob(os.path.join(req.dest_dir, "*.mhl"))
+        for mhl_file in mhl_files:
+            shutil.copy2(mhl_file, dest_deliverables)
+            
+        return {"status": "success", "copied_to": dest_deliverables}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/trial-status")
+def get_trial_status():
+    import base64
+    import time
+    from pathlib import Path
+    
+    trial_file = Path.home() / ".loaderflow_trial"
+    trial_duration_days = 30
+    
+    try:
+        if not trial_file.exists():
+            # First launch, save current time
+            now = time.time()
+            data = json.dumps({"start": now})
+            encoded = base64.b64encode(data.encode()).decode()
+            trial_file.write_text(encoded)
+            return {"days_remaining": trial_duration_days, "expired": False}
+        else:
+            # Read existing time
+            encoded = trial_file.read_text().strip()
+            data = json.loads(base64.b64decode(encoded).decode())
+            start_time = data.get("start", 0)
+            elapsed_days = (time.time() - start_time) / (24 * 3600)
+            remaining = int(trial_duration_days - elapsed_days)
+            
+            if remaining <= 0:
+                return {"days_remaining": 0, "expired": True}
+            else:
+                return {"days_remaining": remaining, "expired": False}
+    except Exception as e:
+        print(f"Error checking trial status: {e}")
+        # If something breaks, fail safe (don't lock them out if it's a parse error, or maybe lock them out?)
+        # For a soft lock, just return expired to be safe if they corrupted the file
+        return {"days_remaining": 0, "expired": True}
 
 @app.get("/api/file")
 def get_file(path: str):

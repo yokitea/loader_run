@@ -21,7 +21,7 @@ unsigned char * AlignedMalloc(size_t & sizeNeeded)
 void printUsage() {
     fprintf(stderr, "Usage:\n");
     fprintf(stderr, "  red_transcoder --info <file.r3d>\n");
-    fprintf(stderr, "  red_transcoder --decode <file.r3d> [--res full|half|quarter|eighth]\n");
+    fprintf(stderr, "  red_transcoder --decode <file.r3d> [--res full|half|quarter|eighth] [--cst]\n");
 }
 
 int main(int argc, char * argv[])
@@ -62,8 +62,19 @@ int main(int argc, char * argv[])
             }
         } else if (strcmp(argv[i], "--libpath") == 0 && i + 1 < argc) {
             libpath = argv[++i];
+        } else if (strcmp(argv[i], "--cst") == 0) {
+            // Apply Color Space Transform
         } else if (filename == nullptr) {
             filename = argv[i];
+        }
+    }
+    
+    // Check again for --cst flag
+    bool auto_cst = false;
+    for (int i = 2; i < argc; ++i) {
+        if (strcmp(argv[i], "--cst") == 0) {
+            auto_cst = true;
+            break;
         }
     }
 
@@ -129,6 +140,16 @@ int main(int argc, char * argv[])
         job.Mode = resMode;
         job.OutputBuffer = imgbuffer;
         job.PixelType = PixelType_16Bit_RGB_Interleaved;
+        
+        ImageProcessingSettings imgSettings;
+        if (auto_cst) {
+            clip->GetDefaultImageProcessingSettings(imgSettings);
+            imgSettings.ColorSpace = ImageColorRec709;
+            imgSettings.GammaCurve = ImageGammaBT1886;
+            job.ImageProcessing = &imgSettings;
+        } else {
+            job.ImageProcessing = nullptr;
+        }
 
         // Write raw frames to stdout
         for (size_t i = 0; i < frameCount; ++i) {

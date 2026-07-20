@@ -1,0 +1,12 @@
+#!/bin/bash
+# postinstall script for LoaderFlow
+# This script runs after the .app is copied to /Applications
+
+# Fix permissions (crucial if the app was packaged from an ExFAT drive where permissions are lost)
+chmod -R 755 /Applications/LoaderFlow.app
+
+# Remove the quarantine attribute to bypass Gatekeeper's "App is damaged" message
+xattr -cr /Applications/LoaderFlow.app
+
+# Exit with success
+exit 0

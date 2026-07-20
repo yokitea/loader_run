@@ -1,0 +1,13 @@
+Heading
+FIELD_DELIM	TABS
+PROJECT	Interstellar
+VIDEO_FORMAT	1080
+AUDIO_FORMAT	48kHz
+FPS	24
+
+Column
+Name	Tracks	Start	End	FPS	Resolution	Scene	Take	Rating	LUT	Notes
+
+Data
+A001C001_260717_RUSH	V	01:00:00:00	01:00:05:00	24.0	4096x2160	1A	1	OK	LoaderFlow_LUT	Great take, keep this.
+A001C002_260717_RUSH	V	01:00:05:00	01:00:10:00	24.0	4096x2160	1A	2	NG		Camera shake.

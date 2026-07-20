@@ -5,3 +5,10 @@ __pycache__/
 frontend/node_modules/
 *.dmg
 .DS_Store
+ARRI/
+BRAW/
+Decklink/
+RED/
+ffmpeg/
+*.log
+Icon\r

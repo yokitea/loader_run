@@ -46,7 +46,7 @@ def has_drawtext():
             _has_drawtext_cache = False
     return _has_drawtext_cache
 
-def transcode_video(input_path, output_path, quality="proxy", thermal_safe=False, lut_path=None, clip_info=None, progress_callback=None):
+def transcode_video(input_path, output_path, quality="proxy", resolution="same", thermal_safe=False, auto_cst=False, lut_path=None, clip_info=None, progress_callback=None):
     """
     Transcodes a video file. If it's an R3D file, it uses red_transcoder to decode raw frames
     and pipes them to ffmpeg for ProRes/DNxHR encoding.
@@ -75,7 +75,7 @@ def transcode_video(input_path, output_path, quality="proxy", thermal_safe=False
             dec_h = braw_info["height"]
             fps = braw_info.get("framerate", 24)
             
-            decode_cmd = get_braw_decode_command(input_path)
+            decode_cmd = get_braw_decode_command(input_path, auto_cst=auto_cst)
             raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             
             cmd.extend([
@@ -94,14 +94,18 @@ def transcode_video(input_path, output_path, quality="proxy", thermal_safe=False
             from cli.transcoders.red_wrapper import get_r3d_info
             r3d_info = get_r3d_info(input_path)
             
-            res_str = "half" if quality == "proxy" else "quarter"
-            dec_w = r3d_info["width"] // 2 if res_str == "half" else r3d_info["width"] // 4
-            dec_h = r3d_info["height"] // 2 if res_str == "half" else r3d_info["height"] // 4
+            # Keep standard RED decoding res (we will scale later if needed)
+            res_str = "half" if quality in ["proxy", "lt"] else "full"
+            dec_w = r3d_info["width"] // 2 if res_str == "half" else r3d_info["width"]
+            dec_h = r3d_info["height"] // 2 if res_str == "half" else r3d_info["height"]
             fps = r3d_info["framerate"]
             
             transcoder_path = os.path.join(os.path.dirname(__file__), "transcoders", "red", "red_transcoder")
             lib_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "RED", "R3DSDK", "R3DSDKv9_2_1", "Redistributable", "mac")
             decode_cmd = [transcoder_path, "--decode", "--libpath", lib_path, input_path, "--res", res_str]
+            if auto_cst:
+                decode_cmd.append("--cst")
+                
             raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             
             cmd.extend([
@@ -116,7 +120,7 @@ def transcode_video(input_path, output_path, quality="proxy", thermal_safe=False
             return False
     elif is_arri:
         try:
-            arri_intermediate = transcode_arri(input_path, output_path, quality, progress_callback)
+            arri_intermediate = transcode_arri(input_path, output_path, quality, auto_cst=auto_cst, progress_callback=progress_callback)
             cmd.extend(["-i", arri_intermediate])
         except Exception as e:
             print(f"Failed to transcode ARRIRAW for {input_path}: {e}", file=sys.stderr)
@@ -129,6 +133,20 @@ def transcode_video(input_path, output_path, quality="proxy", thermal_safe=False
         ])
     
     vf_filters = []
+    
+    # Mathematical Tone Mapping (ZScale) for Auto-CST for standard cameras
+    if auto_cst and not is_r3d and not is_braw and not is_arri and clip_info:
+        camera = str(clip_info.get("camera_brand", "")).upper()
+        log_profile = str(clip_info.get("log_profile", "")).upper()
+        
+        # Determine zscale matrix based on brand and profile
+        if "SONY" in camera and "SLOG3" in log_profile:
+            vf_filters.append("zscale=pin=bt2020:tin=slog3:p=bt709:t=bt709:m=bt709")
+        elif "CANON" in camera and "CLOG" in log_profile:
+            vf_filters.append("zscale=pin=bt2020:tin=clog3:p=bt709:t=bt709:m=bt709")
+        elif "PANASONIC" in camera and "VLOG" in log_profile:
+            vf_filters.append("zscale=pin=bt2020:tin=vlog:p=bt709:t=bt709:m=bt709")
+            
     if lut_path and os.path.exists(lut_path):
         escaped_lut = escape_ffmpeg_path(lut_path)
         vf_filters.append(f"lut3d='{escaped_lut}'")
@@ -165,21 +183,45 @@ def transcode_video(input_path, output_path, quality="proxy", thermal_safe=False
     if vf_filters:
         cmd.extend(["-vf", ",".join(vf_filters)])
         
-    if sys.platform.startswith("win"):
-        profile = "dnxhr_sq" if quality == "proxy" else "dnxhr_hqx"
+    if resolution != "same":
+        scale_map = {
+            "720p": "scale=-2:720",
+            "1080p": "scale=-2:1080",
+            "2k": "scale=-2:1152",
+            "4k": "scale=-2:2160"
+        }
+        if resolution in scale_map:
+            # If vf filters already exist, append scale, else add it
+            if "-vf" in cmd:
+                vf_idx = cmd.index("-vf")
+                cmd[vf_idx + 1] = cmd[vf_idx + 1] + f",{scale_map[resolution]}"
+            else:
+                cmd.extend(["-vf", scale_map[resolution]])
+        
+    if quality.startswith("dnxhr"):
+        # DNxHR Profiles
+        profile = quality  # e.g., 'dnxhr_lb'
         cmd.extend([
             "-c:v", "dnxhd",
             "-profile:v", profile,
-            "-pix_fmt", "yuv422p",
+            "-pix_fmt", "yuv422p" if profile != "dnxhr_444" else "yuv444p10le",
             "-c:a", "pcm_s16le",
             output_path
         ])
     else:
-        profile = "0" if quality == "proxy" else "3" 
+        # ProRes Profiles
+        prores_map = {
+            "prores_proxy": "0",
+            "prores_lt": "1",
+            "prores_sq": "2",
+            "prores_hq": "3",
+            "prores_4444": "4"
+        }
+        profile = prores_map.get(quality, "0")
         cmd.extend([
             "-c:v", "prores_ks",
             "-profile:v", profile,
-            "-pix_fmt", "yuv422p10le",
+            "-pix_fmt", "yuv422p10le" if profile != "4" else "yuva444p10le",
             "-c:a", "pcm_s16le",
             output_path
         ])

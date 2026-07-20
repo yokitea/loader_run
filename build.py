@@ -123,9 +123,23 @@ def main():
         "--hidden-import", "pydantic",
         "--hidden-import", "fastapi",
         "--hidden-import", "starlette",
+        "--hidden-import", "xhtml2pdf",
         "start_app.py"
     ]
     subprocess.run(cmd, check=True)
+    
+    # Custom macOS Info.plist injection for the native "About" menu
+    if sys.platform.startswith("darwin"):
+        plist_path = os.path.join(root_dir, "dist", "LoaderFlow.app", "Contents", "Info.plist")
+        if os.path.exists(plist_path):
+            import plistlib
+            with open(plist_path, "rb") as fp:
+                pl = plistlib.load(fp)
+            pl["CFBundleShortVersionString"] = "Release BETA 1"
+            pl["CFBundleVersion"] = "1.0.0"
+            pl["NSHumanReadableCopyright"] = "Copyright © 2026 LoaderFlow. All rights reserved."
+            with open(plist_path, "wb") as fp:
+                plistlib.dump(pl, fp)
     
     print("\n5. Packaging Wiping Utility & Fix Scripts...")
     scripts_to_copy = [

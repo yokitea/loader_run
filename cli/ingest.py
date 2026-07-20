@@ -44,7 +44,34 @@ def calculate_end_tc(start_tc, duration_seconds, fps):
     end_frames = start_frames + total_frames
     return frames_to_tc(end_frames, fps_base)
 
-# --- ffprobe Metadata Extraction ---
+# --- Camera & ffprobe Metadata Extraction ---
+
+def detect_camera_info(file_path, ffprobe_data=None):
+    """Detects camera brand and likely log profile based on path and metadata."""
+    brand = "UNKNOWN"
+    log_profile = "UNKNOWN"
+    file_path_upper = file_path.upper()
+    
+    if ".BRAW" in file_path_upper:
+        brand = "BLACKMAGIC"
+        log_profile = "BMDFILM"
+    elif ".R3D" in file_path_upper:
+        brand = "RED"
+        log_profile = "LOG3G10"
+    elif ".ARI" in file_path_upper or ".ARX" in file_path_upper or "ARRI" in file_path_upper:
+        brand = "ARRI"
+        log_profile = "LOGC"
+    elif "PRIVATE/M4ROOT/CLIP" in file_path_upper or "XDROOT/CLIP" in file_path_upper or "SONY" in file_path_upper:
+        brand = "SONY"
+        log_profile = "SLOG3"
+    elif ".CRM" in file_path_upper:
+        brand = "CANON"
+        log_profile = "CLOG2"
+    elif "DCIM" in file_path_upper and "PANASONIC" in file_path_upper:
+        brand = "PANASONIC"
+        log_profile = "VLOG"
+        
+    return brand, log_profile
 
 def extract_metadata(file_path, ingest_type="camera"):
     """Uses ffprobe to extract media metadata: duration, framerate, resolution, timecode."""
@@ -118,6 +145,9 @@ def extract_metadata(file_path, ingest_type="camera"):
     if not start_tc:
         start_tc = "00:00:00:00"
 
+    # Detect Camera Info
+    camera_brand, log_profile = detect_camera_info(file_path, data)
+
     end_tc = calculate_end_tc(start_tc, duration, fps)
 
     return {
@@ -126,7 +156,9 @@ def extract_metadata(file_path, ingest_type="camera"):
         "fps": fps,
         "fps_str": r_frame_rate,
         "start_tc": start_tc,
-        "end_tc": end_tc
+        "end_tc": end_tc,
+        "camera_brand": camera_brand,
+        "log_profile": log_profile
     }
 
 # --- Copy & Verification ---
@@ -322,8 +354,11 @@ def generate_mhl(dest_dir, hash_name, clips):
         f.write("\n".join(xml_lines))
 
 
-def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None, ingest_type="camera"):
-    """Scans the src_dir for media files, copies them to multiple dest_dirs with verification, and extracts metadata."""
+def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None, ingest_type="camera", card_name=None):
+    """
+    Recursively scans src_dir for video/audio clips, copies them to dest_dirs preserving folder structure relative to src_dir,
+    and returns a list of clip metadata dictionaries.
+    """
     supported_extensions = (".mov", ".mxf", ".mp4", ".r3d", ".braw") if ingest_type == "camera" else (".wav", ".mp3", ".aif")
     ingested_clips = []
 
@@ -437,7 +472,7 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
             "fps_str": meta["fps_str"],
             "start_tc": meta["start_tc"],
             "end_tc": meta["end_tc"],
-            "card": "",
+            "card": card_name if card_name else "",
             "scene": "",
             "shot": "",
             "take": "",

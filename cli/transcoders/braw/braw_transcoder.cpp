@@ -83,14 +83,22 @@ int main(int argc, char* argv[]) {
     }
     
     bool infoOnly = false;
+    bool auto_cst = false;
     std::string filePath;
     
-    if (std::string(argv[1]) == "--info") {
-        infoOnly = true;
-        if (argc < 3) return 1;
-        filePath = argv[2];
-    } else {
-        filePath = argv[1];
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--info") {
+            infoOnly = true;
+        } else if (std::string(argv[i]) == "--cst") {
+            auto_cst = true;
+        } else {
+            filePath = argv[i];
+        }
+    }
+    
+    if (filePath.empty()) {
+        std::cerr << "Usage: " << argv[0] << " [--info] [--cst] <file.braw>" << std::endl;
+        return 1;
     }
     
     CFStringRef clipName = CFStringCreateWithCString(NULL, filePath.c_str(), kCFStringEncodingUTF8);
@@ -158,6 +166,27 @@ int main(int argc, char* argv[]) {
     // Transcode mode
     CameraCodecCallback callback;
     codec->SetCallback(&callback);
+    
+    if (auto_cst) {
+        IBlackmagicRawClipProcessingAttributes* clipAttributes = nullptr;
+        if (SUCCEEDED(clip->QueryInterface(IID_IBlackmagicRawClipProcessingAttributes, (void**)&clipAttributes))) {
+            Variant vColorSpace, vGamma;
+            VariantInit(&vColorSpace);
+            VariantInit(&vGamma);
+            
+            vColorSpace.vt = blackmagicRawVariantTypeString;
+            vColorSpace.bstrVal = CFStringCreateWithCString(NULL, "Rec.709", kCFStringEncodingUTF8);
+            clipAttributes->SetClipAttribute(blackmagicRawClipProcessingAttributeGamut, &vColorSpace);
+            VariantClear(&vColorSpace);
+            
+            vGamma.vt = blackmagicRawVariantTypeString;
+            vGamma.bstrVal = CFStringCreateWithCString(NULL, "Gamma 2.4", kCFStringEncodingUTF8);
+            clipAttributes->SetClipAttribute(blackmagicRawClipProcessingAttributeGamma, &vGamma);
+            VariantClear(&vGamma);
+            
+            clipAttributes->Release();
+        }
+    }
     
     for (uint64_t i = 0; i < frameCount; ++i) {
         while (s_jobsInFlight >= s_maxJobsInFlight) {

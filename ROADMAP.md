@@ -8,7 +8,7 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 *Fokus: Mengumpulkan feedback dari penggunaan nyata di lapangan (khusus pengguna Mac Intel).*
 
 - [x] **Data Integrity (Checksum)**: Menambahkan verifikasi *hash* (xxHash/MD5) saat *copy* file (Ingest) untuk memastikan 100% data bit-for-bit sama antara Card dan Master Drive.
-- [x] **Thermal & Transcode Optimization**: Memantau laporan *overheating* atau performa GPU yang *stuck* saat FFmpeg melakukan proses transcode di Mac Intel tua.
+- [x] **Thermal & Transcode Optimization**: Memantau laporan *overheating* atau performa GPU yang *stuck* saat FFmpeg melakukan proses transcode di Mac Intel tua. *(Note: Untuk Mac dengan prosesor Apple Silicon / M-Series, default setting akan diubah menjadi full GPU acceleration tanpa batasan thermal, karena arsitektur M-Series jauh lebih efisien).*
 - [x] **UX/UI Polish & Assets**: Merapikan UI, implementasi ikon baru, *Splash Screen*, dan tata letak tombol Transcode.
 
 ---
@@ -18,8 +18,10 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 - [x] **Project Type & Folder Structure**: Pembagian *Project Movie* & *Project TV/Serial* (dengan hierarki Episode).
 - [x] **Advanced Transcode Settings**: Pilihan resolusi proxy, codec, dan implementasi **Dual Engine (FFmpeg & DaVinci Resolve)**. FFmpeg sudah mendukung *Burn-in LUT* dan *Metadata Text Overlays*.
+- [x] **Auto Color Space Transform (CST)**: Normalisasi warna Rec.709 otomatis untuk kamera standar (Sony S-Log3, Canon Log, dll via FFmpeg zscale) dan RAW format (RED, ARRI, BRAW).
 - [x] **Audio Syncing**: Sinkronisasi file audio (WAV) dengan metadata Timecode video.
 - [x] **Project Management**: Manajemen histori "Recent Projects".
+- [ ] **UI/UX Final Polish**: Menyisir ulang dan mengganti icon/emoji in-app agar terlihat lebih elegan, premium, dan konsisten secara visual.
 
 ---
 
@@ -28,9 +30,12 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 - [x] **Windows (.exe) Release**: Adaptasi `build.py`, unduh FFmpeg Windows, manajemen *Drive Letter*.
 - [x] **Native Installer (.dmg / .exe)**: Integrasi macOS Gatekeeper bypass script, DMG background, dan *uninstall/wipe data*.
-- [ ] **Linux (Debian/Ubuntu Studio/Arch) Release**: 
+- [ ] **Linux Release (Native DaVinci Resolve Support Target)**: 
   - Mengadaptasi library *webview* ke GTK.
-  - Mempersiapkan panduan instalasi *dependencies* untuk distro Linux.
+  - Mempersiapkan panduan instalasi *dependencies* untuk distro target:
+    - *Enterprise/RHEL Family*: CentOS, Rocky, Alma, Fedora (termasuk Nobara, Bazzite).
+    - *Mainstream/Debian Family*: Ubuntu Studio (Prioritas Utama), Zorin, Linux Mint.
+    - *Enthusiast/Arch Family*: Arch Linux, Manjaro, Garuda.
 
 ---
 
@@ -39,12 +44,12 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 - [x] **FCPXML/Premiere Pro Enhancements**: Mengekspor XML tingkat lanjut yang mendukung sinkronisasi audio dan struktur *timeline*.
 - [x] **Universal EDL (Edit Decision List) Export**: Mendukung format klasik CMX3600 EDL sebagai *fallback* universal untuk menjembatani *Timecode* ke berbagai aplikasi *editing* (Avid, Kdenlive, CapCut, dll).
-- [ ] **DaVinci Resolve API 2.0**: Otomatisasi pembuatan *Timeline* dan me-link proxy secara otomatis. 
+- [ ] **DaVinci Resolve API 2.0 (Low Priority / Not Urgent)**: Otomatisasi pembuatan *Timeline* dan me-link proxy secara otomatis. 
   - *Catatan: Perlu dipertimbangkan ulang apakah API Resolve akan mewajibkan user memiliki versi Studio (berbayar). Evaluasi batasan akses API gratisan DaVinci Resolve.*
 
 ---
 
-## Phase 5: Studio-Grade & Netflix Compliance (Silverstack Alternative)
+## Phase 5: Studio-Grade & Netflix Compliance
 *Fokus: Mengakomodir standar sertifikasi Netflix dan industri layar lebar internasional.*
 
 - [x] **MHL (Media Hash List) Generation**: Pembuatan file `.mhl` (standar ASC MHL) sebagai segel digital keutuhan data.
@@ -58,7 +63,10 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
     - [x] Render proxy RED RAW (Debayer) ke ProRes / DNxHR dengan Burn-in.
   - [x] Custom ARRI Transcoder (`cli/transcoders/arri_wrapper.py`)
     - [x] Gunakan `art-cmd` / `arrirawhde` untuk decoding dan proxy extraction.
-  - [ ] BRAW (Blackmagic RAW) Integration (Opsional, jika dibutuhkan)
+  - [x] BRAW (Blackmagic RAW) Integration
+    - [x] Deteksi file `.braw`
+    - [x] Custom BRAW Transcoder C++ (`braw_transcoder`) & `braw_wrapper.py`
+    - [x] Terapkan Gamut & Gamma Rec.709 via SDK attributes.
   - *Catatan Lisensi: R3D SDK (dan BRAW) bersifat Proprietary (tertutup). Program custom transcoder ini harus berdiri sendiri dan TIDAK BOLEH di-*link* secara statis dengan komponen berlisensi GPL (seperti library internal FFmpeg). Penggunaan sistem "piping" ke program FFmpeg eksternal akan memastikan lisensi tertutup SDK tidak tercampur dengan GPL (aman secara legal, lihat Phase 6).*
 
 ---
@@ -76,6 +84,10 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [ ] **Pemilihan Lisensi LoaderFlow & About Page**:
   - Menentukan apakah LoaderFlow akan dirilis secara komersial penuh (Proprietary/Closed-source) atau menggunakan lisensi Open-Source permisif (seperti MIT/Apache).
   - *Tugas:* Membuat halaman khusus **About** di dalam UI LoaderFlow yang memuat semua *acknowledgment* bagi para pemegang lisensi (FFmpeg, xhtml2pdf, React, FastAPI, Red SDK, dll).
+- [ ] **Engine & SDK Manager (Standalone Installer Module)**:
+  - Membuat UI "Plugin Manager" di dalam LoaderFlow untuk mengunduh dan mengatur Engine pihak ketiga secara mandiri oleh pengguna (pasca-instalasi).
+  - **In-App Auto-Download**: Untuk engine dengan lisensi publik (contoh: FFmpeg), aplikasi akan menjalankan *script* untuk mengunduh dan mengekstrak *binary* langsung dari server resmi ke dalam direktori lokal (misal `~/Library/Application Support/LoaderFlow/engines/`). Ini menjamin aplikasi terbebas dari tuntutan *bundling* lisensi GPL.
+  - **Bring Your Own File (BYOF)**: Untuk *proprietary* SDK (BRAW, RED) yang mewajibkan klik *EULA* atau *login*, pengguna mengunduh file `.zip` secara mandiri dari situs pabrikan, lalu LoaderFlow akan menyediakan fitur "Locate SDK" untuk mengekstrak dan menempatkannya ke folder internal. Ini menjauhkan LoaderFlow dari pelanggaran hak distribusi perangkat lunak tertutup.
 
 ---
 
@@ -83,6 +95,24 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 *Fokus: Memastikan software tidak usang saat vendor merilis pembaruan.*
 
 - [ ] **Source SDK Updater Mechanism**: Harus disiapkan modul yang bisa mendeteksi versi SDK kamera (BRAW, RED, ARRIRAW) terbaru langsung dari *source aslinya*, atau minimal memberi notifikasi ke pengguna untuk *update pipeline transcoder* agar *support* metadata terbaru.
+- [ ] **Rolling Update Architecture (Core/Launcher Separation)**: Memisahkan *compiled binary* (Launcher) dengan *source code* (Core Logic Python & JS). Memungkinkan pengiriman *bug fixes* dan fitur baru secara *Over-The-Air* (OTA) via GitHub/S3 tanpa perlu me-*rebuild* file DMG atau khawatir terkena penolakan Apple Gatekeeper, sangat mempermudah *maintenance* jangka panjang.
 
 ---
-*Document last updated: 18 July 2026*
+
+## Phase 8: Commercial Release Strategy (Monetization Tiers)
+*Fokus: Membagi produk ke dalam beberapa varian untuk menjangkau target pasar yang berbeda.*
+
+- [ ] **Tier A: LoaderFlow Ninja Edition (Standalone)**
+  - Murni menggunakan *Engine* mandiri (FFmpeg & Custom SDK Wrappers).
+  - Target: Videografer *freelance*, *Indie Filmmaker*, kru dokumenter yang tidak memiliki lisensi DaVinci Resolve Studio.
+  - Keunggulan: Sangat ringan, cepat, dan independen.
+- [ ] **Tier B: LoaderFlow Studio Edition (DRS Focused)**
+  - Murni mengandalkan *pipeline* integrasi API DaVinci Resolve Studio.
+  - Target: DIT komersial, *Post-Production House*, kru iklan/TVC.
+  - Keunggulan: Sinkronisasi audio tingkat dewa, *Color grading/CST* bawaan DaVinci, dan serah terima *timeline* (`.drp`) otomatis.
+- [ ] **Tier C: LoaderFlow Enterprise (The Ultimate Suite)**
+  - Menggabungkan kekuatan **Tier A** dan **Tier B**. Pengguna bebas memilih *Engine* (Native atau DRS) secara *on-the-fly* di setiap proyek.
+  - Target: Studio besar (Netflix, Amazon, Layar Lebar), agensi rental alat kelas atas, DIT profesional skala internasional.
+
+---
+*Document last updated: 20 July 2026*

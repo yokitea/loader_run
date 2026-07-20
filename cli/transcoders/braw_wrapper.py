@@ -54,17 +54,21 @@ def get_braw_info(braw_path):
         "start_tc": start_tc
     }
 
-def get_braw_decode_command(input_path):
+def get_braw_decode_command(input_path, auto_cst=False):
     transcoder_path = get_braw_transcoder_path()
     if not transcoder_path:
         raise FileNotFoundError("braw_transcoder executable not found.")
-    return [transcoder_path, input_path]
+    
+    cmd = [transcoder_path, input_path]
+    if auto_cst:
+        cmd.insert(1, "--cst")
+    return cmd
 
-def transcode_braw(input_path, output_proxy_path, clip_info):
+def transcode_braw(input_path, output_proxy_path, clip_info, auto_cst=False):
     """
     Decodes BRAW using braw_transcoder and pipes raw RGBA frames to FFMPEG.
     """
-    braw_cmd = get_braw_decode_command(input_path)
+    braw_cmd = get_braw_decode_command(input_path, auto_cst)
     
     width = clip_info.get('width')
     height = clip_info.get('height')

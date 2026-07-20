@@ -35,11 +35,11 @@ def add_ffmpeg_to_path():
                 os.environ["PATH"] = bin_dir + os.pathsep + os.environ["PATH"]
                 break
 
-def generate_proxy_filename(clip, rename=False):
+def generate_proxy_filename(clip, rename=False, suffix="_Proxy"):
     """Generates the proxy filename based on metadata if rename is True."""
     base_name, _ = os.path.splitext(clip["name"])
     if not rename:
-        return f"{base_name}_Proxy"
+        return f"{base_name}{suffix}"
     
     parts = []
     if clip.get("card"): parts.append(f"Card_{clip['card']}")
@@ -48,7 +48,7 @@ def generate_proxy_filename(clip, rename=False):
     if clip.get("take"): parts.append(f"Take_{clip['take']}")
     
     if not parts:
-        return f"{base_name}_Proxy"
+        return f"{base_name}{suffix}"
     
     return "_".join(parts)
 
@@ -57,7 +57,8 @@ def clean_ffmpeg_lut(lut_path, dest_dir):
         return None
     try:
         import uuid
-        clean_path = os.path.join(dest_dir, f"temp_lut_{uuid.uuid4().hex[:8]}.cube")
+        import tempfile
+        clean_path = os.path.join(tempfile.gettempdir(), f"temp_lut_{uuid.uuid4().hex[:8]}.cube")
         with open(lut_path, 'r', encoding='utf-8', errors='ignore') as f_in:
             with open(clean_path, 'w', encoding='utf-8') as f_out:
                 for line in f_in:

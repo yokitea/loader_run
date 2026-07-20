@@ -389,7 +389,7 @@ def export_html_report(clips_data, output_path, project_metadata=None):
         still_rel_path = ""
         if clip.get("still_path"):
             # Make path relative to report file for portability
-            still_rel_path = f"../stills/{os.path.basename(clip['still_path'])}"
+            still_rel_path = os.path.relpath(clip['still_path'], os.path.dirname(output_path)).replace("\\", "/")
             
         badge_class = clip.get("rating", "").lower() or "none"
         card_class = clip.get("rating", "") or "NONE"
@@ -635,7 +635,18 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         project_details_html += '</div>'
 
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    clips_json = json.dumps(clips_data)
+    
+    import copy
+    report_clips = copy.deepcopy(clips_data)
+    for c in report_clips:
+        if c.get("still_path"):
+            c['still_path'] = os.path.relpath(c['still_path'], os.path.dirname(output_path)).replace("\\", "/")
+        if c.get("still_paths"):
+            for k, v in c['still_paths'].items():
+                if v:
+                    c['still_paths'][k] = os.path.relpath(v, os.path.dirname(output_path)).replace("\\", "/")
+                    
+    clips_json = json.dumps(report_clips)
     
     html = '''<!DOCTYPE html>
 <html lang="en">
@@ -914,6 +925,41 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         ::-webkit-scrollbar-track { background: var(--bg-dark); }
         ::-webkit-scrollbar-thumb { background: #3f3f46; border-radius: 4px; }
         ::-webkit-scrollbar-thumb:hover { background: #52525b; }
+        
+        /* CSS Fullscreen mode to avoid macOS native fullscreen blacking out other monitors */
+        body.css-fullscreen .header,
+        body.css-fullscreen .thumbnail-strip,
+        body.css-fullscreen .active-meta {
+            display: none !important;
+        }
+        body.css-fullscreen .main-stage {
+            padding: 0;
+            margin: 0;
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            z-index: 100;
+            background: #000;
+        }
+        body.css-fullscreen .image-container {
+            height: 100vh;
+            max-width: none;
+            border: none;
+            border-radius: 0;
+            box-shadow: none;
+        }
+        body.css-fullscreen .view-controls {
+            position: absolute;
+            top: 20px;
+            z-index: 110;
+            opacity: 0.2;
+            transition: opacity 0.3s;
+        }
+        body.css-fullscreen .view-controls:hover {
+            opacity: 1;
+        }
     </style>
 </head>
 <body>
@@ -934,6 +980,8 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             <button class="view-btn" data-view="log">Log</button>
             <button class="view-btn" data-view="lut2">LUT 2</button>
             <button class="view-btn" data-view="split">Compare (Split)</button>
+            <button class="view-btn" id="btn-external" style="background: #202024; border: 1px solid var(--border-color); color: var(--text-main); font-weight: bold; margin-left: 10px;" title="Open on External Monitor">🖥️ External View</button>
+            <button class="view-btn" id="btn-fullscreen" style="background: var(--accent-gold); color: var(--bg-dark); font-weight: bold; margin-left: 10px;">⛶ Fullscreen</button>
         </div>
         
         <div class="image-container" id="img-container">
@@ -968,7 +1016,161 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         const clips = {clips_json};
         
         const viewControls = document.getElementById('view-controls');
-        const viewBtns = document.querySelectorAll('.view-btn');
+        const viewBtns = document.querySelectorAll('.view-btn:not(#btn-fullscreen):not(#btn-external)');
+        const btnFullscreen = document.getElementById('btn-fullscreen');
+        const btnExternal = document.getElementById('btn-external');
+        let externalWindow = null;
+        
+        btnExternal.onclick = async () => {
+            if(externalWindow && !externalWindow.closed) {
+                externalWindow.focus();
+                return;
+            }
+            
+            // Open synchronously to bypass popup blockers
+            const features = `width=1920,height=1080,menubar=no,toolbar=no,location=no,status=no`;
+            externalWindow = window.open('', 'LoaderFlowExternalView', features);
+            
+            if(!externalWindow) {
+                alert("Please allow popups to use External View.");
+                return;
+            }
+            
+            // Now that the window is opened, we can safely await
+            if ('getScreenDetails' in window) {
+                try {
+                    const screenDetails = await window.getScreenDetails();
+                    const currentScreen = screenDetails.currentScreen;
+                    const externalScreen = screenDetails.screens.find(s => s !== currentScreen) || screenDetails.screens[0];
+                    
+                    if (externalScreen) {
+                        externalWindow.moveTo(externalScreen.availLeft, externalScreen.availTop);
+                        externalWindow.resizeTo(externalScreen.width, externalScreen.height);
+                    }
+                } catch (e) {
+                    console.log("Window Management API permission denied:", e);
+                }
+            }
+            
+            const extDoc = externalWindow.document;
+            extDoc.write(`
+                <!DOCTYPE html>
+                <html>
+                <head>
+                    <title>External View</title>
+                    <style>
+                        body { margin: 0; background: #000; overflow: hidden; display: flex; align-items: center; justify-content: center; height: 100vh; }
+                        .image-layer { width: 100%; height: 100%; object-fit: contain; position: absolute; top:0; left:0; display: none; }
+                        .image-layer.active { display: block; }
+                        .split-container { width: 100%; height: 100%; position: absolute; top:0; left:0; display: none; }
+                        .split-container.active { display: block; }
+                        .split-image { width: 100%; height: 100%; object-fit: contain; position: absolute; top:0; left:0; }
+                        .split-overlay { position: absolute; top:0; left:0; width: 50%; height: 100%; overflow: hidden; }
+                        .split-overlay img { width: 100vw; height: 100vh; object-fit: contain; position: absolute; top:0; left:0; }
+                        .slider-handle { position: absolute; top: 0; bottom: 0; width: 4px; background: #fba84a; left: 50%; transform: translateX(-50%); z-index: 10; }
+                        .no-image { color: #a8a8b3; font-size: 24px; font-family: sans-serif; display: none; z-index: 20;}
+                    </style>
+                </head>
+                <body>
+                    <img id="ext-log" class="image-layer" src="">
+                    <img id="ext-lut1" class="image-layer active" src="">
+                    <img id="ext-lut2" class="image-layer" src="">
+                    <div class="split-container" id="ext-split-container">
+                        <img class="split-image" id="ext-split-bg" src="">
+                        <div class="split-overlay" id="ext-split-overlay">
+                            <img id="ext-split-fg" src="">
+                        </div>
+                        <div class="slider-handle" id="ext-slider-handle"></div>
+                    </div>
+                    <div id="ext-no-image" class="no-image">No Image Available</div>
+                    <script>
+                        window.addEventListener('resize', () => {
+                            if(document.getElementById('ext-split-container').classList.contains('active')) {
+                                const w = window.innerWidth + 'px';
+                                const h = window.innerHeight + 'px';
+                                document.getElementById('ext-split-fg').style.width = w;
+                                document.getElementById('ext-split-fg').style.height = h;
+                                document.getElementById('ext-split-bg').style.width = w;
+                                document.getElementById('ext-split-bg').style.height = h;
+                            }
+                        });
+                        // Remove double click native fullscreen to avoid mac black screen issue
+                    <\/script>
+                </body>
+                </html>
+            `);
+            extDoc.close();
+            
+            setTimeout(syncExternal, 100);
+        };
+        
+        function getAbsUrl(relPath) {
+            if(!relPath) return '';
+            const a = document.createElement('a');
+            a.href = relPath;
+            return a.href;
+        }
+        
+        function syncExternal() {
+            if(!externalWindow || externalWindow.closed) return;
+            const doc = externalWindow.document;
+            if(!doc.getElementById('ext-log')) return;
+            
+            if(!currentClip || !currentClip.stills || Object.keys(currentClip.stills).length === 0) {
+                doc.getElementById('ext-no-image').style.display = 'block';
+                doc.getElementById('ext-log').className = 'image-layer';
+                doc.getElementById('ext-lut1').className = 'image-layer';
+                doc.getElementById('ext-lut2').className = 'image-layer';
+                doc.getElementById('ext-split-container').className = 'split-container';
+                return;
+            }
+            
+            doc.getElementById('ext-no-image').style.display = 'none';
+            
+            if(currentClip.stills.log) doc.getElementById('ext-log').src = getAbsUrl(currentClip.stills.log);
+            if(currentClip.stills.lut1) doc.getElementById('ext-lut1').src = getAbsUrl(currentClip.stills.lut1);
+            if(currentClip.stills.lut2) doc.getElementById('ext-lut2').src = getAbsUrl(currentClip.stills.lut2);
+            
+            if (currentView === 'split') {
+                if(currentClip.stills.lut1 && currentClip.stills.lut2) {
+                    doc.getElementById('ext-split-fg').src = getAbsUrl(currentClip.stills.lut1);
+                    doc.getElementById('ext-split-bg').src = getAbsUrl(currentClip.stills.lut2);
+                } else if(currentClip.stills.lut1 && currentClip.stills.log) {
+                    doc.getElementById('ext-split-fg').src = getAbsUrl(currentClip.stills.lut1);
+                    doc.getElementById('ext-split-bg').src = getAbsUrl(currentClip.stills.log);
+                } else {
+                    doc.getElementById('ext-split-fg').src = getAbsUrl(currentClip.stills.lut1 || currentClip.stills.log);
+                    doc.getElementById('ext-split-bg').src = getAbsUrl(currentClip.stills.lut1 || currentClip.stills.log);
+                }
+            }
+            
+            doc.getElementById('ext-log').className = imgLog.className;
+            doc.getElementById('ext-lut1').className = imgLut1.className;
+            doc.getElementById('ext-lut2').className = imgLut2.className;
+            doc.getElementById('ext-split-container').className = splitContainer.className;
+            
+            if(currentView === 'split') {
+                doc.getElementById('ext-split-overlay').style.width = splitOverlay.style.width;
+                doc.getElementById('ext-slider-handle').style.left = sliderHandle.style.left;
+                
+                const w = externalWindow.innerWidth + 'px';
+                const h = externalWindow.innerHeight + 'px';
+                doc.getElementById('ext-split-fg').style.width = w;
+                doc.getElementById('ext-split-fg').style.height = h;
+                doc.getElementById('ext-split-bg').style.width = w;
+                doc.getElementById('ext-split-bg').style.height = h;
+            }
+        }
+        
+        btnFullscreen.onclick = () => {
+            document.body.classList.toggle('css-fullscreen');
+            if (currentView === 'split') {
+                setTimeout(() => {
+                    splitFg.style.width = imgContainer.clientWidth + 'px';
+                    syncExternal();
+                }, 50);
+            }
+        };
         
         const imgLog = document.getElementById('img-log');
         const imgLut1 = document.getElementById('img-lut1');
@@ -1051,6 +1253,8 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 // Hack for object-positioning in overlay
                 splitFg.style.width = imgContainer.clientWidth + 'px';
             }
+            
+            syncExternal();
         }
         
         // Window resize handler to keep split screen aligned
@@ -1119,6 +1323,8 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             
             sliderHandle.style.left = `${percentage}%`;
             splitOverlay.style.width = `${percentage}%`;
+            
+            syncExternal();
         }
         
         sliderHandle.addEventListener('mousedown', () => isDragging = true);

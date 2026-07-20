@@ -92,10 +92,10 @@ def get_arri_info(file_path):
         
     return info
 
-def transcode_arri(input_path, output_proxy_path, quality="proxy", progress_callback=None):
+def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=False, progress_callback=None):
     """
     Uses ARRI art-cmd to decode ARRIRAW to ProRes 422 LT.
-    art-cmd will automatically apply the embedded look (LogC3/4 to Rec709).
+    art-cmd will automatically apply the embedded look (LogC3/4 to Rec709) if auto_cst is True.
     Returns the path to the intermediate proxy file.
     """
     art_cmd = get_art_cmd_path()
@@ -122,9 +122,11 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", progress_call
         "--input", input_path,
         "--output", intermediate_base,
         "--video-codec", codec,
-        "--letterbox-size", "1920x1080",
-        "--target-colorspace", "Rec.709/D65/BT.1886"
+        "--letterbox-size", "1920x1080"
     ]
+    
+    if auto_cst:
+        cmd.extend(["--target-colorspace", "Rec.709/D65/BT.1886"])
 
     print(f"[ARRI Wrapper] Running art-cmd: {' '.join(cmd)}")
     

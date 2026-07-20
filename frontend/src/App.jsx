@@ -11,6 +11,7 @@ function App() {
   const [engine, setEngine] = useState('ffmpeg')
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerTarget, setPickerTarget] = useState('') // 'src', 'dest', 'lut', 'lut2', or 'fcp_export'
+  const [cardName, setCardName] = useState("")
   
   const [projectTitle, setProjectTitle] = useState(localStorage.getItem("projectTitle") || "")
   const [projectType, setProjectType] = useState(localStorage.getItem("projectType") || "movie")
@@ -63,10 +64,25 @@ function App() {
   })
   
   const [activeTab, setActiveTab] = useState(1)
-  const [transcodeQuality, setTranscodeQuality] = useState('proxy')
+  const [transcodeQuality, setTranscodeQuality] = useState('prores_proxy')
+  const [transcodeResolution, setTranscodeResolution] = useState('1080p')
   const [renameProxy, setRenameProxy] = useState(false)
+  const [autoCst, setAutoCst] = useState(false)
   const [reportsAvailable, setReportsAvailable] = useState(false)
   const [reportCacheBuster, setReportCacheBuster] = useState(Date.now())
+  const [aboutOpen, setAboutOpen] = useState(false)
+  const [trialStatus, setTrialStatus] = useState({ days_remaining: 30, expired: false })
+  
+  useEffect(() => {
+    fetch('/api/trial-status')
+      .then(res => res.json())
+      .then(data => setTrialStatus(data))
+      .catch(err => console.error("Failed to fetch trial status:", err))
+  }, [])
+  
+  useEffect(() => {
+    setAutoCst(projectType === 'series')
+  }, [projectType])
   const [projectRoot, setProjectRoot] = useState(localStorage.getItem("projectRoot") || "")
   const [dbClips, setDbClips] = useState([])
   const [dbSearchQuery, setDbSearchQuery] = useState("")
@@ -75,6 +91,8 @@ function App() {
   const [searchScene, setSearchScene] = useState("")
   const [scanningDb, setScanningDb] = useState(false)
   const [thermalSafe, setThermalSafe] = useState(true)
+  const [proxyStructure, setProxyStructure] = useState(localStorage.getItem("proxyStructure") || "flat")
+  const [stillsStructure, setStillsStructure] = useState(localStorage.getItem("stillsStructure") || "flat")
   const [ingestType, setIngestType] = useState('camera') // 'camera' or 'sound'
 
   const [recentProjects, setRecentProjects] = useState(() => {
@@ -128,6 +146,8 @@ function App() {
     localStorage.setItem("episode", episode)
     localStorage.setItem("projectCode", projectCode)
     localStorage.setItem("ingestType", ingestType)
+    localStorage.setItem("proxyStructure", proxyStructure)
+    localStorage.setItem("stillsStructure", stillsStructure)
     localStorage.setItem("additionalDestDirs", JSON.stringify(additionalDestDirs))
   }, [srcDir, destDir, projectTitle, director, dop, loader, location, projectRoot, projectType, episode, projectCode, ingestType, additionalDestDirs])
 
@@ -336,7 +356,8 @@ function App() {
           loader: loader,
           shoot_date: shootDate || new Date().toISOString().split('T')[0],
           location: location,
-          ingest_type: ingestType
+          ingest_type: ingestType,
+          card_name: cardName
         })
       })
       const data = await res.json()
@@ -439,7 +460,12 @@ function App() {
         loader: loader,
         shoot_date: shootDate,
         location: location,
-        thermal_safe: thermalSafe
+        thermal_safe: thermalSafe,
+        auto_cst: autoCst,
+        proxy_structure: proxyStructure,
+        stills_structure: stillsStructure,
+        quality: transcodeQuality,
+        resolution: transcodeResolution
       })
     })
     const data = await res.json()
@@ -487,6 +513,24 @@ function App() {
     }
   }
 
+
+  const handlePreview = async (clipPath) => {
+    if (!clipPath) return;
+    try {
+      const res = await fetch('http://127.0.0.1:8000/api/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clip_path: clipPath, mode: 'fullscreen' })
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        alert("Preview error: " + (data.detail || "Unknown"));
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
   const renderStatus = (rating) => {
     if (rating === 'OK') return <span className="status-indicator status-ok"></span>
     if (rating === 'ALT') return <span className="status-indicator status-alt"></span>
@@ -506,7 +550,7 @@ function App() {
   }
 
   return (
-    <div className="app-container">
+    <>
       {splashState !== 'gone' && (
         <div className={`splash-screen ${splashState === 'flying' ? 'hide' : ''}`}>
           <img src="/logo.png" alt="LoaderFlow Logo" className="splash-logo" />
@@ -516,6 +560,24 @@ function App() {
           </div>
         </div>
       )}
+      
+      {trialStatus?.expired && (
+        <div className="trial-expired-overlay">
+          <div className="trial-expired-content">
+            <div style={{fontSize: '48px', marginBottom: '20px'}}>⚠️</div>
+            <h1 style={{color: '#ff4444', marginBottom: '10px'}}>Trial Expired</h1>
+            <p style={{color: '#ccc', marginBottom: '30px', fontSize: '16px', lineHeight: '1.5'}}>
+              Your 30-day trial for LoaderFlow has expired.<br/>
+              Please purchase a license to continue using the application.
+            </p>
+            <button onClick={handleQuit} className="btn btn-danger" style={{padding: '12px 30px', fontSize: '16px'}}>
+              ⏻ Quit App
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="app-container">
       <div className="sidebar">
         <div className="sidebar-header">
           <h1>
@@ -571,9 +633,17 @@ function App() {
         </div>
         
         <div className="sidebar-footer">
-          <button onClick={handleQuit} className="btn btn-danger" style={{ width: '100%' }}>
+          <div style={{ textAlign: 'center', marginBottom: '10px', color: '#ff9900', fontSize: '11px', fontWeight: 'bold', letterSpacing: '1px' }}>
+            TRIAL: {trialStatus?.days_remaining || 0} DAYS LEFT
+          </div>
+          <button onClick={handleQuit} className="btn btn-danger" style={{ width: '100%', marginBottom: '10px' }}>
             ⏻ Quit App
           </button>
+          <div style={{ textAlign: 'center' }}>
+            <a href="#" onClick={(e) => { e.preventDefault(); setAboutOpen(true); }} style={{ color: '#888', fontSize: '11px', textDecoration: 'underline' }}>
+              About & Disclaimer
+            </a>
+          </div>
         </div>
       </div>
 
@@ -656,6 +726,11 @@ function App() {
               </div>
             </div>
             <div className="form-group">
+              <label>Source Card Name / Number</label>
+              <input type="text" value={cardName} onChange={e => setCardName(e.target.value)} placeholder="e.g. Card_A001" />
+            </div>
+            
+            <div className="form-group">
               <label>Primary Ingest Destination (dest 1)</label>
               <div className="input-row">
                 <input type="text" value={destDir} readOnly placeholder="Select destination directory..." />
@@ -667,13 +742,32 @@ function App() {
                   <span style={{ color: 'var(--text-main)', fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
                     {(() => {
                       const safeTitle = projectTitle.replace(/ /g, '_')
-                      const basename = destDir.split('/').pop()
                       let p = destDir
-                      if (basename !== safeTitle && basename !== projectTitle) {
-                        p += `/${safeTitle}`
-                      }
+                      
                       if (projectType === 'series' && episode) {
-                        p += `/${projectCode}_Eps${episode}`
+                        const safeEpisode = episode.replace(/ /g, '_')
+                        const expectedEpisodeName = `${projectCode}_Eps${safeEpisode}`
+                        
+                        const parts = p.split('/')
+                        const lastPart = parts[parts.length - 1]
+                        const secondToLast = parts.length > 1 ? parts[parts.length - 2] : ''
+                        
+                        if (lastPart === expectedEpisodeName && secondToLast === safeTitle) {
+                          // Already correct
+                        } else {
+                          p += `/${safeTitle}/${expectedEpisodeName}`
+                        }
+                      } else {
+                        const parts = p.split('/')
+                        const lastPart = parts[parts.length - 1]
+                        if (lastPart !== safeTitle) {
+                          p += `/${safeTitle}`
+                        }
+                      }
+                      
+                      if (cardName) {
+                        const safeCardName = cardName.replace(/ /g, '_')
+                        p += `/${ingestType === 'sound' ? 'ingested_audio' : 'ingested_raw'}/${safeCardName}`
                       }
                       return p
                     })()}
@@ -708,39 +802,8 @@ function App() {
                 </div>
               ))}
             </div>
-            <div className="form-group">
-              <label>
-                3D LUT 1 (.cube) 
-                {projectType === 'series' ? 
-                  <span style={{ color: 'var(--danger)', marginLeft: '0.5rem', fontWeight: 'bold' }}>(REQUIRED FOR SERIES)</span> : 
-                  <span style={{ color: 'var(--text-muted)', marginLeft: '0.5rem' }}>(Optional)</span>
-                }
-              </label>
-              <div className="input-row">
-                <input type="text" value={lutDir} onChange={(e) => setLutDir(e.target.value)} placeholder="Select or type LUT path..." />
-                <button className="btn btn-secondary" onClick={() => openPicker('lut')}>Browse</button>
-              </div>
-            </div>
-            <div className="form-group">
-              <label>Compare 3D LUT 2 (.cube) (Optional)</label>
-              <div className="input-row">
-                <input type="text" value={lut2Dir} onChange={(e) => setLut2Dir(e.target.value)} placeholder="Select secondary LUT for comparison..." />
-                <button className="btn btn-secondary" onClick={() => openPicker('lut2')}>Browse</button>
-              </div>
-            </div>
-            <div className="form-group">
-              <label>Transcode Engine</label>
-              <div className="input-row" style={{ gap: '1.5rem', color: 'var(--text-muted)' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  <input type="radio" name="engine" value="ffmpeg" checked={engine === 'ffmpeg'} onChange={() => setEngine('ffmpeg')} />
-                  FFmpeg (Fast, Standard)
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  <input type="radio" name="engine" value="resolve" checked={engine === 'resolve'} onChange={() => setEngine('resolve')} />
-                  DaVinci Resolve (All RAW Formats)
-                </label>
-              </div>
-            </div>
+
+
             
             <button 
               className="btn btn-primary" 
@@ -793,6 +856,24 @@ function App() {
               </div>
               <div style={{ display: 'flex', gap: '1.5rem', marginBottom: '1.5rem', color: 'var(--text-muted)', fontSize: '0.875rem', flexWrap: 'wrap' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                  Proxy Structure:
+                  <select value={proxyStructure} onChange={(e) => setProxyStructure(e.target.value)} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
+                    <option value="flat">Flat (1 folder)</option>
+                    <option value="by_card">By Card (e.g. Card_A/)</option>
+                    <option value="by_scene_take">By Scene & Take (Smart Symlink)</option>
+                  </select>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                  Stills Structure:
+                  <select value={stillsStructure} onChange={(e) => setStillsStructure(e.target.value)} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
+                    <option value="flat">Flat (1 folder)</option>
+                    <option value="by_card">By Card (e.g. Card_A/)</option>
+                    <option value="by_scene_take">By Scene & Take</option>
+                  </select>
+                </label>
+              </div>
+              <div style={{ display: 'flex', gap: '1.5rem', marginBottom: '1.5rem', color: 'var(--text-muted)', fontSize: '0.875rem', flexWrap: 'wrap' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
                   <input type="checkbox" checked={renameProxy} onChange={(e) => setRenameProxy(e.target.checked)} />
                   Rename output using metadata (Card_Scene_Shot_Take)
                 </label>
@@ -801,13 +882,84 @@ function App() {
                   Thermal Safe Mode (Limit CPU Load)
                 </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  Quality:
-                  <select value={transcodeQuality} onChange={(e) => setTranscodeQuality(e.target.value)} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
-                    <option value="proxy">Proxy (ProRes Proxy / DNxHR SQ)</option>
-                    <option value="final">Final (ProRes 422 HQ / DNxHR HQX)</option>
+                  <input type="checkbox" checked={autoCst} onChange={(e) => setAutoCst(e.target.checked)} />
+                  Auto Color Space Transform to Rec.709
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                  Resolution:
+                  <select value={transcodeResolution} onChange={(e) => setTranscodeResolution(e.target.value)} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
+                    <option value="720p">HD (720p)</option>
+                    <option value="1080p">FHD (1080p)</option>
+                    <option value="2k">2K</option>
+                    <option value="4k">4K</option>
+                    <option value="same">Same as Source</option>
+                  </select>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                  Codec:
+                  <select 
+                    value={transcodeQuality} 
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTranscodeQuality(val);
+                      if (val === 'prores_proxy' || val === 'dnxhr_lb') {
+                        setTranscodeResolution('1080p');
+                      } else {
+                        setTranscodeResolution('same');
+                      }
+                    }} 
+                    style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}
+                  >
+                    <optgroup label="Apple ProRes">
+                      <option value="prores_proxy">ProRes Proxy</option>
+                      <option value="prores_lt">ProRes 422 LT</option>
+                      <option value="prores_sq">ProRes 422</option>
+                      <option value="prores_hq">ProRes 422 HQ</option>
+                      <option value="prores_4444">ProRes 4444</option>
+                    </optgroup>
+                    <optgroup label="Avid DNxHR">
+                      <option value="dnxhr_lb">DNxHR LB (Proxy)</option>
+                      <option value="dnxhr_sq">DNxHR SQ (LT)</option>
+                      <option value="dnxhr_hq">DNxHR HQ (SQ)</option>
+                      <option value="dnxhr_hqx">DNxHR HQX (HQ)</option>
+                      <option value="dnxhr_444">DNxHR 444 (4444)</option>
+                    </optgroup>
                   </select>
                 </label>
               </div>
+            <div className="form-group">
+              <label>
+                3D LUT 1 (.cube) 
+                {projectType === 'series' ? 
+                  <span style={{ color: 'var(--danger)', marginLeft: '0.5rem', fontWeight: 'bold' }}>(REQUIRED FOR SERIES)</span> : 
+                  <span style={{ color: 'var(--text-muted)', marginLeft: '0.5rem' }}>(Optional)</span>
+                }
+              </label>
+              <div className="input-row">
+                <input type="text" value={lutDir} onChange={(e) => setLutDir(e.target.value)} placeholder="Select or type LUT path..." />
+                <button className="btn btn-secondary" onClick={() => openPicker('lut')}>Browse</button>
+              </div>
+            </div>
+            <div className="form-group">
+              <label>Compare 3D LUT 2 (.cube) (Optional)</label>
+              <div className="input-row">
+                <input type="text" value={lut2Dir} onChange={(e) => setLut2Dir(e.target.value)} placeholder="Select secondary LUT for comparison..." />
+                <button className="btn btn-secondary" onClick={() => openPicker('lut2')}>Browse</button>
+              </div>
+            </div>
+            <div className="form-group">
+              <label>Transcode Engine</label>
+              <div className="input-row" style={{ gap: '1.5rem', color: 'var(--text-muted)' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                  <input type="radio" name="engine" value="ffmpeg" checked={engine === 'ffmpeg'} onChange={() => setEngine('ffmpeg')} />
+                  FFmpeg (Fast, Standard)
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                  <input type="radio" name="engine" value="resolve" checked={engine === 'resolve'} onChange={() => setEngine('resolve')} />
+                  DaVinci Resolve (All RAW Formats)
+                </label>
+              </div>
+            </div>
               <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
                 <button className="btn btn-secondary" onClick={handleTranscode} disabled={progressState?.status === 'running' || clips.length === 0}>🔄 Transcode & Stills</button>
               </div>
@@ -837,7 +989,7 @@ function App() {
               </div>
             </div>
 
-            {progressState && (
+            {progressState && (progressState.overall_status === 'running' || progressState.overall_status === 'error' || progressState.status === 'running' || progressState.status === 'error') && progressState.progress !== undefined && (
               <div className="progress-container" style={{ marginBottom: '1.5rem' }}>
                 <div className="progress-text">
                   <span>{progressState.description}</span>
@@ -846,7 +998,7 @@ function App() {
                 <div className="progress-bar-bg">
                   <div 
                     className="progress-bar-fill" 
-                    style={{ width: `${progressState.progress}%`, background: progressState.status === 'error' ? 'var(--danger)' : '' }}
+                    style={{ width: `${progressState.progress || 0}%`, background: progressState.status === 'error' || progressState.overall_status === 'error' ? 'var(--danger)' : '' }}
                   ></div>
                 </div>
               </div>
@@ -862,9 +1014,14 @@ function App() {
                   )}
                   
                   <div className="clip-info">
-                    <div className="clip-name">
-                      {renderStatus(clip.rating)}
-                      {clip.name}
+                    <div className="clip-name" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div>
+                        {renderStatus(clip.rating)}
+                        {clip.name}
+                      </div>
+                      {(clip.proxy_path || clip.proxy_path_symlink) && (
+                        <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', marginLeft: '0.5rem' }} onClick={() => handlePreview(clip.proxy_path_symlink || clip.proxy_path)}>🖥️ Preview</button>
+                      )}
                     </div>
                     <div className="clip-meta">
                       <span className="badge">{clip.resolution}</span>
@@ -929,7 +1086,7 @@ function App() {
             <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
               <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px' }}>
                 <button className="btn btn-secondary" onClick={() => handleOpenReport('pdf')} style={{ flex: 1 }}>📄 Open PDF Native</button>
-                <button className="btn btn-secondary" onClick={() => handleOpenReport('html_shoot')} style={{ flex: 1 }}>🌐 Open HTML Native</button>
+                <button className="btn btn-secondary" onClick={() => handleOpenReport('html_shoot')} style={{ flex: 1 }}>🌐 Open External View (Browser)</button>
                 <button className="btn btn-success" onClick={() => openPicker('export_reports_dest')} style={{ flex: 1 }}>💾 Copy to Flashdisk/Drive</button>
               </div>
               <iframe 
@@ -946,7 +1103,7 @@ function App() {
             <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
               <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px' }}>
                 <button className="btn btn-secondary" onClick={() => handleOpenReport('pdf')} style={{ flex: 1 }}>📄 Open PDF Native</button>
-                <button className="btn btn-secondary" onClick={() => handleOpenReport('html_gallery')} style={{ flex: 1 }}>🌐 Open HTML Native</button>
+                <button className="btn btn-secondary" onClick={() => handleOpenReport('html_gallery')} style={{ flex: 1 }}>🌐 Open External View (Browser)</button>
                 <button className="btn btn-success" onClick={() => openPicker('export_reports_dest')} style={{ flex: 1 }}>💾 Copy to Flashdisk/Drive</button>
               </div>
               <iframe 
@@ -1085,7 +1242,41 @@ function App() {
         onSelect={handlePickerSelect}
         pickFile={pickerTarget === 'lut' || pickerTarget === 'lut2'}
       />
+
+      {aboutOpen && (
+        <div className="modal-overlay" onClick={() => setAboutOpen(false)}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }}>
+            <div className="modal-header">
+              <h3>About LoaderFlow</h3>
+              <button className="close-button" onClick={() => setAboutOpen(false)}>✕</button>
+            </div>
+            <div className="modal-body" style={{ lineHeight: '1.6', fontSize: '14px', color: '#ccc', padding: '20px' }}>
+              <div style={{ textAlign: 'center', marginBottom: '20px' }}>
+                <h2 style={{ color: '#ff9900', margin: '0 0 5px 0' }}>LOADERFLOW</h2>
+                <div style={{ fontSize: '12px', letterSpacing: '2px' }}>DATA PROTECTION SUITE</div>
+                <div style={{ marginTop: '10px', color: '#888' }}>Release BETA 1</div>
+              </div>
+              <hr style={{ borderColor: '#333', margin: '15px 0' }}/>
+              <p style={{ color: '#ff5555', fontWeight: 'bold' }}>DISCLAIMER OF LIABILITY</p>
+              <p style={{ marginBottom: '15px' }}>
+                LoaderFlow is provided "as is", without warranty of any kind, express or implied. 
+                In no event shall the authors or copyright holders be liable for any claim, 
+                damages, data loss, or other liability arising from, out of, or in connection 
+                with the software or the use or other dealings in the software.
+              </p>
+              <p>
+                Always verify your backups and checksums independently before formatting any camera media.
+                The user assumes all responsibility for data integrity during the offload and transcoding process.
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-primary" onClick={() => setAboutOpen(false)}>I Understand</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
+    </>
   )
 }
 

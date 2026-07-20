@@ -4,7 +4,10 @@ import json
 import urllib.request
 import urllib.error
 
-TOKEN = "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"
+TOKEN = os.environ.get("GITHUB_TOKEN")
+if not TOKEN:
+    print("Error: GITHUB_TOKEN environment variable is not set.")
+    sys.exit(1)
 REPO = "yokitea/loader_run"
 TAG = "v1.0.0-beta"
 NAME = "LoaderFlow Beta 1"

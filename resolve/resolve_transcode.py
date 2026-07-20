@@ -62,11 +62,15 @@ def main():
     parser.add_argument("dest_dir")
     parser.add_argument("--rename", action="store_true")
     parser.add_argument("--quality", default="proxy")
+    parser.add_argument("--resolution", default="same")
+    parser.add_argument("--auto-cst", action="store_true")
     
     args, unknown = parser.parse_known_args()
     dest_dir = args.dest_dir
     rename = args.rename
     quality = args.quality
+    resolution = args.resolution
+    auto_cst = args.auto_cst
     metadata_path = os.path.join(dest_dir, "metadata.json")
     if not os.path.exists(metadata_path):
         print(f"ERROR: metadata.json not found in {dest_dir}")
@@ -90,6 +94,12 @@ def main():
     
     if not project:
         project = project_manager.CreateProject("LoaderFlow_Transcode")
+        
+    if auto_cst:
+        project.SetSetting("colorScienceMode", "davinciYRGBColorManaged")
+        project.SetSetting("rcmPresetMode", "Custom")
+        project.SetSetting("rcmOutputColorSpace", "Rec.709")
+        project.SetSetting("rcmOutputGamma", "Gamma 2.4")
         
     media_pool = project.GetMediaPool()
     root_folder = media_pool.GetRootFolder()
@@ -147,20 +157,44 @@ def main():
         media_pool.AppendToTimeline([clip_item])
         project.SetCurrentTimeline(timeline)
         
-        if sys.platform.startswith("win"):
-            codec = "DNxHR SQ" if quality == "proxy" else "DNxHR HQX"
+        if quality.startswith("dnxhr"):
+            win_map = {
+                "dnxhr_lb": "DNxHR LB",
+                "dnxhr_sq": "DNxHR SQ",
+                "dnxhr_hq": "DNxHR HQ",
+                "dnxhr_hqx": "DNxHR HQX",
+                "dnxhr_444": "DNxHR 444"
+            }
+            codec = win_map.get(quality, "DNxHR SQ")
         else:
-            codec = "Apple ProRes 422 Proxy" if quality == "proxy" else "Apple ProRes 422 HQ"
+            mac_map = {
+                "prores_proxy": "Apple ProRes 422 Proxy",
+                "prores_lt": "Apple ProRes 422 LT",
+                "prores_sq": "Apple ProRes 422",
+                "prores_hq": "Apple ProRes 422 HQ",
+                "prores_4444": "Apple ProRes 4444"
+            }
+            codec = mac_map.get(quality, "Apple ProRes 422 Proxy")
 
         settings = {
             "SelectAllFrames": True,
             "TargetDir": proxy_dir,
             "CustomName": proxy_filename,
-            "FormatWidth": 1920,
-            "FormatHeight": 1080,
             "Format": "mov",
             "Codec": codec
         }
+        
+        if resolution != "same":
+            res_map = {
+                "720p": (1280, 720),
+                "1080p": (1920, 1080),
+                "2k": (2048, 1080),
+                "4k": (3840, 2160)
+            }
+            if resolution in res_map:
+                w, h = res_map[resolution]
+                settings["FormatWidth"] = w
+                settings["FormatHeight"] = h
         
         project.SetRenderSettings(settings)
             
