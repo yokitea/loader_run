@@ -25,6 +25,12 @@ from cli.exporters import export_json, export_edl, export_html_report, export_fc
 
 app = FastAPI(title="LoaderFlow API")
 
+try:
+    from api.config_manager import router as config_router
+    app.include_router(config_router)
+except ImportError as e:
+    print(f"Warning: Failed to import config_manager router: {e}")
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -74,6 +80,8 @@ class TranscodeRequest(BaseModel):
     auto_cst: Optional[bool] = False
     proxy_structure: Optional[str] = "flat"
     stills_structure: Optional[str] = "flat"
+    skip_existing: Optional[bool] = True
+    selected_cards: Optional[list[str]] = []
 
 class FcpExportRequest(BaseModel):
     dest_dir: str
@@ -439,7 +447,7 @@ def update_tag(req: TagRequest):
 
 
 
-def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, auto_cst: bool = False, proxy_structure: str = "flat", stills_structure: str = "flat"):
+def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, auto_cst: bool = False, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None):
     try:
         job_progress[job_id] = {"status": "running", "progress": 0, "description": f"Starting transcode using {engine}..."}
         
@@ -493,6 +501,11 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     else:
                         card = "Unknown_Card"
                         
+                # Skip if card is not in selected_cards
+                if selected_cards and card not in selected_cards:
+                    # Still consider it "done" for progress math but skipped
+                    continue
+                        
                 scene = str(c.get("scene", "")).replace("/", "-").replace("\\", "-") or "No_Scene"
                 take = str(c.get("take", "")).replace("/", "-").replace("\\", "-") or "No_Take"
                 
@@ -522,6 +535,12 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 os.makedirs(still_base_path, exist_ok=True)
                 
                 still_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
+                
+                # Check skip existing
+                if skip_existing and c.get("proxy_path") and os.path.exists(c["proxy_path"]) and os.path.getsize(c["proxy_path"]) > 0:
+                    base_prog = (idx / len(clips)) * 100
+                    job_progress[job_id] = {"status": "running", "progress": base_prog + (100/len(clips)), "description": f"Skipping {clip_name} (Already exists)"}
+                    continue
                 
                 # Transcode logic (Proxy / Final)
                 base_prog = (idx / len(clips)) * 100
@@ -812,7 +831,9 @@ async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTas
         req.thermal_safe,
         req.auto_cst,
         req.proxy_structure,
-        req.stills_structure
+        req.stills_structure,
+        req.skip_existing,
+        req.selected_cards
     )
     return {"job_id": job_id}
 

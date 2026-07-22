@@ -55,6 +55,22 @@ def download_ffmpeg():
         os.chmod(dest_ffmpeg, 0o755)
         # Cleanup
         os.remove(zip_path)
+        
+        # Download ffprobe for Mac
+        print("Downloading FFprobe for Mac...")
+        ffprobe_url = "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip"
+        ffprobe_zip = "ffprobe_mac.zip"
+        req_ff = urllib.request.Request(ffprobe_url, headers={'User-Agent': 'Mozilla/5.0'})
+        try:
+            with urllib.request.urlopen(req_ff, timeout=60, context=context) as response, open(ffprobe_zip, 'wb') as out_file:
+                shutil.copyfileobj(response, out_file)
+            
+            with zipfile.ZipFile(ffprobe_zip, 'r') as zip_ref:
+                zip_ref.extract("ffprobe", path=os.path.join(final_path, "bin"))
+            os.chmod(os.path.join(final_path, "bin", "ffprobe"), 0o755)
+            os.remove(ffprobe_zip)
+        except Exception as e:
+            print(f"Warning: Failed to download/extract ffprobe for mac: {e}")
     else:
         with zipfile.ZipFile(zip_path, 'r') as zip_ref:
             zip_ref.extractall(extract_path)
@@ -93,13 +109,38 @@ def main():
     subprocess.run([sys.executable, "-m", "pip", "install", "pyinstaller"], check=True)
     
     print("\n4. Packaging with PyInstaller...")
+    
+    if sys.platform.startswith("darwin"):
+        entitlements_content = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <key>com.apple.security.cs.disable-executable-page-protection</key>
+    <true/>
+    <key>com.apple.security.files.user-selected.read-write</key>
+    <true/>
+    <key>com.apple.security.files.downloads.read-write</key>
+    <true/>
+    <key>com.apple.security.device.usb</key>
+    <true/>
+</dict>
+</plist>"""
+        with open("entitlements.plist", "w") as f:
+            f.write(entitlements_content)
+
     # Create the pyinstaller command
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm",
         "--onedir" if sys.platform.startswith("darwin") else "--onefile",
         "--windowed" if sys.platform.startswith("darwin") else "--console",
-        "--name", "LoaderFlow", "--icon", "Icon/loaderflow_final.icns" if sys.platform.startswith("darwin") else "ICON_LOADERFLOW_FINAL.png",
+        "--name", "LoaderFlow", "--icon", "Icon/loaderflow_final.icns" if sys.platform.startswith("darwin") else "Icon/loaderflow_final_orange.ico",
         "--add-data", f"frontend/dist{os.pathsep}frontend/dist",
         "--add-data", f"resolve{os.pathsep}resolve",
         "--add-data", f"cli{os.pathsep}cli",
@@ -123,10 +164,26 @@ def main():
         "--hidden-import", "pydantic",
         "--hidden-import", "fastapi",
         "--hidden-import", "starlette",
-        "--hidden-import", "xhtml2pdf",
-        "start_app.py"
+        "--hidden-import", "fpdf",
     ]
+    
+    if sys.platform.startswith("darwin"):
+        cmd.extend(["--codesign-identity", "-", "--osx-entitlements-file", "entitlements.plist"])
+        
+    cmd.append("start_app.py")
+    
+    # Pre-build cleanup: remove old app bundle to avoid ExFAT ._* ghost file issues
+    if sys.platform.startswith("darwin"):
+        for old_path in ["dist/LoaderFlow.app", "dist/LoaderFlow"]:
+            full_path = os.path.join(root_dir, old_path)
+            if os.path.exists(full_path):
+                subprocess.run(["dot_clean", full_path], capture_output=True)
+                shutil.rmtree(full_path, ignore_errors=True)
+
     subprocess.run(cmd, check=True)
+    
+    if sys.platform.startswith("darwin") and os.path.exists("entitlements.plist"):
+        os.remove("entitlements.plist")
     
     # Custom macOS Info.plist injection for the native "About" menu
     if sys.platform.startswith("darwin"):
@@ -138,12 +195,31 @@ def main():
             pl["CFBundleShortVersionString"] = "Release BETA 1"
             pl["CFBundleVersion"] = "1.0.0"
             pl["NSHumanReadableCopyright"] = "Copyright © 2026 LoaderFlow. All rights reserved."
+            # macOS Privacy Prompts for File Access
+            pl["NSDocumentsFolderUsageDescription"] = "LoaderFlow needs access to your Documents folder to load LUTs and project files."
+            pl["NSDesktopFolderUsageDescription"] = "LoaderFlow needs access to your Desktop to save files and logs."
+            pl["NSDownloadsFolderUsageDescription"] = "LoaderFlow needs access to your Downloads folder."
+            pl["NSRemovableVolumesUsageDescription"] = "LoaderFlow needs access to external drives and camera cards for ingest and backup."
+            pl["NSNetworkVolumesUsageDescription"] = "LoaderFlow needs access to network drives for ingest and backup."
             with open(plist_path, "wb") as fp:
                 plistlib.dump(pl, fp)
+        
+        # Inject RED SDK redistributable dylibs (exclude macOS ._* metadata files)
+        red_src = os.path.join(root_dir, "RED", "R3DSDK", "R3DSDKv9_2_1", "Redistributable", "mac")
+        red_dest = os.path.join(root_dir, "dist", "LoaderFlow.app", "Contents", "Resources", "cli", "transcoders", "red")
+        if os.path.exists(red_src) and os.path.exists(red_dest):
+            print("Injecting RED SDK dylibs into app bundle...")
+            for f in os.listdir(red_src):
+                if f.endswith(".dylib") and not f.startswith("._"):
+                    src_file = os.path.join(red_src, f)
+                    dst_file = os.path.join(red_dest, f)
+                    shutil.copy2(src_file, dst_file)
+                    os.chmod(dst_file, 0o755)
+            print("RED SDK dylibs injected.")
     
     print("\n5. Packaging Wiping Utility & Fix Scripts...")
     scripts_to_copy = [
-        "LoaderFlow_Wipe_Traces.command", 
+        "LoaderFlow_Uninstaller.command", 
         "LoaderFlow_Fix_Mac_Block.command",
         "LoaderFlow_User_Guide.md"
     ]
@@ -155,6 +231,26 @@ def main():
     
     print("\n=== Build Complete! ===")
     print("Check the 'dist' folder for LoaderFlow.exe (or .app)")
+    
+    if not sys.platform.startswith("darwin"):
+        print("\n6. Building Windows Installer (Inno Setup)...")
+        # Check for ISCC.exe in typical installation paths
+        iscc_paths = [
+            r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            r"C:\Program Files\Inno Setup 6\ISCC.exe",
+            os.path.expanduser(r"~\AppData\Local\Programs\Inno Setup 6\ISCC.exe")
+        ]
+        iscc_path = next((p for p in iscc_paths if os.path.exists(p)), None)
+        
+        if iscc_path:
+            if os.path.exists("LoaderFlow.iss"):
+                print("Running Inno Setup compiler...")
+                subprocess.run([iscc_path, "LoaderFlow.iss"], cwd=root_dir, check=True)
+                print("Check the 'dist' folder for LoaderFlow_Setup_Windows.exe")
+            else:
+                print("Warning: LoaderFlow.iss not found.")
+        else:
+            print("Warning: Inno Setup compiler (ISCC.exe) not found. Skipping installer build.")
 
 if __name__ == "__main__":
     main()

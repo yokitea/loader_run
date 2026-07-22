@@ -7,5 +7,6 @@ python-multipart
 pydantic
 pywebview
 xxhash
-xhtml2pdf
+fpdf2
 xxhash
+pyaaf2

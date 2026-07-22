@@ -385,49 +385,60 @@ def export_html_report(clips_data, output_path, project_metadata=None):
         
     html = html.replace("{total_clips}", str(len(clips_data))).replace("{gen_date}", now_str).replace("{project_details_html}", project_details_html)
     
+    # Group clips by card
+    grouped_clips = {}
     for clip in clips_data:
-        still_rel_path = ""
-        if clip.get("still_path"):
-            # Make path relative to report file for portability
-            still_rel_path = os.path.relpath(clip['still_path'], os.path.dirname(output_path)).replace("\\", "/")
+        card = clip.get("card") or "Unknown_Card"
+        if card not in grouped_clips:
+            grouped_clips[card] = []
+        grouped_clips[card].append(clip)
+        
+    for card, card_clips in grouped_clips.items():
+        html += f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px;'>Card: {card}</h2></div>\n"
+        
+        for clip in card_clips:
+            still_rel_path = ""
+            if clip.get("still_path"):
+                # Make path relative to report file for portability
+                still_rel_path = os.path.relpath(clip['still_path'], os.path.dirname(output_path)).replace("\\", "/")
+                
+            badge_class = clip.get("rating", "").lower() or "none"
+            card_class = clip.get("rating", "") or "NONE"
             
-        badge_class = clip.get("rating", "").lower() or "none"
-        card_class = clip.get("rating", "") or "NONE"
-        
-        still_html = f"<img src='{still_rel_path}' alt='Still'>" if still_rel_path and os.path.exists(clip["still_path"]) else "<span class='no-image'>No Still Grab</span>"
-        
-        notes_html = f"<div class='meta-notes'><span>Notes</span>{clip['notes']}</div>" if clip.get("notes") else ""
-        
-        html += f"""
-        <div class="clip-card {card_class}">
-            <div class="thumbnail-container">
-                {still_html}
+            still_html = f"<img src='{still_rel_path}' alt='Still'>" if still_rel_path and os.path.exists(clip["still_path"]) else "<span class='no-image'>No Still Grab</span>"
+            
+            notes_html = f"<div class='meta-notes'><span>Notes</span>{clip['notes']}</div>" if clip.get("notes") else ""
+            
+            html += f"""
+            <div class="clip-card {card_class}">
+                <div class="thumbnail-container">
+                    {still_html}
+                </div>
+                <div class="clip-info">
+                    <div class="clip-info-header">
+                        <div class="clip-name">{clip['name']}</div>
+                        <span class="rating-badge {badge_class}">{clip.get('rating') or 'UNRATED'}</span>
+                    </div>
+                    <div class="meta-field">
+                        <span>Scene / Take</span>
+                        SCENE: <strong>{clip.get('scene') or '-'}</strong> | TAKE: <strong>{clip.get('take') or '-'}</strong>
+                    </div>
+                    <div class="meta-field">
+                        <span>Timecode Range</span>
+                        {clip.get('start_tc')} &rarr; {clip.get('end_tc')}
+                    </div>
+                    <div class="meta-field">
+                        <span>Duration & FPS</span>
+                        {clip.get('duration_seconds', 0):.2f}s @ {clip.get('fps', 0):.3f} fps
+                    </div>
+                    <div class="meta-field">
+                        <span>Resolution</span>
+                        {clip.get('resolution')}
+                    </div>
+                    {notes_html}
+                </div>
             </div>
-            <div class="clip-info">
-                <div class="clip-info-header">
-                    <div class="clip-name">{clip['name']}</div>
-                    <span class="rating-badge {badge_class}">{clip.get('rating') or 'UNRATED'}</span>
-                </div>
-                <div class="meta-field">
-                    <span>Scene / Take</span>
-                    SCENE: <strong>{clip.get('scene') or '-'}</strong> | TAKE: <strong>{clip.get('take') or '-'}</strong>
-                </div>
-                <div class="meta-field">
-                    <span>Timecode Range</span>
-                    {clip.get('start_tc')} &rarr; {clip.get('end_tc')}
-                </div>
-                <div class="meta-field">
-                    <span>Duration & FPS</span>
-                    {clip.get('duration_seconds'):.2f}s @ {clip.get('fps'):.3f} fps
-                </div>
-                <div class="meta-field">
-                    <span>Resolution</span>
-                    {clip.get('resolution')}
-                </div>
-                {notes_html}
-            </div>
-        </div>
-        """
+            """
         
     html += """
     </div>
@@ -439,137 +450,161 @@ def export_html_report(clips_data, output_path, project_metadata=None):
     print(f"Exported HTML Shoot List Report to: {output_path}")
 
 def export_pdf_report(clips_data, output_path, project_metadata=None):
-    """Generates a PDF DIT Report using xhtml2pdf."""
+    """Generates a PDF DIT Report using fpdf2."""
     try:
-        from xhtml2pdf import pisa
+        from fpdf import FPDF
     except ImportError:
-        print("xhtml2pdf not installed, skipping PDF generation.")
+        print("fpdf2 not installed, skipping PDF generation.")
         return
 
     if project_metadata is None: project_metadata = {}
     d = os.path.dirname(output_path)
     if d: os.makedirs(d, exist_ok=True)
     
-    html = """<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>LoaderFlow - DIT Report</title>
-    <style>
-        @page {
-            size: A4;
-            margin: 1cm;
-        }
-        body {
-            font-family: Helvetica, Arial, sans-serif;
-            font-size: 11px;
-            color: #333333;
-        }
-        .header {
-            border-bottom: 2px solid #333;
-            padding-bottom: 10px;
-            margin-bottom: 15px;
-        }
-        h1 {
-            margin: 0;
-            font-size: 24px;
-            color: #000;
-        }
-        .project-details {
-            margin-top: 10px;
-        }
-        .clip-card {
-            border: 1px solid #ccc;
-            margin-bottom: 10px;
-            padding: 8px;
-        }
-        .thumbnail-container {
-            width: 160px;
-            float: left;
-            margin-right: 15px;
-        }
-        .thumbnail-container img {
-            width: 160px;
-            max-height: 90px;
-        }
-        .clip-info {
-            float: left;
-            width: 480px;
-        }
-        .clear {
-            clear: both;
-        }
-        table {
-            width: 100%;
-            border-collapse: collapse;
-        }
-        td {
-            padding: 2px 0;
-        }
-        .label {
-            font-weight: bold;
-            color: #555;
-            width: 80px;
-        }
-    </style>
-</head>
-<body>
-    <div class="header">
-        <h1>LoaderFlow DIT Report</h1>
-        <div class="project-details">
-            <table>
-"""
-    if project_metadata:
-        html += f"<tr><td class='label'>Project:</td><td>{project_metadata.get('project_title', '-')}</td><td class='label'>Director:</td><td>{project_metadata.get('director', '-')}</td></tr>"
-        html += f"<tr><td class='label'>Date:</td><td>{project_metadata.get('shoot_date', '-')}</td><td class='label'>DoP:</td><td>{project_metadata.get('dop', '-')}</td></tr>"
-        html += f"<tr><td class='label'>Location:</td><td>{project_metadata.get('location', '-')}</td><td class='label'>Loader:</td><td>{project_metadata.get('loader', '-')}</td></tr>"
-        
-    html += f"""
-            </table>
-        </div>
-    </div>
-"""
-    for clip in clips_data:
-        still_abs_path = ""
-        if clip.get("still_path") and os.path.exists(clip["still_path"]):
-            still_abs_path = os.path.abspath(clip["still_path"])
-        
-        still_html = f"<img src='{still_abs_path}'/>" if still_abs_path else "<span>No Image</span>"
-        notes = clip.get('notes', '-') or '-'
-        
-        html += f"""
-    <div class="clip-card">
-        <div class="thumbnail-container">{still_html}</div>
-        <div class="clip-info">
-            <table>
-                <tr><td colspan="4"><strong>{clip['name']}</strong> (Rating: {clip.get('rating') or 'UNRATED'})</td></tr>
-                <tr>
-                    <td class="label">Scene:</td><td>{clip.get('scene', '-')}</td>
-                    <td class="label">Take:</td><td>{clip.get('take', '-')}</td>
-                </tr>
-                <tr>
-                    <td class="label">Start TC:</td><td>{clip.get('start_tc', '-')}</td>
-                    <td class="label">End TC:</td><td>{clip.get('end_tc', '-')}</td>
-                </tr>
-                <tr>
-                    <td class="label">Duration:</td><td>{clip.get('duration_seconds', 0):.1f}s</td>
-                    <td class="label">Format:</td><td>{clip.get('resolution', '-')} @ {clip.get('fps', 0):.2f}fps</td>
-                </tr>
-                <tr><td class="label">Notes:</td><td colspan="3">{notes}</td></tr>
-            </table>
-        </div>
-        <div class="clear"></div>
-    </div>
-"""
-    html += "</body></html>"
+    class DITReport(FPDF):
+        def header(self):
+            self.set_font("helvetica", "B", 18)
+            self.cell(0, 10, "LoaderFlow DIT Report", align="L", ln=True)
+            self.line(10, 20, 200, 20)
+            self.ln(5)
+            
+        def footer(self):
+            self.set_y(-15)
+            self.set_font("helvetica", "I", 8)
+            self.cell(0, 10, f"Page {self.page_no()}", align="C")
+
+    pdf = DITReport()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
     
-    with open(output_path, "w+b") as result_file:
-        pisa_status = pisa.CreatePDF(html, dest=result_file)
+    if project_metadata:
+        pdf.set_font("helvetica", "B", 10)
         
-    if pisa_status.err:
-        print(f"Error generating PDF: {pisa_status.err}")
-    else:
+        pdf.cell(20, 6, "Project:", ln=False)
+        pdf.set_font("helvetica", "", 10)
+        pdf.cell(70, 6, str(project_metadata.get('project_title', '-')), ln=False)
+        
+        pdf.set_font("helvetica", "B", 10)
+        pdf.cell(20, 6, "Director:", ln=False)
+        pdf.set_font("helvetica", "", 10)
+        pdf.cell(70, 6, str(project_metadata.get('director', '-')), ln=True)
+        
+        pdf.set_font("helvetica", "B", 10)
+        pdf.cell(20, 6, "Date:", ln=False)
+        pdf.set_font("helvetica", "", 10)
+        pdf.cell(70, 6, str(project_metadata.get('shoot_date', '-')), ln=False)
+        
+        pdf.set_font("helvetica", "B", 10)
+        pdf.cell(20, 6, "DoP:", ln=False)
+        pdf.set_font("helvetica", "", 10)
+        pdf.cell(70, 6, str(project_metadata.get('dop', '-')), ln=True)
+        
+        pdf.set_font("helvetica", "B", 10)
+        pdf.cell(20, 6, "Location:", ln=False)
+        pdf.set_font("helvetica", "", 10)
+        pdf.cell(70, 6, str(project_metadata.get('location', '-')), ln=False)
+        
+        pdf.set_font("helvetica", "B", 10)
+        pdf.cell(20, 6, "Loader:", ln=False)
+        pdf.set_font("helvetica", "", 10)
+        pdf.cell(70, 6, str(project_metadata.get('loader', '-')), ln=True)
+        
+        pdf.set_font("helvetica", "B", 10)
+        pdf.cell(20, 6, "DIT Vault:", ln=False)
+        pdf.set_font("helvetica", "B", 10)
+        vaccine = project_metadata.get('vaccine_status', 'Unsecured')
+        if vaccine == "Secured":
+            pdf.set_text_color(4, 211, 97) # Green
+            pdf.cell(70, 6, "Secured", ln=True)
+        else:
+            pdf.set_text_color(211, 47, 47) # Red
+            pdf.cell(70, 6, "Unsecured", ln=True)
+        pdf.set_text_color(0, 0, 0)
+        
+        pdf.ln(5)
+    
+    grouped_clips = {}
+    for clip in clips_data:
+        card = clip.get("card") or "Unknown_Card"
+        if card not in grouped_clips:
+            grouped_clips[card] = []
+        grouped_clips[card].append(clip)
+        
+    for card, card_clips in grouped_clips.items():
+        pdf.set_font("helvetica", "B", 14)
+        pdf.set_text_color(4, 211, 97)
+        pdf.cell(0, 10, f"Card: {card}", ln=True, border='B')
+        pdf.set_text_color(0, 0, 0)
+        pdf.ln(5)
+        
+        for clip in card_clips:
+            if pdf.get_y() > 240:
+                pdf.add_page()
+                
+            start_y = pdf.get_y()
+            
+            # Thumbnail
+            still_abs_path = ""
+            if clip.get("still_path") and os.path.exists(clip["still_path"]):
+                still_abs_path = os.path.abspath(clip["still_path"])
+                try:
+                    pdf.image(still_abs_path, x=10, y=start_y, w=60)
+                except Exception:
+                    pass
+            else:
+                pdf.set_xy(10, start_y)
+                pdf.set_font("helvetica", "I", 10)
+                pdf.cell(60, 30, "No Image", border=1, align="C")
+                
+            # Clip Info
+            pdf.set_xy(75, start_y)
+            pdf.set_font("helvetica", "B", 10)
+            pdf.cell(0, 6, f"{clip['name']} (Rating: {clip.get('rating') or 'UNRATED'})", ln=True)
+            
+            pdf.set_x(75)
+            pdf.set_font("helvetica", "B", 9)
+            pdf.cell(15, 5, "Scene:")
+            pdf.set_font("helvetica", "", 9)
+            pdf.cell(45, 5, str(clip.get('scene', '-')))
+            pdf.set_font("helvetica", "B", 9)
+            pdf.cell(15, 5, "Take:")
+            pdf.set_font("helvetica", "", 9)
+            pdf.cell(45, 5, str(clip.get('take', '-')), ln=True)
+            
+            pdf.set_x(75)
+            pdf.set_font("helvetica", "B", 9)
+            pdf.cell(20, 5, "Start TC:")
+            pdf.set_font("helvetica", "", 9)
+            pdf.cell(40, 5, str(clip.get('start_tc', '-')))
+            pdf.set_font("helvetica", "B", 9)
+            pdf.cell(20, 5, "End TC:")
+            pdf.set_font("helvetica", "", 9)
+            pdf.cell(40, 5, str(clip.get('end_tc', '-')), ln=True)
+            
+            pdf.set_x(75)
+            pdf.set_font("helvetica", "B", 9)
+            pdf.cell(15, 5, "Dur:")
+            pdf.set_font("helvetica", "", 9)
+            pdf.cell(45, 5, f"{float(clip.get('duration_seconds') or 0):.1f}s")
+            pdf.set_font("helvetica", "B", 9)
+            pdf.cell(15, 5, "Fmt:")
+            pdf.set_font("helvetica", "", 9)
+            pdf.cell(45, 5, f"{clip.get('resolution', '-')} @ {float(clip.get('fps') or 0):.2f}fps", ln=True)
+            
+            pdf.set_x(75)
+            pdf.set_font("helvetica", "B", 9)
+            pdf.cell(15, 5, "Notes:")
+            pdf.set_font("helvetica", "", 9)
+            pdf.multi_cell(0, 5, str(clip.get('notes', '-') or '-'))
+            
+            end_y = max(pdf.get_y(), start_y + 35)
+            pdf.set_y(end_y + 5)
+            
+    try:
+        pdf.output(output_path)
         print(f"Exported PDF Report to: {output_path}")
+    except Exception as e:
+        print(f"Error generating PDF: {e}")
 
 def export_ale(clips_data, output_path, project_metadata=None):
     """Generates an Avid Log Exchange (ALE) file for metadata handoff."""
@@ -616,6 +651,93 @@ def export_ale(clips_data, output_path, project_metadata=None):
         f.write("\n".join(lines))
     print(f"Exported ALE to: {output_path}")
 
+def export_aaf(clips_data, output_path, ok_only=False):
+    """Generates an AAF file using pyaaf2 for Avid Media Composer."""
+    try:
+        import aaf2
+    except ImportError:
+        print("pyaaf2 is not installed. Skipping AAF export.")
+        return
+
+    target_clips = clips_data
+    if ok_only:
+        target_clips = [c for c in clips_data if c.get("rating") == "OK"]
+        if not target_clips:
+            target_clips = clips_data # Fallback
+
+    if not target_clips:
+        return
+
+    fps = target_clips[0].get("fps", 24)
+    if abs(fps - 23.976) < 0.1:
+        edit_rate = "24000/1001"
+    elif abs(fps - 29.97) < 0.1:
+        edit_rate = "30000/1001"
+    else:
+        edit_rate = str(int(round(fps)))
+
+    with aaf2.open(output_path, 'w') as f:
+        # Create a Sequence (Timeline)
+        comp_mob = f.create.CompositionMob("LoaderFlow Timeline")
+        f.content.mobs.append(comp_mob)
+        seq = f.create.Sequence(media_kind="picture")
+        timeline_slot = comp_mob.create_picture_slot(edit_rate)
+        timeline_slot.segment = seq
+        
+        for clip in target_clips:
+            import os
+            name = os.path.splitext(clip['name'])[0]
+            file_path = clip.get("transcoded_path")
+            if not file_path and clip.get("folder_location"):
+                file_path = os.path.join(clip["folder_location"], name + ".mov")
+            
+            if file_path and not file_path.startswith("file://"):
+                file_url = "file://" + file_path
+            else:
+                file_url = file_path or ""
+                
+            length = int(clip.get("duration_seconds", 0) * fps)
+            if length == 0:
+                length = 100 # safe fallback
+                
+            # SourceMob
+            source_mob = f.create.SourceMob(f"{name} Source")
+            f.content.mobs.append(source_mob)
+            
+            loc = f.create.NetworkLocator()
+            loc['URLString'].value = file_url
+            desc = f.create.CDCIDescriptor()
+            desc.locator.append(loc)
+            
+            # Required CDCIDescriptor fields
+            desc['ComponentWidth'].value = 8
+            desc['HorizontalSubsampling'].value = 2
+            desc['StoredHeight'].value = 1080
+            desc['StoredWidth'].value = 1920
+            desc['FrameLayout'].value = 'FullFrame'
+            desc['VideoLineMap'].value = [0, 0]
+            desc['ImageAspectRatio'].value = "16/9"
+            desc['SampleRate'].value = edit_rate
+            desc['Length'].value = length
+            
+            source_mob.descriptor = desc
+            source_slot = source_mob.create_picture_slot(edit_rate)
+            
+            # MasterMob
+            master_mob = f.create.MasterMob(name)
+            f.content.mobs.append(master_mob)
+            master_slot = master_mob.create_picture_slot(edit_rate)
+            
+            # Link MasterMob to SourceMob
+            master_clip = source_mob.create_source_clip(slot_id=source_slot.slot_id, length=length)
+            master_slot.segment.components.append(master_clip)
+            
+            # Link Sequence to MasterMob
+            seq_clip = master_mob.create_source_clip(slot_id=master_slot.slot_id, length=length)
+            seq.components.append(seq_clip)
+
+    print(f"Exported AAF to: {output_path}")
+
 def export_gallery_report(clips_data, output_path, project_metadata=None):
     if project_metadata is None: project_metadata = {}
     
@@ -639,12 +761,16 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
     import copy
     report_clips = copy.deepcopy(clips_data)
     for c in report_clips:
-        if c.get("still_path"):
-            c['still_path'] = os.path.relpath(c['still_path'], os.path.dirname(output_path)).replace("\\", "/")
+        c['stills'] = {}
         if c.get("still_paths"):
             for k, v in c['still_paths'].items():
                 if v:
-                    c['still_paths'][k] = os.path.relpath(v, os.path.dirname(output_path)).replace("\\", "/")
+                    c['stills'][k] = os.path.relpath(v, os.path.dirname(output_path)).replace("\\", "/")
+        elif c.get("still_path"):
+             c['stills']['lut1'] = os.path.relpath(c['still_path'], os.path.dirname(output_path)).replace("\\", "/")
+             
+        if c.get("proxy_path") and os.path.exists(c["proxy_path"]):
+             c['proxy_rel'] = os.path.relpath(c['proxy_path'], os.path.dirname(output_path)).replace("\\", "/")
                     
     clips_json = json.dumps(report_clips)
     
@@ -779,6 +905,18 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             display: none;
         }
         .image-layer.active { display: block; }
+        
+        .video-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            display: none;
+            background: #000;
+        }
+        .video-layer.active { display: block; }
         
         .split-container {
             position: absolute;
@@ -980,11 +1118,13 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             <button class="view-btn" data-view="log">Log</button>
             <button class="view-btn" data-view="lut2">LUT 2</button>
             <button class="view-btn" data-view="split">Compare (Split)</button>
+            <button class="view-btn" data-view="play" style="color: var(--accent-gold);">▶ Play Proxy</button>
             <button class="view-btn" id="btn-external" style="background: #202024; border: 1px solid var(--border-color); color: var(--text-main); font-weight: bold; margin-left: 10px;" title="Open on External Monitor">🖥️ External View</button>
             <button class="view-btn" id="btn-fullscreen" style="background: var(--accent-gold); color: var(--bg-dark); font-weight: bold; margin-left: 10px;">⛶ Fullscreen</button>
         </div>
         
         <div class="image-container" id="img-container">
+            <video id="video-proxy" class="video-layer" controls></video>
             <img id="img-log" class="image-layer" src="" alt="Log">
             <img id="img-lut1" class="image-layer active" src="" alt="LUT 1">
             <img id="img-lut2" class="image-layer" src="" alt="LUT 2">
@@ -1175,6 +1315,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         const imgLog = document.getElementById('img-log');
         const imgLut1 = document.getElementById('img-lut1');
         const imgLut2 = document.getElementById('img-lut2');
+        const videoProxy = document.getElementById('video-proxy');
         const splitContainer = document.getElementById('split-container');
         const splitBg = document.getElementById('split-bg');
         const splitFg = document.getElementById('split-fg');
@@ -1198,7 +1339,13 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             imgLog.classList.remove('active');
             imgLut1.classList.remove('active');
             imgLut2.classList.remove('active');
+            videoProxy.classList.remove('active');
             splitContainer.classList.remove('active');
+            
+            // Auto pause video if switching views
+            if (currentView !== 'play' && !videoProxy.paused) {
+                videoProxy.pause();
+            }
             
             if(!currentClip.stills || Object.keys(currentClip.stills).length === 0) {
                 noImageText.style.display = 'block';
@@ -1213,9 +1360,22 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             document.querySelector('[data-view="log"]').style.display = currentClip.stills.log ? 'block' : 'none';
             document.querySelector('[data-view="lut1"]').style.display = currentClip.stills.lut1 ? 'block' : 'none';
             document.querySelector('[data-view="lut2"]').style.display = currentClip.stills.lut2 ? 'block' : 'none';
+            document.querySelector('[data-view="play"]').style.display = currentClip.proxy_rel ? 'block' : 'none';
             
             // Determine fallback if current view is not available for this clip
-            if(!currentClip.stills[currentView] && currentView !== 'split') {
+            if(!currentClip.stills[currentView] && currentView !== 'split' && currentView !== 'play') {
+                if(currentClip.stills.lut1) currentView = 'lut1';
+                else if(currentClip.stills.log) currentView = 'log';
+                else if(currentClip.stills.lut2) currentView = 'lut2';
+                
+                viewBtns.forEach(btn => {
+                    if(btn.dataset.view === currentView) btn.classList.add('active');
+                    else btn.classList.remove('active');
+                });
+            }
+            
+            // Check play availability separately
+            if (currentView === 'play' && !currentClip.proxy_rel) {
                 if(currentClip.stills.lut1) currentView = 'lut1';
                 else if(currentClip.stills.log) currentView = 'log';
                 else if(currentClip.stills.lut2) currentView = 'lut2';
@@ -1235,6 +1395,12 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             } else if(currentView === 'lut2') {
                 imgLut2.src = currentClip.stills.lut2;
                 imgLut2.classList.add('active');
+            } else if(currentView === 'play' && currentClip.proxy_rel) {
+                if (videoProxy.src !== getAbsUrl(currentClip.proxy_rel)) {
+                    videoProxy.src = currentClip.proxy_rel;
+                }
+                videoProxy.classList.add('active');
+                videoProxy.play().catch(e => console.log('Autoplay prevented', e));
             } else if(currentView === 'split') {
                 splitContainer.classList.add('active');
                 // Compare LUT1 with LUT2 if available, else LUT1 with Log
@@ -1344,30 +1510,9 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
     import json
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     
-    js_clips = []
-    for c in clips_data:
-        stills = {}
-        # Parse new still_paths dict
-        if "still_paths" in c and isinstance(c["still_paths"], dict):
-            for k, p in c["still_paths"].items():
-                if os.path.exists(p):
-                    stills[k] = f"../stills/{os.path.basename(p)}"
-        # Fallback to old still_path format
-        elif "still_path" in c and c["still_path"] and os.path.exists(c["still_path"]):
-            stills["lut1"] = f"../stills/{os.path.basename(c['still_path'])}"
-            
-        js_clips.append({
-            "name": c.get("name", "Unknown"),
-            "scene": c.get("scene", ""),
-            "take": c.get("take", ""),
-            "resolution": c.get("resolution", "Unknown"),
-            "fps": c.get("fps_str", "24"),
-            "stills": stills
-        })
-        
     html = html.replace("{total_clips}", str(len(clips_data)))
     html = html.replace("{gen_date}", now_str)
-    html = html.replace("{clips_json}", json.dumps(js_clips))
+    html = html.replace("{clips_json}", clips_json)
     html = html.replace("{project_details_html}", project_details_html)
     
     with open(output_path, "w", encoding="utf-8") as f:
