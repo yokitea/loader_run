@@ -341,6 +341,20 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
         project_dirs.append(project_dir)
     
     job_id = str(uuid.uuid4())
+    
+    # Check for DIT Vault vaccine status
+    vaccine_status = "Unsecured"
+    for d in project_dirs:
+        curr = d
+        while curr and curr != '/':
+            # Also check for .vaccine as DIT Vault sometimes uses .vaccine parity files, but primarily .ditvault_metadata
+            if os.path.exists(os.path.join(curr, '.ditvault_metadata')) or os.path.exists(os.path.join(curr, '.vaccine')):
+                vaccine_status = "Secured"
+                break
+            curr = os.path.dirname(curr)
+        if vaccine_status == "Secured":
+            break
+
     pm = {
         "project_title": req.project_title or "",
         "project_type": req.project_type or "movie",
@@ -352,7 +366,8 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
         "shoot_date": req.shoot_date or "",
         "location": req.location or "",
         "project_dirs": project_dirs,
-        "card_name": req.card_name
+        "card_name": req.card_name,
+        "vaccine_status": vaccine_status
     }
     background_tasks.add_task(run_ingest, job_id, req.src_dir, project_dirs, req.ingest_type, req.card_name, pm)
     # Return the first project_dir as the main reference for the UI
@@ -981,11 +996,13 @@ def open_report(req: ReportActionRequest):
         file_path = os.path.join(reports_dir, "shoot_list_report.html")
     elif req.report_type == 'html_gallery':
         file_path = os.path.join(reports_dir, "gallery_report.html")
+    elif req.report_type == 'root_folder':
+        file_path = req.dest_dir
     else:
         raise HTTPException(status_code=400, detail="Invalid report type")
 
     if not os.path.exists(file_path):
-        raise HTTPException(status_code=404, detail="Report not found")
+        raise HTTPException(status_code=404, detail="Path not found")
         
     try:
         if sys.platform.startswith("darwin"):
