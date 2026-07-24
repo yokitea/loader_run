@@ -902,14 +902,14 @@ async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTas
         try:
             with open(metadata_path, "r") as f:
                 data = json.load(f)
-            data["project_metadata"] = {
-                "project_title": req.project_title or "",
-                "director": req.director or "",
-                "dop": req.dop or "",
-                "loader": req.loader or "",
-                "shoot_date": req.shoot_date or "",
-                "location": req.location or ""
-            }
+            pm = data.get("project_metadata", {})
+            pm["project_title"] = req.project_title or pm.get("project_title", "")
+            pm["director"] = req.director or pm.get("director", "")
+            pm["dop"] = req.dop or pm.get("dop", "")
+            pm["loader"] = req.loader or pm.get("loader", "")
+            pm["shoot_date"] = req.shoot_date or pm.get("shoot_date", "")
+            pm["location"] = req.location or pm.get("location", "")
+            data["project_metadata"] = pm
             with open(metadata_path, "w") as f:
                 json.dump(data, f, indent=4)
         except Exception as e:
@@ -948,14 +948,14 @@ def run_export(req: FcpExportRequest):
         data = json.load(f)
         
     # Update project metadata with current UI values
-    data["project_metadata"] = {
-        "project_title": req.project_title or data.get("project_metadata", {}).get("project_title", ""),
-        "director": req.director or data.get("project_metadata", {}).get("director", ""),
-        "dop": req.dop or data.get("project_metadata", {}).get("dop", ""),
-        "loader": req.loader or data.get("project_metadata", {}).get("loader", ""),
-        "shoot_date": req.shoot_date or data.get("project_metadata", {}).get("shoot_date", ""),
-        "location": req.location or data.get("project_metadata", {}).get("location", "")
-    }
+    pm = data.get("project_metadata", {})
+    pm["project_title"] = req.project_title or pm.get("project_title", "")
+    pm["director"] = req.director or pm.get("director", "")
+    pm["dop"] = req.dop or pm.get("dop", "")
+    pm["loader"] = req.loader or pm.get("loader", "")
+    pm["shoot_date"] = req.shoot_date or pm.get("shoot_date", "")
+    pm["location"] = req.location or pm.get("location", "")
+    data["project_metadata"] = pm
     
     if req.clips is not None:
         data["clips"] = req.clips
