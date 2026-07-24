@@ -138,8 +138,8 @@ def main():
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm",
-        "--distpath", "/tmp/loaderflow_dist",
-        "--workpath", "/tmp/loaderflow_work",
+        "--distpath", "/tmp/loaderflow_dist" if sys.platform.startswith("darwin") else "dist",
+        "--workpath", "/tmp/loaderflow_work" if sys.platform.startswith("darwin") else "build",
         "--onedir" if sys.platform.startswith("darwin") else "--onefile",
         "--windowed" if sys.platform.startswith("darwin") else "--console",
         "--name", "LoaderFlow", "--icon", "Icon/loaderflow_final.icns" if sys.platform.startswith("darwin") else "Icon/loaderflow_final_orange.ico",
