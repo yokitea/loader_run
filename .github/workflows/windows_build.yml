@@ -39,6 +39,7 @@ jobs:
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: LoaderFlow-Windows
           path: dist\LoaderFlow_Windows.zip

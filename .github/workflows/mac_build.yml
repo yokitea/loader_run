@@ -50,6 +50,7 @@ jobs:
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: LoaderFlow-Mac-${{ matrix.suffix }}
           path: dist/LoaderFlow_Mac_${{ matrix.suffix }}.zip
