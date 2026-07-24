@@ -126,14 +126,51 @@ def main():
     # Use versioned URL so WebKit must fetch fresh content on every dev restart
     import time as _time
     _v = int(_time.time())
-    
+    class AppAPI:
+        def __init__(self):
+            self.ext_window = None
+            
+        def quit_app(self):
+            import os
+            os._exit(0)
+            
+        def open_external_monitor(self, video_path):
+            import urllib.parse
+            v = int(_time.time())
+            
+            api_url = f"http://127.0.0.1:8000/api/file?path={urllib.parse.quote(video_path)}"
+            enc_url = urllib.parse.quote(api_url)
+            url = f"http://127.0.0.1:8000/?player=true&videoUrl={enc_url}&v={v}"
+            
+            if self.ext_window is not None:
+                try:
+                    self.ext_window.load_url(url)
+                    self.ext_window.show()
+                    return
+                except Exception:
+                    self.ext_window = None
+
+            screens = webview.screens
+            target_screen = screens[1] if len(screens) > 1 else screens[0]
+            
+            self.ext_window = webview.create_window(
+                "LoaderFlow - External Monitor", 
+                url, 
+                screen=target_screen, 
+                fullscreen=True,
+                background_color='#000000',
+                frameless=True
+            )
+
+    api = AppAPI()
     window = webview.create_window(
         'LoaderFlow', 
         f'http://127.0.0.1:8000?v={_v}', 
         width=1920, 
         height=1080,
         background_color='#161616',
-        text_select=False
+        text_select=False,
+        js_api=api
     )
     
     # Define native menu items

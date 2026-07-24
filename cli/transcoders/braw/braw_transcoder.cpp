@@ -84,6 +84,7 @@ int main(int argc, char* argv[]) {
     
     bool infoOnly = false;
     bool auto_cst = false;
+    int targetFrame = -1;
     std::string filePath;
     
     for (int i = 1; i < argc; ++i) {
@@ -91,6 +92,8 @@ int main(int argc, char* argv[]) {
             infoOnly = true;
         } else if (std::string(argv[i]) == "--cst") {
             auto_cst = true;
+        } else if (std::string(argv[i]) == "--frame" && i + 1 < argc) {
+            targetFrame = std::stoi(argv[++i]);
         } else {
             filePath = argv[i];
         }
@@ -188,7 +191,10 @@ int main(int argc, char* argv[]) {
         }
     }
     
-    for (uint64_t i = 0; i < frameCount; ++i) {
+    uint64_t startFrame = (targetFrame >= 0 && targetFrame < frameCount) ? targetFrame : 0;
+    uint64_t endFrame = (targetFrame >= 0 && targetFrame < frameCount) ? targetFrame + 1 : frameCount;
+    
+    for (uint64_t i = startFrame; i < endFrame; ++i) {
         while (s_jobsInFlight >= s_maxJobsInFlight) {
             std::this_thread::sleep_for(std::chrono::microseconds(100));
         }

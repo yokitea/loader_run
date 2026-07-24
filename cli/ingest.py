@@ -321,23 +321,44 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
         return False
 
 def extract_quick_thumbnail(video_path, still_path, duration_seconds):
-    """Uses ffmpeg to extract a quick, low-res thumbnail from the middle of the source video for previewing."""
+    """Uses ffmpeg or custom RAW transcoders to extract a quick thumbnail."""
     os.makedirs(os.path.dirname(still_path), exist_ok=True)
+    
+    # Calculate middle frame index or time
     middle_time = duration_seconds / 2.0
     
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-ss", f"{middle_time:.3f}",
-        "-i", video_path,
-        "-vframes", "1",
-        "-vf", "scale=640:-1", # Scale down for faster processing and smaller size
-        "-q:v", "5",
-        still_path
-    ]
+    lower_path = video_path.lower()
+    
     try:
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-        return True
+        if lower_path.endswith('.r3d'):
+            from cli.transcoders.red_wrapper import get_r3d_info, extract_single_frame
+            info = get_r3d_info(video_path)
+            mid_frame = int(info['frame_count'] / 2)
+            extract_single_frame(video_path, still_path, mid_frame)
+            return True
+            
+        elif lower_path.endswith('.braw'):
+            from cli.transcoders.braw_wrapper import get_braw_info, extract_single_frame
+            info = get_braw_info(video_path)
+            mid_frame = int(info['frame_count'] / 2)
+            extract_single_frame(video_path, still_path, mid_frame, auto_cst=True)
+            return True
+            
+        else:
+            # Standard video formats using native FFmpeg
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-ss", f"{middle_time:.3f}",
+                "-i", video_path,
+                "-vframes", "1",
+                "-vf", "scale=640:-1",
+                "-q:v", "5",
+                still_path
+            ]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            return True
+            
     except Exception as e:
         print(f"Warning: Failed to extract thumbnail for {video_path}: {e}", file=sys.stderr)
         return False

@@ -3,6 +3,23 @@ import FilePicker from './components/FilePicker'
 import Settings from './components/Settings'
 
 function App() {
+  const urlParams = new URLSearchParams(window.location.search)
+  const isPlayer = urlParams.get('player') === 'true'
+  const videoUrl = urlParams.get('videoUrl')
+
+  if (isPlayer) {
+    return (
+      <div style={{ width: '100vw', height: '100vh', background: '#000', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <video 
+          src={videoUrl} 
+          autoPlay 
+          controls 
+          style={{ width: '100%', height: '100%', objectFit: 'contain' }} 
+        />
+      </div>
+    )
+  }
+
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [splashState, setSplashState] = useState('showing')
   const [splashText, setSplashText] = useState('Initializing workspace...')
@@ -69,7 +86,18 @@ function App() {
   const [transcodeQuality, setTranscodeQuality] = useState('prores_proxy')
   const [transcodeResolution, setTranscodeResolution] = useState('1080p')
   const [renameProxy, setRenameProxy] = useState(false)
-  const [autoCst, setAutoCst] = useState(false)
+  const [cardLutMap, setCardLutMap] = useState({})
+  
+  const handleCardLutChange = (card, field, value) => {
+    setCardLutMap(prev => ({
+      ...prev,
+      [card]: {
+        ...(prev[card] || { mode: 'none', path: '' }),
+        [field]: value
+      }
+    }));
+  };
+
   const [reportsAvailable, setReportsAvailable] = useState(false)
   const [reportCacheBuster, setReportCacheBuster] = useState(Date.now())
   const [aboutOpen, setAboutOpen] = useState(false)
@@ -82,9 +110,7 @@ function App() {
       .catch(err => console.error("Failed to fetch trial status:", err))
   }, [])
   
-  useEffect(() => {
-    setAutoCst(projectType === 'series')
-  }, [projectType])
+  // Project type changes handled in transcode validation
   const [projectRoot, setProjectRoot] = useState(localStorage.getItem("projectRoot") || "")
   const [dbClips, setDbClips] = useState([])
   const [dbSearchQuery, setDbSearchQuery] = useState("")
@@ -277,6 +303,10 @@ function App() {
     }
     if (pickerTarget === 'lut') setLutDir(path)
     if (pickerTarget === 'lut2') setLut2Dir(path)
+    if (pickerTarget.startsWith('lut_card_')) {
+      const cardName = pickerTarget.replace('lut_card_', '');
+      handleCardLutChange(cardName, 'path', path);
+    }
     if (pickerTarget === 'root') setProjectRoot(path)
     if (pickerTarget === 'fcp_export') {
       handleFcpExport(path);
@@ -491,9 +521,15 @@ function App() {
   const handleTranscode = async () => {
     if (!destDir) return
     
-    if (projectType === 'series' && (!lutDir || lutDir.trim() === '')) {
-      alert("FATAL ERROR: Tipe proyek adalah 'Series'. Penggunaan LUT tertanam (Embedded LUT) bersifat Wajib. Silakan pilih LUT sebelum melakukan transcode.");
-      return;
+    if (projectType === 'series') {
+      const missingLut = selectedCards.some(card => {
+        const lut = cardLutMap[card];
+        return !lut || lut.mode === 'none' || (lut.mode === 'manual' && !lut.path);
+      });
+      if (missingLut) {
+        alert("FATAL ERROR: Tipe proyek adalah 'Series'. Penggunaan LUT tertanam (Embedded LUT) per card bersifat Wajib. Silakan pilih LUT untuk setiap card (Auto-detect / Browse) sebelum melakukan transcode.");
+        return;
+      }
     }
 
     if (selectedCards.length === 0) {
@@ -517,13 +553,13 @@ function App() {
         shoot_date: shootDate,
         location: location,
         thermal_safe: thermalSafe,
-        auto_cst: autoCst,
         proxy_structure: renameProxy ? proxyStructure : "by_card",
         stills_structure: renameProxy ? stillsStructure : "by_card",
         quality: transcodeQuality,
         resolution: transcodeResolution,
         skip_existing: skipExisting,
-        selected_cards: selectedCards
+        selected_cards: selectedCards,
+        card_lut_map: cardLutMap
       })
     })
     const data = await res.json()
@@ -543,7 +579,8 @@ function App() {
         dop: dop,
         loader: loader,
         shoot_date: shootDate,
-        location: location
+        location: location,
+        clips: clips
       })
     })
     if (res.ok) {
@@ -555,13 +592,41 @@ function App() {
     }
   }
 
+  const handleAutoSyncAudio = async () => {
+    if (!destDir) return;
+    try {
+      const res = await fetch('http://127.0.0.1:8000/api/sync/auto', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dest_dir: destDir })
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        alert("Sync error: " + (data.detail || "Unknown"));
+        return;
+      }
+      const data = await res.json();
+      alert(`Auto Sync completed! Synced ${data.synced_count} clips.`);
+      
+      // Reload clips to show sync metadata
+      const fetchRes = await fetch(`http://127.0.0.1:8000/api/clips?dest_dir=${encodeURIComponent(destDir)}`);
+      if (fetchRes.ok) {
+        const clipsData = await fetchRes.json();
+        setClips(clipsData);
+      }
+    } catch (e) {
+      console.error(e);
+      alert("Failed to run Auto Sync");
+    }
+  }
+
   const handleResolve = async () => {
     if (!destDir) return
     alert("Sending to DaVinci Resolve...")
     const res = await fetch('http://127.0.0.1:8000/api/resolve', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dest_dir: destDir })
+      body: JSON.stringify({ dest_dir: destDir, clips: clips })
     })
     const data = await res.json()
     if (res.ok) {
@@ -574,11 +639,21 @@ function App() {
 
   const handlePreview = async (clipPath, monitor = 'primary') => {
     if (!clipPath) return;
+    
+    if (monitor === 'secondary' && window.pywebview && window.pywebview.api) {
+      try {
+        await window.pywebview.api.open_external_monitor(clipPath);
+        return;
+      } catch (e) {
+        console.error("Failed to open on secondary monitor:", e);
+      }
+    }
+
     try {
       const res = await fetch('http://127.0.0.1:8000/api/preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clip_path: clipPath, mode: 'fullscreen', monitor: monitor })
+        body: JSON.stringify({ clip_path: clipPath, mode: 'fullscreen' })
       });
       if (!res.ok) {
         const data = await res.json();
@@ -598,12 +673,16 @@ function App() {
 
   const handleQuit = async () => {
     if (confirm("Are you sure you want to quit LoaderFlow?")) {
-      try {
-        await fetch('http://127.0.0.1:8000/api/exit', { method: 'POST' });
-      } catch (e) {
-        console.error("Exit failed:", e);
+      if (window.pywebview && window.pywebview.api) {
+        window.pywebview.api.quit_app();
+      } else {
+        try {
+          await fetch('http://127.0.0.1:8000/api/exit', { method: 'POST' });
+        } catch (e) {
+          console.error("Exit failed:", e);
+        }
+        window.close();
       }
-      window.close();
     }
   }
 
@@ -973,10 +1052,6 @@ function App() {
                   Thermal Safe Mode (Limit CPU Load)
                 </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  <input type="checkbox" checked={autoCst} onChange={(e) => setAutoCst(e.target.checked)} />
-                  Auto Color Space Transform to Rec.709
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
                   Resolution:
                   <select value={transcodeResolution} onChange={(e) => setTranscodeResolution(e.target.value)} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
                     <option value="720p">HD (720p)</option>
@@ -1058,16 +1133,41 @@ function App() {
                     <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.8rem' }} onClick={() => setSelectedCards(availableCards)}>Select All</button>
                     <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.8rem' }} onClick={() => setSelectedCards([])}>Deselect All</button>
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: '0.5rem', background: 'rgba(15, 23, 42, 0.5)', padding: '1rem', borderRadius: '4px', border: '1px solid var(--border-color)', maxHeight: '150px', overflowY: 'auto' }}>
-                    {availableCards.map(card => (
-                      <label key={card} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
-                        <input type="checkbox" checked={selectedCards.includes(card)} onChange={(e) => {
-                          if (e.target.checked) setSelectedCards([...selectedCards, card]);
-                          else setSelectedCards(selectedCards.filter(c => c !== card));
-                        }} />
-                        {card}
-                      </label>
-                    ))}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', background: 'rgba(15, 23, 42, 0.5)', padding: '1rem', borderRadius: '4px', border: '1px solid var(--border-color)', maxHeight: '300px', overflowY: 'auto' }}>
+                    {availableCards.map(card => {
+                      const cardLut = cardLutMap[card] || { mode: 'none', path: '' };
+                      return (
+                        <div key={card} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', padding: '0.5rem', background: 'rgba(255,255,255,0.02)', borderRadius: '4px' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem', flex: 1 }}>
+                            <input type="checkbox" checked={selectedCards.includes(card)} onChange={(e) => {
+                              if (e.target.checked) setSelectedCards([...selectedCards, card]);
+                              else setSelectedCards(selectedCards.filter(c => c !== card));
+                            }} />
+                            <span style={{ fontWeight: 'bold' }}>{card}</span>
+                          </label>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem' }}>
+                            <span style={{ color: 'var(--text-muted)' }}>Embedded LUT:</span>
+                            <select 
+                              value={cardLut.mode} 
+                              onChange={(e) => handleCardLutChange(card, 'mode', e.target.value)}
+                              style={{ padding: '0.2rem', borderRadius: '4px', background: 'var(--bg-color)', color: 'var(--text-color)', border: '1px solid var(--border-color)' }}
+                            >
+                              <option value="none">None (No bake)</option>
+                              <option value="auto">Auto-detect</option>
+                              <option value="manual">Browse...</option>
+                            </select>
+                            {cardLut.mode === 'manual' && (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.2rem' }}>
+                                <input type="text" value={cardLut.path} readOnly placeholder="Select LUT..." style={{ width: '100px', fontSize: '0.75rem', padding: '0.2rem' }} />
+                                <button className="btn btn-secondary" style={{ padding: '0.2rem 0.4rem', fontSize: '0.75rem' }} onClick={() => {
+                                  openPicker('lut_card_' + card);
+                                }}>Browse</button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -1080,6 +1180,7 @@ function App() {
               </div>
 
               <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
+                <button className="btn btn-secondary" onClick={handleAutoSyncAudio} disabled={progressState?.status === 'running' || clips.length === 0} style={{ borderColor: '#3b82f6', color: '#3b82f6' }}>🔊 Auto Sync Audio</button>
                 <button className="btn btn-secondary" onClick={handleTranscode} disabled={progressState?.status === 'running' || clips.length === 0}>🔄 Transcode & Stills</button>
               </div>
 

@@ -7,6 +7,8 @@ export default function Settings({ onClose }) {
   const fileInputRef = useRef(null);
   const [activeUploadEngine, setActiveUploadEngine] = useState(null);
 
+  const [lutStatus, setLutStatus] = useState(null);
+
   const fetchEngines = async () => {
     try {
       const res = await fetch("http://127.0.0.1:8000/api/engines");
@@ -18,9 +20,29 @@ export default function Settings({ onClose }) {
     }
   };
 
+  const fetchLuts = async () => {
+    try {
+      const res = await fetch("http://127.0.0.1:8000/api/luts/status");
+      const data = await res.json();
+      setLutStatus(data);
+    } catch (err) {
+      console.error("Failed to fetch LUT status", err);
+    }
+  };
+
   useEffect(() => {
     fetchEngines();
+    fetchLuts();
   }, []);
+
+  const handleOpenLutFolder = async () => {
+    try {
+      await fetch("http://127.0.0.1:8000/api/luts/open_folder", { method: "POST" });
+      setTimeout(fetchLuts, 2000); // refresh status after 2 seconds
+    } catch (err) {
+      console.error("Failed to open LUT folder", err);
+    }
+  };
 
 
   const triggerFileUpload = (engineName) => {
@@ -207,6 +229,26 @@ export default function Settings({ onClose }) {
               </div>
             </div>
 
+          </div>
+
+          <h3 style={{marginTop: '32px', color: '#f3f4f6'}}>LUT Management (Auto-CST)</h3>
+          <p style={styles.desc}>
+            Manage standard camera LUTs for Auto Color Space Transform. Drop official .cube files into their respective folders.
+          </p>
+          <div style={styles.engineCard}>
+            <div style={styles.engineInfo}>
+              <div style={styles.engineTitle}>LUT Library (~/Movies/LoaderFlow_LUTs/)</div>
+              <div style={styles.engineDesc}>
+                {lutStatus?.counts ? Object.entries(lutStatus.counts).map(([brand, count]) => (
+                  <span key={brand} style={{marginRight: '12px'}}>{brand}: <strong style={{color: count > 0 ? '#4ade80' : '#f87171'}}>{count}</strong></span>
+                )) : 'Loading...'}
+              </div>
+            </div>
+            <div style={styles.engineAction}>
+              <button style={styles.btnSecondary} onClick={handleOpenLutFolder}>
+                📂 Manage LUTs
+              </button>
+            </div>
           </div>
         </div>
       </div>

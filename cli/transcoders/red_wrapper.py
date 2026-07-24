@@ -144,6 +144,64 @@ def transcode_r3d_to_prores(r3d_path: str, output_path: str, resolution="half"):
         
     print(f"Successfully transcoded {r3d_path} to {output_path}")
 
+def extract_single_frame(r3d_path: str, output_jpg_path: str, frame_index: int):
+    """
+    Extracts a single frame from an R3D file and saves it as a JPEG using ffmpeg.
+    """
+    transcoder_path = get_red_transcoder_path()
+    info = get_r3d_info(r3d_path)
+    
+    # Use eighth resolution for fast thumbnail extraction
+    width, height = info["width"] // 8, info["height"] // 8
+    fps = info["framerate"]
+    
+    lib_path = _find_r3d_lib_path(transcoder_path)
+    
+    decode_cmd = [
+        str(transcoder_path), 
+        "--decode", r3d_path, 
+        "--res", "eighth",
+        "--frame", str(int(frame_index)),
+        "--libpath", str(lib_path)
+    ]
+    
+    decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    
+    ffmpeg_cmd = [
+        "ffmpeg", "-y",
+        "-f", "rawvideo",
+        "-pix_fmt", "rgb48le",
+        "-s", f"{width}x{height}",
+        "-r", str(fps),
+        "-i", "pipe:0",
+        "-vframes", "1",
+        "-vf", "scale=640:-1",
+        "-q:v", "5",
+        output_jpg_path
+    ]
+    
+    encoder = subprocess.Popen(
+        ffmpeg_cmd,
+        stdin=decoder.stdout,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE
+    )
+    
+    if decoder.stdout:
+        decoder.stdout.close()
+        
+    _, stderr_data = encoder.communicate()
+    decoder.wait()
+    
+    if encoder.returncode != 0:
+        err = stderr_data.decode("utf-8", errors="ignore") if stderr_data else "Unknown FFmpeg error"
+        raise RuntimeError(f"FFmpeg single frame extraction failed: {err}")
+        
+    if decoder.returncode != 0 and decoder.returncode not in (-13, 141):
+        err = decoder.stderr.read().decode("utf-8", errors="ignore") if decoder.stderr else "Unknown RED SDK error"
+        print(f"Warning: RED decoder returned {decoder.returncode}: {err}")
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 3:
         print("Usage: python red_wrapper.py <input.r3d> <output.mov> [resolution]")

@@ -42,6 +42,64 @@ app.add_middleware(
 # Ensure FFmpeg is available
 add_ffmpeg_to_path()
 
+def init_lut_directories():
+    base_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs")
+    brands = {
+        "ARRI": "Expected filenames must contain 'logc' or 'logc3' or 'logc4'.\nExample: ARRI_LogC3_to_Rec709.cube",
+        "BLACKMAGIC": "Expected filenames must contain 'film'.\nExample: Blackmagic_Film_to_Video.cube",
+        "RED": "Expected filenames must contain 'log3g10'.\nExample: RED_Log3G10_to_Rec709.cube",
+        "SONY": "Expected filenames must contain 'slog3' AND 'sgamut3cine' (or 'sgamut3').\nExample: Sony_SLog3_SGamut3.Cine_to_Rec709.cube",
+        "Custom": "For any other custom LUTs."
+    }
+    os.makedirs(base_dir, exist_ok=True)
+    for brand, readme_text in brands.items():
+        brand_dir = os.path.join(base_dir, brand)
+        os.makedirs(brand_dir, exist_ok=True)
+        readme_path = os.path.join(brand_dir, "README.txt")
+        if not os.path.exists(readme_path):
+            with open(readme_path, "w") as f:
+                f.write(f"LoaderFlow - Auto-CST LUT for {brand} Cameras\n")
+                f.write("=" * 50 + "\n")
+                f.write(readme_text + "\n")
+
+init_lut_directories()
+
+def find_auto_cst_lut(camera_brand: str, log_profile: str) -> Optional[str]:
+    base_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs")
+    if not camera_brand or not log_profile:
+        return None
+    
+    brand = camera_brand.upper()
+    log = log_profile.upper()
+    
+    if "ARRI" in brand: target_dir = os.path.join(base_dir, "ARRI")
+    elif "BLACKMAGIC" in brand or "BRAW" in brand: target_dir = os.path.join(base_dir, "BLACKMAGIC")
+    elif "RED" in brand or "R3D" in brand: target_dir = os.path.join(base_dir, "RED")
+    elif "SONY" in brand: target_dir = os.path.join(base_dir, "SONY")
+    
+    if not target_dir or not os.path.exists(target_dir):
+        return None
+        
+    # Support standard FFmpeg lut3d extensions
+    allowed_exts = (".cube", ".dat", ".3dl")
+    luts = [f for f in os.listdir(target_dir) if f.lower().endswith(allowed_exts)]
+    for lut in luts:
+        lut_lower = lut.lower()
+        if "SONY" in brand and "SLOG3" in log:
+            if "slog3" in lut_lower and ("sgamut3cine" in lut_lower or "sgamut3.cine" in lut_lower or "sgamut3" in lut_lower):
+                return os.path.join(target_dir, lut)
+        elif "ARRI" in brand and ("LOGC3" in log or "LOGC" in log):
+            if "logc3" in lut_lower or "logc" in lut_lower or "arrilogc" in lut_lower:
+                return os.path.join(target_dir, lut)
+        elif "BLACKMAGIC" in brand or "BRAW" in brand:
+            if "film" in lut_lower or "video" in lut_lower or "gen5" in lut_lower or "gen4" in lut_lower:
+                return os.path.join(target_dir, lut)
+        elif "RED" in brand or "R3D" in brand:
+            if "log3g10" in lut_lower or "redlog" in lut_lower or "r3d" in lut_lower:
+                return os.path.join(target_dir, lut)
+                
+    return None
+
 # Models
 class PathRequest(BaseModel):
     path: str
@@ -77,11 +135,11 @@ class TranscodeRequest(BaseModel):
     quality: Optional[str] = "proxy"
     resolution: Optional[str] = "same"
     thermal_safe: Optional[bool] = True
-    auto_cst: Optional[bool] = False
     proxy_structure: Optional[str] = "flat"
     stills_structure: Optional[str] = "flat"
     skip_existing: Optional[bool] = True
     selected_cards: Optional[list[str]] = []
+    card_lut_map: Optional[Dict[str, dict]] = {}
 
 class FcpExportRequest(BaseModel):
     dest_dir: str
@@ -91,6 +149,7 @@ class FcpExportRequest(BaseModel):
     loader: Optional[str] = None
     shoot_date: Optional[str] = None
     location: Optional[str] = None
+    clips: Optional[list] = None
 
 class ExportFCPRequest(BaseModel):
     dest_dir: str
@@ -272,12 +331,18 @@ def preview_clip(req: PreviewRequest):
                 subprocess.Popen(["ffplay", "-fs", "-autoexit", req.clip_path])
             else:
                 if sys.platform.startswith("darwin"):
-                    subprocess.Popen(["open", "-a", "QuickTime Player", req.clip_path])
+                    env = os.environ.copy()
+                    env.pop("DYLD_LIBRARY_PATH", None)
+                    env.pop("LD_LIBRARY_PATH", None)
+                    subprocess.Popen(["open", "-a", "QuickTime Player", req.clip_path], env=env)
                     def full_screen_applescript():
                         import time
                         time.sleep(1.5)
-                        subprocess.run(["osascript", "-e", 'tell application "QuickTime Player" to present document 1'])
-                        subprocess.run(["osascript", "-e", 'tell application "QuickTime Player" to play document 1'])
+                        env = os.environ.copy()
+                        env.pop("DYLD_LIBRARY_PATH", None)
+                        env.pop("LD_LIBRARY_PATH", None)
+                        subprocess.run(["osascript", "-e", 'tell application "QuickTime Player" to present document 1'], env=env)
+                        subprocess.run(["osascript", "-e", 'tell application "QuickTime Player" to play document 1'], env=env)
                     import threading
                     threading.Thread(target=full_screen_applescript).start()
                 elif sys.platform.startswith("win"):
@@ -462,7 +527,7 @@ def update_tag(req: TagRequest):
 
 
 
-def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, auto_cst: bool = False, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None):
+def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None, card_lut_map: dict = None):
     try:
         job_progress[job_id] = {"status": "running", "progress": 0, "description": f"Starting transcode using {engine}..."}
         
@@ -567,16 +632,36 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         pct = (seconds / dur) * (100 / len(clips)) * 0.5
                         job_progress[job_id]["progress"] = base_prog + pct
                         
+                sync_audio_path = c.get("sync_audio_path")
+                sync_offset = c.get("sync_offset", 0.0)
+                
+                # Determine Embedded LUT
+                embedded_lut_path = None
+                if card_lut_map and c.get("card_name"):
+                    c_lut = card_lut_map.get(c["card_name"])
+                    if c_lut:
+                        if c_lut.get("mode") == "manual":
+                            embedded_lut_path = c_lut.get("path")
+                        elif c_lut.get("mode") == "auto":
+                            embedded_lut_path = find_auto_cst_lut(c.get("camera_brand"), c.get("log_profile"))
+                            
+                # Fix path for ffmpeg if needed
+                if embedded_lut_path and os.path.exists(embedded_lut_path):
+                    pass # path is valid
+                else:
+                    embedded_lut_path = None
+
                 success = transcode_video(
-                    c["ingested_path"], 
-                    proxy_path, 
-                    quality, 
-                    resolution,
-                    thermal_safe,
-                    auto_cst,
-                    lut_path=clean_lut1,
+                    input_path=c["ingested_path"],
+                    output_path=proxy_path,
+                    quality=quality,
+                    resolution=resolution,
+                    thermal_safe=True,
+                    lut_path=embedded_lut_path,
                     clip_info=c,
-                    progress_callback=update_progress
+                    progress_callback=update_progress,
+                    sync_audio_path=sync_audio_path,
+                    sync_offset=sync_offset
                 )
                 
                 if success:
@@ -844,11 +929,11 @@ async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTas
         req.quality,
         req.resolution,
         req.thermal_safe,
-        req.auto_cst,
         req.proxy_structure,
         req.stills_structure,
         req.skip_existing,
-        req.selected_cards
+        req.selected_cards,
+        req.card_lut_map
     )
     return {"job_id": job_id}
 
@@ -870,6 +955,9 @@ def run_export(req: FcpExportRequest):
         "shoot_date": req.shoot_date or data.get("project_metadata", {}).get("shoot_date", ""),
         "location": req.location or data.get("project_metadata", {}).get("location", "")
     }
+    
+    if req.clips is not None:
+        data["clips"] = req.clips
     
     # Save back to file
     try:
@@ -951,6 +1039,17 @@ def run_export_fcp(req: ExportFCPRequest):
 
 @app.post("/api/resolve")
 def run_resolve(req: FcpExportRequest):
+    metadata_path = os.path.join(req.dest_dir, "metadata.json")
+    if os.path.exists(metadata_path) and req.clips is not None:
+        try:
+            with open(metadata_path, "r") as f:
+                data = json.load(f)
+            data["clips"] = req.clips
+            with open(metadata_path, "w") as f:
+                json.dump(data, f, indent=4)
+        except Exception as e:
+            print(f"Warning: Could not save updated metadata during resolve: {e}")
+
     script_path = os.path.join(get_base_path(), "resolve", "resolve_import.py")
     
     if sys.platform.startswith("darwin"):
@@ -986,6 +1085,70 @@ class ReportActionRequest(BaseModel):
     report_type: Optional[str] = None
     target_dir: Optional[str] = None
 
+class SyncAutoRequest(BaseModel):
+    dest_dir: str
+
+@app.post("/api/sync/auto")
+def auto_sync_audio(req: SyncAutoRequest):
+    import glob
+    from api.sync_engine import sync_clip
+    
+    metadata_dir = os.path.join(req.dest_dir, "metadata")
+    clips_db_path = os.path.join(metadata_dir, "clips.json")
+    audio_dir = os.path.join(req.dest_dir, "ingested_audio")
+    
+    if not os.path.exists(clips_db_path):
+        raise HTTPException(status_code=404, detail="No clips found to sync")
+        
+    wav_files = []
+    for root, _, files in os.walk(audio_dir):
+        for f in files:
+            if f.lower().endswith(".wav"):
+                wav_files.append(os.path.join(root, f))
+                
+    if not wav_files:
+        raise HTTPException(status_code=404, detail="No WAV files found in ingested_audio")
+        
+    with open(clips_db_path, "r") as f:
+        clips = json.load(f)
+        
+    synced_count = 0
+    tmp_dir = os.path.join(req.dest_dir, "tmp_sync")
+    
+    for clip in clips:
+        # Only sync video files
+        if clip.get("type") == "sound":
+            continue
+            
+        video_path = clip.get("path")
+        if not video_path or not os.path.exists(video_path):
+            continue
+            
+        best_offset = None
+        best_confidence = 0
+        best_wav = None
+        
+        for wav in wav_files:
+            offset, confidence = sync_clip(video_path, wav, tmp_dir)
+            if offset is not None and confidence > best_confidence:
+                best_confidence = confidence
+                best_offset = offset
+                best_wav = wav
+                
+        if best_wav and best_confidence > 0.05: # threshold
+            clip["sync_audio_path"] = best_wav
+            clip["sync_offset"] = best_offset
+            synced_count += 1
+            
+    with open(clips_db_path, "w") as f:
+        json.dump(clips, f, indent=4)
+        
+    if os.path.exists(tmp_dir):
+        import shutil
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        
+    return {"status": "success", "synced_count": synced_count}
+
 @app.post("/api/reports/open")
 def open_report(req: ReportActionRequest):
     import subprocess
@@ -1006,7 +1169,10 @@ def open_report(req: ReportActionRequest):
         
     try:
         if sys.platform.startswith("darwin"):
-            subprocess.run(["open", file_path])
+            env = os.environ.copy()
+            env.pop("DYLD_LIBRARY_PATH", None)
+            env.pop("LD_LIBRARY_PATH", None)
+            subprocess.run(["open", file_path], env=env)
         elif sys.platform.startswith("win"):
             os.startfile(file_path)
         else:
@@ -1099,9 +1265,45 @@ def get_trial_status():
                 return {"days_remaining": remaining, "expired": False}
     except Exception as e:
         print(f"Error checking trial status: {e}")
-        # If something breaks, fail safe (don't lock them out if it's a parse error, or maybe lock them out?)
         # For a soft lock, just return expired to be safe if they corrupted the file
         return {"days_remaining": 0, "expired": True}
+
+@app.get("/api/luts/status")
+def get_lut_status():
+    base_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs")
+    if not os.path.exists(base_dir):
+        return {"status": "missing_base_dir"}
+    
+    status = {}
+    for brand in ["ARRI", "BLACKMAGIC", "RED", "SONY", "Custom"]:
+        brand_dir = os.path.join(base_dir, brand)
+        if os.path.exists(brand_dir):
+            allowed_exts = (".cube", ".dat", ".3dl")
+            luts = [f for f in os.listdir(brand_dir) if f.lower().endswith(allowed_exts)]
+            status[brand] = len(luts)
+        else:
+            status[brand] = 0
+            
+    return {"status": "ok", "counts": status}
+
+@app.post("/api/luts/open_folder")
+def open_lut_folder():
+    base_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs")
+    if not os.path.exists(base_dir):
+        init_lut_directories()
+        
+    import subprocess
+    try:
+        if sys.platform == "darwin":
+            subprocess.run(["open", base_dir])
+        elif sys.platform == "win32":
+            os.startfile(base_dir)
+        else:
+            subprocess.run(["xdg-open", base_dir])
+        return {"success": True}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 @app.get("/api/file")
 def get_file(path: str):

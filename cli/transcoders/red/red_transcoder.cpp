@@ -69,12 +69,14 @@ int main(int argc, char * argv[])
         }
     }
     
-    // Check again for --cst flag
+    // Check again for --cst flag and --frame
     bool auto_cst = false;
+    int target_frame = -1;
     for (int i = 2; i < argc; ++i) {
         if (strcmp(argv[i], "--cst") == 0) {
             auto_cst = true;
-            break;
+        } else if (strcmp(argv[i], "--frame") == 0 && i + 1 < argc) {
+            target_frame = atoi(argv[i+1]);
         }
     }
 
@@ -162,12 +164,22 @@ int main(int argc, char * argv[])
         job.ImageProcessing = &imgSettings;
 
         // Write raw frames to stdout
-        for (size_t i = 0; i < frameCount; ++i) {
-            if (clip->DecodeVideoFrame(i, job) != DSDecodeOK) {
-                fprintf(stderr, "Decode failed at frame %zu\n", i);
-                break;
+        if (target_frame >= 0 && target_frame < frameCount) {
+            // Decode only the target frame
+            if (clip->DecodeVideoFrame(target_frame, job) == DSDecodeOK) {
+                fwrite(imgbuffer, 1, memNeeded, stdout);
+            } else {
+                fprintf(stderr, "Decode failed at frame %d\n", target_frame);
             }
-            fwrite(imgbuffer, 1, memNeeded, stdout);
+        } else {
+            // Decode all frames
+            for (size_t i = 0; i < frameCount; ++i) {
+                if (clip->DecodeVideoFrame(i, job) != DSDecodeOK) {
+                    fprintf(stderr, "Decode failed at frame %zu\n", i);
+                    break;
+                }
+                fwrite(imgbuffer, 1, memNeeded, stdout);
+            }
         }
 
         free(imgbuffer - adjusted);

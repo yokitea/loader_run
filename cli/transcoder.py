@@ -47,7 +47,7 @@ def has_drawtext():
             _has_drawtext_cache = False
     return _has_drawtext_cache
 
-def transcode_video(input_path, output_path, quality="proxy", resolution="same", thermal_safe=False, auto_cst=False, lut_path=None, clip_info=None, progress_callback=None):
+def transcode_video(input_path, output_path, quality="proxy", resolution="same", thermal_safe=False, lut_path=None, clip_info=None, progress_callback=None, sync_audio_path=None, sync_offset=0.0):
     """
     Transcodes a video file. If it's an R3D file, it uses red_transcoder to decode raw frames
     and pipes them to ffmpeg for ProRes/DNxHR encoding.
@@ -141,25 +141,16 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         cmd.extend([
             "-i", input_path
         ])
+        
+    has_sync = bool(sync_audio_path and os.path.exists(sync_audio_path))
+    if has_sync:
+        cmd.extend(["-i", sync_audio_path])
     
     vf_filters = []
     
     if lut_path and os.path.exists(lut_path):
-        auto_cst = False  # Custom LUT overrides auto_cst
-
-    # Mathematical Tone Mapping (Auto-CST) for standard cameras
-    if auto_cst and not is_r3d and not is_braw and not is_arri and clip_info:
-        camera = str(clip_info.get("camera_brand", "")).upper()
-        log_profile = str(clip_info.get("log_profile", "")).upper()
-        
-        # Aggressive contrast/saturation curve to simulate Rec709 since zscale doesn't support SLog3 natively
-        if "SONY" in camera and "SLOG3" in log_profile:
-            # S-Log3 is very flat. Needs deep shadows, lifted mids, and heavy saturation.
-            vf_filters.append("curves=m='0/0 0.1/0.02 0.2/0.08 0.4/0.4 0.6/0.75 0.8/0.9 1/1',eq=saturation=1.5:contrast=1.1:brightness=-0.02")
-        elif "CANON" in camera and "CLOG" in log_profile:
-            vf_filters.append("curves=m='0/0 0.2/0.08 0.4/0.35 0.6/0.65 0.8/0.85 1/1',eq=saturation=1.3:contrast=1.05")
-        elif "PANASONIC" in camera and "VLOG" in log_profile:
-            vf_filters.append("curves=m='0/0 0.15/0.05 0.4/0.38 0.6/0.7 1/1',eq=saturation=1.4:contrast=1.05")
+        escaped_lut = escape_ffmpeg_path(lut_path)
+        vf_filters.append(f"lut3d='{escaped_lut}'")
             
     if resolution != "same":
         scale_map = {
@@ -171,10 +162,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         if resolution in scale_map:
             vf_filters.append(scale_map[resolution])
 
-    if lut_path and os.path.exists(lut_path):
-        escaped_lut = escape_ffmpeg_path(lut_path)
-        vf_filters.append(f"lut3d='{escaped_lut}'")
-        
+    # (lut_path handled above)
     if clip_info and has_drawtext():
         font_path = get_font_file()
         font_prefix = f"fontfile='{escape_ffmpeg_path(font_path)}':" if font_path else ""
@@ -204,15 +192,32 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         ]
         vf_filters.extend(drawtext_filters)
         
-    if vf_filters:
-        cmd.extend(["-vf", ",".join(vf_filters)])
+    map_args = ["-map", "0:v:0", "-map", "0:a?"]
+    if has_sync:
+        offset_ms = int(sync_offset * 1000)
+        complex_filters = []
+        if vf_filters:
+            complex_filters.append(f"[0:v]{','.join(vf_filters)}[vout]")
+            map_args[1] = "[vout]"
+            
+        if offset_ms > 0:
+            complex_filters.append(f"[1:a]adelay=delays={offset_ms}:all=1[aout]")
+        elif offset_ms < 0:
+            complex_filters.append(f"[1:a]atrim=start={abs(sync_offset)}[aout]")
+        else:
+            complex_filters.append(f"[1:a]anull[aout]")
+            
+        cmd.extend(["-filter_complex", ";".join(complex_filters)])
+        map_args.extend(["-map", "[aout]"])
+    else:
+        if vf_filters:
+            cmd.extend(["-vf", ",".join(vf_filters)])
         
     if quality.startswith("dnxhr"):
         # DNxHR Profiles
         profile = quality  # e.g., 'dnxhr_lb'
         cmd.extend([
-            "-map", "0:v:0",
-            "-map", "0:a?",
+            *map_args,
             "-c:v", "dnxhd",
             "-profile:v", profile,
             "-pix_fmt", "yuv422p" if profile != "dnxhr_444" else "yuv444p10le",
@@ -234,8 +239,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         }
         profile = prores_map.get(quality, "0")
         cmd.extend([
-            "-map", "0:v:0",
-            "-map", "0:a?",
+            *map_args,
             "-c:v", "prores_ks",
             "-profile:v", profile,
             "-vendor", "apl0",

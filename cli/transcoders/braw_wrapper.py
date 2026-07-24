@@ -119,3 +119,53 @@ def transcode_braw(input_path, output_proxy_path, clip_info, auto_cst=False):
             
     except Exception as e:
         raise RuntimeError(f"BRAW transcode pipeline failed: {e}")
+
+def extract_single_frame(input_path, output_jpg_path, frame_index, auto_cst=False):
+    """
+    Extracts a single frame from a BRAW file and saves it as a JPEG using ffmpeg.
+    """
+    transcoder_path = get_braw_transcoder_path()
+    info = get_braw_info(input_path)
+    
+    width = info['width']
+    height = info['height']
+    framerate = info['framerate']
+    
+    braw_cmd = [transcoder_path]
+    if auto_cst:
+        braw_cmd.append("--cst")
+    braw_cmd.extend(["--frame", str(int(frame_index)), input_path])
+    
+    ffmpeg_cmd = [
+        "ffmpeg", "-y",
+        "-f", "rawvideo",
+        "-pixel_format", "rgba",
+        "-video_size", f"{width}x{height}",
+        "-framerate", str(framerate),
+        "-i", "pipe:0",
+        "-vframes", "1",
+        "-vf", "scale=640:-1",
+        "-q:v", "5",
+        output_jpg_path
+    ]
+    
+    braw_proc = subprocess.Popen(braw_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    ffmpeg_proc = subprocess.Popen(
+        ffmpeg_cmd,
+        stdin=braw_proc.stdout,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE
+    )
+    
+    if braw_proc.stdout:
+        braw_proc.stdout.close()
+        
+    _, stderr_data = ffmpeg_proc.communicate()
+    braw_proc.wait()
+    
+    if ffmpeg_proc.returncode != 0:
+        err = stderr_data.decode("utf-8", errors="ignore") if stderr_data else "Unknown FFmpeg error"
+        raise RuntimeError(f"FFmpeg single frame extraction failed: {err}")
+        
+    if braw_proc.returncode != 0 and braw_proc.returncode not in (-13, 141):
+        print(f"Warning: BRAW decoder returned {braw_proc.returncode}")

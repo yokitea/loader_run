@@ -10,3 +10,5 @@ xxhash
 fpdf2
 xxhash
 pyaaf2
+numpy
+scipy

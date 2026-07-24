@@ -138,6 +138,8 @@ def main():
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm",
+        "--distpath", "/tmp/loaderflow_dist",
+        "--workpath", "/tmp/loaderflow_work",
         "--onedir" if sys.platform.startswith("darwin") else "--onefile",
         "--windowed" if sys.platform.startswith("darwin") else "--console",
         "--name", "LoaderFlow", "--icon", "Icon/loaderflow_final.icns" if sys.platform.startswith("darwin") else "Icon/loaderflow_final_orange.ico",
@@ -146,7 +148,6 @@ def main():
         "--add-data", f"cli{os.pathsep}cli",
         "--add-data", f"api{os.pathsep}api",
         "--add-data", f"ffmpeg{os.pathsep}ffmpeg",
-        "--add-data", f"RED{os.pathsep}RED",
         "--hidden-import", "resolve.resolve_import",
         "--hidden-import", "resolve.resolve_transcode",
         "--hidden-import", "api.main",
