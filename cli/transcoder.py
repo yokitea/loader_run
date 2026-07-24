@@ -47,7 +47,7 @@ def has_drawtext():
             _has_drawtext_cache = False
     return _has_drawtext_cache
 
-def transcode_video(input_path, output_path, quality="proxy", resolution="same", thermal_safe=False, lut_path=None, clip_info=None, progress_callback=None, sync_audio_path=None, sync_offset=0.0):
+def transcode_video(input_path, output_path, quality="proxy", resolution="same", thermal_safe=False, lut_path=None, auto_cst=False, clip_info=None, progress_callback=None, sync_audio_path=None, sync_offset=0.0):
     """
     Transcodes a video file. If it's an R3D file, it uses red_transcoder to decode raw frames
     and pipes them to ffmpeg for ProRes/DNxHR encoding.
@@ -151,6 +151,11 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
     if lut_path and os.path.exists(lut_path):
         escaped_lut = escape_ffmpeg_path(lut_path)
         vf_filters.append(f"lut3d='{escaped_lut}'")
+    elif auto_cst and not (is_r3d or is_braw or is_arri):
+        brand = clip_info.get("camera_brand", "") if clip_info else ""
+        print(f"WARNING: No official LUT found for {brand}. Using inaccurate generic curve fallback. Please add official LUTs to LoaderFlow_LUTs folder.", file=sys.stderr)
+        # Fallback pseudo-log to rec709 curve
+        vf_filters.append("curves=all='0/0.05 0.2/0.1 0.4/0.3 0.6/0.6 0.8/0.85 1/1'")
             
     if resolution != "same":
         scale_map = {

@@ -12,6 +12,65 @@ def get_base_path():
         return sys._MEIPASS
     return os.path.dirname(os.path.abspath(__file__))
 
+def setup_luts_folder():
+    user_movies = os.path.expanduser("~/Movies")
+    luts_base = os.path.join(user_movies, "LoaderFlow_LUTs")
+    
+    folders = {
+        "Sony": """LoaderFlow - Auto-CST LUT for Sony Cameras
+==========================================
+Download official Sony S-Log3 LUTs from:
+  https://pro.sony/en_GB/products/luts
+
+Expected filenames (case-insensitive):
+  For S-Log3/S-Gamut3.Cine: must contain "slog3" AND "sgamut3cine" (or "sgamut3.cine")
+  For S-Log3/S-Gamut3:      must contain "slog3" AND "sgamut3" (without cine)
+  For S-Log2:               must contain "slog2"
+  
+Examples of valid filenames:
+  SLog3_SGamut3Cine_to_Rec709.cube
+  Sony_SLog3_SGamut3.Cine_709_v1.1.cube
+""",
+        "Canon": """LoaderFlow - Auto-CST LUT for Canon Cameras
+===========================================
+Expected filenames (case-insensitive):
+  For C-Log2: must contain "clog2" or "clog-2"
+  For C-Log3: must contain "clog3" or "clog-3"
+""",
+        "Panasonic": """LoaderFlow - Auto-CST LUT for Panasonic Cameras
+===============================================
+Expected filenames (case-insensitive):
+  For V-Log: must contain "vlog" or "v-log"
+""",
+        "ARRI": """LoaderFlow - Auto-CST LUT for ARRI Cameras
+========================================
+Expected filenames (case-insensitive):
+  For LogC3/LogC4: must contain "logc" or "arrilogc"
+""",
+        "Nikon": """LoaderFlow - Auto-CST LUT for Nikon Cameras
+=========================================
+Expected filenames (case-insensitive):
+  For N-Log: must contain "nlog" or "n-log"
+""",
+        "Custom": """LoaderFlow - Custom LUTs
+========================
+Place any other LUTs here. These won't be auto-detected by camera brand, but can be manually selected in the UI if implemented in the future.
+"""
+    }
+    
+    os.makedirs(luts_base, exist_ok=True)
+    for folder, readme_content in folders.items():
+        folder_path = os.path.join(luts_base, folder)
+        os.makedirs(folder_path, exist_ok=True)
+        readme_path = os.path.join(folder_path, "README.txt")
+        if not os.path.exists(readme_path):
+            try:
+                with open(readme_path, "w") as f:
+                    f.write(readme_content)
+            except Exception:
+                pass
+
+
 def check_beta_license():
     import json
     import base64
@@ -105,6 +164,9 @@ def main():
             subprocess.run("npm install", cwd=os.path.join(root_dir, "frontend"), shell=True)
             subprocess.run("npm run build", cwd=os.path.join(root_dir, "frontend"), shell=True)
             
+    print("Setting up LUT folders...")
+    setup_luts_folder()
+    
     print("Starting LoaderFlow API server...")
     
     # Start server in a background thread
