@@ -146,6 +146,7 @@ def main():
         "--add-data", f"cli{os.pathsep}cli",
         "--add-data", f"api{os.pathsep}api",
         "--add-data", f"ffmpeg{os.pathsep}ffmpeg",
+        "--add-data", f"RED{os.pathsep}RED",
         "--hidden-import", "resolve.resolve_import",
         "--hidden-import", "resolve.resolve_transcode",
         "--hidden-import", "api.main",

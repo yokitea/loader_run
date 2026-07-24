@@ -1,0 +1,56 @@
+--- api/config_manager.py
++++ api/config_manager.py
+@@ -118,6 +118,52 @@
+             
+     return status
+ 
++@router.post("/api/engines/autodetect")
++async def autodetect_engine(engine_name: str):
++    app_dir = get_app_dir()
++    engine_dir = os.path.join(app_dir, "engines", engine_name)
++    os.makedirs(engine_dir, exist_ok=True)
++    
++    config = get_config()
++    if "engines" not in config: config["engines"] = {}
++
++    if engine_name == "braw":
++        mac_path = "/Library/Frameworks/BlackmagicRawAPI.framework"
++        if sys.platform.startswith("darwin") and os.path.exists(mac_path):
++            sdk_dir = os.path.join(engine_dir, "sdk")
++            os.makedirs(sdk_dir, exist_ok=True)
++            dest_framework = os.path.join(sdk_dir, "BlackmagicRawAPI.framework")
++            if os.path.exists(dest_framework): shutil.rmtree(dest_framework)
++            shutil.copytree(mac_path, dest_framework)
++            
++            target_bin = os.path.join(engine_dir, "braw_transcoder")
++            bundled_braw = os.path.join(get_base_path(), "cli", "transcoders", "braw", "braw_transcoder")
++            if os.path.exists(bundled_braw):
++                shutil.copy2(bundled_braw, target_bin)
++                os.chmod(target_bin, 0o755)
++                config["engines"]["braw"] = target_bin
++                save_config(config)
++                return {"status": "success", "engine": "braw", "path": target_bin}
++                
++    elif engine_name == "red":
++        mac_path = "/usr/local/lib/libREDR3D.dylib"
++        if sys.platform.startswith("darwin") and os.path.exists(mac_path):
++            target_bin = os.path.join(engine_dir, "red_transcoder")
++            bundled_red = os.path.join(get_base_path(), "cli", "transcoders", "red", "red_transcoder")
++            if os.path.exists(bundled_red):
++                shutil.copy2(bundled_red, target_bin)
++                os.chmod(target_bin, 0o755)
++                config["engines"]["red"] = target_bin
++                save_config(config)
++                return {"status": "success", "engine": "red", "path": target_bin}
++
++    elif engine_name == "arri":
++        mac_path = "/Applications/ARRI Reference Tool.app/Contents/MacOS/art-cmd"
++        if sys.platform.startswith("darwin") and os.path.exists(mac_path):
++            config["engines"]["arri"] = mac_path
++            save_config(config)
++            return {"status": "success", "engine": "arri", "path": mac_path}
++            
++    raise HTTPException(status_code=404, detail="SDK not found on system. Please install it first.")
++
+ @router.post("/api/engines/install")
+ async def install_engine(engine_name: str, file: UploadFile = File(...)):

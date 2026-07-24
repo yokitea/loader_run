@@ -4,17 +4,44 @@ import json
 import subprocess
 from pathlib import Path
 
+def get_red_transcoder_path():
+    try:
+        from api.config_manager import get_engine_path
+        path = get_engine_path("red")
+        if path:
+            return Path(path)
+    except ImportError:
+        pass
+    return Path(__file__).parent / "red" / "red_transcoder"
+
+def _find_r3d_lib_path(transcoder_path: Path) -> Path:
+    """Find the RED SDK library path, checking binary directory first."""
+    engine_dir = transcoder_path.parent
+    
+    # Check the binary's own directory first (bundled app)
+    for fname in ["REDR3D.dylib", "libREDR3D.dylib", "REDR3D.dll"]:
+        if (engine_dir / fname).exists():
+            return engine_dir
+    
+    # Walk subdirectories
+    for root, dirs, files in os.walk(engine_dir):
+        if "libREDR3D.dylib" in files or "REDR3D.dylib" in files or "REDR3D.dll" in files:
+            return Path(root)
+    
+    # Fallback for dev environment
+    return Path(__file__).parent.parent.parent / "RED" / "R3DSDK" / "R3DSDKv9_2_1" / "Redistributable" / "mac"
+
 def get_r3d_info(r3d_path: str):
     """
     Get metadata from an R3D file using red_transcoder.
     Returns a dictionary with width, height, framerate, and frame_count.
     """
-    # Assuming red_transcoder is built in the red/ directory
-    transcoder_path = Path(__file__).parent / "red" / "red_transcoder"
-    lib_path = Path(__file__).parent.parent.parent / "RED" / "R3DSDK" / "R3DSDKv9_2_1" / "Redistributable" / "mac"
+    transcoder_path = get_red_transcoder_path()
     
     if not transcoder_path.exists():
         raise FileNotFoundError(f"RED Transcoder not found at {transcoder_path}. Please build it first.")
+    
+    lib_path = _find_r3d_lib_path(transcoder_path)
         
     # Execute the transcoder in info mode
     result = subprocess.run(
@@ -36,7 +63,7 @@ def transcode_r3d_to_prores(r3d_path: str, output_path: str, resolution="half"):
     Transcode an R3D file to ProRes using red_transcoder piped into ffmpeg.
     resolution options: full, half, quarter, eighth
     """
-    transcoder_path = Path(__file__).parent / "red" / "red_transcoder"
+    transcoder_path = get_red_transcoder_path()
     
     # Get metadata first to know the dimensions
     info = get_r3d_info(r3d_path)
@@ -58,12 +85,14 @@ def transcode_r3d_to_prores(r3d_path: str, output_path: str, resolution="half"):
         raise ValueError("Invalid resolution. Use full, half, quarter, or eighth.")
         
     print(f"Decoding R3D at {resolution} resolution: {dec_w}x{dec_h} @ {fps}fps")
+    lib_path = _find_r3d_lib_path(transcoder_path)
     
     # Subprocess for decoding (outputs raw frames to stdout)
     decode_cmd = [
         str(transcoder_path), 
         "--decode", r3d_path, 
-        "--res", resolution
+        "--res", resolution,
+        "--libpath", str(lib_path)
     ]
     
     decoder = subprocess.Popen(

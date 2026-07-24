@@ -603,8 +603,10 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
     try:
         pdf.output(output_path)
         print(f"Exported PDF Report to: {output_path}")
+        return True
     except Exception as e:
         print(f"Error generating PDF: {e}")
+        raise e
 
 def export_ale(clips_data, output_path, project_metadata=None):
     """Generates an Avid Log Exchange (ALE) file for metadata handoff."""

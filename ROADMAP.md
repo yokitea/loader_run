@@ -39,11 +39,15 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 ---
 
-## Phase 4: NLE (Non-Linear Editor) Integrations (Status: Almost Done)
-*Fokus: Memperdalam integrasi LoaderFlow dengan software editing pihak ketiga.*
+## Phase 4: NLE Integrations & External Workflows (Status: Almost Done)
+*Fokus: Memperdalam integrasi LoaderFlow dengan software editing pihak ketiga, distribusi cloud, dan perangkat keras penyiaran.*
 
 - [x] **FCPXML/Premiere Pro Enhancements**: Mengekspor XML tingkat lanjut yang mendukung sinkronisasi audio dan struktur *timeline*.
 - [x] **Universal EDL (Edit Decision List) Export**: Mendukung format klasik CMX3600 EDL sebagai *fallback* universal untuk menjembatani *Timecode* ke berbagai aplikasi *editing* (Avid, Kdenlive, CapCut, dll).
+- [x] **AAF Export (Avid)**: Menggunakan `pyaaf2` untuk men-*generate* file biner AAF yang mendukung *AMA Link* ke file proksi bagi pengguna Avid Media Composer.
+- [~] **Cloud Distribution (Google Drive API)**: *Dibatalkan (Skipped)*. Pengguna lebih memilih menggunakan aplikasi desktop Google Drive/Dropbox bawaan untuk reliabilitas sinkronisasi *background*.
+- [x] **External Monitor Preview Routing**: Fitur preview antarmuka ke *secondary monitor* untuk kemudahan pengecekan visual di lapangan.
+- [ ] **Broadcast Monitor Output (DeckLink / Blackmagic Desktop Video API)**: Memungkinkan video *playback* diarahkan secara native ke DeckLink Card/SDI monitor untuk referensi akurasi warna bertaraf profesional.
 - [ ] **DaVinci Resolve API 2.0 (Low Priority / Not Urgent)**: Otomatisasi pembuatan *Timeline* dan me-link proxy secara otomatis. 
   - *Catatan: Perlu dipertimbangkan ulang apakah API Resolve akan mewajibkan user memiliki versi Studio (berbayar). Evaluasi batasan akses API gratisan DaVinci Resolve.*
 
@@ -54,8 +58,9 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 - [x] **MHL (Media Hash List) Generation**: Pembuatan file `.mhl` (standar ASC MHL) sebagai segel digital keutuhan data.
 - [x] **Multi-Destination Offload**: Ingest simultan (paralel) ke beberapa drive (Primary, Backup, LTO).
-- [x] **PDF Reporting**: Otomatisasi generate DIT/Offload Report dalam bentuk PDF.
+- [x] **PDF Reporting**: Otomatisasi generate DIT/Offload Report dalam bentuk PDF, **lengkap dengan pengelompokan (Group by Card) dan Page Breaks**.
 - [x] **Metadata Handoff (ALE/CDL)**: Ekspor format Avid Log Exchange (.ale) dan Color Decision List (.cdl).
+- [x] **HTML Gallery & Shoot List**: Laporan interaktif HTML (*Shoot List* dan *Gallery*) yang juga dikelompokkan berdasarkan struktur Card.
 - [x] **Native RAW Integration (BRAW, R3D, ARRIRAW)**: Mengintegrasikan SDK resmi pabrikan ke dalam *engine*
   - [x] Custom RED Transcoder (`cli/transcoders/red_wrapper.py`)
     - [x] Deteksi file `.r3d`
@@ -115,4 +120,13 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
   - Target: Studio besar (Netflix, Amazon, Layar Lebar), agensi rental alat kelas atas, DIT profesional skala internasional.
 
 ---
-*Document last updated: 20 July 2026*
+
+## Phase 9: LoaderFlow x DIT Vault (Enterprise Integration)
+*Fokus: Menggabungkan LoaderFlow dan DIT Vault menjadi satu ekosistem "Data Protection Suite" untuk dijual ke kalangan Enterprise.*
+
+- [ ] **Seamless Workflow**: DIT Vault secara otomatis menempel di proses *Ingest* LoaderFlow. Saat LoaderFlow melakukan ingest, DIT Vault langsung melakukan proses *stamping / vaccinating* tanpa perlu dua kali klik.
+- [ ] **Unified Dashboard**: Memonitor status kesehatan file (*Checksum* dari LoaderFlow + *Vaccine Status* dari DIT Vault) dalam satu jendela UI terpusat.
+- [ ] **Enterprise Licensing**: Membangun mekanisme aktivasi lisensi sistem gabungan ini untuk target market *High-End Studio* dan *Production House* berskala besar.
+
+---
+*Document last updated: 21 July 2026*

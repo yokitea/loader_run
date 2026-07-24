@@ -130,12 +130,31 @@ def main():
     window = webview.create_window(
         'LoaderFlow', 
         f'http://127.0.0.1:8000?v={_v}', 
-        width=1280, 
-        height=800,
+        width=1920, 
+        height=1080,
         background_color='#161616',
-        text_select=False,
-        fullscreen=True
+        text_select=False
     )
+    
+    # Define native menu items
+    import webview.menu as wm
+    
+    def open_settings():
+        window.evaluate_js("document.getElementById('btn-settings').click()")
+        
+    def open_about():
+        window.evaluate_js("document.getElementById('btn-about').click()")
+        
+    menu_items = [
+        wm.Menu(
+            'LoaderFlow',
+            [
+                wm.MenuAction('About LoaderFlow', open_about),
+                wm.MenuSeparator(),
+                wm.MenuAction('Preferences...', open_settings),
+            ]
+        )
+    ]
     
     # Clear pywebview WebKit cache to force fresh JS load after rebuilds
     import shutil
@@ -148,7 +167,7 @@ def main():
     
     try:
         # On macOS, pywebview must run in the main thread
-        webview.start(debug=False)
+        webview.start(menu=menu_items, debug=False)
     except KeyboardInterrupt:
         pass
     finally:

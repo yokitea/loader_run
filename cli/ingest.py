@@ -21,6 +21,7 @@ def get_tc_fps(fps):
 
 def tc_to_frames(tc, fps_base):
     """Converts a HH:MM:SS:FF timecode string to absolute frames."""
+    if not tc: return 0
     parts = tc.split(":")
     if len(parts) != 4:
         return 0
@@ -52,6 +53,16 @@ def detect_camera_info(file_path, ffprobe_data=None):
     log_profile = "UNKNOWN"
     file_path_upper = file_path.upper()
     
+    # Try detecting from metadata first
+    if ffprobe_data:
+        for stream in ffprobe_data.get("streams", []):
+            if stream.get("codec_type") == "video":
+                codec = stream.get("codec_name", "").lower()
+                if codec == "arriraw":
+                    return "ARRI", "LOGC4" # Defaulting to newer LOGC4 for Alexa 35
+                elif codec == "braw":
+                    return "BLACKMAGIC", "BMDFILM"
+    
     if ".BRAW" in file_path_upper:
         brand = "BLACKMAGIC"
         log_profile = "BMDFILM"
@@ -61,16 +72,23 @@ def detect_camera_info(file_path, ffprobe_data=None):
     elif ".ARI" in file_path_upper or ".ARX" in file_path_upper or "ARRI" in file_path_upper:
         brand = "ARRI"
         log_profile = "LOGC"
-    elif "PRIVATE/M4ROOT/CLIP" in file_path_upper or "XDROOT/CLIP" in file_path_upper or "SONY" in file_path_upper:
-        brand = "SONY"
-        log_profile = "SLOG3"
     elif ".CRM" in file_path_upper:
         brand = "CANON"
         log_profile = "CLOG2"
     elif "DCIM" in file_path_upper and "PANASONIC" in file_path_upper:
         brand = "PANASONIC"
         log_profile = "VLOG"
+    else:
+        # Sony robust detection via path OR typical filename patterns
+        import re
+        base_name = os.path.basename(file_path_upper)
+        # Match standard Sony C0001.MP4 or Custom A001C001_230528.MP4 / MXF
+        is_sony_name = re.match(r"^C\d{4}\.MP4$", base_name) or re.match(r"^[A-Z]\d{3}C\d{3}_.*\.(MP4|MXF)$", base_name)
         
+        if is_sony_name or "PRIVATE/M4ROOT/CLIP" in file_path_upper or "XDROOT/CLIP" in file_path_upper or "SONY" in file_path_upper or "FX3" in file_path_upper or "FX 3" in file_path_upper or "FX6" in file_path_upper or "FX 6" in file_path_upper or "A7S" in file_path_upper or "ILME" in file_path_upper:
+            brand = "SONY"
+            log_profile = "SLOG3"
+            
     return brand, log_profile
 
 def extract_metadata(file_path, ingest_type="camera"):
@@ -96,6 +114,8 @@ def extract_metadata(file_path, ingest_type="camera"):
     
     for stream in data.get("streams", []):
         if stream.get("codec_type") == codec_type:
+            if codec_type == "video" and not stream.get("width"):
+                continue # Skip data-only or weird video streams
             target_stream = stream
             break
 
@@ -163,7 +183,7 @@ def extract_metadata(file_path, ingest_type="camera"):
 
 # --- Copy & Verification ---
 
-def copy_file_with_checksum(src_path, dest_paths, progress_callback=None, filename="", file_idx=0, total_files=0):
+def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=None, filename="", file_idx=0, total_files=0):
     """Copies a file from src to multiple dests simultaneously and verifies it using xxHash (or MD5 fallback)."""
     try:
         import xxhash
@@ -198,10 +218,8 @@ def copy_file_with_checksum(src_path, dest_paths, progress_callback=None, filena
                 bytes_copied += len(buf)
                 if progress_callback and total_size > 0:
                     cb_percent = (bytes_copied / total_size) * 100
-                    for dp in dest_paths:
-                        # Since we copy in parallel, we report copying progress as 0-100 for hashing
-                        # but we still need to verify.
-                        progress_callback(os.path.dirname(os.path.dirname(dp)), filename, file_idx, total_files, "copying", cb_percent)
+                    for base_dest in dest_dirs:
+                        progress_callback(base_dest, filename, file_idx, total_files, "copying", cb_percent)
         finally:
             for fdest in dest_files:
                 fdest.close()
@@ -209,7 +227,7 @@ def copy_file_with_checksum(src_path, dest_paths, progress_callback=None, filena
     src_hash = src_hash_obj.hexdigest()
 
     # Pass 2: Verify all destinations
-    for dp in dest_paths:
+    for dp, base_dest in zip(dest_paths, dest_dirs):
         bytes_verified = 0
         dest_hash_obj = dest_hash_objs[dp]
         with open(dp, "rb") as fdest:
@@ -221,7 +239,7 @@ def copy_file_with_checksum(src_path, dest_paths, progress_callback=None, filena
                 bytes_verified += len(buf)
                 if progress_callback and total_size > 0:
                     cb_percent = (bytes_verified / total_size) * 100
-                    progress_callback(os.path.dirname(os.path.dirname(dp)), filename, file_idx, total_files, "verifying", cb_percent)
+                    progress_callback(base_dest, filename, file_idx, total_files, "verifying", cb_percent)
                     
         dest_hash = dest_hash_obj.hexdigest()
         if src_hash != dest_hash:
@@ -255,7 +273,12 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     f = int((current_tc - int(current_tc)) * fps)
     middle_tc = f"{h:02d}:{m:02d}:{s:02d}:{f:02d}"
 
-    font_path = "C\\\\:/Windows/Fonts/Arial.ttf" if sys.platform.startswith("win") else "/System/Library/Fonts/Helvetica.ttc"
+    from cli.transcoder import get_font_file, escape_ffmpeg_path
+    font_path = get_font_file()
+    if not font_path:
+        font_path = "Arial.ttf" # Fallback hope it's in path
+        
+    font_path_esc = escape_ffmpeg_path(font_path)
     
     filters = []
     
@@ -267,15 +290,15 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     filters.append("drawbox=y=ih-80:color=black@0.7:width=iw:height=80:t=fill")
     
     # Text: Clip Name
-    filters.append(f"drawtext=fontfile='{font_path}':text='Clip\\: {clip_name}':x=20:y=ih-55:fontsize=24:fontcolor=white")
+    filters.append(f"drawtext=fontfile='{font_path_esc}':text='Clip\\: {clip_name}':x=20:y=ih-55:fontsize=24:fontcolor=white")
     
     # Text: Timecode
-    filters.append(f"drawtext=fontfile='{font_path}':text='TC\\: {middle_tc}':x=iw/2-80:y=ih-55:fontsize=24:fontcolor=white")
+    filters.append(f"drawtext=fontfile='{font_path_esc}':text='TC\\: {middle_tc}':x=iw/2-80:y=ih-55:fontsize=24:fontcolor=white")
     
     # Text: Scene/Take
     st_text = f"Scene\\: {scene} | Take\\: {take}" if scene or take else ""
     if st_text:
-        filters.append(f"drawtext=fontfile='{font_path}':text='{st_text}':x=iw-400:y=ih-55:fontsize=24:fontcolor=white")
+        filters.append(f"drawtext=fontfile='{font_path_esc}':text='{st_text}':x=iw-400:y=ih-55:fontsize=24:fontcolor=white")
 
     filter_complex = ",".join(filters)
 
@@ -364,6 +387,10 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
 
     if not os.path.exists(src_dir):
         raise FileNotFoundError(f"Source directory '{src_dir}' does not exist.")
+        
+    # Preserve .RDC folder name if user selected it directly
+    if src_dir.lower().endswith('.rdc'):
+        src_dir = os.path.dirname(src_dir)
 
     for dest_dir in dest_dirs:
         os.makedirs(dest_dir, exist_ok=True)
@@ -384,8 +411,9 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
     
     # Ingest each file
     for idx, src_file in enumerate(video_files):
+        rel_path = os.path.relpath(src_file, src_dir)
+        dest_files = [os.path.join(dest_dir, rel_path) for dest_dir in dest_dirs]
         filename = os.path.basename(src_file)
-        dest_files = [os.path.join(dest_dir, filename) for dest_dir in dest_dirs]
 
         if progress_callback:
             for dest_dir in dest_dirs:
@@ -393,7 +421,7 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
                 progress_callback(dest_dir, filename, idx + 1, len(video_files), "copying", 0)
 
         # Copy & get checksum (parallel write, individual verify)
-        checksum, hash_name = copy_file_with_checksum(src_file, dest_files, progress_callback, filename, idx + 1, len(video_files))
+        checksum, hash_name = copy_file_with_checksum(src_file, dest_files, dest_dirs, progress_callback, filename, idx + 1, len(video_files))
 
         if progress_callback:
             for dest_dir in dest_dirs:
@@ -421,6 +449,9 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
                         r_info = get_r3d_info(dest_files[0])
                         meta["resolution"] = f"{r_info['width']}x{r_info['height']}"
                         meta["fps"] = float(r_info['framerate'])
+                        if r_info.get('frame_count', 0) > 0 and meta["fps"] > 0:
+                            meta["duration_seconds"] = r_info['frame_count'] / meta["fps"]
+                            meta["end_tc"] = calculate_end_tc(meta["start_tc"], meta["duration_seconds"], meta["fps"])
                     except:
                         pass
                 else:
@@ -437,6 +468,11 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
                     except Exception as e:
                         print(f"ARRI Metadata extraction failed: {e}", file=sys.stderr)
                 
+                # Ensure camera_brand and log_profile are set even if ffprobe failed
+                if "camera_brand" not in meta:
+                    brand, profile = detect_camera_info(dest_files[0])
+                    meta["camera_brand"] = brand
+                    meta["log_profile"] = profile                
                 if lower_name.endswith('.braw'):
                     try:
                         from cli.transcoders.braw_wrapper import get_braw_info
@@ -454,6 +490,9 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
         if ingest_type == "camera":
             base_name, _ = os.path.splitext(filename)
             actual_stills_dir = stills_dir if stills_dir else os.path.join(os.path.dirname(dest_dirs[0]), "stills")
+            if card_name:
+                actual_stills_dir = os.path.join(actual_stills_dir, card_name)
+            os.makedirs(actual_stills_dir, exist_ok=True)
             still_path = os.path.join(actual_stills_dir, f"{base_name}_Still.jpg")
             extract_quick_thumbnail(dest_files[0], still_path, meta["duration_seconds"])
 

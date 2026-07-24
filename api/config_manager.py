@@ -1,0 +1,335 @@
+import os
+import sys
+import json
+import uuid
+import shutil
+import zipfile
+import subprocess
+from fastapi import APIRouter, UploadFile, File, HTTPException
+
+router = APIRouter()
+
+def get_base_path():
+    if getattr(sys, 'frozen', False):
+        return sys._MEIPASS
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+def get_bundled_transcoder(name):
+    base_name = f"{name}_transcoder" + (".exe" if os.name == 'nt' else "")
+    
+    # Try standard paths
+    paths_to_try = [
+        os.path.join(get_base_path(), "cli", "transcoders", name, base_name),
+        os.path.join(os.path.dirname(get_base_path()), "Resources", "cli", "transcoders", name, base_name),
+        os.path.join(os.path.dirname(get_base_path()), "Frameworks", "cli", "transcoders", name, base_name),
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cli", "transcoders", name, base_name)
+    ]
+    for p in paths_to_try:
+        if os.path.exists(p):
+            return p
+    return None
+
+def get_app_dir():
+    if sys.platform.startswith("win"):
+        base = os.environ.get("APPDATA", os.path.expanduser("~"))
+        d = os.path.join(base, "LoaderFlow")
+    elif sys.platform.startswith("darwin"):
+        d = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "LoaderFlow")
+    else:
+        d = os.path.join(os.path.expanduser("~"), ".loaderflow")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+def get_config_path():
+    return os.path.join(get_app_dir(), "config.json")
+
+def get_config():
+    p = get_config_path()
+    if os.path.exists(p):
+        try:
+            with open(p, "r") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {"engines": {}}
+
+def save_config(config):
+    p = get_config_path()
+    with open(p, "w") as f:
+        json.dump(config, f, indent=4)
+
+def get_engine_path(engine_name):
+    # 1. Config Check (from UI Upload)
+    config = get_config()
+    if config.get("engines", {}).get(engine_name):
+        p = config["engines"][engine_name]
+        if os.path.exists(p):
+            return p
+            
+    # 2. System/User Folder Check
+    app_dir = get_app_dir()
+    
+    if sys.platform.startswith("darwin"):
+        mac_system_dir = "/Library/Application Support/LoaderFlow/SDKs"
+        mac_user_dir = os.path.join(app_dir, "engines")
+        
+        if engine_name == "arri":
+            paths = [
+                "/Applications/ARRI/ARRI Reference Tool/art-cmd",
+                os.path.join(mac_system_dir, "arri", "art-cmd"),
+                os.path.join(mac_user_dir, "arri", "art-cmd")
+            ]
+        elif engine_name == "red":
+            paths = [
+                os.path.join(mac_system_dir, "red", "red_transcoder"),
+                os.path.join(mac_user_dir, "red", "red_transcoder")
+            ]
+        elif engine_name == "braw":
+            paths = [
+                os.path.join(mac_system_dir, "braw", "braw_transcoder"),
+                os.path.join(mac_user_dir, "braw", "braw_transcoder")
+            ]
+        else:
+            paths = []
+            
+        for p in paths:
+            if os.path.exists(p):
+                return p
+    else:
+        # Windows fallback
+        user_dir = os.path.join(app_dir, "engines", engine_name)
+        target = "art-cmd.exe" if engine_name == "arri" else f"{engine_name}_transcoder.exe"
+        p = os.path.join(user_dir, target)
+        if os.path.exists(p):
+            return p
+            
+    # 3. Local App Bundle Check (Fallback)
+    base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "cli", "transcoders"))
+    if engine_name == "arri":
+        if sys.platform.startswith("darwin"):
+            p = os.path.join(base_dir, "..", "..", "ARRI", "art-cmd_1.0.0_macos_universal", "bin", "art-cmd")
+        else:
+            p = os.path.join(base_dir, "..", "..", "ARRI", "art-cmd_windows", "bin", "art-cmd.exe")
+        if os.path.exists(p):
+            return p
+    elif engine_name == "red":
+        # RED and BRAW are no longer bundled by default, must be installed via UI.
+        pass
+    elif engine_name == "braw":
+        pass
+            
+    return None
+
+@router.get("/api/engines")
+def list_engines():
+    status = {
+        "arri": {"installed": False, "path": None},
+        "red": {"installed": False, "path": None},
+        "braw": {"installed": False, "path": None},
+    }
+    
+    for e in status.keys():
+        path = get_engine_path(e)
+        if path:
+            status[e]["installed"] = True
+            status[e]["path"] = path
+            
+    return status
+
+@router.post("/api/engines/autodetect")
+async def autodetect_engine(engine_name: str):
+    app_dir = get_app_dir()
+    engine_dir = os.path.join(app_dir, "engines", engine_name)
+    os.makedirs(engine_dir, exist_ok=True)
+    
+    config = get_config()
+    if "engines" not in config: config["engines"] = {}
+
+    if engine_name == "braw":
+        mac_paths = [
+            "/Applications/Blackmagic RAW/Blackmagic RAW SDK/Mac/Libraries/BlackmagicRawAPI.framework",
+            "/Applications/Blackmagic RAW/Blackmagic RAW Player.app/Contents/Frameworks/BlackmagicRawAPI.framework",
+            "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Frameworks/BlackmagicRawAPI.framework",
+            "/Library/Frameworks/BlackmagicRawAPI.framework"
+        ]
+        found_mac_path = next((p for p in mac_paths if os.path.exists(p)), None)
+        
+        if sys.platform.startswith("darwin") and found_mac_path:
+            sdk_dir = os.path.join(engine_dir, "sdk")
+            os.makedirs(sdk_dir, exist_ok=True)
+            dest_framework = os.path.join(sdk_dir, "BlackmagicRawAPI.framework")
+            if os.path.exists(dest_framework): shutil.rmtree(dest_framework)
+            shutil.copytree(found_mac_path, dest_framework)
+            
+            target_bin = os.path.join(engine_dir, "braw_transcoder" + (".exe" if os.name == 'nt' else ""))
+            bundled_braw = get_bundled_transcoder("braw")
+            if bundled_braw:
+                shutil.copy2(bundled_braw, target_bin)
+                os.chmod(target_bin, 0o755)
+                if sys.platform.startswith("darwin"):
+                    subprocess.run(["install_name_tool", "-add_rpath", "@loader_path/sdk/BlackmagicRawAPI.framework/Versions/A", target_bin], capture_output=True)
+                config["engines"]["braw"] = target_bin
+                save_config(config)
+                return {"status": "success", "engine": "braw", "path": target_bin}
+                
+    elif engine_name == "red":
+        mac_paths = [
+            "/usr/local/lib/libREDR3D.dylib",
+            "/usr/local/lib/REDR3D.dylib",
+            "/Applications/REDCINE-X PRO/REDCINE-X PRO.app/Contents/Frameworks/libREDR3D.dylib",
+            "/Applications/REDCINE-X PRO/REDCINE-X PRO.app/Contents/Frameworks/REDR3D.dylib",
+            "/Library/Frameworks/REDR3D.framework/Versions/A/REDR3D"
+        ]
+        found_mac_path = next((p for p in mac_paths if os.path.exists(p)), None)
+        
+        if sys.platform.startswith("darwin") and found_mac_path:
+            target_bin = os.path.join(engine_dir, "red_transcoder")
+            bundled_red = get_bundled_transcoder("red")
+            if bundled_red:
+                shutil.copy2(bundled_red, target_bin)
+                os.chmod(target_bin, 0o755)
+                
+                # Also copy bundled dylibs so SDK can be found next to the binary
+                bundled_red_dir = os.path.dirname(bundled_red)
+                for fname in os.listdir(bundled_red_dir):
+                    if fname.endswith(".dylib") and not fname.startswith("._"):
+                        shutil.copy2(os.path.join(bundled_red_dir, fname), os.path.join(engine_dir, fname))
+                
+                config["engines"]["red"] = target_bin
+                save_config(config)
+                return {"status": "success", "engine": "red", "path": target_bin}
+
+    elif engine_name == "arri":
+        mac_path = "/Applications/ARRI Reference Tool.app/Contents/MacOS/art-cmd"
+        if sys.platform.startswith("darwin") and os.path.exists(mac_path):
+            config["engines"]["arri"] = mac_path
+            save_config(config)
+            return {"status": "success", "engine": "arri", "path": mac_path}
+            
+    raise HTTPException(status_code=404, detail="SDK not found on system. Please install it first.")
+
+@router.post("/api/engines/install")
+async def install_engine(engine_name: str, file: UploadFile = File(...)):
+    if engine_name not in ["arri", "red", "braw"]:
+        raise HTTPException(status_code=400, detail="Unknown engine")
+        
+    app_dir = get_app_dir()
+    engine_dir = os.path.join(app_dir, "engines", engine_name)
+    
+    # Wipe old installation
+    if os.path.exists(engine_dir):
+        shutil.rmtree(engine_dir)
+    os.makedirs(engine_dir, exist_ok=True)
+    
+    zip_path = os.path.join(engine_dir, "upload.zip")
+    with open(zip_path, "wb") as f:
+        shutil.copyfileobj(file.file, f)
+        
+    # Extract
+    try:
+        if sys.platform.startswith("win"):
+            with zipfile.ZipFile(zip_path, 'r') as zip_ref:
+                zip_ref.extractall(engine_dir)
+        else:
+            subprocess.run(["unzip", "-q", "-o", zip_path, "-d", engine_dir], check=True)
+            
+            # Fix symlinks that might have been extracted as text files
+            for root_dir, _, files in os.walk(engine_dir):
+                for file in files:
+                    file_path = os.path.join(root_dir, file)
+                    if not os.path.islink(file_path) and os.path.getsize(file_path) < 200:
+                        try:
+                            with open(file_path, "r", encoding="utf-8") as f:
+                                content = f.read().strip()
+                            if "\n" not in content and "\0" not in content and len(content) > 0:
+                                target_path = os.path.join(root_dir, content)
+                                if os.path.exists(target_path):
+                                    os.remove(file_path)
+                                    os.symlink(content, file_path)
+                        except Exception:
+                            pass
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to extract zip: {str(e)}")
+    finally:
+        if os.path.exists(zip_path):
+            os.remove(zip_path)
+            
+    # Find required files
+    target_bin = None
+    if engine_name == "arri":
+        target = "art-cmd.exe" if sys.platform.startswith("win") else "art-cmd"
+        for root, dirs, files in os.walk(engine_dir):
+            if target in files:
+                target_bin = os.path.join(root, target)
+                break
+                
+    elif engine_name == "red":
+        found_lib_dir = None
+        for root, dirs, files in os.walk(engine_dir):
+            for f in files:
+                f_lower = f.lower()
+                if (f_lower.startswith("libredr3d") or f_lower.startswith("redr3d")) and f_lower.endswith(".dylib"):
+                    found_lib_dir = root
+                    break
+            if found_lib_dir:
+                break
+        
+        if found_lib_dir:
+            # Copy our bundled red_transcoder to the engine dir
+            bundled_red = get_bundled_transcoder("red")
+            target_bin = os.path.join(engine_dir, "red_transcoder")
+            if bundled_red:
+                shutil.copy2(bundled_red, target_bin)
+                os.chmod(target_bin, 0o755)
+                
+            # Copy dylibs from the uploaded SDK zip's lib dir to engine_dir
+            for fname in os.listdir(found_lib_dir):
+                if fname.endswith(".dylib") and not fname.startswith("._"):
+                    shutil.copy2(os.path.join(found_lib_dir, fname), os.path.join(engine_dir, fname))
+
+    elif engine_name == "braw":
+        target_lib = "BlackmagicRawAPI.dll" if sys.platform.startswith("win") else "BlackmagicRawAPI.framework"
+        found_lib = None
+        for root, dirs, files in os.walk(engine_dir):
+            if sys.platform.startswith("darwin"):
+                if target_lib in dirs:
+                    found_lib = os.path.join(root, target_lib)
+                    break
+            else:
+                if target_lib in files:
+                    found_lib = os.path.join(root, target_lib)
+                    break
+                    
+        if found_lib:
+            # For Mac, BRAW transcoder expects `@executable_path/sdk/BlackmagicRawAPI.framework`
+            target_bin = os.path.join(engine_dir, "braw_transcoder" + (".exe" if os.name == 'nt' else ""))
+            bundled_braw = get_bundled_transcoder("braw")
+            
+            if bundled_braw:
+                shutil.copy2(bundled_braw, target_bin)
+                os.chmod(target_bin, 0o755)
+                
+                if sys.platform.startswith("darwin"):
+                    sdk_dir = os.path.join(engine_dir, "sdk")
+                    os.makedirs(sdk_dir, exist_ok=True)
+                    dest_framework = os.path.join(sdk_dir, "BlackmagicRawAPI.framework")
+                    if os.path.exists(dest_framework): shutil.rmtree(dest_framework)
+                    shutil.copytree(found_lib, dest_framework)
+                    subprocess.run(["install_name_tool", "-add_rpath", "@loader_path/sdk/BlackmagicRawAPI.framework/Versions/A", target_bin], capture_output=True)
+
+    if not target_bin:
+        shutil.rmtree(engine_dir)
+        raise HTTPException(status_code=400, detail=f"Required SDK files for {engine_name} not found in zip. Please extract the installer if necessary and zip the raw SDK folders.")
+        
+    # Set executable
+    if not sys.platform.startswith("win"):
+        os.chmod(target_bin, 0o755)
+        
+    # Update config
+    config = get_config()
+    if "engines" not in config:
+        config["engines"] = {}
+    config["engines"][engine_name] = target_bin
+    save_config(config)
+    
+    return {"status": "success", "engine": engine_name, "path": target_bin}

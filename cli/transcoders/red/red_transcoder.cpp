@@ -83,8 +83,8 @@ int main(int argc, char * argv[])
         return -1;
     }
 
-    // Initialize the R3DSDK
-    InitializeStatus status = InitializeSdk(libpath, OPTION_RED_NONE);
+    // Initialize the R3DSDK with Metal GPU acceleration (0x08)
+    InitializeStatus status = InitializeSdk(libpath, 0x08);
     if (status != ISInitializeOK) {
         fprintf(stderr, "Failed to initialize SDK at %s: %d\n", libpath, status);
         return 1;
@@ -142,14 +142,24 @@ int main(int argc, char * argv[])
         job.PixelType = PixelType_16Bit_RGB_Interleaved;
         
         ImageProcessingSettings imgSettings;
+        clip->GetDefaultImageProcessingSettings(imgSettings);
+        
+        // Force IPP2 for predictable color pipeline
+        imgSettings.Version = ColorVersion3;
+
         if (auto_cst) {
-            clip->GetDefaultImageProcessingSettings(imgSettings);
+            imgSettings.ImagePipelineMode = Full_Graded;
             imgSettings.ColorSpace = ImageColorRec709;
             imgSettings.GammaCurve = ImageGammaBT1886;
-            job.ImageProcessing = &imgSettings;
+            imgSettings.OutputToneMap = ToneMap_Medium;
+            imgSettings.HighlightRollOff = RollOff_Medium;
         } else {
-            job.ImageProcessing = nullptr;
+            // Force LOG output for standard proxy pipeline
+            imgSettings.ImagePipelineMode = Primary_Development_Only;
+            imgSettings.ColorSpace = ImageColorREDWideGamutRGB;
+            imgSettings.GammaCurve = ImageGammaLog3G10;
         }
+        job.ImageProcessing = &imgSettings;
 
         // Write raw frames to stdout
         for (size_t i = 0; i < frameCount; ++i) {

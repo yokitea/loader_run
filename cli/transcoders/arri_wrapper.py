@@ -3,24 +3,35 @@ import subprocess
 import json
 import uuid
 
-# Typical default paths for art-cmd on macOS
-ART_CMD_PATHS = [
-    os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_1.0.0_macos_universal", "bin", "art-cmd"),
-    "/Applications/ARRI/ARRI Reference Tool/art-cmd"
-]
+import sys
+import shutil
+
+# Typical default paths for art-cmd
+if sys.platform.startswith("win"):
+    ART_CMD_PATHS = [
+        r"C:\Program Files\ARRI\ARRI Reference Tool\art-cmd.exe",
+        os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_windows", "bin", "art-cmd.exe")
+    ]
+else:
+    ART_CMD_PATHS = [
+        os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_1.0.0_macos_universal", "bin", "art-cmd"),
+        "/Applications/ARRI/ARRI Reference Tool/art-cmd"
+    ]
 
 def get_art_cmd_path():
+    try:
+        from api.config_manager import get_engine_path
+        path = get_engine_path("arri")
+        if path:
+            return path
+    except ImportError:
+        pass
+    
     for p in ART_CMD_PATHS:
         if os.path.exists(p):
             return p
     # Try looking in PATH
-    try:
-        res = subprocess.run(["which", "art-cmd"], capture_output=True, text=True)
-        if res.returncode == 0 and res.stdout.strip():
-            return res.stdout.strip()
-    except Exception:
-        pass
-    return None
+    return shutil.which("art-cmd")
 
 def is_arri_file(file_path, manufacturer=None):
     ext = os.path.splitext(file_path)[1].lower()

@@ -1,0 +1,289 @@
+import React, { useState, useEffect, useRef } from 'react';
+
+export default function Settings({ onClose }) {
+  const [engines, setEngines] = useState(null);
+  const [installing, setInstalling] = useState(null);
+  const [error, setError] = useState(null);
+  const fileInputRef = useRef(null);
+  const [activeUploadEngine, setActiveUploadEngine] = useState(null);
+
+  const fetchEngines = async () => {
+    try {
+      const res = await fetch("http://127.0.0.1:8000/api/engines");
+      const data = await res.json();
+      setEngines(data);
+    } catch (err) {
+      console.error(err);
+      setError("Failed to connect to backend engine service.");
+    }
+  };
+
+  useEffect(() => {
+    fetchEngines();
+  }, []);
+
+
+  const triggerFileUpload = (engineName) => {
+    setActiveUploadEngine(engineName);
+    if (fileInputRef.current) {
+      fileInputRef.current.click();
+    }
+  };
+
+  const handleFileUpload = async (event) => {
+    const file = event.target.files[0];
+    if (!file || !activeUploadEngine) return;
+
+    setInstalling(activeUploadEngine);
+    setError(null);
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+      const res = await fetch(`http://127.0.0.1:8000/api/engines/install?engine_name=${activeUploadEngine}`, {
+        method: 'POST',
+        body: formData
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || "Failed to install engine from zip");
+      }
+      await fetchEngines();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setInstalling(null);
+      setActiveUploadEngine(null);
+      event.target.value = null; // reset input
+    }
+  };
+
+  const handleAutoDetect = async (engineName) => {
+    setInstalling(engineName + "_auto");
+    setError(null);
+    try {
+      const res = await fetch(`http://127.0.0.1:8000/api/engines/autodetect?engine_name=${engineName}`, {
+        method: 'POST'
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `Failed to auto-detect ${engineName} SDK`);
+      }
+      await fetchEngines();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setInstalling(null);
+    }
+  };
+
+  return (
+    <div style={styles.overlay}>
+      <input 
+        type="file" 
+        accept=".zip" 
+        ref={fileInputRef} 
+        style={{ display: 'none' }} 
+        onChange={handleFileUpload}
+      />
+      <div style={styles.modal}>
+        <div style={styles.header}>
+          <h2 style={{margin: 0, color: '#f3f4f6'}}>Preferences</h2>
+          <button onClick={onClose} style={styles.closeButton}>&times;</button>
+        </div>
+        
+        <div style={styles.content}>
+          <h3 style={{marginTop: 0, color: '#f3f4f6'}}>Engine Manager (SDKs)</h3>
+          <p style={styles.desc}>
+            Due to licensing restrictions, proprietary camera SDKs cannot be bundled with LoaderFlow. 
+            You can download them directly from the manufacturer below.
+          </p>
+
+          {error && <div style={styles.errorBox}>{error}</div>}
+
+          <div style={styles.engineList}>
+            {/* ARRI */}
+            <div style={styles.engineCard}>
+              <div style={styles.engineInfo}>
+                <div style={styles.engineTitle}>ARRI Reference Tool</div>
+                <div style={styles.engineDesc}>
+                  <a href="https://www.arri.com/en/learn-help/learn-help-camera-system/tools/arri-reference-tool" target="_blank" rel="noreferrer" style={{color: '#60a5fa', textDecoration: 'none'}}>Download ARRI Reference Tool</a> from ARRI.com.<br/>
+                  <span style={{opacity: 0.8, fontSize: '0.9em'}}>Required for native Alexa 35 (LogC4) processing.</span>
+                </div>
+                <div style={styles.engineStatus}>
+                  Status: {engines?.arri?.installed ? 
+                    <span style={{color: '#4ade80'}}>Installed</span> : 
+                    <span style={{color: '#f87171'}}>Not Installed</span>}
+                </div>
+              </div>
+              <div style={styles.engineAction}>
+                {!engines?.arri?.installed ? (
+                  <button 
+                    style={installing === 'arri' ? styles.btnDisabled : styles.btnSecondary} 
+                    onClick={() => triggerFileUpload('arri')}
+                    disabled={installing === 'arri'}
+                  >
+                    {installing === 'arri' ? 'Installing...' : 'Locate SDK ZIP'}
+                  </button>
+                ) : (
+                  <button style={styles.btnSuccess} disabled>Ready</button>
+                )}
+              </div>
+            </div>
+
+            {/* BRAW */}
+            <div style={styles.engineCard}>
+              <div style={styles.engineInfo}>
+                <div style={styles.engineTitle}>Blackmagic RAW SDK</div>
+                <div style={styles.engineDesc}>
+                  <a href="https://www.blackmagicdesign.com/developer/products/braw/sdk-and-software" target="_blank" rel="noreferrer" style={{color: '#60a5fa', textDecoration: 'none'}}>Download & Install Blackmagic RAW</a> on your Mac.
+                </div>
+                <div style={styles.engineStatus}>
+                  Status: {engines?.braw?.installed ? 
+                    <span style={{color: '#4ade80'}}>Installed</span> : 
+                    <span style={{color: '#f87171'}}>Not Installed</span>}
+                </div>
+              </div>
+              <div style={styles.engineAction} style={{display: 'flex', gap: '8px'}}>
+                 {!engines?.braw?.installed ? (
+                  <>
+                    <button 
+                      style={installing === 'braw_auto' ? styles.btnDisabled : styles.btnInstall} 
+                      onClick={() => handleAutoDetect('braw')}
+                      disabled={installing === 'braw_auto' || installing === 'braw'}
+                    >
+                      {installing === 'braw_auto' ? 'Detecting...' : 'Auto-Detect'}
+                    </button>
+                    <button 
+                      style={installing === 'braw' ? styles.btnDisabled : styles.btnSecondary} 
+                      onClick={() => triggerFileUpload('braw')}
+                      disabled={installing === 'braw' || installing === 'braw_auto'}
+                    >
+                      Locate ZIP
+                    </button>
+                  </>
+                ) : (
+                  <button style={styles.btnSuccess} disabled>Ready</button>
+                )}
+              </div>
+            </div>
+
+             {/* RED */}
+             <div style={styles.engineCard}>
+              <div style={styles.engineInfo}>
+                <div style={styles.engineTitle}>RED R3D SDK</div>
+                <div className="engineDesc" style={styles.engineDesc}>
+                  <a href="https://www.reddigitalcinema.com/download/r3d-sdk" target="_blank" rel="noreferrer" style={{color: '#60a5fa', textDecoration: 'none'}}>Download RED SDK ZIP</a> from RED.com (or install system-wide).
+                </div>
+                <div style={styles.engineStatus}>
+                  Status: {engines?.red?.installed ? 
+                    <span style={{color: '#4ade80'}}>Installed</span> : 
+                    <span style={{color: '#f87171'}}>Not Installed</span>}
+                </div>
+              </div>
+              <div style={styles.engineAction} style={{display: 'flex', gap: '8px'}}>
+                {!engines?.red?.installed ? (
+                  <>
+                    <button 
+                      style={installing === 'red_auto' ? styles.btnDisabled : styles.btnInstall} 
+                      onClick={() => handleAutoDetect('red')}
+                      disabled={installing === 'red_auto' || installing === 'red'}
+                      title="Try auto-detect if installed system-wide"
+                    >
+                      {installing === 'red_auto' ? 'Detecting...' : 'Auto-Detect'}
+                    </button>
+                    <button 
+                      style={installing === 'red' ? styles.btnDisabled : styles.btnSecondary} 
+                      onClick={() => triggerFileUpload('red')}
+                      disabled={installing === 'red' || installing === 'red_auto'}
+                    >
+                      Locate ZIP
+                    </button>
+                  </>
+                ) : (
+                  <button style={styles.btnSuccess} disabled>Ready</button>
+                )}
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const styles = {
+  overlay: {
+    position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.85)',
+    display: 'flex', justifyContent: 'center', alignItems: 'center',
+    zIndex: 9999, backdropFilter: 'blur(5px)'
+  },
+  modal: {
+    backgroundColor: '#1e1e1e',
+    borderRadius: '12px',
+    width: '600px',
+    maxWidth: '90%',
+    boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)',
+    border: '1px solid #333',
+    display: 'flex', flexDirection: 'column',
+    maxHeight: '90vh'
+  },
+  header: {
+    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+    padding: '20px 24px',
+    borderBottom: '1px solid #333'
+  },
+  closeButton: {
+    background: 'transparent', border: 'none', color: '#9ca3af', fontSize: '28px', cursor: 'pointer',
+    padding: 0, lineHeight: 1
+  },
+  content: {
+    padding: '24px',
+    overflowY: 'auto'
+  },
+  desc: {
+    color: '#9ca3af', fontSize: '14px', marginBottom: '24px', lineHeight: '1.5'
+  },
+  errorBox: {
+    backgroundColor: 'rgba(239, 68, 68, 0.1)', border: '1px solid #ef4444', color: '#ef4444',
+    padding: '12px', borderRadius: '8px', marginBottom: '16px', fontSize: '14px'
+  },
+  engineList: {
+    display: 'flex', flexDirection: 'column', gap: '16px'
+  },
+  engineCard: {
+    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+    backgroundColor: '#262626', padding: '16px', borderRadius: '8px', border: '1px solid #404040'
+  },
+  engineInfo: {
+    flex: 1, textAlign: 'left'
+  },
+  engineTitle: {
+    fontSize: '16px', fontWeight: 'bold', color: '#f3f4f6', marginBottom: '4px'
+  },
+  engineDesc: {
+    fontSize: '13px', color: '#9ca3af', marginBottom: '8px'
+  },
+  engineStatus: {
+    fontSize: '12px', fontWeight: '500'
+  },
+  btnInstall: {
+    backgroundColor: '#3b82f6', color: 'white', border: 'none', padding: '8px 16px', borderRadius: '6px',
+    cursor: 'pointer', fontSize: '14px', fontWeight: '500', transition: 'background 0.2s'
+  },
+  btnSecondary: {
+    backgroundColor: '#4b5563', color: 'white', border: 'none', padding: '8px 16px', borderRadius: '6px',
+    cursor: 'pointer', fontSize: '14px', fontWeight: '500', transition: 'background 0.2s'
+  },
+  btnDisabled: {
+    backgroundColor: '#374151', color: '#9ca3af', border: 'none', padding: '8px 16px', borderRadius: '6px',
+    cursor: 'not-allowed', fontSize: '14px', fontWeight: '500'
+  },
+  btnSuccess: {
+    backgroundColor: '#059669', color: 'white', border: 'none', padding: '8px 16px', borderRadius: '6px',
+    cursor: 'default', fontSize: '14px', fontWeight: '500'
+  }
+};

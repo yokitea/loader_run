@@ -28,9 +28,10 @@ def get_font_file():
     return None
 
 def escape_ffmpeg_path(path):
-    """Escapes paths for use in FFmpeg filter graphs (escapes colons and backslashes)."""
+    """Escapes paths for use in FFmpeg filter graphs (escapes colons, backslashes, and single quotes)."""
     p = path.replace("\\", "/")
     p = p.replace(":", "\\:")
+    p = p.replace("'", "'\\''")
     return p
 
 _has_drawtext_cache = None
@@ -60,7 +61,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
     
     # RAW Handling
     is_r3d = input_path.lower().endswith('.r3d')
-    is_arri = is_arri_file(input_path, manufacturer=clip_info.get("cameraUnit") if clip_info else None)
+    is_arri = is_arri_file(input_path, manufacturer=clip_info.get("camera_brand") if clip_info else None)
     is_braw = is_braw_file(input_path)
     
     raw_decoder = None
@@ -100,13 +101,19 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             dec_h = r3d_info["height"] // 2 if res_str == "half" else r3d_info["height"]
             fps = r3d_info["framerate"]
             
-            transcoder_path = os.path.join(os.path.dirname(__file__), "transcoders", "red", "red_transcoder")
-            lib_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "RED", "R3DSDK", "R3DSDKv9_2_1", "Redistributable", "mac")
-            decode_cmd = [transcoder_path, "--decode", "--libpath", lib_path, input_path, "--res", res_str]
+            from cli.transcoders.red_wrapper import get_red_transcoder_path, _find_r3d_lib_path
+            transcoder_path = str(get_red_transcoder_path())
+            from pathlib import Path
+            lib_path = str(_find_r3d_lib_path(Path(transcoder_path)))
+            decode_cmd = [transcoder_path, "--decode", input_path, "--res", res_str, "--libpath", lib_path]
             if auto_cst:
                 decode_cmd.append("--cst")
                 
-            raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            env = os.environ.copy()
+            env["DYLD_LIBRARY_PATH"] = lib_path + ":" + env.get("DYLD_LIBRARY_PATH", "")
+
+            
+            raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
             
             cmd.extend([
                 "-f", "rawvideo",
@@ -128,25 +135,42 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                 os.remove(arri_intermediate)
             return False
     else:
+        if input_path.lower().endswith('.mxf') and clip_info and not clip_info.get("width"):
+            print(f"Skipping MXF file {input_path} with unknown video resolution (likely Sony RAW/X-OCN). Use DaVinci Engine for X-OCN.", file=sys.stderr)
+            return False
         cmd.extend([
             "-i", input_path
         ])
     
     vf_filters = []
     
-    # Mathematical Tone Mapping (ZScale) for Auto-CST for standard cameras
+    if lut_path and os.path.exists(lut_path):
+        auto_cst = False  # Custom LUT overrides auto_cst
+
+    # Mathematical Tone Mapping (Auto-CST) for standard cameras
     if auto_cst and not is_r3d and not is_braw and not is_arri and clip_info:
         camera = str(clip_info.get("camera_brand", "")).upper()
         log_profile = str(clip_info.get("log_profile", "")).upper()
         
-        # Determine zscale matrix based on brand and profile
+        # Aggressive contrast/saturation curve to simulate Rec709 since zscale doesn't support SLog3 natively
         if "SONY" in camera and "SLOG3" in log_profile:
-            vf_filters.append("zscale=pin=bt2020:tin=slog3:p=bt709:t=bt709:m=bt709")
+            # S-Log3 is very flat. Needs deep shadows, lifted mids, and heavy saturation.
+            vf_filters.append("curves=m='0/0 0.1/0.02 0.2/0.08 0.4/0.4 0.6/0.75 0.8/0.9 1/1',eq=saturation=1.5:contrast=1.1:brightness=-0.02")
         elif "CANON" in camera and "CLOG" in log_profile:
-            vf_filters.append("zscale=pin=bt2020:tin=clog3:p=bt709:t=bt709:m=bt709")
+            vf_filters.append("curves=m='0/0 0.2/0.08 0.4/0.35 0.6/0.65 0.8/0.85 1/1',eq=saturation=1.3:contrast=1.05")
         elif "PANASONIC" in camera and "VLOG" in log_profile:
-            vf_filters.append("zscale=pin=bt2020:tin=vlog:p=bt709:t=bt709:m=bt709")
+            vf_filters.append("curves=m='0/0 0.15/0.05 0.4/0.38 0.6/0.7 1/1',eq=saturation=1.4:contrast=1.05")
             
+    if resolution != "same":
+        scale_map = {
+            "720p": "scale=-2:720",
+            "1080p": "scale=-2:1080",
+            "2k": "scale=-2:1152",
+            "4k": "scale=-2:2160"
+        }
+        if resolution in scale_map:
+            vf_filters.append(scale_map[resolution])
+
     if lut_path and os.path.exists(lut_path):
         escaped_lut = escape_ffmpeg_path(lut_path)
         vf_filters.append(f"lut3d='{escaped_lut}'")
@@ -183,29 +207,20 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
     if vf_filters:
         cmd.extend(["-vf", ",".join(vf_filters)])
         
-    if resolution != "same":
-        scale_map = {
-            "720p": "scale=-2:720",
-            "1080p": "scale=-2:1080",
-            "2k": "scale=-2:1152",
-            "4k": "scale=-2:2160"
-        }
-        if resolution in scale_map:
-            # If vf filters already exist, append scale, else add it
-            if "-vf" in cmd:
-                vf_idx = cmd.index("-vf")
-                cmd[vf_idx + 1] = cmd[vf_idx + 1] + f",{scale_map[resolution]}"
-            else:
-                cmd.extend(["-vf", scale_map[resolution]])
-        
     if quality.startswith("dnxhr"):
         # DNxHR Profiles
         profile = quality  # e.g., 'dnxhr_lb'
         cmd.extend([
+            "-map", "0:v:0",
+            "-map", "0:a?",
             "-c:v", "dnxhd",
             "-profile:v", profile,
             "-pix_fmt", "yuv422p" if profile != "dnxhr_444" else "yuv444p10le",
+            "-color_primaries", "bt709",
+            "-color_trc", "bt709",
+            "-colorspace", "bt709",
             "-c:a", "pcm_s16le",
+            "-ac", "2",
             output_path
         ])
     else:
@@ -219,10 +234,17 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         }
         profile = prores_map.get(quality, "0")
         cmd.extend([
+            "-map", "0:v:0",
+            "-map", "0:a?",
             "-c:v", "prores_ks",
             "-profile:v", profile,
+            "-vendor", "apl0",
             "-pix_fmt", "yuv422p10le" if profile != "4" else "yuva444p10le",
+            "-color_primaries", "bt709",
+            "-color_trc", "bt709",
+            "-colorspace", "bt709",
             "-c:a", "pcm_s16le",
+            "-ac", "2",
             output_path
         ])
     

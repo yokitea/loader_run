@@ -2,7 +2,7 @@ import os
 
 app_path = 'dist/LoaderFlow.app'
 format = 'UDBZ'
-size = '400M'
+size = '800M'
 
 # We place the PKG installer and README
 symlinks = {}

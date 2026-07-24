@@ -15,8 +15,17 @@ python3 build.py
 echo ""
 echo "Packaging into PKG Installer..."
 if [ -d "dist/LoaderFlow.app" ]; then
-    # Build the PKG directly from the .app (preserves symlinks and permissions perfectly)
-    pkgbuild --component dist/LoaderFlow.app --install-location "/Applications" --scripts build_scripts/pkg_scripts dist/LoaderFlow.pkg
+    # Fix permissions via /tmp staging for exFAT compatibility
+    echo "Fixing permissions via /tmp staging for exFAT compatibility..."
+    rm -rf /tmp/loaderflow_staging
+    mkdir -p /tmp/loaderflow_staging
+    cp -r "dist/LoaderFlow.app" "/tmp/loaderflow_staging/"
+    chmod -R 755 "/tmp/loaderflow_staging/LoaderFlow.app"
+
+    pkgbuild --component "/tmp/loaderflow_staging/LoaderFlow.app" --install-location "/Applications" --scripts build_scripts/pkg_scripts dist/LoaderFlow.pkg
+    
+    rm -rf /tmp/loaderflow_staging
+    
     echo "PKG successfully created!"
     
     echo ""

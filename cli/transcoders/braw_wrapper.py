@@ -2,10 +2,17 @@ import os
 import subprocess
 
 def get_braw_transcoder_path():
+    try:
+        from api.config_manager import get_engine_path
+        path = get_engine_path("braw")
+        if path:
+            return path
+    except ImportError:
+        pass
+        
     base_dir = os.path.dirname(os.path.abspath(__file__))
     transcoder_path = os.path.join(base_dir, "braw", "braw_transcoder")
     
-    # On Windows, we might append .exe if needed, but currently this is Mac focused.
     if os.name == 'nt':
         transcoder_path += ".exe"
         
@@ -91,6 +98,9 @@ def transcode_braw(input_path, output_proxy_path, clip_info, auto_cst=False):
         "-profile:v", "0", # Proxy
         "-pix_fmt", "yuv422p10le",
         "-vendor", "apl0",
+        "-color_primaries", "bt709",
+        "-color_trc", "bt709",
+        "-colorspace", "bt709",
         output_proxy_path
     ]
     

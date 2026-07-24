@@ -1,59 +1,46 @@
-import sys
+import re
 
-with open("api/main.py", "r") as f:
+with open('frontend/src/App.jsx', 'r') as f:
     content = f.read()
 
-# Patch TranscodeRequest
-old_tr = """class TranscodeRequest(BaseModel):
-    dest_dir: str
-    lut: Optional[str] = None
-    lut2: Optional[str] = None
-    engine: str = "ffmpeg"
-    project_type: Optional[str] = "movie"
-    project_title: Optional[str] = None
-    director: Optional[str] = None
-    dop: Optional[str] = None
-    loader: Optional[str] = None
-    shoot_date: Optional[str] = None
-    location: Optional[str] = None
-    rename_proxy: Optional[bool] = False
-    quality: Optional[str] = "proxy"
-    thermal_safe: Optional[bool] = True"""
+# 1. Update disabled logic for TRANSCODE and PREPARATION
+content = content.replace(
+    '''<button className={`tab-button ${activeTab === 3 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode))} onClick={() => setActiveTab(3)}>🎞️ TRANSCODE</button>''',
+    '''<button className={`tab-button ${activeTab === 3 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(3)}>🎞️ TRANSCODE</button>'''
+)
 
-new_tr = """class TranscodeRequest(BaseModel):
-    dest_dir: str
-    lut: Optional[str] = None
-    lut2: Optional[str] = None
-    engine: str = "ffmpeg"
-    project_type: Optional[str] = "movie"
-    project_title: Optional[str] = None
-    director: Optional[str] = None
-    dop: Optional[str] = None
-    loader: Optional[str] = None
-    shoot_date: Optional[str] = None
-    location: Optional[str] = None
-    rename_proxy: Optional[bool] = False
-    quality: Optional[str] = "proxy"
-    thermal_safe: Optional[bool] = True
-    proxy_structure: Optional[str] = "flat"
-    stills_structure: Optional[str] = "flat\""""
+content = content.replace(
+    '''<button className={`tab-button ${activeTab === 4 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode))} onClick={() => setActiveTab(4)}>🔍 PREPARATION</button>''',
+    '''<button className={`tab-button ${activeTab === 4 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(4)}>🔍 PREPARATION</button>'''
+)
 
-content = content.replace(old_tr, new_tr)
+# 2. Add progress bar to TRANSCODE tab (activeTab === 3)
+transcode_button_block = '''              <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
+                <button className="btn btn-secondary" onClick={handleTranscode} disabled={progressState?.status === 'running' || clips.length === 0}>🔄 Transcode & Stills</button>
+              </div>'''
 
-# Patch start_transcode signature
-old_st = """def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTasks):"""
-new_st = """def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTasks):""" # unchanged actually, but we need to update the add_task call
+progress_bar_code = '''              <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
+                <button className="btn btn-secondary" onClick={handleTranscode} disabled={progressState?.status === 'running' || clips.length === 0}>🔄 Transcode & Stills</button>
+              </div>
 
-old_at = """background_tasks.add_task(run_transcode, job_id, req.dest_dir, req.lut, req.lut2, req.engine, req.rename_proxy, req.quality, req.thermal_safe)"""
-new_at = """background_tasks.add_task(run_transcode, job_id, req.dest_dir, req.lut, req.lut2, req.engine, req.rename_proxy, req.quality, req.thermal_safe, req.proxy_structure, req.stills_structure)"""
-content = content.replace(old_at, new_at)
+            {progressState && (progressState.overall_status === 'running' || progressState.overall_status === 'error' || progressState.status === 'running' || progressState.status === 'error') && progressState.progress !== undefined && (
+              <div className="progress-container" style={{ marginTop: '1.5rem' }}>
+                <div className="progress-text">
+                  <span>{progressState.description}</span>
+                  <span>{Math.round(progressState.progress)}%</span>
+                </div>
+                <div className="progress-bar-bg">
+                  <div 
+                    className="progress-bar-fill" 
+                    style={{ width: `${progressState.progress || 0}%`, background: progressState.status === 'error' || progressState.overall_status === 'error' ? 'var(--danger)' : 'var(--accent)' }}
+                  ></div>
+                </div>
+              </div>
+            )}'''
 
-# Patch run_transcode signature
-old_rt = """def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", rename_proxy: bool = False, quality: str = "proxy", thermal_safe: bool = True):"""
-new_rt = """def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", rename_proxy: bool = False, quality: str = "proxy", thermal_safe: bool = True, proxy_structure: str = "flat", stills_structure: str = "flat"):"""
-content = content.replace(old_rt, new_rt)
+content = content.replace(transcode_button_block, progress_bar_code)
 
-with open("api/main.py", "w") as f:
+with open('frontend/src/App.jsx', 'w') as f:
     f.write(content)
 
-print("Patch applied for signatures.")
+print("Patched.")

@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef } from 'react'
 import FilePicker from './components/FilePicker'
+import Settings from './components/Settings'
 
 function App() {
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [splashState, setSplashState] = useState('showing')
   const [splashText, setSplashText] = useState('Initializing workspace...')
   const [srcDir, setSrcDir] = useState(localStorage.getItem("srcDir") || "")
@@ -91,8 +93,9 @@ function App() {
   const [searchScene, setSearchScene] = useState("")
   const [scanningDb, setScanningDb] = useState(false)
   const [thermalSafe, setThermalSafe] = useState(true)
-  const [proxyStructure, setProxyStructure] = useState(localStorage.getItem("proxyStructure") || "flat")
-  const [stillsStructure, setStillsStructure] = useState(localStorage.getItem("stillsStructure") || "flat")
+  const [proxyStructure, setProxyStructure] = useState(localStorage.getItem("proxyStructure") || "by_card")
+  const [playingClip, setPlayingClip] = useState(null)
+  const [stillsStructure, setStillsStructure] = useState(localStorage.getItem("stillsStructure") || "by_card")
   const [ingestType, setIngestType] = useState('camera') // 'camera' or 'sound'
 
   const [recentProjects, setRecentProjects] = useState(() => {
@@ -103,6 +106,32 @@ function App() {
       return []
     }
   })
+
+  const [skipExisting, setSkipExisting] = useState(true)
+  const [selectedCards, setSelectedCards] = useState([])
+  const [availableCards, setAvailableCards] = useState([])
+
+  useEffect(() => {
+    const cards = new Set()
+    clips.forEach(c => {
+      let card = c.card
+      if (!card) {
+        const parts = (c.ingested_path || "").replace(/\\/g, "/").split("/")
+        for (let i = 0; i < parts.length; i++) {
+          if ((parts[i] === "ingested_raw" || parts[i] === "ingested_audio") && i + 1 < parts.length) {
+            card = parts[i + 1]
+            break
+          }
+        }
+        if (!card || card === "PRIVATE") card = "Unknown_Card"
+      }
+      if (card) cards.add(card)
+    })
+    const cardsArr = Array.from(cards).sort()
+    setAvailableCards(cardsArr)
+    // Select all cards by default when a new directory is loaded
+    setSelectedCards(cardsArr)
+  }, [clips])
 
   const addToRecentProjects = (dir, title) => {
     setRecentProjects(prev => {
@@ -156,6 +185,26 @@ function App() {
     if (destDir) {
       loadMetadata(destDir)
     }
+  }, [])
+
+  // Check if SDKs are missing on startup and prompt user
+  useEffect(() => {
+    const checkSDKs = async () => {
+      try {
+        const res = await fetch("http://127.0.0.1:8000/api/engines")
+        const data = await res.json()
+        const missing = Object.values(data).some(engine => !engine.installed)
+        if (missing) {
+          // Wait for splash screen to finish before showing modal
+          setTimeout(() => {
+            setSettingsOpen(true)
+          }, 5000)
+        }
+      } catch (err) {
+        console.error("Failed to check engines:", err)
+      }
+    }
+    checkSDKs()
   }, [])
 
   const ws = useRef(null)
@@ -311,6 +360,8 @@ function App() {
         setClips(data.clips || [])
         if (data.project_metadata) {
           setProjectTitle(data.project_metadata.project_title || '')
+          setProjectType(data.project_metadata.project_type || 'movie')
+          setEpisode(data.project_metadata.episode || '')
           setDirector(data.project_metadata.director || '')
           setDop(data.project_metadata.dop || '')
           setLoader(data.project_metadata.loader || '')
@@ -339,7 +390,7 @@ function App() {
     try {
       setProgressState({ overall_status: 'running', status: 'running', progress: 0, description: 'Initializing ingest...' })
       setJobId(null)
-      const allDests = [destDir, ...additionalDestDirs.filter(d => d.trim() !== '')]
+      const allDests = Array.from(new Set([destDir, ...additionalDestDirs.filter(d => d.trim() !== '')]))
       
       const res = await fetch('http://127.0.0.1:8000/api/ingest', {
         method: 'POST',
@@ -445,6 +496,11 @@ function App() {
       return;
     }
 
+    if (selectedCards.length === 0) {
+      alert("Please select at least one card to transcode.");
+      return;
+    }
+
     const res = await fetch('http://127.0.0.1:8000/api/transcode', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -462,10 +518,12 @@ function App() {
         location: location,
         thermal_safe: thermalSafe,
         auto_cst: autoCst,
-        proxy_structure: proxyStructure,
-        stills_structure: stillsStructure,
+        proxy_structure: renameProxy ? proxyStructure : "by_card",
+        stills_structure: renameProxy ? stillsStructure : "by_card",
         quality: transcodeQuality,
-        resolution: transcodeResolution
+        resolution: transcodeResolution,
+        skip_existing: skipExisting,
+        selected_cards: selectedCards
       })
     })
     const data = await res.json()
@@ -514,13 +572,13 @@ function App() {
   }
 
 
-  const handlePreview = async (clipPath) => {
+  const handlePreview = async (clipPath, monitor = 'primary') => {
     if (!clipPath) return;
     try {
       const res = await fetch('http://127.0.0.1:8000/api/preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clip_path: clipPath, mode: 'fullscreen' })
+        body: JSON.stringify({ clip_path: clipPath, mode: 'fullscreen', monitor: monitor })
       });
       if (!res.ok) {
         const data = await res.json();
@@ -577,33 +635,32 @@ function App() {
         </div>
       )}
 
-      <div className="app-container">
-      <div className="sidebar">
-        <div className="sidebar-header">
-          <h1>
+      <div className="app-container">      <div className="sidebar">
+        <div className="sidebar-header" style={{ padding: '1.5rem', borderBottom: '1px solid var(--border-color)' }}>
+          <h1 style={{ color: '#f97316', fontSize: '1.25rem', letterSpacing: '1px', display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>
             <img src="/favicon.png" alt="Logo" style={{ height: '1.2em' }} />
-            LoaderFlow
+            LOADERFLOW
           </h1>
-          <div className="subtitle">Data Protection Suite</div>
+          <div className="subtitle" style={{ color: '#6b7280', fontSize: '0.65rem', letterSpacing: '2px', marginTop: '0.5rem', fontWeight: 600 }}>DATA PROTECTION SUITE</div>
         </div>
         
-        <div className="active-project-box">
-          <div className="active-project-label">CURRENT PROJECT</div>
-          <div className="active-project-title" title={destDir}>
+        <div className="active-project-box" style={{ padding: '1.5rem', borderBottom: '1px solid var(--border-color)' }}>
+          <div className="active-project-label" style={{ color: '#f97316', fontSize: '0.7rem', fontWeight: 700, letterSpacing: '1px', marginBottom: '0.5rem' }}>CURRENT PROJECT</div>
+          <div className="active-project-title" title={destDir} style={{ fontSize: '1.1rem', fontWeight: 600, color: '#f3f4f6', marginBottom: '1rem' }}>
             {projectTitle ? projectTitle : "No Project Loaded"}
           </div>
           <button 
             className="btn btn-secondary btn-sm" 
-            style={{ width: '100%', marginTop: '0.5rem', fontSize: '0.8rem', padding: '0.4rem' }}
+            style={{ width: '100%', fontSize: '0.75rem', padding: '0.6rem', background: '#262626', border: 'none', color: '#d1d5db', fontWeight: 600, letterSpacing: '1px' }}
             onClick={() => { setPickerTarget('dest'); setPickerOpen(true); }}
           >
-            Browse New Project...
+            BROWSE PROJECT...
           </button>
         </div>
         
         {recentProjects.length > 0 && (
-          <div className="recent-projects-box">
-            <div className="active-project-label" style={{ marginBottom: '0.5rem' }}>RECENT PROJECTS</div>
+          <div className="recent-projects-box" style={{ padding: '1rem 1.5rem', borderBottom: '1px solid var(--border-color)' }}>
+            <div className="active-project-label" style={{ color: '#6b7280', fontSize: '0.7rem', fontWeight: 700, letterSpacing: '1px', marginBottom: '0.5rem' }}>RECENT PROJECTS</div>
             {recentProjects.map((p, idx) => (
               <div 
                 key={idx} 
@@ -615,35 +672,38 @@ function App() {
                   setActiveTab(1)
                 }}
                 title={p.dir}
+                style={{ marginBottom: '0.5rem', cursor: 'pointer', padding: '0.5rem', borderRadius: '4px', background: 'rgba(255,255,255,0.02)' }}
               >
-                <div className="recent-project-title">{p.title}</div>
-                <div className="recent-project-dir">{p.dir.split('/').pop()}</div>
+                <div className="recent-project-title" style={{ fontSize: '0.85rem', color: '#e5e7eb' }}>{p.title}</div>
+                <div className="recent-project-dir" style={{ fontSize: '0.7rem', color: '#6b7280' }}>{p.dir.split('/').pop()}</div>
               </div>
             ))}
           </div>
         )}
         
-        <div className="tabs-container">
-          <button className={`tab-button ${activeTab === 1 ? 'active' : ''}`} onClick={() => setActiveTab(1)}>📝 Metadata</button>
-          <button className={`tab-button ${activeTab === 2 ? 'active' : ''}`} onClick={() => setActiveTab(2)}>⚙️ Workspace</button>
-          <button className={`tab-button ${activeTab === 3 ? 'active' : ''}`} onClick={() => setActiveTab(3)}>🎞️ Gallery</button>
-          {reportsAvailable && <button className={`tab-button ${activeTab === 4 ? 'active' : ''}`} onClick={() => setActiveTab(4)}>📊 Shoot List</button>}
-          {reportsAvailable && <button className={`tab-button ${activeTab === 5 ? 'active' : ''}`} onClick={() => setActiveTab(5)}>🖼️ Gallery Rpt</button>}
-          <button className={`tab-button ${activeTab === 6 ? "active" : ""}`} onClick={() => setActiveTab(6)}>🔍 Database</button>
+        <div className="tabs-container" style={{ padding: '1.5rem 0', flex: 1, display: 'flex', flexDirection: 'column' }}>
+          <button className={`tab-button ${activeTab === 1 ? 'active' : ''}`} onClick={() => setActiveTab(1)}>📝 PROJECT</button>
+          <button className={`tab-button ${activeTab === 2 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode))} onClick={() => setActiveTab(2)}>⚙️ INGEST</button>
+          <button className={`tab-button ${activeTab === 3 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(3)}>🎞️ TRANSCODE</button>
+          <button className={`tab-button ${activeTab === 4 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(4)}>🔍 PREPARATION</button>
+          <button className={`tab-button ${activeTab === 5 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(5)}>📊 SHOOT LIST</button>
+          <button className={`tab-button ${activeTab === 6 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(6)}>🖼️ GALERY</button>
+          <button className={`tab-button ${activeTab === 7 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode))} onClick={() => setActiveTab(7)}>🔍 SEARCH CLIP</button>
+          
+          <div style={{ flex: 1 }}></div>
+          
+          <button id="btn-settings" className="tab-button" onClick={() => setSettingsOpen(true)} style={{ marginTop: 'auto', borderTop: '1px solid var(--border-color)', padding: '1rem 1.5rem', background: 'transparent' }}>
+            ⚙️ PREFERENCE
+          </button>
         </div>
         
-        <div className="sidebar-footer">
-          <div style={{ textAlign: 'center', marginBottom: '10px', color: '#ff9900', fontSize: '11px', fontWeight: 'bold', letterSpacing: '1px' }}>
+        <div className="sidebar-footer" style={{ padding: '1.5rem', borderTop: '1px solid var(--border-color)', background: '#111' }}>
+          <div style={{ textAlign: 'center', marginBottom: '15px', color: '#f97316', fontSize: '11px', fontWeight: '800', letterSpacing: '1px' }}>
             TRIAL: {trialStatus?.days_remaining || 0} DAYS LEFT
           </div>
-          <button onClick={handleQuit} className="btn btn-danger" style={{ width: '100%', marginBottom: '10px' }}>
-            ⏻ Quit App
+          <button onClick={handleQuit} className="btn btn-danger" style={{ width: '100%', marginBottom: '15px', background: '#262626', color: '#9ca3af', border: '1px solid #374151', padding: '0.6rem', fontSize: '0.8rem', letterSpacing: '1px' }}>
+            ⏻ QUIT APP
           </button>
-          <div style={{ textAlign: 'center' }}>
-            <a href="#" onClick={(e) => { e.preventDefault(); setAboutOpen(true); }} style={{ color: '#888', fontSize: '11px', textDecoration: 'underline' }}>
-              About & Disclaimer
-            </a>
-          </div>
         </div>
       </div>
 
@@ -820,7 +880,19 @@ function App() {
                     <div key={idx} style={{ background: 'var(--bg-main)', padding: '0.75rem', borderRadius: '4px' }}>
                       <div className="progress-text" style={{ fontSize: '0.85rem', marginBottom: '0.25rem' }}>
                         <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '80%' }}>
-                          <strong>Drive {idx + 1}:</strong> {info.description}
+                          <strong>
+                            {(() => {
+                              if (dest.startsWith('/Volumes/')) {
+                                const p = dest.split('/');
+                                return p.length > 2 ? p[2] : dest;
+                              }
+                              if (dest.match(/^[a-zA-Z]:[\\/]/)) {
+                                return dest.substring(0, 2);
+                              }
+                              const p = dest.split(/[/\\]/);
+                              return p[p.length - 1] || dest;
+                            })()}:
+                          </strong> {info.description}
                         </span>
                         <span>{Math.round(info.progress)}%</span>
                       </div>
@@ -849,15 +921,34 @@ function App() {
               </div>
             )}
             
-            <div style={{ marginTop: '2.5rem', paddingTop: '1.5rem', borderTop: '1px solid var(--border-color)' }}>
-              <div className="panel-header" style={{ marginBottom: '1rem' }}>
-                <span className="panel-header-icon">🔄</span>
-                <h2>Post-Ingest Transcode</h2>
+              </div>
+
+            
+            )}
+
+
+            
+            {activeTab === 3 && (
+
+            
+              <div className="panel">
+
+            
+                <div style={{ paddingTop: '0' }}>
+
+            
+                  <div className="panel-header" style={{ marginBottom: '1rem' }}>
+
+            
+                    <span className="panel-header-icon">🔄</span>
+
+            
+                    <h2>Post-Ingest Transcode</h2>
               </div>
               <div style={{ display: 'flex', gap: '1.5rem', marginBottom: '1.5rem', color: 'var(--text-muted)', fontSize: '0.875rem', flexWrap: 'wrap' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
                   Proxy Structure:
-                  <select value={proxyStructure} onChange={(e) => setProxyStructure(e.target.value)} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
+                  <select value={proxyStructure} onChange={(e) => setProxyStructure(e.target.value)} disabled={!renameProxy} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
                     <option value="flat">Flat (1 folder)</option>
                     <option value="by_card">By Card (e.g. Card_A/)</option>
                     <option value="by_scene_take">By Scene & Take (Smart Symlink)</option>
@@ -865,7 +956,7 @@ function App() {
                 </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
                   Stills Structure:
-                  <select value={stillsStructure} onChange={(e) => setStillsStructure(e.target.value)} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
+                  <select value={stillsStructure} onChange={(e) => setStillsStructure(e.target.value)} disabled={!renameProxy} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
                     <option value="flat">Flat (1 folder)</option>
                     <option value="by_card">By Card (e.g. Card_A/)</option>
                     <option value="by_scene_take">By Scene & Take</option>
@@ -960,32 +1051,73 @@ function App() {
                 </label>
               </div>
             </div>
+              {availableCards.length > 0 && (
+                <div className="form-group" style={{ marginTop: '1rem' }}>
+                  <label>Cards to Transcode</label>
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
+                    <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.8rem' }} onClick={() => setSelectedCards(availableCards)}>Select All</button>
+                    <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.8rem' }} onClick={() => setSelectedCards([])}>Deselect All</button>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: '0.5rem', background: 'rgba(15, 23, 42, 0.5)', padding: '1rem', borderRadius: '4px', border: '1px solid var(--border-color)', maxHeight: '150px', overflowY: 'auto' }}>
+                    {availableCards.map(card => (
+                      <label key={card} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
+                        <input type="checkbox" checked={selectedCards.includes(card)} onChange={(e) => {
+                          if (e.target.checked) setSelectedCards([...selectedCards, card]);
+                          else setSelectedCards(selectedCards.filter(c => c !== card));
+                        }} />
+                        {card}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+              
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '1.5rem', marginBottom: '1rem' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontWeight: 'bold' }}>
+                  <input type="checkbox" checked={skipExisting} onChange={e => setSkipExisting(e.target.checked)} />
+                  Skip Already Transcoded Clips (Resume)
+                </label>
+              </div>
+
               <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
                 <button className="btn btn-secondary" onClick={handleTranscode} disabled={progressState?.status === 'running' || clips.length === 0}>🔄 Transcode & Stills</button>
               </div>
+
+            {progressState && (progressState.overall_status === 'running' || progressState.overall_status === 'error' || progressState.status === 'running' || progressState.status === 'error') && progressState.progress !== undefined && (
+              <div className="progress-container" style={{ marginTop: '1.5rem' }}>
+                <div className="progress-text">
+                  <span>{progressState.description}</span>
+                  <span>{Math.round(progressState.progress)}%</span>
+                </div>
+                <div className="progress-bar-bg">
+                  <div 
+                    className="progress-bar-fill" 
+                    style={{ width: `${progressState.progress || 0}%`, background: progressState.status === 'error' || progressState.overall_status === 'error' ? 'var(--danger)' : 'var(--accent)' }}
+                  ></div>
+                </div>
+              </div>
+            )}
             </div>
           </div>
         )}
 
-        {activeTab === 3 && clips.length === 0 && (
+        {activeTab === 4 && clips.length === 0 && (
           <div className="panel">
             <p className="text-muted font-mono">NO CLIPS AVAILABLE. GO TO WORKSPACE SETUP TO INGEST CARDS.</p>
           </div>
         )}
 
-        {activeTab === 3 && clips.length > 0 && (
+        {activeTab === 4 && clips.length > 0 && (
           <div className="panel">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
               <div>
                 <div className="panel-header" style={{ marginBottom: '0.5rem' }}>
                   <span className="panel-header-icon">🎞️</span>
-                  <h2>Clip Gallery ({clips.length} Clips)</h2>
+                  <h2>Clip Transcoded ({clips.length} Clips)</h2>
                 </div>
               </div>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                <button className="btn btn-secondary" onClick={handleExport}>📄 Export Reports</button>
-                <button className="btn btn-secondary" onClick={() => openPicker('fcp_export')} style={{ borderColor: '#E86A25', color: '#E86A25' }}>🎥 Send to FCP (XML)</button>
-                <button className="btn btn-success" onClick={handleResolve} disabled={clips.length === 0}>🎥 Send to DaVinci Resolve</button>
+                <button className="btn btn-secondary" onClick={handleExport}>📄 Create Report</button>
               </div>
             </div>
 
@@ -1004,90 +1136,137 @@ function App() {
               </div>
             )}
             
-            <div className="clip-grid">
-              {clips.map(clip => (
-                <div className="clip-card" key={clip.name}>
-                  {clip.still_path ? (
-                    <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.still_path)}`} alt={clip.name} className="clip-img" />
-                  ) : (
-                    <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#334155' }}>No Still Available</div>
-                  )}
-                  
-                  <div className="clip-info">
-                    <div className="clip-name" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div>
-                        {renderStatus(clip.rating)}
-                        {clip.name}
+            {(() => {
+              const groupedClips = clips.reduce((acc, clip) => {
+                const groupKey = clip.card || clip.camera_brand || "Unknown Card";
+                if (!acc[groupKey]) acc[groupKey] = [];
+                acc[groupKey].push(clip);
+                return acc;
+              }, {});
+
+              return Object.entries(groupedClips).map(([groupKey, groupClips]) => (
+                <div key={groupKey} style={{ marginBottom: '2rem' }}>
+                  <h3 style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem', marginBottom: '1rem', color: 'var(--text-main)' }}>{groupKey}</h3>
+                  <div className="clip-grid">
+                    {groupClips.map(clip => (
+                      <div className="clip-card" key={clip.name}>
+                        {playingClip === clip.name && (clip.proxy_path || clip.proxy_path_symlink) ? (
+                          <div style={{ position: 'relative', background: '#000' }}>
+                            <video
+                              src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.proxy_path_symlink || clip.proxy_path)}`}
+                              className="clip-img"
+                              controls
+                              autoPlay
+                              style={{ width: '100%', display: 'block', maxHeight: '180px', objectFit: 'contain', background: '#000' }}
+                              onEnded={() => setPlayingClip(null)}
+                            />
+                            <button
+                              onClick={() => setPlayingClip(null)}
+                              style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(0,0,0,0.6)', border: 'none', color: 'white', borderRadius: '4px', padding: '2px 6px', cursor: 'pointer', fontSize: '0.7rem' }}
+                            >✕</button>
+                          </div>
+                        ) : clip.still_path ? (
+                          <div style={{ position: 'relative', cursor: (clip.proxy_path || clip.proxy_path_symlink) ? 'pointer' : 'default' }}
+                            onClick={() => { if (clip.proxy_path || clip.proxy_path_symlink) setPlayingClip(clip.name) }}
+                          >
+                            <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.still_path)}`} alt={clip.name} className="clip-img" />
+                            {(clip.proxy_path || clip.proxy_path_symlink) && (
+                              <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.35)', opacity: 0, transition: 'opacity 0.2s' }}
+                                onMouseEnter={e => e.currentTarget.style.opacity = 1}
+                                onMouseLeave={e => e.currentTarget.style.opacity = 0}
+                              >
+                                <span style={{ fontSize: '2.5rem' }}>▶</span>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#334155' }}>No Still Available</div>
+                        )}
+                        
+                        <div className="clip-info">
+                          <div className="clip-name" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <div>
+                              {renderStatus(clip.rating)}
+                              {clip.name}
+                            </div>
+                            {(clip.proxy_path || clip.proxy_path_symlink) && (
+                              <div style={{ display: 'flex', gap: '0.25rem', marginLeft: '0.5rem' }}>
+                                <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }} onClick={() => handlePreview(clip.proxy_path_symlink || clip.proxy_path, 'primary')}>🖥️ Preview</button>
+                                <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', backgroundColor: '#334155' }} onClick={() => handlePreview(clip.proxy_path_symlink || clip.proxy_path, 'secondary')}>📺 Ext Preview</button>
+                              </div>
+                            )}
+                          </div>
+                          <div className="clip-meta">
+                            <span className="badge">{clip.resolution}</span>
+                            <span className="badge">{clip.fps_str} fps</span>
+                            <span className="badge">{clip.start_tc}</span>
+                          </div>
+                          
+                          <div className="tagging-form">
+                            <div className="input-row">
+                              <input 
+                                type="text" 
+                                placeholder="Card" 
+                                value={clip.card || ''} 
+                                onChange={(e) => handleTagUpdate(clip.name, 'card', e.target.value)}
+                              />
+                              <input 
+                                type="text" 
+                                placeholder="Scene" 
+                                value={clip.scene || ''} 
+                                onChange={(e) => handleTagUpdate(clip.name, 'scene', e.target.value)}
+                              />
+                            </div>
+                            <div className="input-row">
+                              <input 
+                                type="text" 
+                                placeholder="Shot" 
+                                value={clip.shot || ''} 
+                                onChange={(e) => handleTagUpdate(clip.name, 'shot', e.target.value)}
+                              />
+                              <input 
+                                type="text" 
+                                placeholder="Take" 
+                                value={clip.take || ''} 
+                                onChange={(e) => handleTagUpdate(clip.name, 'take', e.target.value)}
+                              />
+                            </div>
+                            <select 
+                              value={clip.rating || ''} 
+                              onChange={(e) => handleTagUpdate(clip.name, 'rating', e.target.value)}
+                            >
+                              <option value="">Unrated</option>
+                              <option value="OK">OK (Good Take)</option>
+                              <option value="ALT">ALT (Alternative)</option>
+                              <option value="NG">NG (No Good)</option>
+                            </select>
+                            <textarea 
+                              placeholder="Notes..." 
+                              rows="2"
+                              value={clip.notes || ''}
+                              onChange={(e) => handleTagUpdate(clip.name, 'notes', e.target.value)}
+                            ></textarea>
+                          </div>
+                        </div>
                       </div>
-                      {(clip.proxy_path || clip.proxy_path_symlink) && (
-                        <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', marginLeft: '0.5rem' }} onClick={() => handlePreview(clip.proxy_path_symlink || clip.proxy_path)}>🖥️ Preview</button>
-                      )}
-                    </div>
-                    <div className="clip-meta">
-                      <span className="badge">{clip.resolution}</span>
-                      <span className="badge">{clip.fps_str} fps</span>
-                      <span className="badge">{clip.start_tc}</span>
-                    </div>
-                    
-                    <div className="tagging-form">
-                      <div className="input-row">
-                        <input 
-                          type="text" 
-                          placeholder="Card" 
-                          value={clip.card || ''} 
-                          onChange={(e) => handleTagUpdate(clip.name, 'card', e.target.value)}
-                        />
-                        <input 
-                          type="text" 
-                          placeholder="Scene" 
-                          value={clip.scene || ''} 
-                          onChange={(e) => handleTagUpdate(clip.name, 'scene', e.target.value)}
-                        />
-                      </div>
-                      <div className="input-row">
-                        <input 
-                          type="text" 
-                          placeholder="Shot" 
-                          value={clip.shot || ''} 
-                          onChange={(e) => handleTagUpdate(clip.name, 'shot', e.target.value)}
-                        />
-                        <input 
-                          type="text" 
-                          placeholder="Take" 
-                          value={clip.take || ''} 
-                          onChange={(e) => handleTagUpdate(clip.name, 'take', e.target.value)}
-                        />
-                      </div>
-                      <select 
-                        value={clip.rating || ''} 
-                        onChange={(e) => handleTagUpdate(clip.name, 'rating', e.target.value)}
-                      >
-                        <option value="">Unrated</option>
-                        <option value="OK">OK (Good Take)</option>
-                        <option value="ALT">ALT (Alternative)</option>
-                        <option value="NG">NG (No Good)</option>
-                      </select>
-                      <textarea 
-                        placeholder="Notes..." 
-                        rows="2"
-                        value={clip.notes || ''}
-                        onChange={(e) => handleTagUpdate(clip.name, 'notes', e.target.value)}
-                      ></textarea>
-                    </div>
+                    ))}
                   </div>
                 </div>
-              ))}
-            </div>
+              ));
+            })()}
           </div>
         )}
 
-        <div style={{ display: activeTab === 4 ? 'block' : 'none', height: '100%' }}>
+        <div style={{ display: activeTab === 5 ? 'block' : 'none', height: '100%' }}>
           {reportsAvailable && (
             <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
-              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px' }}>
+              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap' }}>
                 <button className="btn btn-secondary" onClick={() => handleOpenReport('pdf')} style={{ flex: 1 }}>📄 Open PDF Native</button>
                 <button className="btn btn-secondary" onClick={() => handleOpenReport('html_shoot')} style={{ flex: 1 }}>🌐 Open External View (Browser)</button>
                 <button className="btn btn-success" onClick={() => openPicker('export_reports_dest')} style={{ flex: 1 }}>💾 Copy to Flashdisk/Drive</button>
+                <button className="btn btn-success" onClick={() => handleOpenReport('root_folder')} style={{ flex: 1 }}>📂 Buka Folder di Finder</button>
+                <button className="btn btn-secondary" onClick={() => openPicker('fcp_export')} style={{ flex: 1, borderColor: '#E86A25', color: '#E86A25' }}>🎥 Send to NLE (XML)</button>
+                <button className="btn btn-success" onClick={handleResolve} disabled={clips.length === 0} style={{ flex: 1 }}>🎥 Send to DaVinci Resolve</button>
               </div>
               <iframe 
                 src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/shoot_list_report.html?t=${reportCacheBuster}`} 
@@ -1098,13 +1277,13 @@ function App() {
           )}
         </div>
 
-        <div style={{ display: activeTab === 5 ? 'block' : 'none', height: '100%' }}>
+        <div style={{ display: activeTab === 6 ? 'block' : 'none', height: '100%' }}>
           {reportsAvailable && (
             <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
-              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px' }}>
-                <button className="btn btn-secondary" onClick={() => handleOpenReport('pdf')} style={{ flex: 1 }}>📄 Open PDF Native</button>
-                <button className="btn btn-secondary" onClick={() => handleOpenReport('html_gallery')} style={{ flex: 1 }}>🌐 Open External View (Browser)</button>
-                <button className="btn btn-success" onClick={() => openPicker('export_reports_dest')} style={{ flex: 1 }}>💾 Copy to Flashdisk/Drive</button>
+              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap' }}>
+                <button className="btn btn-secondary" onClick={() => handleOpenReport('html_gallery')} style={{ flex: 1 }}>🌐 Preview to Browser</button>
+                <button className="btn btn-secondary" onClick={() => alert("Fitur Preview External Monitor sedang dalam pengembangan.")} style={{ flex: 1 }}>🖥️ Preview External Monitor</button>
+                <button className="btn btn-secondary" onClick={() => alert("Fitur Preview to Broadcast Monitor (DeckLink) sedang dalam pengembangan.")} style={{ flex: 1 }}>📺 Preview to Broadcast Monitor</button>
               </div>
               <iframe 
                 src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/gallery_report.html?t=${reportCacheBuster}`} 
@@ -1115,7 +1294,7 @@ function App() {
           )}
         </div>
 
-        <div style={{ display: activeTab === 6 ? 'block' : 'none' }}>
+        <div style={{ display: activeTab === 7 ? 'block' : 'none' }}>
           <div className="panel">
             <div className="panel-header">
               <span className="panel-header-icon">🔍</span>
@@ -1275,6 +1454,7 @@ function App() {
           </div>
         </div>
       )}
+      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} />}
     </div>
     </>
   )
