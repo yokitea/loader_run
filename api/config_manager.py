@@ -171,6 +171,23 @@ async def autodetect_engine(engine_name: str):
                 config["engines"]["braw"] = target_bin
                 save_config(config)
                 return {"status": "success", "engine": "braw", "path": target_bin}
+
+        win_paths = [
+            r"C:\Program Files\Blackmagic Design\DaVinci Resolve\BlackmagicRawAPI.dll",
+            r"C:\Program Files\Blackmagic Design\Blackmagic RAW\Blackmagic RAW Player\BlackmagicRawAPI.dll"
+        ]
+        found_win_path = next((p for p in win_paths if os.path.exists(p)), None)
+        
+        if sys.platform.startswith("win") and found_win_path:
+            target_bin = os.path.join(engine_dir, "braw_transcoder.exe")
+            bundled_braw = get_bundled_transcoder("braw")
+            if bundled_braw:
+                shutil.copy2(bundled_braw, target_bin)
+                # Copy DLL next to it
+                shutil.copy2(found_win_path, os.path.join(engine_dir, "BlackmagicRawAPI.dll"))
+                config["engines"]["braw"] = target_bin
+                save_config(config)
+                return {"status": "success", "engine": "braw", "path": target_bin}
                 
     elif engine_name == "red":
         mac_paths = [
@@ -195,6 +212,21 @@ async def autodetect_engine(engine_name: str):
                     if fname.endswith(".dylib") and not fname.startswith("._"):
                         shutil.copy2(os.path.join(bundled_red_dir, fname), os.path.join(engine_dir, fname))
                 
+                config["engines"]["red"] = target_bin
+                save_config(config)
+                return {"status": "success", "engine": "red", "path": target_bin}
+
+        win_paths = [
+            r"C:\Program Files\REDCINE-X Professional\REDR3D.dll"
+        ]
+        found_win_path = next((p for p in win_paths if os.path.exists(p)), None)
+        
+        if sys.platform.startswith("win") and found_win_path:
+            target_bin = os.path.join(engine_dir, "red_transcoder.exe")
+            bundled_red = get_bundled_transcoder("red")
+            if bundled_red:
+                shutil.copy2(bundled_red, target_bin)
+                shutil.copy2(found_win_path, os.path.join(engine_dir, "REDR3D.dll"))
                 config["engines"]["red"] = target_bin
                 save_config(config)
                 return {"status": "success", "engine": "red", "path": target_bin}
