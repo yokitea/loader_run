@@ -11,4 +11,7 @@ export default defineConfig({
       additionalLegacyPolyfills: ['regenerator-runtime/runtime']
     })
   ],
+  build: {
+    target: ['es2015', 'safari12']
+  }
 })
