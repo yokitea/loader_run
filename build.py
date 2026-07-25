@@ -98,6 +98,9 @@ def main():
     print("\n2. Building Frontend (Vite)...")
     if shutil.which("npm"):
         subprocess.run("npm install && npm run build", cwd=os.path.join(root_dir, "frontend"), shell=True, check=True)
+        # Force legacy HTML for WKWebView compatibility on macOS Mojave
+        print("Forcing legacy HTML bundle for WKWebView compatibility...")
+        subprocess.run([sys.executable, "force_legacy.py"], cwd=root_dir, check=True)
     else:
         if os.path.exists(os.path.join(root_dir, "frontend", "dist")):
             print("Warning: 'npm' not found. Using existing 'frontend/dist' build.")
@@ -182,7 +185,33 @@ def main():
                 subprocess.run(["dot_clean", full_path], capture_output=True)
                 shutil.rmtree(full_path, ignore_errors=True)
 
-    subprocess.run(cmd, check=True)
+    # Temporarily hide Homebrew OpenSSL to force PyInstaller to use the macOS 10.9 compatible Python framework versions
+    if sys.platform.startswith("darwin"):
+        hide_cmds = [
+            "mv /usr/local/lib/libcrypto.3.dylib /usr/local/lib/libcrypto.3.dylib.bak 2>/dev/null || true",
+            "mv /usr/local/lib/libssl.3.dylib /usr/local/lib/libssl.3.dylib.bak 2>/dev/null || true",
+            "mv /usr/local/Cellar/openssl@3 /usr/local/Cellar/openssl@3.bak 2>/dev/null || true",
+            "mv /opt/homebrew/opt/openssl@3 /opt/homebrew/opt/openssl@3.bak 2>/dev/null || true",
+            "mv /opt/homebrew/Cellar/openssl@3 /opt/homebrew/Cellar/openssl@3.bak 2>/dev/null || true"
+        ]
+        for hc in hide_cmds:
+            subprocess.run(hc, shell=True)
+
+    try:
+        subprocess.run(cmd, check=True)
+    finally:
+        # Restore Homebrew OpenSSL
+        if sys.platform.startswith("darwin"):
+            restore_cmds = [
+                "mv /usr/local/lib/libcrypto.3.dylib.bak /usr/local/lib/libcrypto.3.dylib 2>/dev/null || true",
+                "mv /usr/local/lib/libssl.3.dylib.bak /usr/local/lib/libssl.3.dylib 2>/dev/null || true",
+                "mv /usr/local/Cellar/openssl@3.bak /usr/local/Cellar/openssl@3 2>/dev/null || true",
+                "mv /opt/homebrew/opt/openssl@3.bak /opt/homebrew/opt/openssl@3 2>/dev/null || true",
+                "mv /opt/homebrew/Cellar/openssl@3.bak /opt/homebrew/Cellar/openssl@3 2>/dev/null || true"
+            ]
+            for rc in restore_cmds:
+                subprocess.run(rc, shell=True)
+
     
     if sys.platform.startswith("darwin") and os.path.exists("entitlements.plist"):
         os.remove("entitlements.plist")
