@@ -98,9 +98,6 @@ def main():
     print("\n2. Building Frontend (Vite)...")
     if shutil.which("npm"):
         subprocess.run("npm install && npm run build", cwd=os.path.join(root_dir, "frontend"), shell=True, check=True)
-        # Force legacy HTML for WKWebView compatibility on macOS Mojave
-        print("Forcing legacy HTML bundle for WKWebView compatibility...")
-        subprocess.run([sys.executable, "force_legacy.py"], cwd=root_dir, check=True)
     else:
         if os.path.exists(os.path.join(root_dir, "frontend", "dist")):
             print("Warning: 'npm' not found. Using existing 'frontend/dist' build.")

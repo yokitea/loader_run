@@ -39,26 +39,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Add permissive Content-Security-Policy to allow SystemJS eval()-based
-# module loading inside WKWebView on macOS Mojave (WebKit strict CSP blocks eval by default)
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request as StarletteRequest
-
-class CSPMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: StarletteRequest, call_next):
-        response = await call_next(request)
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-            "style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob:; "
-            "media-src 'self' blob:; "
-            "connect-src 'self' ws://127.0.0.1:* http://127.0.0.1:*;"
-        )
-        return response
-
-app.add_middleware(CSPMiddleware)
-
 # Ensure FFmpeg is available
 add_ffmpeg_to_path()
 
