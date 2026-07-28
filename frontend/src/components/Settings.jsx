@@ -196,7 +196,7 @@ export default function Settings({ onClose }) {
               <div style={styles.engineInfo}>
                 <div style={styles.engineTitle}>RED R3D SDK</div>
                 <div className="engineDesc" style={styles.engineDesc}>
-                  <a href="https://www.reddigitalcinema.com/download/r3d-sdk" target="_blank" rel="noreferrer" style={{color: '#60a5fa', textDecoration: 'none'}}>Download RED SDK ZIP</a> from RED.com (or install system-wide).
+                  <a href="https://www.red.com/downloads" target="_blank" rel="noreferrer" style={{color: '#60a5fa', textDecoration: 'none'}}>Download RED SDK ZIP</a> from RED.com (or install system-wide).
                 </div>
                 <div style={styles.engineStatus}>
                   Status: {engines?.red?.installed ? 

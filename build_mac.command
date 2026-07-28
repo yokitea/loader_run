@@ -19,7 +19,7 @@ echo "Temporarily hiding Homebrew OpenSSL to ensure Mojave compatibility..."
 mv /usr/local/lib/libcrypto.3.dylib /usr/local/lib/libcrypto.3.dylib.bak 2>/dev/null || true
 mv /usr/local/lib/libssl.3.dylib /usr/local/lib/libssl.3.dylib.bak 2>/dev/null || true
 
-python3 build.py
+python3 build.py --skip-frontend
 
 echo "Restoring Homebrew OpenSSL..."
 mv /usr/local/lib/libcrypto.3.dylib.bak /usr/local/lib/libcrypto.3.dylib 2>/dev/null || true

@@ -47,7 +47,7 @@ def has_drawtext():
             _has_drawtext_cache = False
     return _has_drawtext_cache
 
-def transcode_video(input_path, output_path, quality="proxy", resolution="same", thermal_safe=False, lut_path=None, auto_cst=False, clip_info=None, progress_callback=None, sync_audio_path=None, sync_offset=0.0):
+def transcode_video(input_path, output_path, quality="proxy", resolution="same", thermal_safe=False, lut_path=None, auto_cst=False, clip_info=None, progress_callback=None, sync_audio_path=None, sync_offset=0.0, cancel_event=None):
     """
     Transcodes a video file. If it's an R3D file, it uses red_transcoder to decode raw frames
     and pipes them to ffmpeg for ProRes/DNxHR encoding.
@@ -280,7 +280,18 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         if progress_callback and proc.stderr:
             import re
             time_regex = re.compile(r"time=(\d+):(\d+):(\d+\.\d+)")
-            for line in proc.stderr:
+            
+            # Use a while loop with readline so we can check cancel_event even if output is slow
+            while True:
+                if cancel_event and cancel_event.is_set():
+                    proc.terminate()
+                    if raw_decoder: raw_decoder.terminate()
+                    break
+                    
+                line = proc.stderr.readline()
+                if not line and proc.poll() is not None:
+                    break
+                    
                 match = time_regex.search(line)
                 if match:
                     h, m, s = match.groups()
@@ -296,6 +307,11 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                 print(f"RAW Decoder error: {err}", file=sys.stderr)
                 return False
                 
+        if cancel_event and cancel_event.is_set():
+            if os.path.exists(output_path):
+                os.remove(output_path) # cleanup partial file
+            return False
+            
         if proc.returncode != 0:
             print(f"Error transcoding {input_path}: ffmpeg exit code {proc.returncode}", file=sys.stderr)
             return False
@@ -367,6 +383,8 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     all_filters = []
     if lut_filter:
         all_filters.append(lut_filter)
+        # Force full range output for JPEG when LUT is applied to avoid crushed blacks
+        all_filters.append("scale=out_color_matrix=bt709:out_range=pc")
     if has_drawtext():
         all_filters.extend(drawtext_filters)
     
@@ -380,7 +398,8 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     
     # --- Attempt 2: LUT only ---
     if lut_filter:
-        cmd_lut_only = base_cmd + ["-vf", lut_filter] + quality_args + [still_path]
+        lut_and_scale = f"{lut_filter},scale=out_color_matrix=bt709:out_range=pc"
+        cmd_lut_only = base_cmd + ["-vf", lut_and_scale] + quality_args + [still_path]
         try:
             subprocess.run(cmd_lut_only, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             return still_path

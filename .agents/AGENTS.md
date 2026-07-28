@@ -1,0 +1,18 @@
+### NLE Design Philosophy: Keyboard-First
+- **Mandatory Keyboard Shortcuts**: Untuk pengembangan aplikasi NLE (SpeedFlow) atau DIT (LoaderFlow), **SETIAP** fungsi penting (seperti cut, geser klip, insert, delete, nudging) **WAJIB** memiliki *keyboard shortcut*.
+- **Rationale**: Pengguna (editor) sering bekerja di lapangan di mana penggunaan mouse atau trackpad laptop sangat menyulitkan dan membuang waktu. 
+- **Actionable**: Saat merencanakan atau mengimplementasikan interaksi UI (seperti drag-and-drop), pastikan selalu menyertakan cara alternatif melalui keyboard. Selalu sediakan *guide* atau *tooltip* yang mudah diingat untuk shortcut tersebut.
+
+### SpeedFlow Philosophy: Story Telling First
+- **Core Value**: Esensi utama dari SpeedFlow adalah merangkai cerita, bukan memoles visual ("Story Telling First"). Gambar yang kurang sempurna bisa dimaafkan, tapi cerita yang buruk tidak akan pernah berhasil.
+- **No Render Required**: Fokus pada pemutaran *real-time* yang ringan. Hindari fitur-fitur berat (*finishing tools*, efek kompleks) yang memaksa proses *rendering* yang membuang waktu dan memecah konsentrasi editor. 
+- **Shortcut in Mind**: Desain antarmuka harus meminimalisir distraksi visual (seperti panel efek yang rumit) agar otak editor bisa 100% fokus bercerita melalui ujung jari (keyboard).
+- **Actionable**: Jika ada godaan untuk menambahkan fitur *polishing* (seperti *color grading wheels*, 3D *graphics*, *noise reduction*), **TOLAK** dengan tegas dan ingatkan bahwa fitur tersebut adalah ranah "EditFlow/DaVinci", bukan SpeedFlow.
+
+### Holistic Repair Philosophy: Check Before You Fix
+- **Core Value**: Menghindari *code regression* ("benerin di sana, bolong di sini"). Mendingan ambil waktu sedikit lebih lama buat nge-trace keseluruhan fungsi yang berhubungan daripada langsung main sikat tapi malah ngerusak fungsi lain.
+- **Actionable**: Setiap kali diminta ngebenerin sebuah *bug*, JANGAN langsung mengeksekusi (edit) *file* secara reaktif. Biasakan untuk mengecek fungsi-fungsi lain di dalam *file* atau keseluruhan arsitektur yang berpotensi *overlap* (terkena imbas) oleh perbaikan tersebut sebelum mulai menulis atau mengubah *code*.
+
+### Validate Before Execution (Learn Rule)
+- **Core Value**: Menghindari pengulangan kesalahan konyol dengan menggunakan metode lama atau *snippet* basi.
+- **Actionable**: Sebelum mengeksekusi fitur baru atau menulis kode, SELALU lakukan pencarian silang (*cross-check*) dan bandingkan dengan arsitektur/komponen/fungsi serupa yang SUDAH ADA di dalam aplikasi (misalnya cek fungsi yang sudah mapan untuk *file picker*). Jangan pernah berasumsi, selalu cari perbandingan di *codebase* eksisting.

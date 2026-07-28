@@ -96,7 +96,9 @@ def main():
     download_ffmpeg()
     
     print("\n2. Building Frontend (Vite)...")
-    if shutil.which("npm"):
+    if "--skip-frontend" in sys.argv:
+        print("Skipping frontend build as requested.")
+    elif shutil.which("npm"):
         subprocess.run("npm install && npm run build", cwd=os.path.join(root_dir, "frontend"), shell=True, check=True)
     else:
         if os.path.exists(os.path.join(root_dir, "frontend", "dist")):

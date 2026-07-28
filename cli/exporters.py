@@ -4,7 +4,7 @@ import xml.etree.ElementTree as ET
 from xml.dom import minidom
 from cli.ingest import get_tc_fps, tc_to_frames, frames_to_tc
 
-def export_json(clips_data, output_path, project_metadata=None):
+def export_json(clips_data, output_path, project_metadata=None, preserve_backend_paths=True):
     """Saves the clips metadata list to a JSON file."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     existing_clips = []
@@ -19,15 +19,23 @@ def export_json(clips_data, output_path, project_metadata=None):
         except Exception:
             pass
             
-    existing_names = {c["name"]: i for i, c in enumerate(existing_clips)}
+    # Use ID as primary key. Fallback to card + name for old legacy projects without IDs.
+    existing_names = {c.get("id") or f"{c.get('card', 'Unknown')}_{c['name']}": i for i, c in enumerate(existing_clips)}
     
     for new_clip in clips_data:
-        if new_clip["name"] in existing_names:
-            idx = existing_names[new_clip["name"]]
+        clip_key = new_clip.get("id") or f"{new_clip.get('card', 'Unknown')}_{new_clip['name']}"
+        if clip_key in existing_names:
+            idx = existing_names[clip_key]
             old_clip = existing_clips[idx]
             
             # Preserve user tags and proxy paths
-            preserved_keys = ["card", "scene", "shot", "take", "rating", "notes", "proxy_path", "still_path", "still_paths"]
+            preserved_keys = ["card", "scene", "shot", "take", "rating", "notes"]
+            if preserve_backend_paths:
+                preserved_keys += ["proxy_path", "still_path", "still_paths", "ingested_path"]
+            
+            if new_clip.get("moved_to"):
+                preserved_keys = ["card", "scene", "shot", "take", "rating", "notes"]
+                
             preserved_data = {k: old_clip[k] for k in preserved_keys if k in old_clip and old_clip[k]}
             
             old_clip.update(new_clip)
@@ -352,6 +360,15 @@ def export_html_report(clips_data, output_path, project_metadata=None):
             color: #e1e1e6;
             margin-top: 6px;
         }
+        .meta-notes span {
+            display: inline-block;
+            color: #7c7c8a;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-right: 12px;
+            min-width: 60px;
+        }
     </style>
 </head>
 <body>
@@ -409,6 +426,8 @@ def export_html_report(clips_data, output_path, project_metadata=None):
             
             notes_html = f"<div class='meta-notes'><span>Notes</span>{clip['notes']}</div>" if clip.get("notes") else ""
             
+            ot_tag_html = "<span style='color: #ff4d4d; font-size: 12px; margin-left: 8px;'>[OVER TIME]</span>" if clip.get("is_ot") else ""
+            
             html += f"""
             <div class="clip-card {card_class}">
                 <div class="thumbnail-container">
@@ -416,7 +435,7 @@ def export_html_report(clips_data, output_path, project_metadata=None):
                 </div>
                 <div class="clip-info">
                     <div class="clip-info-header">
-                        <div class="clip-name">{clip['name']}</div>
+                        <div class="clip-name">{clip['name']}{ot_tag_html}</div>
                         <span class="rating-badge {badge_class}">{clip.get('rating') or 'UNRATED'}</span>
                     </div>
                     <div class="meta-field">
@@ -523,17 +542,47 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
         
         pdf.ln(5)
     
+    from datetime import datetime, timedelta
+    
     grouped_clips = {}
     for clip in clips_data:
         card = clip.get("card") or "Unknown_Card"
-        if card not in grouped_clips:
-            grouped_clips[card] = []
-        grouped_clips[card].append(clip)
+        raw_path = clip.get("path")
         
-    for card, card_clips in grouped_clips.items():
+        # Calculate Shooting Date with OT Logic (Manual)
+        shooting_date = project_metadata.get('shoot_date', 'Unknown Date')
+        is_ot = clip.get("is_ot", False)
+        clip_time_str = ""
+        
+        if raw_path and os.path.exists(raw_path):
+            mtime = os.path.getmtime(raw_path)
+            dt = datetime.fromtimestamp(mtime)
+            clip_time_str = dt.strftime("%H:%M")
+            
+            if is_ot:
+                shoot_dt = dt - timedelta(days=1)
+                shooting_date = shoot_dt.strftime("%d %B %Y")
+            else:
+                shooting_date = dt.strftime("%d %B %Y")
+                
+        clip["_shooting_date"] = shooting_date
+        clip["_is_ot"] = is_ot
+        clip["_time_str"] = clip_time_str
+        
+        group_key = f"{card}____{shooting_date}"
+        
+        if group_key not in grouped_clips:
+            grouped_clips[group_key] = {"card": card, "date": shooting_date, "clips": []}
+        grouped_clips[group_key]["clips"].append(clip)
+        
+    for g_key, group_data in grouped_clips.items():
+        card = group_data["card"]
+        s_date = group_data["date"]
+        card_clips = group_data["clips"]
+        
         pdf.set_font("helvetica", "B", 14)
         pdf.set_text_color(4, 211, 97)
-        pdf.cell(0, 10, f"Card: {card}", ln=True, border='B')
+        pdf.cell(0, 10, f"Card: {card}   |   Shooting Date: {s_date}", ln=True, border='B')
         pdf.set_text_color(0, 0, 0)
         pdf.ln(5)
         
@@ -559,7 +608,15 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
             # Clip Info
             pdf.set_xy(75, start_y)
             pdf.set_font("helvetica", "B", 10)
-            pdf.cell(0, 6, f"{clip['name']} (Rating: {clip.get('rating') or 'UNRATED'})", ln=True)
+            
+            ot_tag = " [Over Time]" if clip.get("_is_ot") else ""
+            time_str = f" ({clip.get('_time_str')})" if clip.get("_time_str") else ""
+            clip_title = f"{clip['name']}{time_str}{ot_tag} (Rating: {clip.get('rating') or 'UNRATED'})"
+            
+            if clip.get("_is_ot"):
+                pdf.set_text_color(211, 47, 47) # Red for OT
+            pdf.cell(0, 6, clip_title, ln=True)
+            pdf.set_text_color(0, 0, 0)
             
             pdf.set_x(75)
             pdf.set_font("helvetica", "B", 9)
@@ -595,7 +652,13 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
             pdf.set_font("helvetica", "B", 9)
             pdf.cell(15, 5, "Notes:")
             pdf.set_font("helvetica", "", 9)
+            
+            # Temporary left margin for the notes text so it wraps nicely
+            old_l_margin = pdf.l_margin
+            pdf.set_left_margin(90)
+            pdf.set_y(pdf.get_y()) # Force X to update to new left margin
             pdf.multi_cell(0, 5, str(clip.get('notes', '-') or '-'))
+            pdf.set_left_margin(old_l_margin)
             
             end_y = max(pdf.get_y(), start_y + 35)
             pdf.set_y(end_y + 5)
@@ -760,6 +823,9 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
 
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     
+    import time
+    cache_buster = int(time.time())
+    
     import copy
     report_clips = copy.deepcopy(clips_data)
     for c in report_clips:
@@ -767,9 +833,11 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         if c.get("still_paths"):
             for k, v in c['still_paths'].items():
                 if v:
-                    c['stills'][k] = os.path.relpath(v, os.path.dirname(output_path)).replace("\\", "/")
+                    rel_p = os.path.relpath(v, os.path.dirname(output_path)).replace("\\", "/")
+                    c['stills'][k] = f"{rel_p}?t={cache_buster}"
         elif c.get("still_path"):
-             c['stills']['lut1'] = os.path.relpath(c['still_path'], os.path.dirname(output_path)).replace("\\", "/")
+             rel_p = os.path.relpath(c['still_path'], os.path.dirname(output_path)).replace("\\", "/")
+             c['stills']['lut1'] = f"{rel_p}?t={cache_buster}"
              
         if c.get("proxy_path") and os.path.exists(c["proxy_path"]):
              c['proxy_rel'] = os.path.relpath(c['proxy_path'], os.path.dirname(output_path)).replace("\\", "/")
@@ -1146,8 +1214,9 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         
         <div class="active-meta">
             <span id="meta-name">Clip: <strong>-</strong></span>
-            <span id="meta-scenetake">Scene/Take: <strong>-</strong></span>
-            <span id="meta-res">Res: <strong>-</strong></span>
+            <span id="meta-scene-take">Scene/Take: <strong>- / -</strong></span>
+            <span id="meta-res">Source Res: <strong>-</strong></span>
+            <span id="meta-proxy-res" style="color: var(--accent-gold); margin-left: 10px;">Proxy Res: <strong>-</strong></span>
         </div>
     </div>
     
@@ -1327,7 +1396,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         
         const noImageText = document.getElementById('no-image-text');
         const metaName = document.getElementById('meta-name');
-        const metaSceneTake = document.getElementById('meta-scenetake');
+        const metaSceneTake = document.getElementById('meta-scene-take');
         const metaRes = document.getElementById('meta-res');
         const thumbStrip = document.getElementById('thumb-strip');
         
@@ -1451,7 +1520,17 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             
             metaName.innerHTML = `Clip: <strong>${currentClip.name}</strong>`;
             metaSceneTake.innerHTML = `Scene/Take: <strong>${currentClip.scene || '-'} / ${currentClip.take || '-'}</strong>`;
-            metaRes.innerHTML = `Res: <strong>${currentClip.resolution} (${currentClip.fps} fps)</strong>`;
+            metaRes.innerHTML = `Source Res: <strong>${currentClip.resolution} (${currentClip.fps} fps)</strong>`;
+            
+            const metaProxyRes = document.getElementById('meta-proxy-res');
+            if (metaProxyRes) {
+                if (currentClip.proxy_resolution) {
+                    metaProxyRes.style.display = 'inline';
+                    metaProxyRes.innerHTML = `Proxy Res: <strong>${currentClip.proxy_resolution}</strong>`;
+                } else {
+                    metaProxyRes.style.display = 'none';
+                }
+            }
             
             updateView();
         }

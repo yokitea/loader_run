@@ -71,6 +71,8 @@ function App() {
   
   const [jobId, setJobId] = useState(null)
   const [progressState, setProgressState] = useState(null)
+  const [isSyncing, setIsSyncing] = useState(false)
+  const [availableLuts, setAvailableLuts] = useState([])
   
   const [clips, setClips] = useState([])
   const [loadingClips, setLoadingClips] = useState(false)
@@ -102,6 +104,12 @@ function App() {
   const [reportCacheBuster, setReportCacheBuster] = useState(Date.now())
   const [aboutOpen, setAboutOpen] = useState(false)
   const [trialStatus, setTrialStatus] = useState({ days_remaining: 30, expired: false })
+
+  const [showNewProjectModal, setShowNewProjectModal] = useState(false)
+  const [newProjectType, setNewProjectType] = useState('movie')
+  const [newProjectTitle, setNewProjectTitle] = useState('')
+  const [newProjectEpisode, setNewProjectEpisode] = useState('')
+  const [newProjectBaseDir, setNewProjectBaseDir] = useState('')
   
   useEffect(() => {
     fetch('/api/trial-status')
@@ -136,6 +144,9 @@ function App() {
   const [skipExisting, setSkipExisting] = useState(true)
   const [selectedCards, setSelectedCards] = useState([])
   const [availableCards, setAvailableCards] = useState([])
+  const [selectedClips, setSelectedClips] = useState([])
+  const [showMoveMenu, setShowMoveMenu] = useState(false)
+  const [stillsGenerated, setStillsGenerated] = useState(false)
 
   useEffect(() => {
     const cards = new Set()
@@ -211,6 +222,12 @@ function App() {
     if (destDir) {
       loadMetadata(destDir)
     }
+    
+    // Fetch available LUTs
+    fetch("http://127.0.0.1:8000/api/luts")
+      .then(res => res.json())
+      .then(data => setAvailableLuts(data.luts || []))
+      .catch(err => console.error("Failed to fetch LUTs", err))
   }, [])
 
   // Check if SDKs are missing on startup and prompt user
@@ -265,6 +282,9 @@ function App() {
            const dests = data.destinations ? Object.keys(data.destinations) : []
            const targetDir = dests.length > 0 ? dests[0] : destDirRef.current
            loadMetadata(targetDir)
+           if (data.description === "Stills Preview Extracted!") {
+             setActiveTab(6)
+           }
         }
       }
     }
@@ -308,11 +328,31 @@ function App() {
       handleCardLutChange(cardName, 'path', path);
     }
     if (pickerTarget === 'root') setProjectRoot(path)
+    if (pickerTarget === 'new_project_base') setNewProjectBaseDir(path)
     if (pickerTarget === 'fcp_export') {
       handleFcpExport(path);
     }
     if (pickerTarget === 'export_reports_dest') {
       await handleCopyReports(path);
+    }
+    if (pickerTarget === 'move_existing_project') {
+      const targetDir = path;
+      if (targetDir && targetDir !== destDir) {
+        try {
+          const moveRes = await fetch("http://127.0.0.1:8000/api/clips/move", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ source_dir: destDir, target_dir: targetDir, clip_names: selectedClips })
+          });
+          if (moveRes.ok) {
+            setSelectedClips([]); 
+            loadMetadata(destDir); 
+            alert("Clips successfully moved to " + targetDir);
+          } else {
+            const err = await moveRes.json().catch(() => ({}));
+            alert("Failed to move clips: " + (err.detail || moveRes.statusText));
+          }
+        } catch (e) { alert("Error moving clips."); }
+      }
     }
     setPickerOpen(false)
   }
@@ -402,6 +442,11 @@ function App() {
             addToRecentProjects(dir, data.project_metadata.project_title)
           }
         }
+        // Check if reports already exist for this project folder
+        if (data.has_reports) {
+          setReportsAvailable(true)
+          setReportCacheBuster(Date.now())
+        }
       } else {
         setClips([])
       }
@@ -486,8 +531,10 @@ function App() {
   }
 
 
-  const handleTagUpdate = async (clipName, field, value) => {
-    const updatedClips = clips.map(c => c.name === clipName ? { ...c, [field]: value } : c)
+  const handleTagUpdate = async (clipId, field, value) => {
+    const updatedClips = clips.map(c => 
+      c.id === clipId ? { ...c, [field]: value } : c
+    )
     setClips(updatedClips)
     
     // Save to backend
@@ -496,7 +543,7 @@ function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         dest_dir: destDir,
-        clip: clipName,
+        clip_id: clipId,
         [field]: value
       })
     })
@@ -518,18 +565,35 @@ function App() {
     }
   }
 
+  const handleCancelTranscode = async () => {
+    if (!jobIdRef.current) return;
+    try {
+      await fetch("http://127.0.0.1:8000/api/transcode/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ job_id: jobIdRef.current })
+      });
+      // The backend will gracefully stop and update progressState
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
   const handleTranscode = async () => {
     if (!destDir) return
     
     if (projectType === 'series') {
-      const missingLut = selectedCards.some(card => {
+      // For Series: each card MUST have an embedded LUT (auto or manual)
+      const missingCardLut = selectedCards.some(card => {
         const lut = cardLutMap[card];
-        return !lut || lut.mode === 'none' || (lut.mode === 'manual' && !lut.path);
+        return !lut || lut.mode === 'none' || ((lut.mode === 'custom' || lut.mode === 'selected' || lut.mode === 'manual') && !lut.path);
       });
-      if (missingLut) {
+      if (missingCardLut) {
         alert("FATAL ERROR: Tipe proyek adalah 'Series'. Penggunaan LUT tertanam (Embedded LUT) per card bersifat Wajib. Silakan pilih LUT untuk setiap card (Auto-detect / Browse) sebelum melakukan transcode.");
         return;
       }
+      // LUT 1 (stills preview) is OPTIONAL if all cards already have embedded LUT
+      // No blocking validation here - stills will just use embedded LUT from proxy
     }
 
     if (selectedCards.length === 0) {
@@ -562,19 +626,66 @@ function App() {
         card_lut_map: cardLutMap
       })
     })
-    const data = await res.json()
-    setJobId(data.job_id)
+    let data;
+    try {
+      data = await res.json();
+    } catch (e) {
+      alert("Transcode Request Failed! Backend error (500). Cek terminal server.");
+      return;
+    }
+    if (res.ok) {
+      setJobId(data.job_id)
+    } else {
+      alert("Transcode Error: " + (data.detail || "Unknown error"))
+    }
+  }
+
+  const handlePreviewStills = async () => {
+    if (!destDir) return
+    
+    if (selectedCards.length === 0) {
+      alert("Please select at least one card to preview stills.");
+      return;
+    }
+
+    const res = await fetch('http://127.0.0.1:8000/api/transcode/preview_stills', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ 
+        dest_dir: destDir, 
+        lut: lutDir || null, 
+        lut2: lut2Dir || null,
+        project_type: projectType,
+        stills_structure: renameProxy ? stillsStructure : "by_card",
+        selected_cards: selectedCards,
+        card_lut_map: cardLutMap,
+        skip_existing: skipExisting
+      })
+    })
+    let data;
+    try {
+      data = await res.json()
+    } catch (e) {
+      alert("Preview Stills Request Failed! Backend error (500).");
+      return;
+    }
+    if (res.ok) {
+      setStillsGenerated(true)
+      setJobId(data.job_id) // We'll reuse the job progress UI for this
+    } else {
+      alert("Preview Stills Error: " + (data.detail || "Unknown error"))
+    }
   }
 
   const handleExport = async () => {
     if (!destDir) return
-    alert("Starting Export...")
-    const res = await fetch('http://127.0.0.1:8000/api/export', {
+    const res = await fetch('http://127.0.0.1:8000/api/export_organized', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ 
         dest_dir: destDir,
         project_title: projectTitle,
+        project_prefix: projectCode,
         director: director,
         dop: dop,
         loader: loader,
@@ -583,17 +694,39 @@ function App() {
         clips: clips
       })
     })
-    if (res.ok) {
-      alert("Export successful!")
-      setReportsAvailable(true)
-      setReportCacheBuster(Date.now()) // force iframes to reload
+    const data = await res.json()
+    if (data.job_id) {
+      setJobId(data.job_id)
+      
+      const pollProgress = async () => {
+        try {
+          const pRes = await fetch(`http://127.0.0.1:8000/api/status/${data.job_id}`)
+          const pState = await pRes.json()
+          if (pState.status === 'completed') {
+            setJobId(null)
+            alert("Export successful!")
+            setReportsAvailable(true)
+            setReportCacheBuster(Date.now())
+            loadMetadata(destDir) // refresh metadata because paths might have changed
+          } else if (pState.status === 'error') {
+            setJobId(null)
+            alert("Export failed: " + pState.description)
+          } else {
+            setTimeout(pollProgress, 1000)
+          }
+        } catch (e) {
+          setTimeout(pollProgress, 1000)
+        }
+      }
+      pollProgress()
     } else {
-      alert("Export failed.")
+      alert("Export failed to start.")
     }
   }
 
   const handleAutoSyncAudio = async () => {
-    if (!destDir) return;
+    if (!destDir || isSyncing) return;
+    setIsSyncing(true);
     try {
       const res = await fetch('http://127.0.0.1:8000/api/sync/auto', {
         method: 'POST',
@@ -617,6 +750,8 @@ function App() {
     } catch (e) {
       console.error(e);
       alert("Failed to run Auto Sync");
+    } finally {
+      setIsSyncing(false);
     }
   }
 
@@ -1097,22 +1232,72 @@ function App() {
               <label>
                 3D LUT 1 (.cube) 
                 {projectType === 'series' ? 
-                  <span style={{ color: 'var(--danger)', marginLeft: '0.5rem', fontWeight: 'bold' }}>(REQUIRED FOR SERIES)</span> : 
+                  <span style={{ color: 'var(--text-muted)', marginLeft: '0.5rem' }}>(Untuk Stills Preview — Opsional jika sudah set Embedded LUT per card)</span> : 
                   <span style={{ color: 'var(--text-muted)', marginLeft: '0.5rem' }}>(Optional)</span>
                 }
               </label>
-              <div className="input-row">
-                <input type="text" value={lutDir} onChange={(e) => setLutDir(e.target.value)} placeholder="Select or type LUT path..." />
-                <button className="btn btn-secondary" onClick={() => openPicker('lut')}>Browse</button>
+              <div className="input-row" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                <select 
+                  className="form-control"
+                  value={lutDir && !availableLuts.find(l => l.path === lutDir) ? 'custom_file' : lutDir} 
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === 'custom_file') openPicker('lut');
+                    else setLutDir(val);
+                  }}
+                  style={{ width: '100%', padding: '0.75rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px' }}
+                >
+                  <option value="">None (Optional)</option>
+                  {availableLuts.map((lut, i) => (
+                    <option key={i} value={lut.path}>{lut.name}</option>
+                  ))}
+                  <option value="custom_file">Custom LUT File...</option>
+                </select>
+                {lutDir && !availableLuts.find(l => l.path === lutDir) && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.5rem' }}>
+                    <input type="text" value={lutDir} readOnly style={{ flex: 1, fontSize: '0.8rem', padding: '0.5rem' }} />
+                    <button className="btn btn-secondary" onClick={() => openPicker('lut')}>Browse</button>
+                    <button className="btn btn-secondary" onClick={() => setLutDir('')}>Clear</button>
+                  </div>
+                )}
               </div>
             </div>
             <div className="form-group">
               <label>Compare 3D LUT 2 (.cube) (Optional)</label>
-              <div className="input-row">
-                <input type="text" value={lut2Dir} onChange={(e) => setLut2Dir(e.target.value)} placeholder="Select secondary LUT for comparison..." />
-                <button className="btn btn-secondary" onClick={() => openPicker('lut2')}>Browse</button>
+              <div className="input-row" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                <select 
+                  className="form-control"
+                  value={lut2Dir && !availableLuts.find(l => l.path === lut2Dir) ? 'custom_file' : lut2Dir} 
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === 'custom_file') openPicker('lut2');
+                    else setLut2Dir(val);
+                  }}
+                  style={{ width: '100%', padding: '0.75rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px' }}
+                >
+                  <option value="">None (Optional)</option>
+                  {availableLuts.map((lut, i) => (
+                    <option key={i} value={lut.path}>{lut.name}</option>
+                  ))}
+                  <option value="custom_file">Custom LUT File...</option>
+                </select>
+                {lut2Dir && !availableLuts.find(l => l.path === lut2Dir) && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.5rem' }}>
+                    <input type="text" value={lut2Dir} readOnly style={{ flex: 1, fontSize: '0.8rem', padding: '0.5rem' }} />
+                    <button className="btn btn-secondary" onClick={() => openPicker('lut2')}>Browse</button>
+                    <button className="btn btn-secondary" onClick={() => setLut2Dir('')}>Clear</button>
+                  </div>
+                )}
               </div>
             </div>
+            
+            <div className="form-group" style={{ marginTop: '1rem', marginBottom: '1.5rem' }}>
+              <button className="btn btn-secondary" style={{ width: '100%', padding: '0.75rem', fontWeight: 'bold' }} onClick={handlePreviewStills} disabled={progressState?.status === 'running' || isSyncing}>
+                👁️ Preview LUT to Stills (Instant)
+              </button>
+              <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '8px', textAlign: 'center' }}>Extracts stills with LUT applied immediately without transcoding the video.</p>
+            </div>
+            
             <div className="form-group">
               <label>Transcode Engine</label>
               <div className="input-row" style={{ gap: '1.5rem', color: 'var(--text-muted)' }}>
@@ -1138,27 +1323,43 @@ function App() {
                       const cardLut = cardLutMap[card] || { mode: 'none', path: '' };
                       return (
                         <div key={card} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', padding: '0.5rem', background: 'rgba(255,255,255,0.02)', borderRadius: '4px' }}>
-                          <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem', flex: 1 }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
                             <input type="checkbox" checked={selectedCards.includes(card)} onChange={(e) => {
                               if (e.target.checked) setSelectedCards([...selectedCards, card]);
                               else setSelectedCards(selectedCards.filter(c => c !== card));
                             }} />
                             <span style={{ fontWeight: 'bold' }}>{card}</span>
                           </label>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', flex: 1, justifyContent: 'flex-end' }}>
                             <span style={{ color: 'var(--text-muted)' }}>Embedded LUT:</span>
                             <select 
-                              value={cardLut.mode} 
-                              onChange={(e) => handleCardLutChange(card, 'mode', e.target.value)}
-                              style={{ padding: '0.2rem', borderRadius: '4px', background: 'var(--bg-color)', color: 'var(--text-color)', border: '1px solid var(--border-color)' }}
+                              value={cardLut.mode === 'selected' ? cardLut.path : cardLut.mode} 
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === 'none' || val === 'custom') {
+                                  setCardLutMap(prev => ({ ...prev, [card]: { ...(prev[card] || {}), mode: val, path: '' } }));
+                                } else {
+                                  setCardLutMap(prev => ({ ...prev, [card]: { ...(prev[card] || {}), mode: 'selected', path: val } }));
+                                }
+                              }}
+                              style={{ padding: '0.2rem', borderRadius: '4px', background: 'var(--bg-color)', color: 'var(--text-color)', border: '1px solid var(--border-color)', flex: 1, maxWidth: '600px' }}
                             >
-                              <option value="none">None (No bake)</option>
-                              <option value="auto">Auto-detect</option>
-                              <option value="manual">Browse...</option>
+                              <option value="none">None (As Source)</option>
+                              {availableLuts.map((lut, i) => (
+                                <option key={i} value={lut.path}>{lut.name}</option>
+                              ))}
+                              <option value="custom">Custom LUT File...</option>
                             </select>
-                            {cardLut.mode === 'manual' && (
+                            {cardLut.mode === 'custom' && (
                               <div style={{ display: 'flex', alignItems: 'center', gap: '0.2rem' }}>
-                                <input type="text" value={cardLut.path} readOnly placeholder="Select LUT..." style={{ width: '100px', fontSize: '0.75rem', padding: '0.2rem' }} />
+                                <input 
+                                  type="text" 
+                                  value={cardLut.path ? cardLut.path.split('/').pop() : ''} 
+                                  title={cardLut.path}
+                                  readOnly 
+                                  placeholder="Select LUT..." 
+                                  style={{ width: '120px', fontSize: '0.75rem', padding: '0.2rem' }} 
+                                />
                                 <button className="btn btn-secondary" style={{ padding: '0.2rem 0.4rem', fontSize: '0.75rem' }} onClick={() => {
                                   openPicker('lut_card_' + card);
                                 }}>Browse</button>
@@ -1180,8 +1381,10 @@ function App() {
               </div>
 
               <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
-                <button className="btn btn-secondary" onClick={handleAutoSyncAudio} disabled={progressState?.status === 'running' || clips.length === 0} style={{ borderColor: '#3b82f6', color: '#3b82f6' }}>🔊 Auto Sync Audio</button>
-                <button className="btn btn-secondary" onClick={handleTranscode} disabled={progressState?.status === 'running' || clips.length === 0}>🔄 Transcode & Stills</button>
+                <button className="btn btn-secondary" onClick={handleAutoSyncAudio} disabled={progressState?.status === 'running' || clips.length === 0 || isSyncing} style={{ borderColor: isSyncing ? '#6b7280' : '#3b82f6', color: isSyncing ? '#6b7280' : '#3b82f6', cursor: isSyncing ? 'not-allowed' : 'pointer' }}>
+                  {isSyncing ? '⏳ Syncing...' : '🔊 Auto Sync Audio'}
+                </button>
+                <button className="btn btn-secondary" onClick={handleTranscode} disabled={progressState?.status === 'running' || clips.length === 0}>🔄 {stillsGenerated ? "Transcode Video" : "Transcode & Stills"}</button>
               </div>
 
             {progressState && (progressState.overall_status === 'running' || progressState.overall_status === 'error' || progressState.status === 'running' || progressState.status === 'error') && progressState.progress !== undefined && (
@@ -1196,6 +1399,11 @@ function App() {
                     style={{ width: `${progressState.progress || 0}%`, background: progressState.status === 'error' || progressState.overall_status === 'error' ? 'var(--danger)' : 'var(--accent)' }}
                   ></div>
                 </div>
+                {progressState.status === 'running' && (
+                  <button className="btn btn-secondary" onClick={handleCancelTranscode} style={{ marginTop: '0.5rem', padding: '0.3rem 0.6rem', fontSize: '0.8rem', borderColor: 'var(--danger)', color: 'var(--danger)' }}>
+                    ⏹ Stop Transcode
+                  </button>
+                )}
               </div>
             )}
             </div>
@@ -1218,6 +1426,58 @@ function App() {
                 </div>
               </div>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                {selectedClips.length > 0 && (
+                  <div style={{ position: 'relative' }}>
+                    <button 
+                      className="btn btn-secondary" 
+                      style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }} 
+                      onClick={() => setShowMoveMenu(!showMoveMenu)}
+                    >
+                      🚚 MOVE {selectedClips.length} CLIPS TO...
+                    </button>
+                    {showMoveMenu && (
+                      <>
+                        <div 
+                          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 40 }}
+                          onClick={() => setShowMoveMenu(false)}
+                        ></div>
+                        <div style={{
+                          position: 'absolute', top: '100%', left: 0, marginTop: '0.25rem',
+                          background: 'var(--bg-main)', border: '1px solid var(--border-color)',
+                          borderRadius: '4px', boxShadow: '0 4px 6px rgba(0,0,0,0.3)',
+                          zIndex: 50, minWidth: '180px', overflow: 'hidden'
+                        }}>
+                          <div 
+                            style={{ padding: '0.75rem 1rem', cursor: 'pointer', borderBottom: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                            onMouseEnter={e => e.target.style.background = 'rgba(255,255,255,0.1)'}
+                            onMouseLeave={e => e.target.style.background = 'transparent'}
+                            onClick={() => {
+                              setShowMoveMenu(false);
+                              setNewProjectType('movie');
+                              setNewProjectTitle('');
+                              setNewProjectEpisode('');
+                              setNewProjectBaseDir('');
+                              setShowNewProjectModal(true);
+                            }}
+                          >
+                            Create New Project
+                          </div>
+                          <div 
+                            style={{ padding: '0.75rem 1rem', cursor: 'pointer', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                            onMouseEnter={e => e.target.style.background = 'rgba(255,255,255,0.1)'}
+                            onMouseLeave={e => e.target.style.background = 'transparent'}
+                            onClick={() => {
+                              setShowMoveMenu(false);
+                              openPicker('move_existing_project');
+                            }}
+                          >
+                            Move to Project...
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
                 <button className="btn btn-secondary" onClick={handleExport}>📄 Create Report</button>
               </div>
             </div>
@@ -1250,11 +1510,11 @@ function App() {
                   <h3 style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem', marginBottom: '1rem', color: 'var(--text-main)' }}>{groupKey}</h3>
                   <div className="clip-grid">
                     {groupClips.map(clip => (
-                      <div className="clip-card" key={clip.name}>
-                        {playingClip === clip.name && (clip.proxy_path || clip.proxy_path_symlink) ? (
+                      <div className="clip-card" key={clip.id || clip.name}>
+                        {playingClip === (clip.id || clip.name) && (clip.proxy_path || clip.proxy_path_symlink) ? (
                           <div style={{ position: 'relative', background: '#000' }}>
                             <video
-                              src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.proxy_path_symlink || clip.proxy_path)}`}
+                              src={`http://127.0.0.1:8000/api/preview?path=${encodeURIComponent(clip.proxy_path_symlink || clip.proxy_path)}`}
                               className="clip-img"
                               controls
                               autoPlay
@@ -1268,7 +1528,7 @@ function App() {
                           </div>
                         ) : clip.still_path ? (
                           <div style={{ position: 'relative', cursor: (clip.proxy_path || clip.proxy_path_symlink) ? 'pointer' : 'default' }}
-                            onClick={() => { if (clip.proxy_path || clip.proxy_path_symlink) setPlayingClip(clip.name) }}
+                            onClick={() => { if (clip.proxy_path || clip.proxy_path_symlink) setPlayingClip(clip.id || clip.name) }}
                           >
                             <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.still_path)}`} alt={clip.name} className="clip-img" />
                             {(clip.proxy_path || clip.proxy_path_symlink) && (
@@ -1280,15 +1540,39 @@ function App() {
                               </div>
                             )}
                           </div>
+                        ) : clip.moved_to ? (
+                          <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', color: '#64748b', background: '#0f172a', border: '1px dashed #334155' }}>
+                            <span style={{ fontSize: '2rem', marginBottom: '0.5rem' }}>📦</span>
+                            <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>MOVED TO:</span>
+                            <span style={{ fontSize: '0.9rem', color: '#f59e0b', textAlign: 'center', padding: '0 0.5rem' }}>{clip.moved_to}</span>
+                          </div>
                         ) : (
                           <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#334155' }}>No Still Available</div>
                         )}
                         
                         <div className="clip-info">
                           <div className="clip-name" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                              <input 
+                                type="checkbox" 
+                                disabled={!!clip.moved_to}
+                                checked={selectedClips.includes(clip.id || clip.name)}
+                                onChange={(e) => {
+                                  const id = clip.id || clip.name;
+                                  if (e.target.checked) setSelectedClips([...selectedClips, id]);
+                                  else setSelectedClips(selectedClips.filter(c => c !== id));
+                                }}
+                                style={{ transform: 'scale(1.2)' }}
+                              />
                               {renderStatus(clip.rating)}
-                              {clip.name}
+                              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                                <span>{clip.name}</span>
+                                {clip.move_history && clip.move_history.length > 0 && (
+                                  <span style={{ fontSize: '0.65rem', color: '#f59e0b', background: 'rgba(245,158,11,0.1)', padding: '0.1rem 0.3rem', borderRadius: '2px', marginTop: '2px' }}>
+                                    from: {clip.move_history[clip.move_history.length - 1]}
+                                  </span>
+                                )}
+                              </div>
                             </div>
                             {(clip.proxy_path || clip.proxy_path_symlink) && (
                               <div style={{ display: 'flex', gap: '0.25rem', marginLeft: '0.5rem' }}>
@@ -1309,44 +1593,76 @@ function App() {
                                 type="text" 
                                 placeholder="Card" 
                                 value={clip.card || ''} 
-                                onChange={(e) => handleTagUpdate(clip.name, 'card', e.target.value)}
+                                onChange={(e) => handleTagUpdate(clip.id, 'card', e.target.value)}
+                                disabled={!!clip.moved_to}
                               />
                               <input 
                                 type="text" 
                                 placeholder="Scene" 
                                 value={clip.scene || ''} 
-                                onChange={(e) => handleTagUpdate(clip.name, 'scene', e.target.value)}
+                                onChange={(e) => handleTagUpdate(clip.id, 'scene', e.target.value)}
+                                disabled={!!clip.moved_to}
                               />
                             </div>
                             <div className="input-row">
-                              <input 
-                                type="text" 
-                                placeholder="Shot" 
-                                value={clip.shot || ''} 
-                                onChange={(e) => handleTagUpdate(clip.name, 'shot', e.target.value)}
-                              />
+                              <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: '0.25rem', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', borderRadius: '4px', paddingRight: '0.25rem' }}>
+                                <input 
+                                  type="text" 
+                                  placeholder="Shot" 
+                                  value={clip.shot || ''} 
+                                  onChange={(e) => handleTagUpdate(clip.id, 'shot', e.target.value)}
+                                  disabled={!!clip.moved_to}
+                                  style={{ flex: 1, border: 'none', background: 'transparent' }}
+                                />
+                                <label style={{ display: 'flex', alignItems: 'center', fontSize: '0.7rem', color: 'var(--text-muted)', cursor: 'pointer', whiteSpace: 'nowrap', padding: '0 0.25rem' }} title="Isolate this shot into its own subfolder">
+                                  <input 
+                                    type="checkbox" 
+                                    checked={clip.isolate_shot || false} 
+                                    onChange={(e) => handleTagUpdate(clip.id, 'isolate_shot', e.target.checked)}
+                                    disabled={!!clip.moved_to}
+                                    style={{ margin: 0, marginRight: '0.2rem' }}
+                                  />
+                                  Isolate
+                                </label>
+                              </div>
                               <input 
                                 type="text" 
                                 placeholder="Take" 
                                 value={clip.take || ''} 
-                                onChange={(e) => handleTagUpdate(clip.name, 'take', e.target.value)}
+                                onChange={(e) => handleTagUpdate(clip.id, 'take', e.target.value)}
+                                disabled={!!clip.moved_to}
                               />
                             </div>
-                            <select 
-                              value={clip.rating || ''} 
-                              onChange={(e) => handleTagUpdate(clip.name, 'rating', e.target.value)}
-                            >
-                              <option value="">Unrated</option>
-                              <option value="OK">OK (Good Take)</option>
-                              <option value="ALT">ALT (Alternative)</option>
-                              <option value="NG">NG (No Good)</option>
-                            </select>
-                            <textarea 
-                              placeholder="Notes..." 
-                              rows="2"
-                              value={clip.notes || ''}
-                              onChange={(e) => handleTagUpdate(clip.name, 'notes', e.target.value)}
-                            ></textarea>
+                            <div className="input-row">
+                              <select 
+                                value={clip.rating || ''} 
+                                onChange={(e) => handleTagUpdate(clip.id, 'rating', e.target.value)}
+                                disabled={!!clip.moved_to}
+                              >
+                                <option value="">Select Rating</option>
+                                <option value="OK">OK (Good Take)</option>
+                                <option value="NG">NG (No Good)</option>
+                                <option value="ALT">ALT (Alternative)</option>
+                              </select>
+                            </div>
+                            <div className="input-row">
+                              <textarea 
+                                placeholder="Director Notes..." 
+                                rows="2"
+                                value={clip.notes || ''}
+                                onChange={(e) => handleTagUpdate(clip.id, 'notes', e.target.value)}
+                                disabled={!!clip.moved_to}
+                              ></textarea>
+                            </div>
+                            <div className="input-row" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                              <input 
+                                type="checkbox" 
+                                checked={clip.is_ot || false} 
+                                onChange={(e) => handleTagUpdate(clip.id, 'is_ot', e.target.checked)}
+                                disabled={!!clip.moved_to}
+                              />
+                              <label style={{ fontSize: '0.75rem', cursor: clip.moved_to ? 'not-allowed' : 'pointer' }}>Over Time (OT)</label>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -1359,7 +1675,7 @@ function App() {
         )}
 
         <div style={{ display: activeTab === 5 ? 'block' : 'none', height: '100%' }}>
-          {reportsAvailable && (
+          {reportsAvailable ? (
             <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
               <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap' }}>
                 <button className="btn btn-secondary" onClick={() => handleOpenReport('pdf')} style={{ flex: 1 }}>📄 Open PDF Native</button>
@@ -1375,11 +1691,15 @@ function App() {
                 title="Shoot List"
               />
             </div>
+          ) : (
+            <div className="panel">
+              <p className="text-muted font-mono">NO REPORT AVAILABLE. GO TO PREPARATION TAB AND CLICK CREATE REPORT FIRST.</p>
+            </div>
           )}
         </div>
 
         <div style={{ display: activeTab === 6 ? 'block' : 'none', height: '100%' }}>
-          {reportsAvailable && (
+          {reportsAvailable ? (
             <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
               <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap' }}>
                 <button className="btn btn-secondary" onClick={() => handleOpenReport('html_gallery')} style={{ flex: 1 }}>🌐 Preview to Browser</button>
@@ -1391,6 +1711,10 @@ function App() {
                 className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }} 
                 title="Gallery"
               />
+            </div>
+          ) : (
+            <div className="panel">
+              <p className="text-muted font-mono">NO GALLERY AVAILABLE. GO TO PREPARATION TAB AND CLICK CREATE REPORT FIRST.</p>
             </div>
           )}
         </div>
@@ -1516,13 +1840,6 @@ function App() {
         </div>
       </div>
 
-      <FilePicker 
-        isOpen={pickerOpen} 
-        onClose={() => setPickerOpen(false)} 
-        onSelect={handlePickerSelect}
-        pickFile={pickerTarget === 'lut' || pickerTarget === 'lut2'}
-      />
-
       {aboutOpen && (
         <div className="modal-overlay" onClick={() => setAboutOpen(false)}>
           <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }}>
@@ -1555,7 +1872,107 @@ function App() {
           </div>
         </div>
       )}
+      {showNewProjectModal && (
+        <div className="modal-overlay" onClick={() => setShowNewProjectModal(false)}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }}>
+            <div className="modal-header">
+              <h3>Create New Project</h3>
+              <button className="close-button" onClick={() => setShowNewProjectModal(false)}>✕</button>
+            </div>
+            <div className="modal-body" style={{ padding: '20px' }}>
+              <div className="form-group" style={{ display: 'flex', gap: '2rem', padding: '0.5rem 0' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: 'var(--text-main)' }}>
+                  <input type="radio" name="newProjectType" value="movie" checked={newProjectType === 'movie'} onChange={(e) => setNewProjectType(e.target.value)} />
+                  🎬 Feature Film / Movie
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: 'var(--text-main)' }}>
+                  <input type="radio" name="newProjectType" value="series" checked={newProjectType === 'series'} onChange={(e) => setNewProjectType(e.target.value)} />
+                  📺 Series / Miniseries
+                </label>
+              </div>
+              
+              <div className="form-group">
+                <label>Project Title / Judul Film</label>
+                <input type="text" value={newProjectTitle} onChange={e => setNewProjectTitle(e.target.value)} placeholder="e.g. Misteri Bakul Nasi" />
+              </div>
+              
+              {newProjectType === 'series' && (
+                <div className="form-group">
+                  <label>Episode</label>
+                  <input type="text" value={newProjectEpisode} onChange={e => setNewProjectEpisode(e.target.value)} placeholder="e.g. 02" />
+                </div>
+              )}
+              
+              <div className="form-group">
+                <label>Base Directory (Where to create the project folder)</label>
+                <div className="input-row">
+                  <input type="text" value={newProjectBaseDir} readOnly placeholder="Select base directory..." />
+                  <button className="btn btn-secondary" onClick={() => openPicker('new_project_base')}>Browse</button>
+                </div>
+              </div>
+            </div>
+            <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <button className="btn btn-secondary" onClick={() => setShowNewProjectModal(false)}>Cancel</button>
+              <button className="btn btn-primary" disabled={!newProjectTitle || !newProjectBaseDir || (newProjectType === 'series' && !newProjectEpisode)} onClick={async () => {
+                let safeTitle = newProjectTitle.replace(/ /g, '_');
+                let targetDir = newProjectBaseDir;
+                let newCode = getProjectCode(newProjectTitle);
+                
+                if (newProjectType === 'series' && newProjectEpisode) {
+                  let safeEpisode = newProjectEpisode.replace(/ /g, '_');
+                  let expectedEpisodeName = `${newCode}_Eps${safeEpisode}`;
+                  targetDir = `${targetDir}/${safeTitle}/${expectedEpisodeName}`;
+                } else {
+                  targetDir = `${targetDir}/${safeTitle}`;
+                }
+                targetDir = targetDir.replace(/\/+/g, '/');
+                
+                try {
+                  const newMeta = {
+                    project_type: newProjectType,
+                    project_title: newProjectTitle,
+                    project_prefix: newCode,
+                    episode: newProjectType === 'series' ? newProjectEpisode : '',
+                    director: '', dop: '', loader: '', location: '', shoot_date: ''
+                  };
+                  
+                  const initRes = await fetch("http://127.0.0.1:8000/api/project/init", {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ target_dir: targetDir, project_metadata: newMeta })
+                  });
+                  if (!initRes.ok) { 
+                    const err = await initRes.json().catch(() => ({}));
+                    alert("Failed to initialize project: " + (err.detail || initRes.statusText)); 
+                    return; 
+                  }
+                  
+                  const moveRes = await fetch("http://127.0.0.1:8000/api/clips/move", {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ source_dir: destDir, target_dir: targetDir, clip_names: selectedClips })
+                  });
+                  if (moveRes.ok) {
+                    setSelectedClips([]); loadMetadata(destDir); alert("Clips successfully moved to " + targetDir);
+                    setShowNewProjectModal(false);
+                  } else {
+                    const err = await moveRes.json().catch(() => ({}));
+                    alert("Failed to move clips: " + (err.detail || moveRes.statusText));
+                  }
+                } catch (e) {
+                  alert("Error creating new project: " + e.message);
+                }
+              }}>Create & Move Clips</button>
+            </div>
+          </div>
+        </div>
+      )}
       {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} />}
+      
+      <FilePicker 
+        isOpen={pickerOpen} 
+        onClose={() => setPickerOpen(false)} 
+        onSelect={handlePickerSelect}
+        pickFile={pickerTarget === 'lut' || pickerTarget === 'lut2' || pickerTarget.startsWith('lut_card_')}
+      />
     </div>
     </>
   )

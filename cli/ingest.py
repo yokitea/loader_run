@@ -197,14 +197,29 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
         hash_name = "md5"
 
     for dp in dest_paths:
-        os.makedirs(os.path.dirname(dp), exist_ok=True)
-        
+        try:
+            os.makedirs(os.path.dirname(dp), exist_ok=True)
+        except Exception as e:
+            print(f"Warning: Failed to create directory for {dp}: {e}", file=sys.stderr)
+
     total_size = os.path.getsize(src_path)
 
     # PASS 1: Copy and hash source (reading once, writing to all)
     bytes_copied = 0
+    dest_files = []
+    active_dests = []
+    
     with open(src_path, "rb") as fsrc:
-        dest_files = [open(dp, "wb") for dp in dest_paths]
+        for dp, base_dest in zip(dest_paths, dest_dirs):
+            try:
+                dest_files.append(open(dp, "wb"))
+                active_dests.append((dp, base_dest))
+            except Exception as e:
+                print(f"Warning: Failed to open {dp} for writing: {e}", file=sys.stderr)
+
+        if not dest_files:
+            raise ValueError(f"Failed to open any destination files for {filename}")
+
         try:
             while True:
                 buf = fsrc.read(4 * 1024 * 1024)
@@ -212,13 +227,29 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
                     break
                 
                 src_hash_obj.update(buf)
-                for fdest in dest_files:
-                    fdest.write(buf)
                 
+                # Write to all successfully opened destinations
+                dead_dests = []
+                for i, fdest in enumerate(dest_files):
+                    try:
+                        fdest.write(buf)
+                    except Exception as e:
+                        print(f"Warning: Failed writing to {active_dests[i][0]}: {e}", file=sys.stderr)
+                        dead_dests.append(i)
+                
+                # Close and remove dead destinations to avoid partial writes
+                if dead_dests:
+                    for i in reversed(dead_dests):
+                        dest_files[i].close()
+                        dest_files.pop(i)
+                        active_dests.pop(i)
+                    if not dest_files:
+                        raise ValueError(f"All destinations failed while writing {filename}")
+
                 bytes_copied += len(buf)
                 if progress_callback and total_size > 0:
                     cb_percent = (bytes_copied / total_size) * 100
-                    for base_dest in dest_dirs:
+                    for _, base_dest in active_dests:
                         progress_callback(base_dest, filename, file_idx, total_files, "copying", cb_percent)
         finally:
             for fdest in dest_files:
@@ -227,24 +258,37 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
     src_hash = src_hash_obj.hexdigest()
 
     # Pass 2: Verify all destinations
-    for dp, base_dest in zip(dest_paths, dest_dirs):
+    successful_dests = []
+    for dp, base_dest in active_dests:
         bytes_verified = 0
         dest_hash_obj = dest_hash_objs[dp]
-        with open(dp, "rb") as fdest:
-            while True:
-                buf = fdest.read(4 * 1024 * 1024)
-                if not buf:
-                    break
-                dest_hash_obj.update(buf)
-                bytes_verified += len(buf)
-                if progress_callback and total_size > 0:
-                    cb_percent = (bytes_verified / total_size) * 100
-                    progress_callback(base_dest, filename, file_idx, total_files, "verifying", cb_percent)
-                    
-        dest_hash = dest_hash_obj.hexdigest()
-        if src_hash != dest_hash:
-            os.remove(dp)
-            raise ValueError(f"Checksum mismatch for {filename} on drive {dp}! (Src: {src_hash}, Dest: {dest_hash})")
+        verification_failed = False
+        try:
+            with open(dp, "rb") as fdest:
+                while True:
+                    buf = fdest.read(4 * 1024 * 1024)
+                    if not buf:
+                        break
+                    dest_hash_obj.update(buf)
+                    bytes_verified += len(buf)
+                    if progress_callback and total_size > 0:
+                        cb_percent = (bytes_verified / total_size) * 100
+                        progress_callback(base_dest, filename, file_idx, total_files, "verifying", cb_percent)
+                        
+            dest_hash = dest_hash_obj.hexdigest()
+            if src_hash != dest_hash:
+                print(f"Warning: Checksum mismatch for {filename} on drive {dp}! (Src: {src_hash}, Dest: {dest_hash})", file=sys.stderr)
+                os.remove(dp)
+                verification_failed = True
+        except Exception as e:
+            print(f"Warning: Failed during verification of {dp}: {e}", file=sys.stderr)
+            verification_failed = True
+            
+        if not verification_failed:
+            successful_dests.append(dp)
+
+    if not successful_dests:
+        raise ValueError(f"Checksum verification failed for all destinations for {filename}")
 
     return src_hash, hash_name
 
@@ -381,6 +425,8 @@ def generate_mhl(dest_dir, hash_name, clips):
         # Get relative path for MHL
         # The MHL file will be at the root of the project dir (e.g. dest_dir)
         # So we need the path relative to dest_dir
+        if not os.path.exists(clip['ingested_path']):
+            continue
         rel_path = os.path.relpath(clip['ingested_path'], dest_dir)
         xml_lines.extend([
             '  <hash>',
@@ -409,9 +455,9 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
     if not os.path.exists(src_dir):
         raise FileNotFoundError(f"Source directory '{src_dir}' does not exist.")
         
-    # Preserve .RDC folder name if user selected it directly
-    if src_dir.lower().endswith('.rdc'):
-        src_dir = os.path.dirname(src_dir)
+    # Check if user selected an .RDC folder directly
+    is_rdc_direct = src_dir.lower().endswith('.rdc')
+    original_src_dir = src_dir
 
     for dest_dir in dest_dirs:
         os.makedirs(dest_dir, exist_ok=True)
@@ -428,11 +474,21 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
     if not video_files:
         return []
 
-    print(f"Found {len(video_files)} video files to ingest.")
+    # Auto-adjust src_dir to the deepest common directory containing the video files.
+    common_dir = os.path.commonpath([os.path.dirname(f) for f in video_files])
+    if common_dir and os.path.exists(common_dir) and not is_rdc_direct:
+        if not any('.rdc' in f.lower() for f in video_files):
+            src_dir = common_dir
+
+    print(f"Found {len(video_files)} video files to ingest. Base source directory: {src_dir}")
     
     # Ingest each file
     for idx, src_file in enumerate(video_files):
-        rel_path = os.path.relpath(src_file, src_dir)
+        if is_rdc_direct:
+            rel_path = os.path.join(os.path.basename(original_src_dir), os.path.relpath(src_file, original_src_dir))
+        else:
+            rel_path = os.path.relpath(src_file, src_dir)
+            
         dest_files = [os.path.join(dest_dir, rel_path) for dest_dir in dest_dirs]
         filename = os.path.basename(src_file)
 
