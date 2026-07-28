@@ -248,6 +248,7 @@ def main():
             print("RED SDK dylibs injected.")
     
     print("\n5. Packaging Wiping Utility & Fix Scripts...")
+    os.makedirs("dist", exist_ok=True)
     scripts_to_copy = [
         "LoaderFlow_Uninstaller.command", 
         "LoaderFlow_Fix_Mac_Block.command",
