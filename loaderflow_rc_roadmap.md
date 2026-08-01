@@ -123,7 +123,9 @@ Tempat sentral untuk meninjau hasil akhir, men-generate dokumen PDF, CSV, atau A
 - Akan otomatis terbuka setelah *user* menekan `Create Report` di Tab Shoot List.
 - **Isolasi Logika:** Tab ini murni hanya menampilkan dan mencetak dokumen PDF hasil akhir. Tidak ada lagi fungsi pengeditan metadata di sini.
 - **Satpam DaVinci (Pre-flight Check):** Saat menekan tombol `Send to DaVinci Resolve`, *backend* di `api/main.py` wajib mengecek *process list* OS (`pgrep Resolve`) untuk memastikan DaVinci Resolve Studio (Minimal versi 18) sedang menyala. Jika belum terbuka, sistem akan memblokir eksekusi dan memunculkan *alert* teguran di UI. Ini penting untuk mencegah *FusionScript API* mati/bunuh diri (*Segfault*) yang menyebabkan seluruh aplikasi LoaderFlow ikut *crash* tiba-tiba.
-- **Sorting Laporan Berdasarkan Scene-Shot-Take:** Menambahkan opsi pengelompokan/pengurutan data pada laporan (PDF/HTML) agar tidak hanya dikelompokkan berdasarkan nama Card saja, melainkan diurutkan secara sekuensial berdasarkan **Scene $\rightarrow$ Shot $\rightarrow$ Take**. Hal ini memastikan klip-klip yang diambil secara melompat (*jumping shot*) atau klip hasil impor dari proyek eksternal tetap tersusun rapi secara kronologis cerita saat dicetak.
+- **Sorting Laporan Berdasarkan Scene-Shot-Take (Tipe Laporan Kedua):** Menambahkan opsi untuk mencetak **tipe PDF laporan kedua (Editor/Shoot List Report)** yang diurutkan secara sekuensial berdasarkan **Scene $\rightarrow$ Shot $\rightarrow$ Take** (berguna untuk tim pasca-produksi/editor). Pilihan ini **TIDAK MENGHAPUS** tipe laporan pertama yang sudah ada (Daily DIT Report yang dikelompokkan per Card untuk kebutuhan verifikasi integritas data wrangler).
+- **Konfirmasi Integrasi NLE:** Memastikan ekspor timeline ke NLE (FCPXML/Resolve Bins) tetap mempertahankan struktur pengelompokan folder/bin otomatis berdasarkan nomor **Scene** (seperti yang sudah berjalan saat ini).
+
 
 
 ### 7. Tab `Search Footage` (Fitur Baru!)
