@@ -169,7 +169,8 @@ Untuk memaksimalkan pendapatan sekaligus mengakomodasi perbedaan kebutuhan *user
    - **Preview Visual:** Terbatas hanya di dalam UI aplikasi (layar utama). Tidak ada dukungan monitor eksternal.
 2. **LoaderFlow Pro (Target: Freelancer / Indie Filmmaker)**
    - Harga kelas menengah.
-   - **Pembatasan Ingest:** Maksimal bisa memproses *Ingest* dari **2 Card/Slot** secara bersamaan. Standar untuk produksi iklan komersial atau dokumenter ringan.
+   - **Pembatasan Ingest:** Maksimal bisa memproses *Ingest* dari **2 Card/Slot** secara bersamaan.
+     * *Hardware Gate Safeguard (Mac/Win/Linux):* Fitur dual-card ingest ini hanya akan aktif jika spesifikasi hardware terdeteksi memadai (Minimal **Intel Core i7 Gen 8 ke atas, AMD Ryzen 7 ke atas, atau Apple Silicon M-Series**). Jika sistem mendeteksi spesifikasi di bawah itu (misal iMac Intel i5 lawas), slot card ke-2 otomatis terkunci/dinonaktifkan secara paksa di UI untuk mencegah kegagalan transfer atau OS *hang*.
    - **Preview Visual:** Mendukung output *Full Screen* ke **Second Monitor** (layar monitor ke-2 yang dicolok via HDMI/Type-C biasa).
 3. **LoaderFlow Enterprise / Studio (Target: Production House / Layar Lebar)**
    - Harga lisensi premium / level dewa.
