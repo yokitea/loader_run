@@ -15,6 +15,8 @@ if sys.platform.startswith("win"):
 else:
     ART_CMD_PATHS = [
         os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_1.0.0_macos_universal", "bin", "art-cmd"),
+        "/Applications/ARRI Reference Tool.app/Contents/MacOS/art-cmd",
+        "/Applications/ARRI/ARRI Reference Tool/ARRI Reference Tool.app/Contents/MacOS/art-cmd",
         "/Applications/ARRI/ARRI Reference Tool/art-cmd"
     ]
 
@@ -176,3 +178,52 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
         pass
 
     return final_intermediate
+
+def extract_single_frame(input_path, output_jpg_path, frame_index):
+    """
+    Extracts a single frame from an ARRIRAW clip using art-cmd and converts it to JPEG.
+    """
+    art_cmd = get_art_cmd_path()
+    if not art_cmd:
+        raise FileNotFoundError("ARRI art-cmd not found.")
+
+    output_dir = os.path.dirname(output_jpg_path)
+    os.makedirs(output_dir, exist_ok=True)
+    
+    # 1. Extract 1 frame to a temporary MXF using art-cmd
+    temp_mxf_dir = f"/tmp/arri_still_{uuid.uuid4().hex}"
+    os.makedirs(temp_mxf_dir, exist_ok=True)
+    temp_mxf = os.path.join(temp_mxf_dir, "still")
+    
+    cmd = [
+        art_cmd, "process",
+        "--input", input_path,
+        "--output", temp_mxf,
+        "--video-codec", "prores422lt",
+        "--start", str(frame_index),
+        "--duration", "1",
+        "--letterbox-size", "1024x576"
+    ]
+    
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    
+    # Locate the generated MXF file
+    orig_name = os.path.splitext(os.path.basename(input_path))[0]
+    generated_mxf = os.path.join(temp_mxf, orig_name + ".mxf")
+    
+    if not os.path.exists(generated_mxf):
+        raise FileNotFoundError("Failed to generate temporary MXF for ARRI thumbnail")
+        
+    # 2. Convert to JPG using ffmpeg
+    ff_cmd = [
+        "ffmpeg",
+        "-y",
+        "-i", generated_mxf,
+        "-vframes", "1",
+        output_jpg_path
+    ]
+    subprocess.run(ff_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    
+    # Cleanup
+    shutil.rmtree(temp_mxf_dir)
+

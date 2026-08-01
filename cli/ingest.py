@@ -391,6 +391,12 @@ def extract_quick_thumbnail(video_path, still_path, duration_seconds):
     lower_path = video_path.lower()
     
     try:
+        from cli.transcoders.arri_wrapper import is_arri_file, get_arri_info, extract_single_frame as extract_arri_frame
+        is_arri = is_arri_file(video_path)
+    except Exception:
+        is_arri = False
+        
+    try:
         if lower_path.endswith('.r3d'):
             from cli.transcoders.red_wrapper import get_r3d_info, extract_single_frame
             info = get_r3d_info(video_path)
@@ -403,6 +409,12 @@ def extract_quick_thumbnail(video_path, still_path, duration_seconds):
             info = get_braw_info(video_path)
             mid_frame = int(info['frame_count'] / 2)
             extract_single_frame(video_path, still_path, mid_frame, auto_cst=True)
+            return True
+            
+        elif is_arri:
+            info = get_arri_info(video_path)
+            mid_frame = int(info['duration_frames'] / 2) if 'duration_frames' in info else 0
+            extract_arri_frame(video_path, still_path, mid_frame)
             return True
             
         else:

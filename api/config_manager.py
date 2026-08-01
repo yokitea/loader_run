@@ -75,6 +75,8 @@ def get_engine_path(engine_name):
         
         if engine_name == "arri":
             paths = [
+                "/Applications/ARRI Reference Tool.app/Contents/MacOS/art-cmd",
+                "/Applications/ARRI/ARRI Reference Tool/ARRI Reference Tool.app/Contents/MacOS/art-cmd",
                 "/Applications/ARRI/ARRI Reference Tool/art-cmd",
                 os.path.join(mac_system_dir, "arri", "art-cmd"),
                 os.path.join(mac_user_dir, "arri", "art-cmd")
