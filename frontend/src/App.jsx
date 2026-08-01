@@ -388,6 +388,14 @@ function App() {
     })
   }
 
+  const removeFromRecentProjects = (dir) => {
+    setRecentProjects(prev => {
+      const updated = prev.filter(p => p.dir !== dir)
+      localStorage.setItem("recentProjects", JSON.stringify(updated))
+      return updated
+    })
+  }
+
   useEffect(() => {
     const sequence = [
       { t: 500, msg: 'Loading UI components...' },
@@ -1230,10 +1238,45 @@ function App() {
                   setActiveTab(1)
                 }}
                 title={p.dir}
-                style={{ marginBottom: '0.25rem', cursor: 'pointer', padding: '0.35rem 0.5rem', borderRadius: '4px', background: 'rgba(255,255,255,0.02)' }}
+                style={{ 
+                  marginBottom: '0.25rem', 
+                  cursor: 'pointer', 
+                  padding: '0.35rem 0.5rem', 
+                  borderRadius: '4px', 
+                  background: 'rgba(255,255,255,0.02)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center'
+                }}
               >
-                <div className="recent-project-title" style={{ fontSize: '0.75rem', color: '#e5e7eb', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.title}</div>
-                <div className="recent-project-dir" style={{ fontSize: '0.65rem', color: '#6b7280', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.dir.split('/').pop()}</div>
+                <div style={{ flex: 1, minWidth: 0, marginRight: '8px' }}>
+                  <div className="recent-project-title" style={{ fontSize: '0.75rem', color: '#e5e7eb', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.title}</div>
+                  <div className="recent-project-dir" style={{ fontSize: '0.65rem', color: '#6b7280', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.dir.split('/').pop()}</div>
+                </div>
+                <button 
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeFromRecentProjects(p.dir);
+                  }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#6b7280',
+                    cursor: 'pointer',
+                    padding: '0 4px',
+                    fontSize: '0.85rem',
+                    lineHeight: 1,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    transition: 'color 0.2s'
+                  }}
+                  title="Remove from history"
+                  onMouseEnter={(e) => e.target.style.color = '#ff6666'}
+                  onMouseLeave={(e) => e.target.style.color = '#6b7280'}
+                >
+                  &times;
+                </button>
               </div>
             ))}
           </div>
