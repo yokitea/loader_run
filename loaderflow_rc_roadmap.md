@@ -227,7 +227,22 @@ Penyesuaian yang akan dilakukan:
 ### 13. Resolve Transcode 'auto_cst' NameError
 - **Bug/Error:** Ketika menjalankan transcode menggunakan **DaVinci Resolve Engine**, proses langsung gagal di awal dengan error `NameError: name 'auto_cst' is not defined` (yang di-render kapital `NAME 'AUTO_CST' IS NOT DEFINED` di UI).
 - **Penyebab:** Pada `api/main.py` di dalam fungsi `run_transcode` (baris 1098), terdapat pengecekan `if auto_cst:` untuk menambahkan argumen `--auto-cst` ke subprocess Resolve. Namun, variabel `auto_cst` tidak dideklarasikan atau di-pass sebagai parameter di fungsi `run_transcode` tersebut (hanya ada di loop clip individual FFmpeg).
-- **Rencana Perbaikan:** Karena fitur Auto CST sudah dibuang, parameter ini cukup dihapus total dari pemanggilan subprocess Resolve di `api/main.py` dan argumen parser di `resolve/resolve_transcode.py`.
+- **Rencana Perbaikan:** Aturan kewajiban LUT ter-embed ini sudah ditiadakan untuk tipe proyek Series. Validasi pemblokiran berupa fungsi `alert` tersebut akan dihapus dari logika `handleTranscode` di `App.jsx`, sehingga user bebas melakukan transcode Series tanpa harus menyertakan LUT (misal jika ingin menghasilkan proksi flat/log).
+
+### 15. Kecepatan Ingest & Integritas Chain of Custody (MHL Bypass)
+- **Temuan Lapangan:** Operator (seperti Farid) sering melakukan *bypass* dengan meng-copy manual file dari SD Card ke HDD via Finder terlebih dahulu, baru kemudian di-ingest via LoaderFlow. Alasannya karena proses Ingest + Verifikasi Hash (xxHash/MD5) langsung dari SD Card memakan waktu terlalu lama (*bottleneck* I/O kartu memori), sedangkan kru kamera menuntut SD Card segera dikembalikan.
+- **Masalah:** Alur ini merusak fungsi utama MHL (Media Hash List). MHL yang dihasilkan hanya memverifikasi kecocokan antara HDD Backup dengan Target, bukan dari kartu asli. Jika copy manual di awal korup, MHL akan mendokumentasikan file korup tersebut sebagai "aman".
+- **Rencana Solusi:** 
+  1. Menambahkan opsi **"Fast Ingest (Tanpa Verifikasi Hash)"** di tab Ingest untuk kebutuhan darurat kecepatan transfer.
+  2. Optimalisasi performa pembacaan *streaming hash* agar verifikasi berjalan paralel dengan proses tulis untuk memangkas waktu tunggu.
+
+### 16. Optimasi Ekstraksi Thumbnail (Rujukan Klep / Slate)
+- **Temuan Lapangan:** Operator mengeluh tidak bisa melihat gambar klep (*clapperboard*) pada thumbnail klip di UI.
+- **Penyebab:** Saat ini, LoaderFlow mengekstrak thumbnail dari tengah-tengah video (`duration / 2.0`). Padahal, klep biasanya dipasang di awal video (detik ke-2 s/d ke-5) dan sudah diangkat saat video mencapai pertengahan durasi.
+- **Rencana Solusi:**
+  1. Mengubah default ekstraksi thumbnail cepat ke detik ke-3 atau ke-5 di awal video (fokus menangkap klep).
+  2. Atau, menyediakan pilihan opsi di Preferences: **"Thumbnail Mode: Clapperboard (Detik ke-3)"** atau **"Thumbnail Mode: Action (Tengah Video)"**.
+
 
 ### 14. Penghapusan Validasi Mandatory Embedded LUT pada Series
 - **Validasi Terdeteksi:** Saat ini di `App.jsx` (baris 872), terdapat pemblokiran transcode untuk tipe proyek **Series** apabila ada card yang tidak memiliki LUT terpilih (memilih "None (As Source)"). UI akan mengeluarkan pesan `FATAL ERROR: Tipe proyek adalah 'Series'. Penggunaan LUT tertanam (Embedded LUT) per card bersifat Wajib...`.
