@@ -42,7 +42,7 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
             <button className="btn btn-secondary" onClick={() => loadPath(parentPath)} disabled={!parentPath}>
               ⬆️ Up
             </button>
-            <input 
+            <input autoComplete="off" spellCheck="false" 
               type="text" 
               value={currentPath} 
               readOnly 

@@ -9,6 +9,35 @@ from pydantic import BaseModel
 from typing import Optional, List, Dict
 import threading
 import time
+import logging
+
+LOG_DIR = os.path.expanduser("~/.loaderflow")
+os.makedirs(LOG_DIR, exist_ok=True)
+LOG_FILE = os.path.join(LOG_DIR, "loaderflow_debug.log")
+
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s [%(levelname)s] %(message)s',
+    handlers=[
+        logging.FileHandler(LOG_FILE),
+        logging.StreamHandler(sys.stdout)
+    ]
+)
+
+class LoggerWriter:
+    def __init__(self, level):
+        self.level = level
+    def write(self, message):
+        if message.strip():
+            self.level(message.strip())
+    def flush(self):
+        pass
+
+sys.stdout = LoggerWriter(logging.info)
+sys.stderr = LoggerWriter(logging.error)
+
+job_progress = {}
+job_cancel_events = {}
 
 def get_base_path():
     if getattr(sys, 'frozen', False):
@@ -25,6 +54,7 @@ from cli.exporters import export_json, export_edl, export_html_report, export_fc
 import shutil
 
 app = FastAPI(title="LoaderFlow API")
+metadata_lock = threading.Lock()
 
 try:
     from api.config_manager import router as config_router
@@ -106,7 +136,8 @@ class PathRequest(BaseModel):
     path: str
 
 class IngestRequest(BaseModel):
-    src_dir: str
+    src_dirs: Optional[List[str]] = None
+    src_dir: Optional[str] = None
     dest_dirs: List[str]
     project_title: Optional[str] = None
     project_type: Optional[str] = "movie"
@@ -114,10 +145,12 @@ class IngestRequest(BaseModel):
     project_code: Optional[str] = None
     director: Optional[str] = None
     dop: Optional[str] = None
+    ph_studio: Optional[str] = None
     loader: Optional[str] = None
     shoot_date: Optional[str] = None
     location: Optional[str] = None
     ingest_type: Optional[str] = "camera"
+    card_names: Optional[List[str]] = None
     card_name: Optional[str] = None
 
 class TranscodeRequest(BaseModel):
@@ -129,6 +162,7 @@ class TranscodeRequest(BaseModel):
     project_title: Optional[str] = None
     director: Optional[str] = None
     dop: Optional[str] = None
+    ph_studio: Optional[str] = None
     loader: Optional[str] = None
     shoot_date: Optional[str] = None
     location: Optional[str] = None
@@ -142,16 +176,22 @@ class TranscodeRequest(BaseModel):
     selected_cards: Optional[list[str]] = []
     card_lut_map: Optional[dict] = {}
 
+class CancelRequest(BaseModel):
+    job_id: str
+
 class FcpExportRequest(BaseModel):
     dest_dir: str
     project_prefix: Optional[str] = None
     project_title: Optional[str] = None
     director: Optional[str] = None
     dop: Optional[str] = None
+    ph_studio: Optional[str] = None
     loader: Optional[str] = None
     shoot_date: Optional[str] = None
     location: Optional[str] = None
     clips: Optional[list] = None
+    card_lut_map: Optional[dict] = {}
+    skip_existing: Optional[bool] = True
 
 class ExportFCPRequest(BaseModel):
     dest_dir: str
@@ -169,6 +209,9 @@ class TagRequest(BaseModel):
     rating: Optional[str] = None
     notes: Optional[str] = None
     is_ot: Optional[bool] = None
+    int_ext: Optional[str] = None
+    location: Optional[str] = None
+    shoot_date: Optional[str] = None
 
 class MoveClipRequest(BaseModel):
     source_dir: str
@@ -195,6 +238,63 @@ class PreviewStillsRequest(BaseModel):
 
 # Global state for progress
 job_progress = {}
+
+@app.post("/api/transcode/cancel")
+def cancel_transcode(req: CancelRequest):
+    if req.job_id in job_cancel_events:
+        job_cancel_events[req.job_id].set()
+        return {"status": "cancelled"}
+    return {"status": "not_found"}
+
+class ScanRootRequest(BaseModel):
+    target_dir: str
+
+@app.post("/api/project/scan_root")
+def scan_project_root(req: ScanRootRequest):
+    target_dir = req.target_dir
+    if not os.path.isdir(target_dir):
+        return {"projects": []}
+    
+    projects = []
+    
+    # 1. Check if the root folder itself is a project (Movie)
+    root_metadata_path = os.path.join(target_dir, "metadata.json")
+    if os.path.isfile(root_metadata_path):
+        try:
+            with open(root_metadata_path, 'r') as f:
+                data = json.load(f)
+                pm = data.get("project_metadata", {})
+                projects.append({
+                    "title": pm.get("project_title", os.path.basename(target_dir)),
+                    "path": target_dir,
+                    "type": pm.get("project_type", "movie")
+                })
+                # If root has metadata, it's a standalone project, return it immediately
+                return {"projects": projects}
+        except Exception:
+            pass
+            
+    # 2. If root has no metadata, scan immediate subdirectories (Series Episodes)
+    try:
+        subdirs = [os.path.join(target_dir, d) for d in os.listdir(target_dir) if os.path.isdir(os.path.join(target_dir, d))]
+        for d in sorted(subdirs):
+            meta_path = os.path.join(d, "metadata.json")
+            if os.path.isfile(meta_path):
+                try:
+                    with open(meta_path, 'r') as f:
+                        data = json.load(f)
+                        pm = data.get("project_metadata", {})
+                        projects.append({
+                            "title": pm.get("project_title", os.path.basename(d)),
+                            "path": d,
+                            "type": pm.get("project_type", "series")
+                        })
+                except Exception:
+                    pass
+    except Exception:
+        pass
+        
+    return {"projects": projects}
 
 @app.get("/api/fs/list")
 def list_fs(path: str = ""):
@@ -277,138 +377,146 @@ async def websocket_progress(websocket: WebSocket):
     except WebSocketDisconnect:
         pass
 
-def run_ingest(job_id: str, src_dir: str, dest_dirs: List[str], ingest_type: str = "camera", card_name: str = None, project_metadata: dict = None):
-    # Initialize per-destination progress
+def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_type: str = "camera", card_names: List[str] = None, project_metadata: dict = None):
     progress_dict = {}
     for d in dest_dirs:
         progress_dict[d] = {"status": "running", "progress": 0, "description": "Starting ingest..."}
-        
     job_progress[job_id] = {"overall_status": "running", "destinations": progress_dict}
 
-    try:
-        def progress_cb(dest, filename, current, total, phase, sub_progress=0):
-            percent_per_file = 100 / (total if total > 0 else 1)
-            base_percent = (current - 1) * percent_per_file
-            
-            if phase in ["copying", "verifying", "hashing"]:
-                # sub_progress maps 0-100 to 0-90% of the file's allocation
-                p = base_percent + ((sub_progress / 100.0) * 0.9 * percent_per_file)
-                if phase == "copying":
-                    desc = f"Copying {filename} ({current}/{total})"
-                elif phase == "hashing":
-                    desc = f"Hashing {filename} ({current}/{total})"
-                else:
-                    desc = f"Verifying {filename} ({current}/{total})"
-            else: # analyzing
-                p = base_percent + percent_per_file
-                desc = f"Analyzing {filename} ({current}/{total})"
-            
-            job_progress[job_id]["destinations"][dest] = {"status": "running", "progress": p, "description": desc}
+    # Build a helper to resolve any subfolder path back to the registered root project dir.
+    # cli/ingest.py sends base_dest which may be a subfolder (e.g. .../ingested_raw/CAM_A)
+    # but job_progress is keyed by the root project dir (dest_dirs).
+    def resolve_dest_key(dest):
+        """Find the registered root project dir that is a parent of dest."""
+        registered = job_progress[job_id]["destinations"]
+        if dest in registered:
+            return dest
+        # Walk up the path until we find a matching registered key
+        candidate = dest
+        while candidate and candidate != os.path.dirname(candidate):
+            candidate = os.path.dirname(candidate)
+            if candidate in registered:
+                return candidate
+        # Fallback: return the first registered key
+        return next(iter(registered), dest)
 
-        # Determine ingested_raw_dirs
-        stills_dir = os.path.join(dest_dirs[0], "stills")
+    try:
+        total_srcs = len(src_dirs)
+        all_clips = []
         
-        base_folder = "ingested_audio" if ingest_type == "sound" else "ingested_raw"
-        ingested_raw_dirs = []
-        prefix = project_metadata.get("project_prefix") or project_metadata.get("project_code", "") if project_metadata else ""
-        for d in dest_dirs:
-            p = os.path.join(d, base_folder)
-            if card_name:
-                c_name = f"{prefix}_{card_name}" if prefix and not card_name.startswith(prefix) else card_name
-                p = os.path.join(p, c_name.replace(" ", "_"))
-            ingested_raw_dirs.append(p)
+        for idx, src_dir in enumerate(src_dirs):
+            c_name = card_names[idx] if card_names and idx < len(card_names) else None
+            
+            def make_progress_cb(src_index, total_srcs):
+                def progress_cb(dest, filename, current, total, phase, sub_progress=0):
+                    root_dest = resolve_dest_key(dest)
+                    percent_per_file = 100 / (total if total > 0 else 1)
+                    base_percent = (current - 1) * percent_per_file
+                    
+                    if phase == "verified_log":
+                        dest_entry = job_progress[job_id]["destinations"][root_dest]
+                        if "ingest_log" not in dest_entry:
+                            dest_entry["ingest_log"] = []
+                        dest_entry["ingest_log"].append({
+                            "file": filename,
+                            "checksum": sub_progress
+                        })
+                        return
+
+                    if phase in ["copying", "verifying", "hashing"]:
+                        p = base_percent + ((sub_progress / 100.0) * 0.9 * percent_per_file)
+                        if phase == "copying": desc = f"[{src_index+1}/{total_srcs}] Copying {filename} ({current}/{total})"
+                        elif phase == "hashing": desc = f"[{src_index+1}/{total_srcs}] Hashing {filename} ({current}/{total})"
+                        else: desc = f"[{src_index+1}/{total_srcs}] Verifying {filename} ({current}/{total})"
+                    else:
+                        p = base_percent + percent_per_file
+                        desc = f"[{src_index+1}/{total_srcs}] Analyzing {filename} ({current}/{total})"
+                    
+                    overall_p = (src_index * (100/total_srcs)) + (p / total_srcs)
+                    dest_entry = job_progress[job_id]["destinations"][root_dest]
+                    dest_entry["status"] = "running"
+                    dest_entry["progress"] = overall_p
+                    dest_entry["description"] = desc
+                return progress_cb
+
+            stills_dir = os.path.join(dest_dirs[0], "stills")
+            base_folder = "ingested_audio" if ingest_type == "sound" else "ingested_raw"
+            ingested_raw_dirs = []
+            prefix = project_metadata.get("project_prefix") or project_metadata.get("project_code", "") if project_metadata else ""
+            
+            if c_name:
+                safe_c_name = f"{prefix}_{c_name}" if prefix and not c_name.startswith(prefix) else c_name
+                safe_c_name = safe_c_name.replace(" ", "_")
+            else:
+                safe_c_name = None
+            
+            for d in dest_dirs:
+                p = os.path.join(d, base_folder)
+                if safe_c_name:
+                    p = os.path.join(p, safe_c_name)
+                ingested_raw_dirs.append(p)
+            
+            clips = scan_and_ingest(
+                src_dir, 
+                ingested_raw_dirs, 
+                make_progress_cb(idx, total_srcs), 
+                stills_dir=stills_dir, 
+                ingest_type=ingest_type, 
+                card_name=safe_c_name
+            )
+            if clips:
+                all_clips.extend(clips)
         
-        clips = scan_and_ingest(src_dir, ingested_raw_dirs, progress_cb, stills_dir=stills_dir, ingest_type=ingest_type, card_name=card_name.replace(" ", "_") if card_name else None)
-        
-        if clips:
+        if all_clips:
             metadata_name = "audio_metadata.json" if ingest_type == "sound" else "metadata.json"
             for d in dest_dirs:
-                # We need to find the base project dir to save metadata. 
-                # If we used card_name, the metadata should ideally be in the project root, not inside card_name folder.
-                target_dir = os.path.dirname(os.path.dirname(ingested_raw_dirs[dest_dirs.index(d)])) if card_name else os.path.dirname(ingested_raw_dirs[dest_dirs.index(d)])
-                metadata_path = os.path.join(target_dir, metadata_name)
-                export_json(clips, metadata_path, project_metadata)
+                metadata_path = os.path.join(d, metadata_name)
+                existing_data = {"project_metadata": project_metadata or {}, "clips": []}
+                if os.path.exists(metadata_path):
+                    try:
+                        with metadata_lock:
+                            with open(metadata_path, 'r') as mf:
+                                existing_data = json.load(mf)
+                    except Exception as e:
+                        pass
                 
-                # Generate Reports
-                reports_dir = os.path.join(target_dir, "reports")
-                os.makedirs(reports_dir, exist_ok=True)
+                existing_clips = existing_data.get("clips", [])
+                from cli.utils import setup_uuid_for_clips
+                setup_uuid_for_clips(existing_clips)
+                setup_uuid_for_clips(all_clips)
                 
-                pdf_report_path = os.path.join(reports_dir, f"LoaderFlow_DIT_Report_{ingest_type}.pdf")
-                export_pdf_report(clips, pdf_report_path, project_metadata)
+                existing_map = {c.get("id"): c for c in existing_clips if c.get("id")}
+                for c in all_clips:
+                    cid = c.get("id")
+                    if cid and cid in existing_map:
+                        existing_map[cid].update(c)
+                    else:
+                        existing_clips.append(c)
+                        if cid: existing_map[cid] = c
                 
-                ale_report_path = os.path.join(reports_dir, f"LoaderFlow_Metadata_{ingest_type}.ale")
-                export_ale(clips, ale_report_path, project_metadata)
+                existing_data["clips"] = existing_clips
+                if project_metadata:
+                    existing_data["project_metadata"] = project_metadata
                 
-                job_progress[job_id]["destinations"][d] = {"status": "completed", "progress": 100, "description": f"{ingest_type.capitalize()} Ingestion complete!", "clips_count": len(clips)}
-            job_progress[job_id]["overall_status"] = "completed"
-            job_progress[job_id]["clips_count"] = len(clips)
-        else:
-            job_progress[job_id]["overall_status"] = "error"
-            for d in dest_dirs:
-                job_progress[job_id]["destinations"][d] = {"status": "error", "progress": 0, "description": f"No {ingest_type} clips found."}
+                try:
+                    with metadata_lock:
+                        # Atomic write: write to temp file then rename to avoid corrupt JSON on crash
+                        tmp_path = metadata_path + ".tmp"
+                        with open(tmp_path, 'w') as mf:
+                            json.dump(existing_data, mf, indent=4)
+                        os.replace(tmp_path, metadata_path)
+                except Exception as e:
+                    pass
+
+        for d in dest_dirs:
+            job_progress[job_id]["destinations"][d] = {"status": "completed", "progress": 100, "description": "Ingest complete!"}
+        job_progress[job_id]["overall_status"] = "completed"
     except Exception as e:
-        job_progress[job_id]["overall_status"] = "error"
+        import traceback
+        traceback.print_exc()
         for d in dest_dirs:
             job_progress[job_id]["destinations"][d] = {"status": "error", "progress": 0, "description": str(e)}
-
-
-class PreviewRequest(BaseModel):
-    clip_path: str
-    mode: str = "fullscreen"
-
-@app.post("/api/preview")
-def preview_clip(req: PreviewRequest):
-    if not os.path.exists(req.clip_path):
-        raise HTTPException(status_code=404, detail="File not found")
-        
-    import subprocess
-    import sys
-    if req.mode == "decklink":
-        raise HTTPException(status_code=501, detail="Decklink preview is pending hardware installation.")
-    else:
-        try:
-            try:
-                subprocess.run(["ffplay", "-version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-                has_ffplay = True
-            except (subprocess.CalledProcessError, FileNotFoundError):
-                has_ffplay = False
-                
-            if has_ffplay:
-                subprocess.Popen(["ffplay", "-fs", "-autoexit", req.clip_path])
-            else:
-                if sys.platform.startswith("darwin"):
-                    env = os.environ.copy()
-                    env.pop("DYLD_LIBRARY_PATH", None)
-                    env.pop("LD_LIBRARY_PATH", None)
-                    subprocess.Popen(["open", "-a", "QuickTime Player", req.clip_path], env=env)
-                    def full_screen_applescript():
-                        import time
-                        time.sleep(1.5)
-                        env = os.environ.copy()
-                        env.pop("DYLD_LIBRARY_PATH", None)
-                        env.pop("LD_LIBRARY_PATH", None)
-                        subprocess.run(["osascript", "-e", 'tell application "QuickTime Player" to present document 1'], env=env)
-                        subprocess.run(["osascript", "-e", 'tell application "QuickTime Player" to play document 1'], env=env)
-                    import threading
-                    threading.Thread(target=full_screen_applescript).start()
-                elif sys.platform.startswith("win"):
-                    os.startfile(req.clip_path)
-                else:
-                    subprocess.Popen(["xdg-open", req.clip_path])
-            return {"status": "success"}
-        except Exception as e:
-            raise HTTPException(status_code=500, detail="Error: " + str(e))
-
-
-@app.post("/api/exit")
-def exit_app():
-    import threading
-    def shutdown():
-        import time
-        time.sleep(0.5)
-        os._exit(0)
-    threading.Thread(target=shutdown).start()
-    return {"status": "success", "message": "Shutting down"}
+        job_progress[job_id]["overall_status"] = "error"
 
 @app.post("/api/ingest")
 async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
@@ -416,19 +524,21 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
     if not req.project_title:
         raise HTTPException(status_code=400, detail="Project Title is required")
         
-    safe_project_title = req.project_title.replace(" ", "_")
+    safe_project_title = f"{req.project_code}_{req.project_title.replace(' ', '_')}" if req.project_code else req.project_title.replace(" ", "_")
     if not req.dest_dirs or len(req.dest_dirs) == 0:
         raise HTTPException(status_code=400, detail="At least one Destination Directory is required")
 
+    srcs = req.src_dirs if req.src_dirs else ([req.src_dir] if req.src_dir else [])
+    cards = req.card_names if req.card_names else ([req.card_name] if req.card_name else [])
+    if not srcs:
+        raise HTTPException(status_code=400, detail="At least one Source Directory is required")
+
     project_dirs = []
-    
     for dest_dir in req.dest_dirs:
         project_dir = dest_dir
-        
         if req.project_type == "series" and req.episode:
             ep_code = req.project_code or "PROJ"
             episode_folder_name = f"{ep_code}_Eps{req.episode.replace(' ', '_')}"
-            
             if os.path.basename(dest_dir) == episode_folder_name and os.path.basename(os.path.dirname(dest_dir)) == safe_project_title:
                 pass
             else:
@@ -438,33 +548,12 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
                 pass
             else:
                 project_dir = os.path.join(dest_dir, safe_project_title)
-        
-        os.makedirs(project_dir, exist_ok=True)
-        os.makedirs(os.path.join(project_dir, "ingested_raw"), exist_ok=True)
-        os.makedirs(os.path.join(project_dir, "ingested_audio"), exist_ok=True)
-        os.makedirs(os.path.join(project_dir, "proxies"), exist_ok=True)
-        os.makedirs(os.path.join(project_dir, "final_transcode"), exist_ok=True)
-        os.makedirs(os.path.join(project_dir, "stills"), exist_ok=True)
-        os.makedirs(os.path.join(project_dir, "export_xml"), exist_ok=True)
-        os.makedirs(os.path.join(project_dir, "reports"), exist_ok=True)
-        os.makedirs(os.path.join(project_dir, "davinci_project"), exist_ok=True)
-        
+                
+        for folder in ["ingested_raw", "ingested_audio", "proxies", "stills", "export_xml", "reports", "davinci_project"]:
+            os.makedirs(os.path.join(project_dir, folder), exist_ok=True)
         project_dirs.append(project_dir)
     
     job_id = str(uuid.uuid4())
-    
-    # Check for DIT Vault vaccine status
-    vaccine_status = "Unsecured"
-    for d in project_dirs:
-        curr = d
-        while curr and curr != '/':
-            # Also check for .vaccine as DIT Vault sometimes uses .vaccine parity files, but primarily .ditvault_metadata
-            if os.path.exists(os.path.join(curr, '.ditvault_metadata')) or os.path.exists(os.path.join(curr, '.vaccine')):
-                vaccine_status = "Secured"
-                break
-            curr = os.path.dirname(curr)
-        if vaccine_status == "Secured":
-            break
 
     pm = {
         "project_title": req.project_title or "",
@@ -473,15 +562,13 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
         "project_code": req.project_code or "",
         "director": req.director or "",
         "dop": req.dop or "",
+        "ph_studio": req.ph_studio or "",
         "loader": req.loader or "",
         "shoot_date": req.shoot_date or "",
         "location": req.location or "",
-        "project_dirs": project_dirs,
-        "card_name": req.card_name,
-        "vaccine_status": vaccine_status
+        "project_dirs": project_dirs
     }
-    background_tasks.add_task(run_ingest, job_id, req.src_dir, project_dirs, req.ingest_type, req.card_name, pm)
-    # Return the first project_dir as the main reference for the UI
+    background_tasks.add_task(run_ingest, job_id, srcs, project_dirs, req.ingest_type, cards, pm)
     return {"job_id": job_id, "project_dir": project_dirs[0], "project_dirs": project_dirs}
 
 @app.get("/api/status/{job_id}")
@@ -498,6 +585,31 @@ def get_metadata(dest_dir: str):
         raise HTTPException(status_code=404, detail="metadata.json not found")
     with open(metadata_path, "r") as f:
         data = json.load(f)
+        
+    # Auto-patch missing prefixes for existing clips
+    prefix = data.get("project_metadata", {}).get("project_prefix") or data.get("project_metadata", {}).get("project_code")
+    patched = False
+    if prefix and data.get("clips"):
+        for c in data["clips"]:
+            current_card = c.get("card", "")
+            if not current_card or not current_card.startswith(f"{prefix}_"):
+                ipath = str(c.get("ingested_path", "")).replace("\\", "/")
+                parts = ipath.split("/")
+                for i, part in enumerate(parts):
+                    if part in ("ingested_raw", "ingested_audio") and i + 1 < len(parts):
+                        extracted = parts[i+1]
+                        # Only patch if the extracted one actually has the prefix
+                        if extracted.startswith(f"{prefix}_"):
+                            c["card"] = extracted
+                            patched = True
+                        break
+                        
+    if patched:
+        try:
+            with open(metadata_path, "w") as f:
+                json.dump(data, f, indent=4)
+        except:
+            pass
     
     reports_dir = os.path.join(dest_dir, "reports")
     if os.path.exists(os.path.join(reports_dir, "shoot_list_report.html")):
@@ -553,31 +665,40 @@ def update_tag(req: TagRequest):
     metadata_path = os.path.join(req.dest_dir, "metadata.json")
     if not os.path.exists(metadata_path):
         raise HTTPException(status_code=404, detail="metadata.json not found")
-        
-    with open(metadata_path, "r") as f:
-        data = json.load(f)
-        
-    clips = data.get("clips", [])
-    found = False
     
-    for c in clips:
-        # Check id match (fallback to name for old projects)
-        if c.get("id") == req.clip_id or c["name"] == req.clip_id or os.path.basename(c["name"]) == req.clip_id:
-            if req.card is not None: c["card"] = req.card
-            if req.scene is not None: c["scene"] = req.scene
-            if req.shot is not None: c["shot"] = req.shot
-            if req.isolate_shot is not None: c["isolate_shot"] = req.isolate_shot
-            if req.take is not None: c["take"] = req.take
-            if req.rating is not None: c["rating"] = req.rating.upper()
-            if req.notes is not None: c["notes"] = req.notes
-            if req.is_ot is not None: c["is_ot"] = req.is_ot
-            found = True
-            break
-            
-    if not found:
-        raise HTTPException(status_code=404, detail="Clip not found")
+    with metadata_lock:
+        with open(metadata_path, "r") as f:
+            data = json.load(f)
         
-    export_json(clips, metadata_path)
+        clips = data.get("clips", [])
+        found = False
+        
+        for c in clips:
+            # Check id match (fallback to name for old projects)
+            if c.get("id") == req.clip_id or c["name"] == req.clip_id or os.path.basename(c["name"]) == req.clip_id:
+                if req.card is not None: c["card"] = req.card
+                if req.scene is not None: c["scene"] = req.scene
+                if req.shot is not None: c["shot"] = req.shot
+                if req.isolate_shot is not None: c["isolate_shot"] = req.isolate_shot
+                if req.take is not None: c["take"] = req.take
+                if req.rating is not None: c["rating"] = req.rating.upper()
+                if req.notes is not None: c["notes"] = req.notes
+                if req.is_ot is not None: c["is_ot"] = req.is_ot
+                if req.int_ext is not None: c["int_ext"] = req.int_ext
+                if req.location is not None: c["location"] = req.location
+                if req.shoot_date is not None: c["shoot_date"] = req.shoot_date
+                found = True
+                break
+                
+        if not found:
+            raise HTTPException(status_code=404, detail="Clip not found")
+            
+        # Atomic write with lock
+        tmp_path = metadata_path + ".tmp"
+        with open(tmp_path, "w") as f:
+            json.dump(data, f, indent=4)
+        os.replace(tmp_path, metadata_path)
+        
     return {"status": "success"}
 
 @app.post("/api/clips/move")
@@ -703,7 +824,7 @@ def init_project(req: InitProjectRequest):
     try:
         os.makedirs(req.target_dir, exist_ok=True)
         # Create standard LoaderFlow directories
-        for sub in ["ingested_raw", "ingested_audio", "proxies", "final_transcode", "stills", "export_xml", "reports", "davinci_project"]:
+        for sub in ["ingested_raw", "ingested_audio", "proxies", "stills", "export_xml", "reports", "davinci_project"]:
             os.makedirs(os.path.join(req.target_dir, sub), exist_ok=True)
             
         meta_path = os.path.join(req.target_dir, "metadata.json")
@@ -746,6 +867,9 @@ def create_episode(req: CreateEpisodeRequest):
 
 def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None, card_lut_map: dict = None):
     try:
+        cancel_event = threading.Event()
+        job_cancel_events[job_id] = cancel_event
+        
         job_progress[job_id] = {"status": "running", "progress": 0, "description": f"Starting transcode using {engine}..."}
         
         metadata_path = os.path.join(dest_dir, "metadata.json")
@@ -759,10 +883,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
         if not clips:
             raise Exception("No clips found in metadata.")
             
-        if project_type == "series":
-            proxy_dir = os.path.join(dest_dir, "final_transcode")
-        else:
-            proxy_dir = os.path.join(dest_dir, "proxies")
+        proxy_dir = os.path.join(dest_dir, "proxies")
             
         stills_dir = os.path.join(dest_dir, "stills")
         os.makedirs(proxy_dir, exist_ok=True)
@@ -775,9 +896,13 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
         failed_count = 0
         if engine == "ffmpeg":
             for idx, c in enumerate(clips):
+                if cancel_event.is_set():
+                    job_progress[job_id] = {"status": "error", "progress": (idx / max(len(clips), 1)) * 100, "description": "Transcode Cancelled by User"}
+                    break
+
                 clip_name = c["name"]
                 
-                name_suffix = "_Final" if project_type == "series" else "_Proxy"
+                name_suffix = "_Proxy"
                 proxy_basename = generate_proxy_filename(c, rename_proxy, suffix=name_suffix)
                 
                 # Structure Logic
@@ -870,9 +995,11 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             
                 # Fix path for ffmpeg if needed
                 if embedded_lut_path and os.path.exists(embedded_lut_path):
-                    pass # path is valid
+                    embedded_lut_path = clean_ffmpeg_lut(embedded_lut_path, dest_dir)
                 else:
                     embedded_lut_path = None
+                    
+                is_proxy_graded = bool(embedded_lut_path or (c_lut.get("mode") == "auto" if card_lut_map and card and c_lut else False))
 
                 success = transcode_video(
                     input_path=c["ingested_path"],
@@ -885,7 +1012,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     clip_info=c,
                     progress_callback=update_progress,
                     sync_audio_path=sync_audio_path,
-                    sync_offset=sync_offset
+                    sync_offset=sync_offset,
+                    cancel_event=cancel_event
                 )
                 
                 if success:
@@ -911,7 +1039,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     if res_log: stills["log"] = res_log
                     
                     # 2. Grab LUT 1
-                    if clean_lut1:
+                    if clean_lut1 and not is_proxy_graded:
                         res_lut1 = grab_still_from_proxy(
                             proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                             start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
@@ -921,7 +1049,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         if res_lut1: stills["lut1"] = res_lut1
                         
                     # 3. Grab LUT 2
-                    if clean_lut2:
+                    if clean_lut2 and not is_proxy_graded:
                         res_lut2 = grab_still_from_proxy(
                             proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                             start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
@@ -931,8 +1059,14 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         if res_lut2: stills["lut2"] = res_lut2
                         
                     if stills:
-                        c["still_paths"] = stills
-                        c["still_path"] = stills.get("lut1") or stills.get("log") or log_path
+                        existing_stills = c.get("still_paths", {})
+                        if isinstance(existing_stills, dict):
+                            for k, v in stills.items():
+                                existing_stills[k] = v
+                            c["still_paths"] = existing_stills
+                        else:
+                            c["still_paths"] = stills
+                        c["still_path"] = c["still_paths"].get("lut1") or c["still_paths"].get("log") or log_path
                 else:
                     failed_count += 1
         else:
@@ -961,8 +1095,6 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     
             if rename_proxy:
                 cmd.append("--rename")
-            if auto_cst:
-                cmd.append("--auto-cst")
                 
             process = subprocess.Popen(
                 cmd,
@@ -1052,39 +1184,58 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     if not stills:
                         job_progress[job_id] = {"status": "running", "progress": 100, "description": f"Grabbing stills for {clip_name}..."}
                         
-                        # 1. Grab Log (No LUT)
-                        log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
-                        res_log = grab_still_from_proxy(
-                            proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
-                            start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
-                            scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                            notes=c.get("notes", ""), lut_path=None, output_suffix="Log"
-                        )
-                        if res_log: stills["log"] = res_log
-                        
-                        # 2. Grab LUT 1
-                        if clean_lut1:
+                        if lut_to_use:
+                            # Proxy is already graded! A plain grab yields the LUT1 image.
+                            lut1_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                             res_lut1 = grab_still_from_proxy(
-                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
+                                proxy_path=proxy_path, still_path=lut1_path, duration_seconds=c["duration_seconds"],
                                 start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
                                 scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1"
+                                notes=c.get("notes", ""), lut_path=None, output_suffix="LUT1"
                             )
                             if res_lut1: stills["lut1"] = res_lut1
                             
-                        # 3. Grab LUT 2
-                        if clean_lut2:
-                            res_lut2 = grab_still_from_proxy(
+                            # We cannot get a Log still from a graded proxy, so we leave the ingest Log still intact.
+                        else:
+                            # Proxy is Log (no LUT baked). A plain grab yields the Log image.
+                            log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
+                            res_log = grab_still_from_proxy(
                                 proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                                 start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
                                 scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
+                                notes=c.get("notes", ""), lut_path=None, output_suffix="Log"
                             )
+                            if res_log: stills["log"] = res_log
+                            
+                            # If we want to grab LUT1/LUT2 from the Log proxy, we apply the LUTs now
+                            if clean_lut1:
+                                res_lut1 = grab_still_from_proxy(
+                                    proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
+                                    start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                                    scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
+                                    notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1"
+                                )
+                                if res_lut1: stills["lut1"] = res_lut1
+                                
+                            if clean_lut2:
+                                res_lut2 = grab_still_from_proxy(
+                                    proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
+                                    start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                                    scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
+                                    notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
+                                )
+                                if res_lut2: stills["lut2"] = res_lut2
                             if res_lut2: stills["lut2"] = res_lut2
                             
                     if stills:
-                        c["still_paths"] = stills
-                        c["still_path"] = stills.get("lut1") or stills.get("log") or c.get("still_path")
+                        existing_stills = c.get("still_paths", {})
+                        if isinstance(existing_stills, dict):
+                            for k, v in stills.items():
+                                existing_stills[k] = v
+                            c["still_paths"] = existing_stills
+                        else:
+                            c["still_paths"] = stills
+                        c["still_path"] = c["still_paths"].get("lut1") or c["still_paths"].get("log") or c.get("still_path")
                 else:
                     failed_count += 1
             
@@ -1128,8 +1279,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
 
 @app.post("/api/transcode")
 async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTasks):
-    if req.project_type == "series" and not req.lut:
-        raise HTTPException(status_code=400, detail="LUT is required for Series project type")
+
         
     # Save project metadata to metadata.json
     metadata_path = os.path.join(req.dest_dir, "metadata.json")
@@ -1141,6 +1291,7 @@ async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTas
             pm["project_title"] = req.project_title or pm.get("project_title", "")
             pm["director"] = req.director or pm.get("director", "")
             pm["dop"] = req.dop or pm.get("dop", "")
+            pm["ph_studio"] = req.ph_studio or pm.get("ph_studio", "")
             pm["loader"] = req.loader or pm.get("loader", "")
             pm["shoot_date"] = req.shoot_date or pm.get("shoot_date", "")
             pm["location"] = req.location or pm.get("location", "")
@@ -1237,12 +1388,12 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             if res_log: stills["log"] = res_log
             
             card_lut = None
-            if project_type == "series" and card_lut_map:
+            if card_lut_map:
                 c_lut_info = card_lut_map.get(card, {})
                 if c_lut_info.get("mode") in ["selected", "custom", "manual"]:
                     card_lut = c_lut_info.get("path")
             
-            lut_to_use = card_lut if card_lut else lut
+            lut_to_use = lut if lut else card_lut
             clean_lut1 = clean_ffmpeg_lut(lut_to_use, dest_dir) if lut_to_use else None
             if clean_lut1:
                 res_lut1 = grab_still_from_proxy(
@@ -1270,18 +1421,16 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                     except: pass
                 
             if stills:
-                c["still_paths"] = stills
-                c["still_path"] = stills.get("lut1") or stills.get("lut2") or stills.get("log") or log_path
+                c["preview_still_paths"] = stills
+                c["preview_still_path"] = stills.get("lut1") or stills.get("lut2") or stills.get("log") or log_path
                 
         export_json(clips, metadata_path, data.get("project_metadata"), preserve_backend_paths=False)
         
-        # Regenerate reports if they exist to update gallery images
+        # Regenerate gallery report if it exists to update gallery images
         reports_dir = os.path.join(dest_dir, "reports")
         if os.path.exists(reports_dir):
             try:
-                from cli.exporters import export_html_report, export_pdf_report, export_gallery_report
-                export_html_report(clips, os.path.join(reports_dir, "shoot_list_report.html"), data.get("project_metadata"))
-                export_pdf_report(clips, os.path.join(reports_dir, "DIT_Report.pdf"), data.get("project_metadata"))
+                from cli.exporters import export_gallery_report
                 export_gallery_report(clips, os.path.join(reports_dir, "gallery_report.html"), data.get("project_metadata"))
             except Exception as e:
                 print(f"Warning: Failed to regenerate reports after preview stills: {e}")
@@ -1324,6 +1473,7 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
         pm["project_title"] = req.project_title or pm.get("project_title", "")
         pm["director"] = req.director or pm.get("director", "")
         pm["dop"] = req.dop or pm.get("dop", "")
+        pm["ph_studio"] = req.ph_studio or pm.get("ph_studio", "")
         pm["loader"] = req.loader or pm.get("loader", "")
         pm["shoot_date"] = req.shoot_date or pm.get("shoot_date", "")
         pm["location"] = req.location or pm.get("location", "")
@@ -1346,6 +1496,8 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                     c["rating"] = ui_clip.get("rating", c.get("rating", ""))
                     c["notes"] = ui_clip.get("notes", c.get("notes", ""))
                     c["is_ot"] = ui_clip.get("is_ot", c.get("is_ot", False))
+                    c["int_ext"] = ui_clip.get("int_ext", c.get("int_ext", ""))
+                    c["location"] = ui_clip.get("location", c.get("location", ""))
         # Save back to file
         try:
             with open(metadata_path, "w") as f:
@@ -1392,7 +1544,7 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                     
             subfolder = os.path.join(*subfolder_parts) if subfolder_parts else ""
             
-            card_folder = f"{clip_prefix}_{card}" if clip_prefix else card
+            card_folder = f"{clip_prefix}_{card}" if clip_prefix and not card.startswith(clip_prefix) else card
             
             def move_file(current_path, base_dir, subfolder):
                 if not current_path or not os.path.exists(current_path):
@@ -1564,68 +1716,143 @@ class ReportActionRequest(BaseModel):
 
 class SyncAutoRequest(BaseModel):
     dest_dir: str
+    pairs: Optional[list] = None
+
+def run_auto_sync(job_id: str, dest_dir: str, pairs: list):
+    try:
+        import os
+        import json
+        import time
+        import glob
+        import shutil
+        from api.sync_engine import sync_clip
+        
+        job_progress[job_id] = {"status": "running", "progress": 0, "description": "Initializing sync...", "errors": []}
+        
+        metadata_path = os.path.join(dest_dir, "metadata.json")
+        audio_dir = os.path.join(dest_dir, "ingested_audio")
+        
+        if not os.path.exists(metadata_path):
+            raise Exception("No clips found to sync (metadata.json missing)")
+            
+        wav_files = []
+        if os.path.exists(audio_dir):
+            for root, _, files in os.walk(audio_dir):
+                for f in files:
+                    if f.lower().endswith(".wav"):
+                        wav_files.append(os.path.join(root, f))
+                    
+        if not wav_files:
+            raise Exception("No WAV files found in ingested_audio")
+            
+        with open(metadata_path, "r") as f:
+            data = json.load(f)
+            clips = data.get("clips", [])
+            
+        synced_count = 0
+        tmp_dir = os.path.join(dest_dir, "tmp_sync")
+        
+        unmatched_clips = []
+        error_clips = []
+        synced_clips = []
+        
+        for idx, clip in enumerate(clips):
+            job_progress[job_id]["progress"] = (idx / max(len(clips), 1)) * 100
+            
+            clip_name = clip.get("name", "Unknown")
+            
+            if not str(clip.get("ingested_path", "")).lower().endswith((".mp4", ".mov", ".mxf")):
+                continue
+                
+            video_path = clip.get("ingested_path")
+            if not video_path or not os.path.exists(video_path):
+                continue
+                
+            valid_wavs = wav_files
+            if pairs:
+                video_card = clip.get("card", "")
+                matching_audio_cards = [p.get("audio_card") for p in pairs if p.get("video_card") == video_card]
+                if not matching_audio_cards:
+                    continue
+                valid_wavs = [w for w in wav_files if any(ac in w for ac in matching_audio_cards)]
+                
+            if not valid_wavs:
+                unmatched_clips.append({"clip": clip_name})
+                continue
+
+            job_progress[job_id]["description"] = f"Syncing {clip_name}..."
+                
+            best_offset = None
+            best_confidence = 0
+            best_wav = None
+            clip_has_error = False
+            
+            for wav in valid_wavs:
+                try:
+                    result = sync_clip(video_path, wav, tmp_dir)
+                    if result:
+                        if len(result) == 3:
+                            offset, confidence, _ = result
+                        else:
+                            offset, confidence = result
+                    else:
+                        offset, confidence = None, 0
+                        
+                    if offset is not None and confidence > best_confidence:
+                        best_confidence = confidence
+                        best_offset = offset
+                        best_wav = wav
+                except Exception as e:
+                    clip_has_error = True
+                    err_msg = f"Error on {clip_name} with {os.path.basename(wav)}: {str(e)}"
+                    print(err_msg)
+                    error_clips.append({"clip": clip_name, "reason": err_msg})
+                    
+            if best_wav and best_confidence > 0.05:
+                clip["sync_audio_path"] = best_wav
+                clip["sync_offset"] = best_offset
+                synced_clips.append({"clip": clip_name, "wav": os.path.basename(best_wav)})
+                synced_count += 1
+            else:
+                if not clip_has_error:
+                    unmatched_clips.append({"clip": clip_name})
+                
+        data["clips"] = clips
+        if error_clips or unmatched_clips or synced_clips:
+            data["sync_report"] = {
+                "synced_clips": synced_clips,
+                "unmatched_clips": unmatched_clips,
+                "error_clips": error_clips
+            }
+            
+        with open(metadata_path, "w") as f:
+            json.dump(data, f, indent=4)
+            
+        if os.path.exists(tmp_dir):
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            
+        final_msg = f"Sync completed! {synced_count} clips synced."
+        if error_clips:
+            final_msg += f" ({len(error_clips)} errors)"
+            
+        job_progress[job_id]["progress"] = 100
+        job_progress[job_id]["status"] = "completed"
+        job_progress[job_id]["description"] = final_msg
+        job_progress[job_id]["result"] = {
+            "synced_clips": synced_clips,
+            "unmatched_clips": unmatched_clips,
+            "error_clips": error_clips
+        }
+        
+    except Exception as e:
+        job_progress[job_id] = {"status": "error", "progress": 0, "description": str(e), "result": {"error_clips": [{"clip": "System", "reason": str(e)}]}}
 
 @app.post("/api/sync/auto")
-def auto_sync_audio(req: SyncAutoRequest):
-    import glob
-    from api.sync_engine import sync_clip
-    
-    metadata_path = os.path.join(req.dest_dir, "metadata.json")
-    audio_dir = os.path.join(req.dest_dir, "ingested_audio")
-    
-    if not os.path.exists(metadata_path):
-        raise HTTPException(status_code=404, detail="No clips found to sync (metadata.json missing)")
-        
-    wav_files = []
-    for root, _, files in os.walk(audio_dir):
-        for f in files:
-            if f.lower().endswith(".wav"):
-                wav_files.append(os.path.join(root, f))
-                
-    if not wav_files:
-        raise HTTPException(status_code=404, detail="No WAV files found in ingested_audio")
-        
-    with open(metadata_path, "r") as f:
-        data = json.load(f)
-        clips = data.get("clips", [])
-        
-    synced_count = 0
-    tmp_dir = os.path.join(req.dest_dir, "tmp_sync")
-    
-    for clip in clips:
-        # Only sync video files
-        if not str(clip.get("ingested_path", "")).lower().endswith((".mp4", ".mov", ".mxf")):
-            continue
-            
-        video_path = clip.get("ingested_path")
-        if not video_path or not os.path.exists(video_path):
-            continue
-            
-        best_offset = None
-        best_confidence = 0
-        best_wav = None
-        
-        for wav in wav_files:
-            offset, confidence = sync_clip(video_path, wav, tmp_dir)
-            if offset is not None and confidence > best_confidence:
-                best_confidence = confidence
-                best_offset = offset
-                best_wav = wav
-                
-        if best_wav and best_confidence > 0.05: # threshold
-            clip["sync_audio_path"] = best_wav
-            clip["sync_offset"] = best_offset
-            synced_count += 1
-            
-    data["clips"] = clips
-    with open(metadata_path, "w") as f:
-        json.dump(data, f, indent=4)
-        
-    if os.path.exists(tmp_dir):
-        import shutil
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        
-    return {"status": "success", "synced_count": synced_count}
+def auto_sync_audio(req: SyncAutoRequest, background_tasks: BackgroundTasks):
+    job_id = f"sync_{int(time.time())}"
+    job_progress[job_id] = {"status": "running", "progress": 0, "description": "Initializing Sync..."}
+    background_tasks.add_task(run_auto_sync, job_id, req.dest_dir, req.pairs)
+    return {"job_id": job_id}
 
 @app.post("/api/reports/open")
 def open_report(req: ReportActionRequest):
@@ -1711,6 +1938,19 @@ def copy_reports(req: ReportActionRequest):
         return {"status": "success", "copied_to": dest_deliverables}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/get-system-user")
+def get_system_user():
+    """Returns the current OS username to auto-populate the Loader/Operator field."""
+    try:
+        import getpass
+        username = getpass.getuser()
+    except Exception:
+        try:
+            username = os.environ.get("USER") or os.environ.get("USERNAME") or "Unknown"
+        except Exception:
+            username = "Unknown"
+    return {"username": username}
 
 @app.get("/api/trial-status")
 def get_trial_status():
@@ -1801,11 +2041,12 @@ def serve_workspace_file(b64_dest_dir: str, rest_of_path: str):
             b64_dest_dir += "=" * (4 - pad)
         dest_dir = base64.urlsafe_b64decode(b64_dest_dir).decode("utf-8")
         file_path = os.path.join(dest_dir, rest_of_path)
-        if not os.path.exists(file_path):
-            raise HTTPException(status_code=404, detail="File not found")
-        return FileResponse(file_path)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid workspace path: {str(e)}")
+        
+    if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(file_path)
 
 frontend_dist = os.path.join(get_base_path(), "frontend", "dist")
 if os.path.exists(frontend_dist):
@@ -1827,8 +2068,14 @@ if os.path.exists(frontend_dist):
     async def serve_index():
         return FileResponse(os.path.join(frontend_dist, "index.html"), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
     
-    # Mount the rest of the dist folder (assets, etc.)
     app.mount("/", StaticFiles(directory=frontend_dist, html=False), name="static")
+
+@app.get("/api/download_logs")
+def download_logs():
+    if os.path.exists(LOG_FILE):
+        return FileResponse(LOG_FILE, filename=f"LoaderFlow_Debug_{int(time.time())}.log")
+    else:
+        raise HTTPException(status_code=404, detail="No logs found")
 
 if __name__ == "__main__":
     import uvicorn

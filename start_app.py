@@ -196,6 +196,12 @@ def main():
             import os
             os._exit(0)
             
+        def set_title(self, title):
+            import webview
+            for w in webview.windows:
+                if 'External Monitor' not in w.title:
+                    w.set_title(title)
+            
         def open_external_monitor(self, video_path):
             import urllib.parse
             v = int(_time.time())
@@ -266,7 +272,7 @@ def main():
     
     try:
         # On macOS, pywebview must run in the main thread
-        webview.start(menu=menu_items, debug=False)
+        webview.start(menu=menu_items, debug=False, private_mode=False)
     except KeyboardInterrupt:
         pass
     finally:

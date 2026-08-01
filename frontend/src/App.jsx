@@ -2,6 +2,135 @@ import { useState, useEffect, useRef } from 'react'
 import FilePicker from './components/FilePicker'
 import Settings from './components/Settings'
 
+// ─── macOS-style Floating Preview Window ───
+function FloatingPreview({ clip, onClose }) {
+  const [pos, setPos] = useState({ x: Math.max(0, window.innerWidth / 2 - 480), y: 80 })
+  const [size, setSize] = useState({ w: 960, h: 580 })
+  const [minimized, setMinimized] = useState(false)
+  const dragging = useRef(false)
+  const dragStart = useRef({ mx: 0, my: 0, px: 0, py: 0 })
+
+  const onTitleMouseDown = (e) => {
+    if (e.button !== 0) return
+    dragging.current = true
+    dragStart.current = { mx: e.clientX, my: e.clientY, px: pos.x, py: pos.y }
+    e.preventDefault()
+  }
+
+  useEffect(() => {
+    const onMouseMove = (e) => {
+      if (!dragging.current) return
+      setPos({
+        x: dragStart.current.px + (e.clientX - dragStart.current.mx),
+        y: dragStart.current.py + (e.clientY - dragStart.current.my)
+      })
+    }
+    const onMouseUp = () => { dragging.current = false }
+    window.addEventListener('mousemove', onMouseMove)
+    window.addEventListener('mouseup', onMouseUp)
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove)
+      window.removeEventListener('mouseup', onMouseUp)
+    }
+  }, [pos])
+
+  const trafficDot = (color, title, onClick) => (
+    <div
+      onClick={onClick}
+      title={title}
+      style={{
+        width: 13, height: 13, borderRadius: '50%',
+        background: color, cursor: 'pointer', flexShrink: 0,
+        border: '1px solid rgba(0,0,0,0.25)',
+        transition: 'filter 0.15s'
+      }}
+      onMouseEnter={e => e.currentTarget.style.filter = 'brightness(0.75)'}
+      onMouseLeave={e => e.currentTarget.style.filter = 'brightness(1)'}
+    />
+  )
+
+  return (
+    <div style={{
+      position: 'fixed',
+      left: pos.x, top: pos.y,
+      width: size.w, height: minimized ? 34 : size.h,
+      background: '#1a1a1e',
+      borderRadius: 12,
+      boxShadow: '0 32px 80px rgba(0,0,0,0.85), 0 0 0 1px rgba(255,255,255,0.08)',
+      zIndex: 9999,
+      display: 'flex', flexDirection: 'column',
+      overflow: 'hidden',
+      userSelect: 'none',
+      transition: 'height 0.2s ease'
+    }}>
+      {/* Title Bar */}
+      <div
+        onMouseDown={onTitleMouseDown}
+        style={{
+          height: 34, minHeight: 34,
+          background: 'linear-gradient(180deg, #2c2c30 0%, #252528 100%)',
+          borderBottom: minimized ? 'none' : '1px solid rgba(255,255,255,0.07)',
+          display: 'flex', alignItems: 'center',
+          padding: '0 12px', gap: 8, cursor: 'move',
+          borderRadius: minimized ? 12 : '12px 12px 0 0'
+        }}
+      >
+        {/* Traffic lights */}
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          {trafficDot('#ff5f57', 'Close', onClose)}
+          {trafficDot('#febc2e', minimized ? 'Restore' : 'Minimize', () => setMinimized(m => !m))}
+          {trafficDot('#28c840', 'Expand', () => setSize(s => s.w > 1100 ? { w: 960, h: 580 } : { w: 1280, h: 740 }))}
+        </div>
+        {/* Title */}
+        <span style={{
+          flex: 1, textAlign: 'center',
+          fontSize: 12, color: '#a0a0aa', fontWeight: 500,
+          letterSpacing: '0.02em', pointerEvents: 'none',
+          whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'
+        }}>
+          ▶ {clip.name}
+        </span>
+        <div style={{ width: 13 * 3 + 6 * 2 }} /> {/* spacer to center title */}
+      </div>
+      {/* Video */}
+      {!minimized && (
+        <video
+          key={clip.proxy_path_symlink || clip.proxy_path || clip.path}
+          src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.proxy_path_symlink || clip.proxy_path || clip.path)}`}
+          controls autoPlay
+          onLoadedData={(e) => {
+            const video = e.target;
+            let padding = 0;
+            if (clip.start_tc) {
+              const p = clip.start_tc.split(':').map(Number);
+              if (p.length >= 3) padding = p[0] * 3600 + p[1] * 60 + p[2];
+            }
+            if (padding > 0 && video.duration > padding + 1) {
+              if (video.currentTime < padding) {
+                video.currentTime = padding;
+              }
+            }
+          }}
+          onTimeUpdate={(e) => {
+            const video = e.target;
+            let padding = 0;
+            if (clip.start_tc) {
+              const p = clip.start_tc.split(':').map(Number);
+              if (p.length >= 3) padding = p[0] * 3600 + p[1] * 60 + p[2];
+            }
+            if (padding > 0 && video.duration > padding + 1) {
+              if (video.currentTime < padding) {
+                video.currentTime = padding;
+              }
+            }
+          }}
+          style={{ width: '100%', flex: 1, background: '#000', display: 'block', objectFit: 'contain' }}
+        />
+      )}
+    </div>
+  )
+}
+
 function App() {
   const urlParams = new URLSearchParams(window.location.search)
   const isPlayer = urlParams.get('player') === 'true'
@@ -14,6 +143,34 @@ function App() {
           src={videoUrl} 
           autoPlay 
           controls 
+          onLoadedData={(e) => {
+            const video = e.target;
+            const tc = new URLSearchParams(window.location.search).get('tc');
+            let padding = 0;
+            if (tc) {
+              const p = tc.split(':').map(Number);
+              if (p.length >= 3) padding = p[0] * 3600 + p[1] * 60 + p[2];
+            }
+            if (padding > 0 && video.duration > padding + 1) {
+              if (video.currentTime < padding) {
+                video.currentTime = padding;
+              }
+            }
+          }}
+          onTimeUpdate={(e) => {
+            const video = e.target;
+            const tc = new URLSearchParams(window.location.search).get('tc');
+            let padding = 0;
+            if (tc) {
+              const p = tc.split(':').map(Number);
+              if (p.length >= 3) padding = p[0] * 3600 + p[1] * 60 + p[2];
+            }
+            if (padding > 0 && video.duration > padding + 1) {
+              if (video.currentTime < padding) {
+                video.currentTime = padding;
+              }
+            }
+          }}
           style={{ width: '100%', height: '100%', objectFit: 'contain' }} 
         />
       </div>
@@ -24,13 +181,17 @@ function App() {
   const [splashState, setSplashState] = useState('showing')
   const [splashText, setSplashText] = useState('Initializing workspace...')
   const [srcDir, setSrcDir] = useState(localStorage.getItem("srcDir") || "")
+  const [srcDir2, setSrcDir2] = useState(localStorage.getItem("srcDir2") || "")
   const [destDir, setDestDir] = useState(localStorage.getItem("destDir") || "")
   const [lutDir, setLutDir] = useState('')
   const [lut2Dir, setLut2Dir] = useState('')
   const [engine, setEngine] = useState('ffmpeg')
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerTarget, setPickerTarget] = useState('') // 'src', 'dest', 'lut', 'lut2', or 'fcp_export'
+  const [projectSelectionOpen, setProjectSelectionOpen] = useState(false)
+  const [scannedProjects, setScannedProjects] = useState([])
   const [cardName, setCardName] = useState("")
+  const [cardName2, setCardName2] = useState("")
   
   const [projectTitle, setProjectTitle] = useState(localStorage.getItem("projectTitle") || "")
   const [projectType, setProjectType] = useState(localStorage.getItem("projectType") || "movie")
@@ -65,7 +226,12 @@ function App() {
 
   const [director, setDirector] = useState(localStorage.getItem("director") || "")
   const [dop, setDop] = useState(localStorage.getItem("dop") || "")
-  const [loader, setLoader] = useState(localStorage.getItem("loader") || "")
+  const [loader, setLoader] = useState("") // Loader/Operator name
+  const [phStudio, setPhStudio] = useState(localStorage.getItem("phStudio") || "") // PH/Studio/Produser
+  const [systemLoaderName, setSystemLoaderName] = useState("")
+  const [overrideLoaderName, setOverrideLoaderName] = useState(localStorage.getItem("overrideLoaderName") || "")
+
+  const getEffectiveLoaderName = () => overrideLoaderName || systemLoaderName || "Unknown"
   const [shootDate, setShootDate] = useState(new Date().toISOString().split('T')[0])
   const [location, setLocation] = useState(localStorage.getItem("location") || "")
   
@@ -87,8 +253,9 @@ function App() {
   const [activeTab, setActiveTab] = useState(1)
   const [transcodeQuality, setTranscodeQuality] = useState('prores_proxy')
   const [transcodeResolution, setTranscodeResolution] = useState('1080p')
-  const [renameProxy, setRenameProxy] = useState(false)
   const [cardLutMap, setCardLutMap] = useState({})
+  const [isShootListConfirmed, setIsShootListConfirmed] = useState(false)
+  const isConfirmingRef = useRef(false)
   
   const handleCardLutChange = (card, field, value) => {
     setCardLutMap(prev => ({
@@ -110,13 +277,36 @@ function App() {
   const [newProjectTitle, setNewProjectTitle] = useState('')
   const [newProjectEpisode, setNewProjectEpisode] = useState('')
   const [newProjectBaseDir, setNewProjectBaseDir] = useState('')
+  const [isMovingClips, setIsMovingClips] = useState(false)
   
   useEffect(() => {
-    fetch('/api/trial-status')
+    fetch('http://127.0.0.1:8000/api/trial-status')
       .then(res => res.json())
       .then(data => setTrialStatus(data))
       .catch(err => console.error("Failed to fetch trial status:", err))
+      
+    fetch('http://127.0.0.1:8000/api/get-system-user')
+      .then(res => res.json())
+      .then(data => setSystemLoaderName(data.username || "Unknown"))
+      .catch(() => setSystemLoaderName("Unknown"))
+
+    const handleStorageChange = () => {
+      setOverrideLoaderName(localStorage.getItem("overrideLoaderName") || "")
+    }
+    window.addEventListener('storage', handleStorageChange)
+
+    return () => {
+      window.removeEventListener('storage', handleStorageChange)
+    }
   }, [])
+  
+  useEffect(() => {
+    if (projectTitle) {
+      document.title = `LoaderFlow - ${projectTitle}${episode ? ` Eps${episode}` : ''}`
+    } else {
+      document.title = "LoaderFlow"
+    }
+  }, [projectTitle, episode])
   
   // Project type changes handled in transcode validation
   const [projectRoot, setProjectRoot] = useState(localStorage.getItem("projectRoot") || "")
@@ -125,10 +315,15 @@ function App() {
   const [searchProject, setSearchProject] = useState("")
   const [searchLocation, setSearchLocation] = useState("")
   const [searchScene, setSearchScene] = useState("")
+  const [searchShot, setSearchShot] = useState("")
+  const [searchTake, setSearchTake] = useState("")
+  const [searchRating, setSearchRating] = useState("")
+  const [searchCard, setSearchCard] = useState("")
   const [scanningDb, setScanningDb] = useState(false)
   const [thermalSafe, setThermalSafe] = useState(true)
   const [proxyStructure, setProxyStructure] = useState(localStorage.getItem("proxyStructure") || "by_card")
   const [playingClip, setPlayingClip] = useState(null)
+  const [floatingPreviewClip, setFloatingPreviewClip] = useState(null) // macOS-style floating preview window
   const [stillsStructure, setStillsStructure] = useState(localStorage.getItem("stillsStructure") || "by_card")
   const [ingestType, setIngestType] = useState('camera') // 'camera' or 'sound'
 
@@ -147,25 +342,39 @@ function App() {
   const [selectedClips, setSelectedClips] = useState([])
   const [showMoveMenu, setShowMoveMenu] = useState(false)
   const [stillsGenerated, setStillsGenerated] = useState(false)
+  const [syncReport, setSyncReport] = useState(null)
+  const [selectedPreviewCard, setSelectedPreviewCard] = useState("")
+  const [audioCards, setAudioCards] = useState([])  // Cards from ingested_audio/
+  const [syncPairs, setSyncPairs] = useState([{ videoCard: '', audioCard: '' }])  // Card pairing config
 
   useEffect(() => {
     const cards = new Set()
     clips.forEach(c => {
-      let card = c.card
+      let card = c.card;
       if (!card) {
-        const parts = (c.ingested_path || "").replace(/\\/g, "/").split("/")
+        const parts = (c.ingested_path || "").replace(/\\/g, "/").split("/");
         for (let i = 0; i < parts.length; i++) {
           if ((parts[i] === "ingested_raw" || parts[i] === "ingested_audio") && i + 1 < parts.length) {
-            card = parts[i + 1]
-            break
+            card = parts[i + 1];
+            break;
           }
         }
-        if (!card || card === "PRIVATE") card = "Unknown_Card"
       }
+      if (!card || card === "PRIVATE") card = "Unknown_Card";
       if (card) cards.add(card)
     })
     const cardsArr = Array.from(cards).sort()
     setAvailableCards(cardsArr)
+    
+    if (cardsArr.length > 0 && !cardsArr.includes(selectedPreviewCard)) {
+      setSelectedPreviewCard(cardsArr[0])
+    }
+    
+    // Only reset confirm status if we are NOT in the middle of confirming metadata
+    if (!isConfirmingRef.current) {
+      setIsShootListConfirmed(false)
+    }
+    
     // Select all cards by default when a new directory is loaded
     setSelectedCards(cardsArr)
   }, [clips])
@@ -199,23 +408,22 @@ function App() {
 
   useEffect(() => {
     localStorage.setItem("srcDir", srcDir)
+    localStorage.setItem("srcDir2", srcDir2)
     localStorage.setItem("destDir", destDir)
     localStorage.setItem("projectTitle", projectTitle)
     localStorage.setItem("projectType", projectType)
     localStorage.setItem("episode", episode)
     localStorage.setItem("director", director)
     localStorage.setItem("dop", dop)
-    localStorage.setItem("loader", loader)
+    localStorage.setItem("phStudio", phStudio)
     localStorage.setItem("location", location)
     localStorage.setItem("projectRoot", projectRoot)
-    localStorage.setItem("projectType", projectType)
-    localStorage.setItem("episode", episode)
     localStorage.setItem("projectCode", projectCode)
     localStorage.setItem("ingestType", ingestType)
     localStorage.setItem("proxyStructure", proxyStructure)
     localStorage.setItem("stillsStructure", stillsStructure)
     localStorage.setItem("additionalDestDirs", JSON.stringify(additionalDestDirs))
-  }, [srcDir, destDir, projectTitle, director, dop, loader, location, projectRoot, projectType, episode, projectCode, ingestType, additionalDestDirs])
+  }, [srcDir, destDir, projectTitle, director, dop, phStudio, location, projectRoot, projectType, episode, projectCode, ingestType, additionalDestDirs])
 
   // Load initial metadata if destDir exists in localStorage on startup
   useEffect(() => {
@@ -285,6 +493,9 @@ function App() {
            if (data.description === "Stills Preview Extracted!") {
              setActiveTab(6)
            }
+           if (jobIdRef.current && jobIdRef.current.startsWith('sync_') && data.result) {
+             setSyncReport(data.result)
+           }
         }
       }
     }
@@ -301,6 +512,30 @@ function App() {
     }
   }, [jobId])
 
+  useEffect(() => {
+    const titleStr = projectTitle ? `LoaderFlow ${projectTitle.toUpperCase()}` : 'LoaderFlow';
+    document.title = titleStr;
+    
+    const updateTitle = () => {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.set_title) {
+        window.pywebview.api.set_title(titleStr);
+      }
+    };
+    
+    updateTitle();
+    window.addEventListener('pywebviewready', updateTitle);
+    return () => window.removeEventListener('pywebviewready', updateTitle);
+  }, [projectTitle]);
+
+  const handleCreateNewProject = () => {
+    setNewProjectType('movie');
+    setNewProjectTitle('');
+    setNewProjectEpisode('');
+    setNewProjectBaseDir('');
+    setIsMovingClips(false);
+    setShowNewProjectModal(true);
+  };
+
   const openPicker = (target) => {
     setPickerTarget(target)
     setPickerOpen(true)
@@ -308,10 +543,33 @@ function App() {
 
   const handlePickerSelect = async (path) => {
     if (pickerTarget === 'src') setSrcDir(path)
+    if (pickerTarget === 'src2') setSrcDir2(path)
     if (pickerTarget === 'dest') {
-      setDestDir(path)
-      setReportsAvailable(false) // reset reports when changing dest
-      loadMetadata(path) // Try loading metadata if it already exists
+      setDestDir(path);
+    }
+    if (pickerTarget === 'open_project') {
+      try {
+        const res = await fetch("http://127.0.0.1:8000/api/project/scan_root", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target_dir: path })
+        });
+        const data = await res.json();
+        if (data.projects && data.projects.length > 0) {
+          if (data.projects.length === 1) {
+            const proj = data.projects[0];
+            setDestDir(proj.path || proj.dir);
+            setReportsAvailable(false);
+            loadMetadata(proj.path || proj.dir);
+          } else {
+            setScannedProjects(data.projects);
+            setProjectSelectionOpen(true);
+          }
+        } else {
+          alert("Tidak ditemukan Project LoaderFlow (metadata.json) di folder ini atau subfoldernya.");
+        }
+      } catch (e) {
+        alert("Error scanning folder.");
+      }
     }
     if (pickerTarget.startsWith('add_dest_')) {
       const idx = parseInt(pickerTarget.split('_')[2], 10);
@@ -341,7 +599,7 @@ function App() {
         try {
           const moveRes = await fetch("http://127.0.0.1:8000/api/clips/move", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ source_dir: destDir, target_dir: targetDir, clip_names: selectedClips })
+            body: JSON.stringify({ source_dir: destDir, target_dir: targetDir, clip_ids: selectedClips })
           });
           if (moveRes.ok) {
             setSelectedClips([]); 
@@ -354,6 +612,7 @@ function App() {
         } catch (e) { alert("Error moving clips."); }
       }
     }
+
     setPickerOpen(false)
   }
   
@@ -434,8 +693,12 @@ function App() {
           setEpisode(data.project_metadata.episode || '')
           setDirector(data.project_metadata.director || '')
           setDop(data.project_metadata.dop || '')
+          setPhStudio(data.project_metadata.ph_studio || '')
           setLoader(data.project_metadata.loader || '')
-          setShootDate(data.project_metadata.shoot_date || new Date().toISOString().split('T')[0])
+          // Only set shoot_date if the backend has one stored; don't override user's existing date with today
+          if (data.project_metadata.shoot_date) {
+            setShootDate(data.project_metadata.shoot_date)
+          }
           setLocation(data.project_metadata.location || '')
           
           if (data.project_metadata.project_title) {
@@ -450,6 +713,15 @@ function App() {
       } else {
         setClips([])
       }
+      // Also load audio cards from ingested_audio subfolders
+      try {
+        const audioRes = await fetch(`http://127.0.0.1:8000/api/fs/list?path=${encodeURIComponent(dir + '/ingested_audio')}`)
+        if (audioRes.ok) {
+          const fsData = await audioRes.json()
+          const audioDirs = (fsData.items || []).filter(i => i.is_dir).map(i => i.name)
+          setAudioCards(audioDirs)
+        }
+      } catch (e) { /* ingested_audio may not exist yet */ }
     } catch (e) {
       console.error(e)
     }
@@ -457,7 +729,15 @@ function App() {
   }
 
   const handleIngest = async () => {
-    if (!srcDir || !destDir) return
+    if ((!srcDir && !srcDir2) || !destDir) return
+    if (!cardName || cardName.trim() === '') {
+      alert("Please enter a Source Card Name for Source 1 before starting ingestion.")
+      return
+    }
+    if (srcDir2 && (!cardName2 || cardName2.trim() === '')) {
+      alert("Please enter a Source Card Name for Source 2 before starting ingestion.")
+      return
+    }
     if (!projectTitle || projectTitle.trim() === '') {
       alert("Please enter a Project Title (Metadata tab) before starting ingestion.")
       return
@@ -471,7 +751,7 @@ function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
-          src_dir: srcDir, 
+          src_dirs: [srcDir, srcDir2].filter(Boolean), 
           dest_dirs: allDests,
           project_title: projectTitle,
           project_type: projectType,
@@ -479,11 +759,12 @@ function App() {
           project_code: projectCode,
           director: director,
           dop: dop,
-          loader: loader,
-          shoot_date: shootDate || new Date().toISOString().split('T')[0],
+          ph_studio: phStudio,
+          loader: getEffectiveLoaderName(),
+          shoot_date: shootDate,
           location: location,
           ingest_type: ingestType,
-          card_name: cardName
+          card_names: [cardName, cardName2].filter(Boolean)
         })
       })
       const data = await res.json()
@@ -532,10 +813,9 @@ function App() {
 
 
   const handleTagUpdate = async (clipId, field, value) => {
-    const updatedClips = clips.map(c => 
+    setClips(prevClips => prevClips.map(c => 
       c.id === clipId ? { ...c, [field]: value } : c
-    )
-    setClips(updatedClips)
+    ))
     
     // Save to backend
     await fetch('http://127.0.0.1:8000/api/tag', {
@@ -582,19 +862,6 @@ function App() {
   const handleTranscode = async () => {
     if (!destDir) return
     
-    if (projectType === 'series') {
-      // For Series: each card MUST have an embedded LUT (auto or manual)
-      const missingCardLut = selectedCards.some(card => {
-        const lut = cardLutMap[card];
-        return !lut || lut.mode === 'none' || ((lut.mode === 'custom' || lut.mode === 'selected' || lut.mode === 'manual') && !lut.path);
-      });
-      if (missingCardLut) {
-        alert("FATAL ERROR: Tipe proyek adalah 'Series'. Penggunaan LUT tertanam (Embedded LUT) per card bersifat Wajib. Silakan pilih LUT untuk setiap card (Auto-detect / Browse) sebelum melakukan transcode.");
-        return;
-      }
-      // LUT 1 (stills preview) is OPTIONAL if all cards already have embedded LUT
-      // No blocking validation here - stills will just use embedded LUT from proxy
-    }
 
     if (selectedCards.length === 0) {
       alert("Please select at least one card to transcode.");
@@ -613,12 +880,13 @@ function App() {
         project_title: projectTitle,
         director: director,
         dop: dop,
-        loader: loader,
+        ph_studio: phStudio,
+        loader: getEffectiveLoaderName(),
         shoot_date: shootDate,
         location: location,
         thermal_safe: thermalSafe,
-        proxy_structure: renameProxy ? proxyStructure : "by_card",
-        stills_structure: renameProxy ? stillsStructure : "by_card",
+        proxy_structure: proxyStructure,
+        stills_structure: stillsStructure,
         quality: transcodeQuality,
         resolution: transcodeResolution,
         skip_existing: skipExisting,
@@ -643,8 +911,8 @@ function App() {
   const handlePreviewStills = async () => {
     if (!destDir) return
     
-    if (selectedCards.length === 0) {
-      alert("Please select at least one card to preview stills.");
+    if (!selectedPreviewCard) {
+      alert("Please select a sample card to preview stills.");
       return;
     }
 
@@ -656,8 +924,8 @@ function App() {
         lut: lutDir || null, 
         lut2: lut2Dir || null,
         project_type: projectType,
-        stills_structure: renameProxy ? stillsStructure : "by_card",
-        selected_cards: selectedCards,
+        stills_structure: stillsStructure,
+        selected_cards: [selectedPreviewCard],
         card_lut_map: cardLutMap,
         skip_existing: skipExisting
       })
@@ -677,6 +945,59 @@ function App() {
     }
   }
 
+  const handleMetadataUpdate = async () => {
+    if (!destDir) return
+    const res = await fetch('http://127.0.0.1:8000/api/export_organized', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ 
+        dest_dir: destDir,
+        project_title: projectTitle,
+        project_prefix: projectCode,
+        director: director,
+        dop: dop,
+        ph_studio: phStudio,
+        loader: getEffectiveLoaderName(),
+        shoot_date: shootDate,
+        location: location,
+        clips: clips
+      })
+    })
+    const data = await res.json()
+    if (res.ok) {
+      const jobId = data.job_id
+      setJobId(jobId)
+      isConfirmingRef.current = true // Suppress reset in useEffect([clips])
+      
+      const pollProgress = async () => {
+        try {
+          const pRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`)
+          const pState = await pRes.json()
+          setProgressState(pState)
+          if (pState.status === 'completed' || pState.overall_status === 'completed') {
+            setJobId(null)
+            // Call loadMetadata to get the new moved paths (stills, proxies)
+            await loadMetadata(destDir)
+            // Restore normal behavior after state has updated
+            setTimeout(() => { isConfirmingRef.current = false }, 100)
+            return
+          } else if (pState.status === 'error' || pState.overall_status === 'error') {
+            setJobId(null)
+            isConfirmingRef.current = false
+            alert("Metadata Confirm Error: " + pState.description)
+            return
+          }
+        } catch (e) {
+          console.error('Polling error:', e)
+        }
+        setTimeout(pollProgress, 600)
+      }
+      setTimeout(pollProgress, 500)
+    } else {
+      alert("Metadata Confirm Error: " + (data.detail || "Unknown error"))
+    }
+  }
+
   const handleExport = async () => {
     if (!destDir) return
     const res = await fetch('http://127.0.0.1:8000/api/export_organized', {
@@ -688,7 +1009,8 @@ function App() {
         project_prefix: projectCode,
         director: director,
         dop: dop,
-        loader: loader,
+        ph_studio: phStudio,
+        loader: getEffectiveLoaderName(),
         shoot_date: shootDate,
         location: location,
         clips: clips
@@ -720,18 +1042,22 @@ function App() {
       }
       pollProgress()
     } else {
-      alert("Export failed to start.")
+      alert("Export failed to start: " + JSON.stringify(data))
     }
   }
 
   const handleAutoSyncAudio = async () => {
-    if (!destDir || isSyncing) return;
-    setIsSyncing(true);
+    if (!destDir) return;
+    setSyncReport(null);
     try {
+      const validPairs = syncPairs.filter(p => p.videoCard && p.audioCard)
       const res = await fetch('http://127.0.0.1:8000/api/sync/auto', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dest_dir: destDir })
+        body: JSON.stringify({
+          dest_dir: destDir,
+          pairs: validPairs.length > 0 ? validPairs.map(p => ({ video_card: p.videoCard, audio_card: p.audioCard })) : null
+        })
       });
       if (!res.ok) {
         const data = await res.json();
@@ -739,24 +1065,28 @@ function App() {
         return;
       }
       const data = await res.json();
-      alert(`Auto Sync completed! Synced ${data.synced_count} clips.`);
-      
-      // Reload clips to show sync metadata
-      const fetchRes = await fetch(`http://127.0.0.1:8000/api/clips?dest_dir=${encodeURIComponent(destDir)}`);
-      if (fetchRes.ok) {
-        const clipsData = await fetchRes.json();
-        setClips(clipsData);
-      }
+      setJobId(data.job_id);
     } catch (e) {
       console.error(e);
-      alert("Failed to run Auto Sync");
-    } finally {
-      setIsSyncing(false);
+      alert("Failed to run Sync Audio");
     }
   }
 
   const handleResolve = async () => {
     if (!destDir) return
+    
+    // Pre-flight check
+    try {
+      const statusRes = await fetch('http://127.0.0.1:8000/api/resolve/status')
+      const statusData = await statusRes.json()
+      if (!statusData.is_running) {
+        alert("⚠️ DaVinci Resolve is NOT running!\n\nPlease open DaVinci Resolve first, create or open a project, then try sending again.")
+        return
+      }
+    } catch (e) {
+      console.warn("Could not check Resolve status:", e)
+    }
+    
     alert("Sending to DaVinci Resolve...")
     const res = await fetch('http://127.0.0.1:8000/api/resolve', {
       method: 'POST',
@@ -823,6 +1153,14 @@ function App() {
 
   return (
     <>
+      {/* ─── macOS-style Floating Preview Window ─── */}
+      {floatingPreviewClip && (
+        <FloatingPreview
+          clip={floatingPreviewClip}
+          onClose={() => setFloatingPreviewClip(null)}
+        />
+      )}
+
       {splashState !== 'gone' && (
         <div className={`splash-screen ${splashState === 'flying' ? 'hide' : ''}`}>
           <img src="/logo.png" alt="LoaderFlow Logo" className="splash-logo" />
@@ -850,31 +1188,37 @@ function App() {
       )}
 
       <div className="app-container">      <div className="sidebar">
-        <div className="sidebar-header" style={{ padding: '1.5rem', borderBottom: '1px solid var(--border-color)' }}>
-          <h1 style={{ color: '#f97316', fontSize: '1.25rem', letterSpacing: '1px', display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>
-            <img src="/favicon.png" alt="Logo" style={{ height: '1.2em' }} />
-            LOADERFLOW
-          </h1>
-          <div className="subtitle" style={{ color: '#6b7280', fontSize: '0.65rem', letterSpacing: '2px', marginTop: '0.5rem', fontWeight: 600 }}>DATA PROTECTION SUITE</div>
+        <div className="sidebar-header" style={{ padding: '1.5rem', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'center' }}>
+          <img src="/logo_full.png" alt="LoaderFlow Data Protection Suite" style={{ maxWidth: '100%', height: 'auto', maxHeight: '50px' }} />
         </div>
         
-        <div className="active-project-box" style={{ padding: '1.5rem', borderBottom: '1px solid var(--border-color)' }}>
-          <div className="active-project-label" style={{ color: '#f97316', fontSize: '0.7rem', fontWeight: 700, letterSpacing: '1px', marginBottom: '0.5rem' }}>CURRENT PROJECT</div>
-          <div className="active-project-title" title={destDir} style={{ fontSize: '1.1rem', fontWeight: 600, color: '#f3f4f6', marginBottom: '1rem' }}>
+        <div className="active-project-box" style={{ padding: '1rem', borderBottom: '1px solid var(--border-color)' }}>
+          <div className="active-project-label" style={{ color: '#f97316', fontSize: '0.65rem', fontWeight: 700, letterSpacing: '1px', marginBottom: '0.35rem' }}>CURRENT PROJECT</div>
+          <div className="active-project-title" title={destDir} style={{ fontSize: '0.9rem', fontWeight: 600, color: '#f3f4f6', marginBottom: '0.75rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {projectTitle ? projectTitle : "No Project Loaded"}
           </div>
-          <button 
-            className="btn btn-secondary btn-sm" 
-            style={{ width: '100%', fontSize: '0.75rem', padding: '0.6rem', background: '#262626', border: 'none', color: '#d1d5db', fontWeight: 600, letterSpacing: '1px' }}
-            onClick={() => { setPickerTarget('dest'); setPickerOpen(true); }}
-          >
-            BROWSE PROJECT...
-          </button>
+          <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <button 
+              className="btn btn-secondary btn-sm" 
+              style={{ flex: 1, fontSize: '0.75rem', padding: '0.6rem', background: '#262626', border: 'none', color: '#d1d5db', fontWeight: 600, letterSpacing: '1px' }}
+              onClick={() => { setPickerTarget('open_project'); setPickerOpen(true); }}
+              title="Open Existing Project"
+            >
+              OPEN...
+            </button>
+            <button 
+              className="btn btn-primary btn-sm" 
+              style={{ flex: 1, fontSize: '0.75rem', padding: '0.6rem', border: 'none', fontWeight: 600, letterSpacing: '1px' }}
+              onClick={handleCreateNewProject}
+            >
+              + NEW
+            </button>
+          </div>
         </div>
         
         {recentProjects.length > 0 && (
-          <div className="recent-projects-box" style={{ padding: '1rem 1.5rem', borderBottom: '1px solid var(--border-color)' }}>
-            <div className="active-project-label" style={{ color: '#6b7280', fontSize: '0.7rem', fontWeight: 700, letterSpacing: '1px', marginBottom: '0.5rem' }}>RECENT PROJECTS</div>
+          <div className="recent-projects-box" style={{ padding: '0.75rem 1rem', borderBottom: '1px solid var(--border-color)', maxHeight: '180px', overflowY: 'auto' }}>
+            <div className="active-project-label" style={{ color: '#6b7280', fontSize: '0.65rem', fontWeight: 700, letterSpacing: '1px', marginBottom: '0.5rem' }}>RECENT PROJECTS</div>
             {recentProjects.map((p, idx) => (
               <div 
                 key={idx} 
@@ -886,23 +1230,23 @@ function App() {
                   setActiveTab(1)
                 }}
                 title={p.dir}
-                style={{ marginBottom: '0.5rem', cursor: 'pointer', padding: '0.5rem', borderRadius: '4px', background: 'rgba(255,255,255,0.02)' }}
+                style={{ marginBottom: '0.25rem', cursor: 'pointer', padding: '0.35rem 0.5rem', borderRadius: '4px', background: 'rgba(255,255,255,0.02)' }}
               >
-                <div className="recent-project-title" style={{ fontSize: '0.85rem', color: '#e5e7eb' }}>{p.title}</div>
-                <div className="recent-project-dir" style={{ fontSize: '0.7rem', color: '#6b7280' }}>{p.dir.split('/').pop()}</div>
+                <div className="recent-project-title" style={{ fontSize: '0.75rem', color: '#e5e7eb', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.title}</div>
+                <div className="recent-project-dir" style={{ fontSize: '0.65rem', color: '#6b7280', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.dir.split('/').pop()}</div>
               </div>
             ))}
           </div>
         )}
         
-        <div className="tabs-container" style={{ padding: '1.5rem 0', flex: 1, display: 'flex', flexDirection: 'column' }}>
+        <div className="tabs-container" style={{ padding: '1rem 0', flex: 1, display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
           <button className={`tab-button ${activeTab === 1 ? 'active' : ''}`} onClick={() => setActiveTab(1)}>📝 PROJECT</button>
           <button className={`tab-button ${activeTab === 2 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode))} onClick={() => setActiveTab(2)}>⚙️ INGEST</button>
           <button className={`tab-button ${activeTab === 3 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(3)}>🎞️ TRANSCODE</button>
-          <button className={`tab-button ${activeTab === 4 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(4)}>🔍 PREPARATION</button>
-          <button className={`tab-button ${activeTab === 5 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(5)}>📊 SHOOT LIST</button>
-          <button className={`tab-button ${activeTab === 6 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(6)}>🖼️ GALERY</button>
-          <button className={`tab-button ${activeTab === 7 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode))} onClick={() => setActiveTab(7)}>🔍 SEARCH CLIP</button>
+          <button className={`tab-button ${activeTab === 4 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(4)}>📝 SHOOT LIST</button>
+          <button className={`tab-button ${activeTab === 5 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(5)}>🖼️ GALLERY</button>
+          <button className={`tab-button ${activeTab === 6 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(6)}>📊 REPORT</button>
+          <button className={`tab-button ${activeTab === 7 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode))} onClick={() => setActiveTab(7)}>🔍 SEARCH FOOTAGE</button>
           
           <div style={{ flex: 1 }}></div>
           
@@ -911,11 +1255,14 @@ function App() {
           </button>
         </div>
         
-        <div className="sidebar-footer" style={{ padding: '1.5rem', borderTop: '1px solid var(--border-color)', background: '#111' }}>
-          <div style={{ textAlign: 'center', marginBottom: '15px', color: '#f97316', fontSize: '11px', fontWeight: '800', letterSpacing: '1px' }}>
+        <div className="sidebar-footer" style={{ padding: '1rem', borderTop: '1px solid var(--border-color)', background: '#111' }}>
+          <div style={{ textAlign: 'center', marginBottom: '10px', color: '#f97316', fontSize: '11px', fontWeight: '800', letterSpacing: '1px' }}>
             TRIAL: {trialStatus?.days_remaining || 0} DAYS LEFT
           </div>
-          <button onClick={handleQuit} className="btn btn-danger" style={{ width: '100%', marginBottom: '15px', background: '#262626', color: '#9ca3af', border: '1px solid #374151', padding: '0.6rem', fontSize: '0.8rem', letterSpacing: '1px' }}>
+          <button onClick={() => window.location.href = 'http://127.0.0.1:8000/api/download_logs'} className="btn btn-secondary" style={{ width: '100%', marginBottom: '8px', background: '#374151', color: '#e5e7eb', border: '1px solid #4b5563', padding: '0.5rem', fontSize: '0.75rem', letterSpacing: '1px' }}>
+            🐛 DOWNLOAD DEBUG LOGS
+          </button>
+          <button onClick={handleQuit} className="btn btn-danger" style={{ width: '100%', marginBottom: '0', background: '#262626', color: '#9ca3af', border: '1px solid #374151', padding: '0.5rem', fontSize: '0.75rem', letterSpacing: '1px' }}>
             ⏻ QUIT APP
           </button>
         </div>
@@ -929,47 +1276,88 @@ function App() {
               <h2>Project Metadata</h2>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '1rem' }}>
-              <div className="form-group" style={{ gridColumn: '1 / -1', display: 'flex', gap: '2rem', padding: '0.5rem 0' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: 'var(--text-main)' }}>
-                  <input type="radio" name="projectType" value="movie" checked={projectType === 'movie'} onChange={(e) => setProjectType(e.target.value)} />
-                  🎬 Feature Film / Movie
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: 'var(--text-main)' }}>
-                  <input type="radio" name="projectType" value="series" checked={projectType === 'series'} onChange={(e) => setProjectType(e.target.value)} />
-                  📺 Series / Miniseries
-                </label>
+              <div className="form-group" style={{ gridColumn: '1 / -1', display: 'flex', gap: '1rem', padding: '0.5rem 0', width: '100%' }}>
+                <button 
+                  className="btn"
+                  style={{ 
+                    flex: 1, 
+                    padding: '0.75rem', 
+                    background: projectType === 'movie' ? '#E86A25' : '#262626', 
+                    color: projectType === 'movie' ? '#fff' : '#a3a3a3',
+                    border: projectType === 'movie' ? '1px solid #E86A25' : '1px solid #404040',
+                    fontWeight: 'bold',
+                    letterSpacing: '1px'
+                  }}
+                  onClick={() => setProjectType('movie')}
+                >
+                  🎬 FEATURE FILM / MOVIE
+                </button>
+                <button 
+                  className="btn"
+                  style={{ 
+                    flex: 1, 
+                    padding: '0.75rem', 
+                    background: projectType === 'series' ? '#E86A25' : '#262626', 
+                    color: projectType === 'series' ? '#fff' : '#a3a3a3',
+                    border: projectType === 'series' ? '1px solid #E86A25' : '1px solid #404040',
+                    fontWeight: 'bold',
+                    letterSpacing: '1px'
+                  }}
+                  onClick={() => setProjectType('series')}
+                >
+                  📺 SERIES / MINISERIES
+                </button>
               </div>
               <div className="form-group" style={{ gridColumn: projectType === 'series' ? '1 / 2' : '1 / -1' }}>
                 <label>Project Title / Judul Film <span style={{ marginLeft: '0.5rem', color: 'var(--accent)', fontFamily: 'var(--font-mono)', fontSize: '0.875rem' }}>[{projectCode}]</span></label>
-                <input type="text" value={projectTitle} onChange={e => setProjectTitle(e.target.value)} placeholder="e.g. Misteri Bakul Nasi" />
+                <input type="text" autoComplete="off" spellCheck="false" value={projectTitle} onChange={e => setProjectTitle(e.target.value)} placeholder="e.g. Misteri Bakul Nasi" />
               </div>
               {projectType === 'series' && (
                 <div className="form-group">
                   <label>Episode</label>
-                  <input type="text" value={episode} onChange={e => setEpisode(e.target.value)} placeholder="e.g. 01" />
+                  <input type="text" autoComplete="off" spellCheck="false" value={episode} onChange={e => setEpisode(e.target.value)} placeholder="e.g. 01" />
                 </div>
               )}
               <div className="form-group">
                 <label>Director / Sutradara</label>
-                <input type="text" value={director} onChange={e => setDirector(e.target.value)} placeholder="Director Name" />
+                <input type="text" autoComplete="off" spellCheck="false" value={director} onChange={e => setDirector(e.target.value)} placeholder="Director Name" />
               </div>
               <div className="form-group">
                 <label>DoP</label>
-                <input type="text" value={dop} onChange={e => setDop(e.target.value)} placeholder="DoP Name" />
+                <input type="text" autoComplete="off" spellCheck="false" value={dop} onChange={e => setDop(e.target.value)} placeholder="DoP Name" />
               </div>
               <div className="form-group">
-                <label>Loader / DIT</label>
-                <input type="text" value={loader} onChange={e => setLoader(e.target.value)} placeholder="Loader Name" />
+                <label>PH / Studio / Produser</label>
+                <input type="text" autoComplete="off" spellCheck="false" value={phStudio} onChange={e => setPhStudio(e.target.value)} placeholder="Production House or Studio Name" />
               </div>
               <div className="form-group">
-                <label>Shoot Date</label>
-                <input type="date" value={shootDate} onChange={e => setShootDate(e.target.value)} />
+                <label>Loader / Operator <span style={{ marginLeft: '0.5rem', color: 'var(--text-muted)', fontSize: '0.8rem', fontWeight: 'normal' }}>(Auto-detected from OS)</span></label>
+                <div style={{ padding: '0.75rem', background: 'var(--panel-bg)', borderRadius: '4px', border: '1px solid var(--border-color)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  👤 {getEffectiveLoaderName()} {overrideLoaderName ? <span style={{fontSize: '0.7rem', color: 'var(--accent-gold)'}}>(Overridden)</span> : ""}
+                </div>
               </div>
               <div className="form-group">
-                <label>Location / Lokasi</label>
-                <input type="text" value={location} onChange={e => setLocation(e.target.value)} placeholder="Shoot Location" />
+                <label>Project Start Date</label>
+                <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                  <input 
+                    autoComplete="off"
+                    spellCheck="false"
+                    type="date"
+                    value={shootDate}
+                    onChange={e => setShootDate(e.target.value)}
+                    style={{ flex: 1, cursor: 'pointer' }}
+                  />
+                  <button
+                    className="btn btn-secondary"
+                    style={{ padding: '0.5rem 0.75rem', fontSize: '0.8rem', whiteSpace: 'nowrap' }}
+                    onClick={() => setShootDate(new Date().toISOString().split('T')[0])}
+                    title="Set to today"
+                  >
+                    📅 Today
+                  </button>
+                </div>
               </div>
-            </div>
+              </div>
           </div>
         )}
 
@@ -992,30 +1380,62 @@ function App() {
                 </label>
               </div>
             </div>
-            <div className="form-group">
-              <label>{ingestType === 'camera' ? 'Source Camera Card (src)' : 'Source Sound Card (src)'}</label>
-              <div className="input-row">
-                <input type="text" value={srcDir} readOnly placeholder="Select source directory..." />
-                <button className="btn btn-secondary" onClick={() => openPicker('src')}>Browse</button>
+            <div className="form-group" style={{ display: 'grid', gridTemplateColumns: '1fr 300px', gap: '1rem' }}>
+              <div>
+                <label>{ingestType === 'camera' ? 'Source Camera Card 1 (src 1)' : 'Source Sound Card 1 (src 1)'}</label>
+                <div className="input-row">
+                  <input type="text" autoComplete="off" spellCheck="false" value={srcDir} readOnly placeholder="Select source directory 1..." />
+                  {srcDir && (
+                    <button className="btn btn-secondary" onClick={() => setSrcDir('')} style={{ padding: '0.75rem', borderColor: 'rgba(255,100,100,0.3)', color: '#ff8a8a', minWidth: '40px' }} title="Clear Source 1">✕</button>
+                  )}
+                  <button className="btn btn-secondary" onClick={() => openPicker('src')}>Browse</button>
+                </div>
+              </div>
+              <div>
+                <label>Card 1 Name <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>(Mandatory)</span></label>
+                <div className="input-row" style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '0' }}>
+                  <div style={{ padding: '0.75rem', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRight: 'none', borderRadius: '4px 0 0 4px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', fontFamily: 'var(--font-mono)' }}>
+                    {projectCode}_
+                  </div>
+                  <input type="text" autoComplete="off" spellCheck="false" style={{ borderRadius: '0 4px 4px 0' }} value={cardName} onChange={e => setCardName(e.target.value.replace(/ /g, '_'))} placeholder="e.g. A001" />
+                </div>
               </div>
             </div>
-            <div className="form-group">
-              <label>Source Card Name / Number</label>
-              <input type="text" value={cardName} onChange={e => setCardName(e.target.value)} placeholder="e.g. Card_A001" />
+
+            <div className="form-group" style={{ display: 'grid', gridTemplateColumns: '1fr 300px', gap: '1rem' }}>
+              <div>
+                <label>{ingestType === 'camera' ? 'Source Camera Card 2 (src 2 - Optional)' : 'Source Sound Card 2 (src 2 - Optional)'}</label>
+                <div className="input-row">
+                  <input type="text" autoComplete="off" spellCheck="false" value={srcDir2} readOnly placeholder="Select source directory 2..." />
+                  {srcDir2 && (
+                    <button className="btn btn-secondary" onClick={() => setSrcDir2('')} style={{ padding: '0.75rem', borderColor: 'rgba(255,100,100,0.3)', color: '#ff8a8a', minWidth: '40px' }} title="Clear Source 2">✕</button>
+                  )}
+                  <button className="btn btn-secondary" onClick={() => openPicker('src2')}>Browse</button>
+                </div>
+              </div>
+              <div>
+                <label>Card 2 Name <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>(If Src 2 used)</span></label>
+                <div className="input-row" style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '0' }}>
+                  <div style={{ padding: '0.75rem', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRight: 'none', borderRadius: '4px 0 0 4px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', fontFamily: 'var(--font-mono)' }}>
+                    {projectCode}_
+                  </div>
+                  <input type="text" autoComplete="off" spellCheck="false" style={{ borderRadius: '0 4px 4px 0' }} value={cardName2} onChange={e => setCardName2(e.target.value.replace(/ /g, '_'))} placeholder="e.g. B001" />
+                </div>
+              </div>
             </div>
             
             <div className="form-group">
               <label>Primary Ingest Destination (dest 1)</label>
               <div className="input-row">
-                <input type="text" value={destDir} readOnly placeholder="Select destination directory..." />
+                <input type="text" autoComplete="off" spellCheck="false" value={destDir} readOnly placeholder="Select destination directory..." />
                 <button className="btn btn-secondary" onClick={() => openPicker('dest')}>Browse</button>
               </div>
               {destDir && projectTitle && (
                 <div style={{ marginTop: '0.75rem', fontSize: '0.85rem', color: 'var(--text-muted)', background: 'var(--bg-main)', padding: '0.5rem 0.75rem', borderRadius: '4px', borderLeft: '3px solid var(--accent)' }}>
                   <div style={{ marginBottom: '0.25rem', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Final Ingest Path Preview:</div>
-                  <span style={{ color: 'var(--text-main)', fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
+                  <div style={{ color: 'var(--text-main)', fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
                     {(() => {
-                      const safeTitle = projectTitle.replace(/ /g, '_')
+                      const safeTitle = projectCode ? `${projectCode}_${projectTitle.replace(/ /g, '_')}` : projectTitle.replace(/ /g, '_')
                       let p = destDir
                       
                       if (projectType === 'series' && episode) {
@@ -1039,13 +1459,20 @@ function App() {
                         }
                       }
                       
-                      if (cardName) {
-                        const safeCardName = cardName.replace(/ /g, '_')
-                        p += `/${ingestType === 'sound' ? 'ingested_audio' : 'ingested_raw'}/${safeCardName}`
-                      }
-                      return p
+                      const cards = [cardName, cardName2].filter(Boolean);
+                      if (cards.length === 0) return <div>{p}</div>;
+                      
+                      return cards.map((cName, idx) => {
+                        const cleanCard = cName.replace(/ /g, '_');
+                        const finalCard = projectCode && !cleanCard.startsWith(projectCode) ? `${projectCode}_${cleanCard}` : cleanCard;
+                        return (
+                          <div key={idx} style={{ marginTop: idx > 0 ? '0.25rem' : '0' }}>
+                            {p}/{ingestType === 'sound' ? 'ingested_audio' : 'ingested_raw'}/{finalCard}
+                          </div>
+                        );
+                      });
                     })()}
-                  </span>
+                  </div>
                 </div>
               )}
             </div>
@@ -1064,7 +1491,7 @@ function App() {
               
               {additionalDestDirs.map((dir, idx) => (
                 <div className="input-row" style={{ marginTop: '0.5rem' }} key={idx}>
-                  <input type="text" value={dir} readOnly placeholder={`Select backup destination ${idx + 2}...`} />
+                  <input type="text" autoComplete="off" spellCheck="false" value={dir} readOnly placeholder={`Select backup destination ${idx + 2}...`} />
                   <button className="btn btn-secondary" onClick={() => openPicker(`add_dest_${idx}`)}>Browse</button>
                   <button 
                     className="btn btn-secondary" 
@@ -1082,7 +1509,7 @@ function App() {
             <button 
               className="btn btn-primary" 
               onClick={handleIngest} 
-              disabled={!srcDir || !destDir || (progressState && progressState.status === 'running')}
+              disabled={(!srcDir && !srcDir2) || !destDir || !cardName || (progressState && progressState.status === 'running')}
             >
               🚀 Start Ingestion
             </button>
@@ -1116,6 +1543,17 @@ function App() {
                           style={{ width: `${info.progress}%`, background: info.status === 'error' ? 'var(--danger)' : 'var(--accent)' }}
                         ></div>
                       </div>
+                      
+                      {info.ingest_log && info.ingest_log.length > 0 && (
+                        <div style={{ marginTop: '15px', padding: '15px', background: '#000000', borderRadius: '6px', border: '1px solid #1f2937', fontFamily: 'monospace', maxHeight: '200px', overflowY: 'auto' }}>
+                          <h4 style={{ color: '#00ff00', marginTop: 0, marginBottom: '10px', borderBottom: '1px solid #00ff00', paddingBottom: '5px', fontSize: '13px' }}>[ INGEST LOG: {info.ingest_log.length} FILES VERIFIED ]</h4>
+                          {info.ingest_log.map((logItem, lIdx) => (
+                            <div key={`log-${lIdx}`} style={{ color: '#88cc88', fontSize: '12px', marginBottom: '4px' }}>
+                              <span style={{ color: '#00ff00', fontWeight: 'bold' }}>[OK]</span> {logItem.file} <span style={{ color: '#66aa66', fontSize: '10px' }}>(HASH: {logItem.checksum})</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))
                 ) : (
@@ -1135,10 +1573,23 @@ function App() {
               </div>
             )}
             
+            {progressState && (progressState.overall_status === 'completed' || progressState.status === 'completed') && (
+              <div style={{ marginTop: '2rem', padding: '1.5rem', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid var(--accent)', borderRadius: '8px', textAlign: 'center' }}>
+                <h3 style={{ color: 'var(--accent)', marginBottom: '1rem' }}>🎉 Ingest Completed Successfully!</h3>
+                <p style={{ color: 'var(--text-main)', marginBottom: '1.5rem' }}>Choose your next step based on your workflow:</p>
+                <div style={{ display: 'flex', gap: '1rem', justifyContent: 'center' }}>
+                  <button className="btn btn-secondary" onClick={() => setActiveTab(4)}>
+                    Go to Shoot List (Fast Track)
+                  </button>
+                  <button className="btn btn-primary" onClick={() => setActiveTab(3)}>
+                    Go to Transcode (Standard)
+                  </button>
+                </div>
               </div>
-
-            
             )}
+            
+          </div>
+        )}
 
 
             
@@ -1159,232 +1610,326 @@ function App() {
             
                     <h2>Post-Ingest Transcode</h2>
               </div>
-              <div style={{ display: 'flex', gap: '1.5rem', marginBottom: '1.5rem', color: 'var(--text-muted)', fontSize: '0.875rem', flexWrap: 'wrap' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  Proxy Structure:
-                  <select value={proxyStructure} onChange={(e) => setProxyStructure(e.target.value)} disabled={!renameProxy} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
-                    <option value="flat">Flat (1 folder)</option>
-                    <option value="by_card">By Card (e.g. Card_A/)</option>
-                    <option value="by_scene_take">By Scene & Take (Smart Symlink)</option>
-                  </select>
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  Stills Structure:
-                  <select value={stillsStructure} onChange={(e) => setStillsStructure(e.target.value)} disabled={!renameProxy} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
-                    <option value="flat">Flat (1 folder)</option>
-                    <option value="by_card">By Card (e.g. Card_A/)</option>
-                    <option value="by_scene_take">By Scene & Take</option>
-                  </select>
-                </label>
-              </div>
-              <div style={{ display: 'flex', gap: '1.5rem', marginBottom: '1.5rem', color: 'var(--text-muted)', fontSize: '0.875rem', flexWrap: 'wrap' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  <input type="checkbox" checked={renameProxy} onChange={(e) => setRenameProxy(e.target.checked)} />
-                  Rename output using metadata (Card_Scene_Shot_Take)
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  <input type="checkbox" checked={thermalSafe} onChange={(e) => setThermalSafe(e.target.checked)} />
-                  Thermal Safe Mode (Limit CPU Load)
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  Resolution:
-                  <select value={transcodeResolution} onChange={(e) => setTranscodeResolution(e.target.value)} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
-                    <option value="720p">HD (720p)</option>
-                    <option value="1080p">FHD (1080p)</option>
-                    <option value="2k">2K</option>
-                    <option value="4k">4K</option>
-                    <option value="same">Same as Source</option>
-                  </select>
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  Codec:
+              {/* Kelompok ATAS: Preview on Gallery */}
+              <div style={{ background: 'rgba(0,0,0,0.2)', padding: '1.5rem', borderRadius: '8px', marginBottom: '2rem', border: '1px solid var(--border-color)' }}>
+                <h3 style={{ marginBottom: '1rem', color: 'var(--accent)', fontSize: '1.1rem' }}>🖼️ Preview on Gallery (Stills & LUT)</h3>
+                
+                <div style={{ marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
+                  <label style={{ fontWeight: 'bold' }}>Card Selector (Sample):</label>
                   <select 
-                    value={transcodeQuality} 
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setTranscodeQuality(val);
-                      if (val === 'prores_proxy' || val === 'dnxhr_lb') {
-                        setTranscodeResolution('1080p');
-                      } else {
-                        setTranscodeResolution('same');
-                      }
-                    }} 
-                    style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}
+                    value={selectedPreviewCard} 
+                    onChange={e => setSelectedPreviewCard(e.target.value)}
+                    style={{ padding: '0.5rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', minWidth: '200px' }}
                   >
-                    <optgroup label="Apple ProRes">
-                      <option value="prores_proxy">ProRes Proxy</option>
-                      <option value="prores_lt">ProRes 422 LT</option>
-                      <option value="prores_sq">ProRes 422</option>
-                      <option value="prores_hq">ProRes 422 HQ</option>
-                      <option value="prores_4444">ProRes 4444</option>
-                    </optgroup>
-                    <optgroup label="Avid DNxHR">
-                      <option value="dnxhr_lb">DNxHR LB (Proxy)</option>
-                      <option value="dnxhr_sq">DNxHR SQ (LT)</option>
-                      <option value="dnxhr_hq">DNxHR HQ (SQ)</option>
-                      <option value="dnxhr_hqx">DNxHR HQX (HQ)</option>
-                      <option value="dnxhr_444">DNxHR 444 (4444)</option>
-                    </optgroup>
+                    {availableCards.map(card => (
+                      <option key={card} value={card}>{card}</option>
+                    ))}
+                    {availableCards.length === 0 && <option value="">No Cards Available</option>}
                   </select>
-                </label>
-              </div>
-            <div className="form-group">
-              <label>
-                3D LUT 1 (.cube) 
-                {projectType === 'series' ? 
-                  <span style={{ color: 'var(--text-muted)', marginLeft: '0.5rem' }}>(Untuk Stills Preview — Opsional jika sudah set Embedded LUT per card)</span> : 
-                  <span style={{ color: 'var(--text-muted)', marginLeft: '0.5rem' }}>(Optional)</span>
-                }
-              </label>
-              <div className="input-row" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-                <select 
-                  className="form-control"
-                  value={lutDir && !availableLuts.find(l => l.path === lutDir) ? 'custom_file' : lutDir} 
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === 'custom_file') openPicker('lut');
-                    else setLutDir(val);
-                  }}
-                  style={{ width: '100%', padding: '0.75rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px' }}
-                >
-                  <option value="">None (Optional)</option>
-                  {availableLuts.map((lut, i) => (
-                    <option key={i} value={lut.path}>{lut.name}</option>
-                  ))}
-                  <option value="custom_file">Custom LUT File...</option>
-                </select>
-                {lutDir && !availableLuts.find(l => l.path === lutDir) && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.5rem' }}>
-                    <input type="text" value={lutDir} readOnly style={{ flex: 1, fontSize: '0.8rem', padding: '0.5rem' }} />
-                    <button className="btn btn-secondary" onClick={() => openPicker('lut')}>Browse</button>
-                    <button className="btn btn-secondary" onClick={() => setLutDir('')}>Clear</button>
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="form-group">
-              <label>Compare 3D LUT 2 (.cube) (Optional)</label>
-              <div className="input-row" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-                <select 
-                  className="form-control"
-                  value={lut2Dir && !availableLuts.find(l => l.path === lut2Dir) ? 'custom_file' : lut2Dir} 
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === 'custom_file') openPicker('lut2');
-                    else setLut2Dir(val);
-                  }}
-                  style={{ width: '100%', padding: '0.75rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px' }}
-                >
-                  <option value="">None (Optional)</option>
-                  {availableLuts.map((lut, i) => (
-                    <option key={i} value={lut.path}>{lut.name}</option>
-                  ))}
-                  <option value="custom_file">Custom LUT File...</option>
-                </select>
-                {lut2Dir && !availableLuts.find(l => l.path === lut2Dir) && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.5rem' }}>
-                    <input type="text" value={lut2Dir} readOnly style={{ flex: 1, fontSize: '0.8rem', padding: '0.5rem' }} />
-                    <button className="btn btn-secondary" onClick={() => openPicker('lut2')}>Browse</button>
-                    <button className="btn btn-secondary" onClick={() => setLut2Dir('')}>Clear</button>
-                  </div>
-                )}
-              </div>
-            </div>
-            
-            <div className="form-group" style={{ marginTop: '1rem', marginBottom: '1.5rem' }}>
-              <button className="btn btn-secondary" style={{ width: '100%', padding: '0.75rem', fontWeight: 'bold' }} onClick={handlePreviewStills} disabled={progressState?.status === 'running' || isSyncing}>
-                👁️ Preview LUT to Stills (Instant)
-              </button>
-              <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '8px', textAlign: 'center' }}>Extracts stills with LUT applied immediately without transcoding the video.</p>
-            </div>
-            
-            <div className="form-group">
-              <label>Transcode Engine</label>
-              <div className="input-row" style={{ gap: '1.5rem', color: 'var(--text-muted)' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  <input type="radio" name="engine" value="ffmpeg" checked={engine === 'ffmpeg'} onChange={() => setEngine('ffmpeg')} />
-                  FFmpeg (Fast, Standard)
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  <input type="radio" name="engine" value="resolve" checked={engine === 'resolve'} onChange={() => setEngine('resolve')} />
-                  DaVinci Resolve (All RAW Formats)
-                </label>
-              </div>
-            </div>
-              {availableCards.length > 0 && (
-                <div className="form-group" style={{ marginTop: '1rem' }}>
-                  <label>Cards to Transcode</label>
-                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
-                    <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.8rem' }} onClick={() => setSelectedCards(availableCards)}>Select All</button>
-                    <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.8rem' }} onClick={() => setSelectedCards([])}>Deselect All</button>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', background: 'rgba(15, 23, 42, 0.5)', padding: '1rem', borderRadius: '4px', border: '1px solid var(--border-color)', maxHeight: '300px', overflowY: 'auto' }}>
-                    {availableCards.map(card => {
-                      const cardLut = cardLutMap[card] || { mode: 'none', path: '' };
-                      return (
-                        <div key={card} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', padding: '0.5rem', background: 'rgba(255,255,255,0.02)', borderRadius: '4px' }}>
-                          <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
-                            <input type="checkbox" checked={selectedCards.includes(card)} onChange={(e) => {
-                              if (e.target.checked) setSelectedCards([...selectedCards, card]);
-                              else setSelectedCards(selectedCards.filter(c => c !== card));
-                            }} />
-                            <span style={{ fontWeight: 'bold' }}>{card}</span>
-                          </label>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', flex: 1, justifyContent: 'flex-end' }}>
-                            <span style={{ color: 'var(--text-muted)' }}>Embedded LUT:</span>
-                            <select 
-                              value={cardLut.mode === 'selected' ? cardLut.path : cardLut.mode} 
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                if (val === 'none' || val === 'custom') {
-                                  setCardLutMap(prev => ({ ...prev, [card]: { ...(prev[card] || {}), mode: val, path: '' } }));
-                                } else {
-                                  setCardLutMap(prev => ({ ...prev, [card]: { ...(prev[card] || {}), mode: 'selected', path: val } }));
-                                }
-                              }}
-                              style={{ padding: '0.2rem', borderRadius: '4px', background: 'var(--bg-color)', color: 'var(--text-color)', border: '1px solid var(--border-color)', flex: 1, maxWidth: '600px' }}
-                            >
-                              <option value="none">None (As Source)</option>
-                              {availableLuts.map((lut, i) => (
-                                <option key={i} value={lut.path}>{lut.name}</option>
-                              ))}
-                              <option value="custom">Custom LUT File...</option>
-                            </select>
-                            {cardLut.mode === 'custom' && (
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.2rem' }}>
-                                <input 
-                                  type="text" 
-                                  value={cardLut.path ? cardLut.path.split('/').pop() : ''} 
-                                  title={cardLut.path}
-                                  readOnly 
-                                  placeholder="Select LUT..." 
-                                  style={{ width: '120px', fontSize: '0.75rem', padding: '0.2rem' }} 
-                                />
-                                <button className="btn btn-secondary" style={{ padding: '0.2rem 0.4rem', fontSize: '0.75rem' }} onClick={() => {
-                                  openPicker('lut_card_' + card);
-                                }}>Browse</button>
-                              </div>
-                            )}
-                          </div>
+                  <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Pilih satu Card sebagai sampel agar sistem tidak terbebani.</span>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
+                  <div className="form-group">
+                    <label>
+                      3D LUT 1 (.cube) <span style={{ color: 'var(--text-muted)', marginLeft: '0.5rem' }}>(For Stills Preview)</span>
+                    </label>
+                    <div className="input-row" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                      <select 
+                        className="form-control"
+                        value={lutDir && !availableLuts.find(l => l.path === lutDir) ? 'custom_file' : lutDir} 
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === 'custom_file') openPicker('lut');
+                          else setLutDir(val);
+                        }}
+                        style={{ width: '100%', padding: '0.75rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px' }}
+                      >
+                        <option value="">None (Optional)</option>
+                        {availableLuts.map((lut, i) => (
+                          <option key={i} value={lut.path}>{lut.name}</option>
+                        ))}
+                        <option value="custom_file">Custom LUT File...</option>
+                      </select>
+                      {lutDir && !availableLuts.find(l => l.path === lutDir) && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.5rem' }}>
+                          <input type="text" autoComplete="off" spellCheck="false" value={lutDir} readOnly style={{ flex: 1, fontSize: '0.8rem', padding: '0.5rem' }} />
+                          <button className="btn btn-secondary" onClick={() => openPicker('lut')}>Browse</button>
+                          <button className="btn btn-secondary" onClick={() => setLutDir('')}>Clear</button>
                         </div>
-                      );
-                    })}
+                      )}
+                    </div>
+                  </div>
+                  <div className="form-group">
+                    <label>Compare 3D LUT 2 (.cube) (Optional)</label>
+                    <div className="input-row" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                      <select 
+                        className="form-control"
+                        value={lut2Dir && !availableLuts.find(l => l.path === lut2Dir) ? 'custom_file' : lut2Dir} 
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === 'custom_file') openPicker('lut2');
+                          else setLut2Dir(val);
+                        }}
+                        style={{ width: '100%', padding: '0.75rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px' }}
+                      >
+                        <option value="">None (Optional)</option>
+                        {availableLuts.map((lut, i) => (
+                          <option key={i} value={lut.path}>{lut.name}</option>
+                        ))}
+                        <option value="custom_file">Custom LUT File...</option>
+                      </select>
+                      {lut2Dir && !availableLuts.find(l => l.path === lut2Dir) && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.5rem' }}>
+                          <input type="text" autoComplete="off" spellCheck="false" value={lut2Dir} readOnly style={{ flex: 1, fontSize: '0.8rem', padding: '0.5rem' }} />
+                          <button className="btn btn-secondary" onClick={() => openPicker('lut2')}>Browse</button>
+                          <button className="btn btn-secondary" onClick={() => setLut2Dir('')}>Clear</button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
-              )}
-              
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '1.5rem', marginBottom: '1rem' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontWeight: 'bold' }}>
-                  <input type="checkbox" checked={skipExisting} onChange={e => setSkipExisting(e.target.checked)} />
-                  Skip Already Transcoded Clips (Resume)
-                </label>
+                
+                <div className="form-group" style={{ marginTop: '1.5rem', display: 'flex', flexDirection: 'column', alignItems: 'flex-start' }}>
+                  <button className="btn btn-secondary" style={{ padding: '0.75rem 1.5rem', fontWeight: 'bold', display: 'inline-block' }} onClick={handlePreviewStills} disabled={progressState?.status === 'running' || isSyncing}>
+                    👁️ Create Preview Still
+                  </button>
+                  <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '8px' }}>Extracts stills with LUT applied immediately without transcoding the video.</p>
+                </div>
               </div>
 
-              <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
-                <button className="btn btn-secondary" onClick={handleAutoSyncAudio} disabled={progressState?.status === 'running' || clips.length === 0 || isSyncing} style={{ borderColor: isSyncing ? '#6b7280' : '#3b82f6', color: isSyncing ? '#6b7280' : '#3b82f6', cursor: isSyncing ? 'not-allowed' : 'pointer' }}>
-                  {isSyncing ? '⏳ Syncing...' : '🔊 Auto Sync Audio'}
-                </button>
-                <button className="btn btn-secondary" onClick={handleTranscode} disabled={progressState?.status === 'running' || clips.length === 0}>🔄 {stillsGenerated ? "Transcode Video" : "Transcode & Stills"}</button>
+              {/* Kelompok BAWAH: Render Transcode */}
+              <div style={{ background: 'rgba(0,0,0,0.2)', padding: '1.5rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                <h3 style={{ marginBottom: '1rem', color: 'var(--accent)', fontSize: '1.1rem' }}>⚙️ Render Transcode</h3>
+                
+                <div style={{ display: 'flex', gap: '1.5rem', marginBottom: '1.5rem', color: 'var(--text-muted)', fontSize: '0.875rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                    Resolution:
+                    <select value={transcodeResolution} onChange={(e) => setTranscodeResolution(e.target.value)} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
+                      <option value="720p">HD (720p)</option>
+                      <option value="1080p">FHD (1080p)</option>
+                      <option value="2k">2K</option>
+                      <option value="4k">4K</option>
+                      <option value="same">Same as Source</option>
+                    </select>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                    Codec:
+                    <select 
+                      value={transcodeQuality} 
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setTranscodeQuality(val);
+                        if (val === 'prores_proxy' || val === 'dnxhr_lb') {
+                          setTranscodeResolution('1080p');
+                        } else {
+                          setTranscodeResolution('same');
+                        }
+                      }} 
+                      style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}
+                    >
+                      <optgroup label="Apple ProRes">
+                        <option value="prores_proxy">ProRes Proxy</option>
+                        <option value="prores_lt">ProRes 422 LT</option>
+                        <option value="prores_sq">ProRes 422</option>
+                        <option value="prores_hq">ProRes 422 HQ</option>
+                        <option value="prores_4444">ProRes 4444</option>
+                      </optgroup>
+                      <optgroup label="Avid DNxHR">
+                        <option value="dnxhr_lb">DNxHR LB (Proxy)</option>
+                        <option value="dnxhr_sq">DNxHR SQ (LT)</option>
+                        <option value="dnxhr_hq">DNxHR HQ (SQ)</option>
+                        <option value="dnxhr_hqx">DNxHR HQX (HQ)</option>
+                        <option value="dnxhr_444">DNxHR 444 (4444)</option>
+                      </optgroup>
+                    </select>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                    Proxy Structure:
+                    <select value={proxyStructure} onChange={(e) => setProxyStructure(e.target.value)} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
+                      <option value="flat">Flat (1 folder)</option>
+                      <option value="by_card">By Card (e.g. Card_A/)</option>
+                      <option value="by_scene_take">By Scene & Take (Smart Symlink)</option>
+                    </select>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                    Stills Structure:
+                    <select value={stillsStructure} onChange={(e) => setStillsStructure(e.target.value)} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
+                      <option value="flat">Flat (1 folder)</option>
+                      <option value="by_card">By Card (e.g. Card_A/)</option>
+                      <option value="by_scene_take">By Scene & Take</option>
+                    </select>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={thermalSafe} onChange={(e) => setThermalSafe(e.target.checked)} />
+                    Thermal Safe Mode (Limit CPU Load)
+                  </label>
+                </div>
+
+                <div className="form-group">
+                  <label>Transcode Engine</label>
+                  <div className="input-row" style={{ gap: '1.5rem', color: 'var(--text-muted)' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                      <input type="radio" name="engine" value="ffmpeg" checked={engine === 'ffmpeg'} onChange={() => setEngine('ffmpeg')} />
+                      FFmpeg (Fast, Standard)
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                      <input type="radio" name="engine" value="resolve" checked={engine === 'resolve'} onChange={() => setEngine('resolve')} />
+                      DaVinci Resolve (All RAW Formats)
+                    </label>
+                  </div>
+                </div>
+
+                {availableCards.length > 0 && (
+                  <div className="form-group" style={{ marginTop: '1rem' }}>
+                    <label>Cards to Transcode</label>
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
+                      <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.8rem' }} onClick={() => setSelectedCards(availableCards)}>Select All</button>
+                      <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.8rem' }} onClick={() => setSelectedCards([])}>Deselect All</button>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', background: 'rgba(15, 23, 42, 0.5)', padding: '1rem', borderRadius: '4px', border: '1px solid var(--border-color)', maxHeight: '300px', overflowY: 'auto' }}>
+                      {availableCards.map(card => {
+                        const cardLut = cardLutMap[card] || { mode: 'none', path: '' };
+                        return (
+                          <div key={card} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', padding: '0.5rem', background: 'rgba(255,255,255,0.02)', borderRadius: '4px' }}>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
+                              <input type="checkbox" checked={selectedCards.includes(card)} onChange={(e) => {
+                                if (e.target.checked) setSelectedCards([...selectedCards, card]);
+                                else setSelectedCards(selectedCards.filter(c => c !== card));
+                              }} />
+                              <span style={{ fontWeight: 'bold' }}>{card}</span>
+                            </label>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', flex: 1, justifyContent: 'flex-end' }}>
+                              <span style={{ color: 'var(--text-muted)' }}>Embedded LUT:</span>
+                              <select 
+                                value={cardLut.mode === 'selected' ? cardLut.path : cardLut.mode} 
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  if (val === 'none' || val === 'custom') {
+                                    setCardLutMap(prev => ({ ...prev, [card]: { ...(prev[card] || {}), mode: val, path: '' } }));
+                                  } else {
+                                    setCardLutMap(prev => ({ ...prev, [card]: { ...(prev[card] || {}), mode: 'selected', path: val } }));
+                                  }
+                                }}
+                                style={{ padding: '0.2rem', borderRadius: '4px', background: 'var(--bg-color)', color: 'var(--text-color)', border: '1px solid var(--border-color)', flex: 1, maxWidth: '600px' }}
+                              >
+                                <option value="none">None (As Source)</option>
+                                {availableLuts.map((lut, i) => (
+                                  <option key={i} value={lut.path}>{lut.name}</option>
+                                ))}
+                                <option value="custom">Custom LUT File...</option>
+                              </select>
+                              {cardLut.mode === 'custom' && (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.2rem' }}>
+                                  <input autoComplete="off" spellCheck="false" 
+                                    type="text" 
+                                    value={cardLut.path ? cardLut.path.split('/').pop() : ''} 
+                                    title={cardLut.path}
+                                    readOnly 
+                                    placeholder="Select LUT..." 
+                                    style={{ width: '120px', fontSize: '0.75rem', padding: '0.2rem' }} 
+                                  />
+                                  <button className="btn btn-secondary" style={{ padding: '0.2rem 0.4rem', fontSize: '0.75rem' }} onClick={() => {
+                                    openPicker('lut_card_' + card);
+                                  }}>Browse</button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '1.5rem', marginBottom: '1rem' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontWeight: 'bold' }}>
+                    <input type="checkbox" checked={skipExisting} onChange={e => setSkipExisting(e.target.checked)} />
+                    Skip Already Transcoded Clips (Resume)
+                  </label>
+                </div>
+
+                <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                  {/* Card Pairing UI */}
+                  <div style={{ flex: 1, minWidth: '300px', background: 'rgba(0,0,0,0.2)', padding: '1rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                    <div style={{ fontSize: '0.85rem', fontWeight: 'bold', marginBottom: '0.75rem', color: 'var(--accent)' }}>🎙️ Sync Audio — Card Pairing</div>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '0.75rem' }}>Pasangkan Video Card dengan Audio Card. Sync hanya akan dijalankan dalam batas pasangan yang ditentukan.</div>
+                    {syncPairs.map((pair, idx) => (
+                      <div key={idx} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.5rem' }}>
+                        <select
+                          value={pair.videoCard}
+                          onChange={e => setSyncPairs(prev => prev.map((p, i) => i === idx ? {...p, videoCard: e.target.value} : p))}
+                          style={{ flex: 1, padding: '0.35rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', fontSize: '0.8rem' }}
+                        >
+                          <option value="">-- Video Card --</option>
+                          {availableCards.map(c => <option key={c} value={c}>{c}</option>)}
+                        </select>
+                        <span style={{ color: 'var(--text-muted)', fontWeight: 'bold' }}>↔</span>
+                        <select
+                          value={pair.audioCard}
+                          onChange={e => setSyncPairs(prev => prev.map((p, i) => i === idx ? {...p, audioCard: e.target.value} : p))}
+                          style={{ flex: 1, padding: '0.35rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', fontSize: '0.8rem' }}
+                        >
+                          <option value="">-- Audio Card --</option>
+                          {audioCards.map(c => <option key={c} value={c}>{c}</option>)}
+                        </select>
+                        <button
+                          className="btn btn-secondary"
+                          style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem', color: 'var(--danger)', borderColor: 'var(--danger)' }}
+                          onClick={() => setSyncPairs(prev => prev.filter((_, i) => i !== idx))}
+                          disabled={syncPairs.length <= 1}
+                        >✕</button>
+                      </div>
+                    ))}
+                    <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
+                      <button className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.3rem 0.6rem' }} onClick={() => setSyncPairs(prev => [...prev, { videoCard: '', audioCard: '' }])}>+ Add Pair</button>
+                      <button className="btn btn-secondary" onClick={handleAutoSyncAudio} disabled={progressState?.status === 'running' || clips.length === 0} style={{ borderColor: '#3b82f6', color: '#3b82f6', fontWeight: 'bold', fontSize: '0.85rem' }}>
+                        🔊 Sync Audio
+                      </button>
+                    </div>
+                  </div>
+                  <button className="btn btn-primary" onClick={handleTranscode} disabled={progressState?.status === 'running' || clips.length === 0} style={{ fontWeight: 'bold', minWidth: '200px', alignSelf: 'flex-end' }}>
+                    🎬 Transcode Video
+                  </button>
+                </div>
+                
+                {syncReport && (syncReport.unmatched_clips?.length > 0 || syncReport.error_clips?.length > 0 || syncReport.synced_clips?.length > 0) && (
+                  <div style={{ marginTop: '20px', padding: '15px', background: '#000000', borderRadius: '6px', border: '1px solid #1f2937', fontFamily: 'monospace' }}>
+                    <h3 style={{ color: '#00ff00', marginTop: 0, borderBottom: '1px solid #00ff00', paddingBottom: '5px', textTransform: 'uppercase' }}>[ SYSTEM LOG: Sync Result ]</h3>
+                    
+                    {syncReport.synced_clips?.length > 0 && (
+                      <div style={{ marginTop: '15px' }}>
+                        <div style={{ color: '#00ff00', fontWeight: 'bold', marginBottom: '8px' }}>&gt; STATUS: MATCHED (Synced OK)</div>
+                        {syncReport.synced_clips.map((item, idx) => (
+                          <div key={`s-${idx}`} style={{ color: '#88cc88', marginLeft: '10px', fontSize: '13px' }}>
+                            - [OK] {item.clip} ↔ {item.wav}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    
+                    {syncReport.unmatched_clips?.length > 0 && (
+                      <div style={{ marginTop: '15px' }}>
+                        <div style={{ color: '#00ff00', fontWeight: 'bold', marginBottom: '8px' }}>&gt; STATUS: JOMBLO (No Matching WAV Found)</div>
+                        {syncReport.unmatched_clips.map((item, idx) => (
+                          <div key={`u-${idx}`} style={{ color: '#88cc88', marginLeft: '10px', fontSize: '13px' }}>
+                            - {item.clip}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {syncReport.error_clips?.length > 0 && (
+                      <div style={{ marginTop: '15px' }}>
+                        <div style={{ color: '#ff0000', fontWeight: 'bold', marginBottom: '8px' }}>&gt; STATUS: CRITICAL ERROR (Corrupt/Failed)</div>
+                        {syncReport.error_clips.map((item, idx) => (
+                          <div key={`e-${idx}`} style={{ color: '#ff6666', marginLeft: '10px', fontSize: '13px' }}>
+                            - [FATAL] {item.clip}: {item.reason}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
             {progressState && (progressState.overall_status === 'running' || progressState.overall_status === 'error' || progressState.status === 'running' || progressState.status === 'error') && progressState.progress !== undefined && (
@@ -1402,6 +1947,11 @@ function App() {
                 {progressState.status === 'running' && (
                   <button className="btn btn-secondary" onClick={handleCancelTranscode} style={{ marginTop: '0.5rem', padding: '0.3rem 0.6rem', fontSize: '0.8rem', borderColor: 'var(--danger)', color: 'var(--danger)' }}>
                     ⏹ Stop Transcode
+                  </button>
+                )}
+                {(progressState.status === 'error' || progressState.status === 'completed') && (
+                  <button className="btn btn-secondary" onClick={() => { setProgressState(null); setJobId(null); }} style={{ marginTop: '0.5rem', padding: '0.3rem 0.6rem', fontSize: '0.8rem', borderColor: '#4b5563', color: 'var(--text-main)' }}>
+                    ✕ Dismiss
                   </button>
                 )}
               </div>
@@ -1422,7 +1972,7 @@ function App() {
               <div>
                 <div className="panel-header" style={{ marginBottom: '0.5rem' }}>
                   <span className="panel-header-icon">🎞️</span>
-                  <h2>Clip Transcoded ({clips.length} Clips)</h2>
+                  <h2>SHOOT LIST ({clips.length} Clips)</h2>
                 </div>
               </div>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -1433,7 +1983,7 @@ function App() {
                       style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }} 
                       onClick={() => setShowMoveMenu(!showMoveMenu)}
                     >
-                      🚚 MOVE {selectedClips.length} CLIPS TO...
+                      🚚 TRANSFER {selectedClips.length} CLIPS...
                     </button>
                     {showMoveMenu && (
                       <>
@@ -1457,13 +2007,14 @@ function App() {
                               setNewProjectTitle('');
                               setNewProjectEpisode('');
                               setNewProjectBaseDir('');
+                              setIsMovingClips(true);
                               setShowNewProjectModal(true);
                             }}
                           >
                             Create New Project
                           </div>
                           <div 
-                            style={{ padding: '0.75rem 1rem', cursor: 'pointer', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                            style={{ padding: '0.75rem 1rem', cursor: 'pointer', borderBottom: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.85rem' }}
                             onMouseEnter={e => e.target.style.background = 'rgba(255,255,255,0.1)'}
                             onMouseLeave={e => e.target.style.background = 'transparent'}
                             onClick={() => {
@@ -1478,7 +2029,23 @@ function App() {
                     )}
                   </div>
                 )}
-                <button className="btn btn-secondary" onClick={handleExport}>📄 Create Report</button>
+                <button 
+                  className={isShootListConfirmed ? "btn btn-success" : "btn btn-primary"} 
+                  onClick={() => {
+                    handleMetadataUpdate();
+                    setIsShootListConfirmed(true);
+                  }}
+                >
+                  {isShootListConfirmed ? "✅ Metadata Confirmed" : "💾 Confirm Metadata"}
+                </button>
+                <button 
+                  className="btn btn-secondary" 
+                  onClick={handleExport}
+                  disabled={!isShootListConfirmed}
+                  title={!isShootListConfirmed ? "Please confirm metadata first" : ""}
+                >
+                  📄 Create Report
+                </button>
               </div>
             </div>
 
@@ -1507,14 +2074,35 @@ function App() {
 
               return Object.entries(groupedClips).map(([groupKey, groupClips]) => (
                 <div key={groupKey} style={{ marginBottom: '2rem' }}>
-                  <h3 style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem', marginBottom: '1rem', color: 'var(--text-main)' }}>{groupKey}</h3>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem', marginBottom: '1rem' }}>
+                    <h3 style={{ margin: 0, color: 'var(--text-main)' }}>{groupKey}</h3>
+                    <input autoComplete="off" spellCheck="false" 
+                      type="date" 
+                      className="input-field" 
+                      style={{ width: 'auto', padding: '0.2rem 0.5rem', fontSize: '0.9rem' }} 
+                      value={groupClips[0]?.shoot_date || ""}
+                      onChange={(e) => {
+                        const newDate = e.target.value;
+                        groupClips.forEach(c => {
+                          handleTagUpdate(c.id || c.name, 'shoot_date', newDate);
+                        });
+                      }}
+                    />
+                    <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                      {groupClips.some(c => c.proxy_path || c.proxy_path_symlink) ? 'Still dari Transcode' : 'Still dari Ingest'}
+                    </span>
+                    <span style={{ fontSize: '0.75rem', color: '#4b5563', marginLeft: 'auto', fontFamily: 'monospace' }}>
+                      {groupClips[0]?.ingested_path ? groupClips[0].ingested_path.replace(/\\/g, '/').substring(0, groupClips[0].ingested_path.replace(/\\/g, '/').lastIndexOf('/')) : ''}
+                    </span>
+                  </div>
                   <div className="clip-grid">
                     {groupClips.map(clip => (
                       <div className="clip-card" key={clip.id || clip.name}>
+                        {/* ─── THUMBNAIL AREA ─── */}
                         {playingClip === (clip.id || clip.name) && (clip.proxy_path || clip.proxy_path_symlink) ? (
                           <div style={{ position: 'relative', background: '#000' }}>
                             <video
-                              src={`http://127.0.0.1:8000/api/preview?path=${encodeURIComponent(clip.proxy_path_symlink || clip.proxy_path)}`}
+                              src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.proxy_path_symlink || clip.proxy_path)}`}
                               className="clip-img"
                               controls
                               autoPlay
@@ -1523,22 +2111,12 @@ function App() {
                             />
                             <button
                               onClick={() => setPlayingClip(null)}
-                              style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(0,0,0,0.6)', border: 'none', color: 'white', borderRadius: '4px', padding: '2px 6px', cursor: 'pointer', fontSize: '0.7rem' }}
-                            >✕</button>
+                              style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(0,0,0,0.7)', border: 'none', color: 'white', borderRadius: '4px', padding: '2px 8px', cursor: 'pointer', fontSize: '0.75rem', lineHeight: 1.5 }}
+                            >✕ Close</button>
                           </div>
-                        ) : clip.still_path ? (
-                          <div style={{ position: 'relative', cursor: (clip.proxy_path || clip.proxy_path_symlink) ? 'pointer' : 'default' }}
-                            onClick={() => { if (clip.proxy_path || clip.proxy_path_symlink) setPlayingClip(clip.id || clip.name) }}
-                          >
-                            <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.still_path)}`} alt={clip.name} className="clip-img" />
-                            {(clip.proxy_path || clip.proxy_path_symlink) && (
-                              <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.35)', opacity: 0, transition: 'opacity 0.2s' }}
-                                onMouseEnter={e => e.currentTarget.style.opacity = 1}
-                                onMouseLeave={e => e.currentTarget.style.opacity = 0}
-                              >
-                                <span style={{ fontSize: '2.5rem' }}>▶</span>
-                              </div>
-                            )}
+                        ) : (clip.preview_still_path || clip.still_path) ? (
+                          <div style={{ position: 'relative' }}>
+                            <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.preview_still_path || clip.still_path)}`} alt={clip.name} className="clip-img" />
                           </div>
                         ) : clip.moved_to ? (
                           <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', color: '#64748b', background: '#0f172a', border: '1px dashed #334155' }}>
@@ -1574,12 +2152,32 @@ function App() {
                                 )}
                               </div>
                             </div>
-                            {(clip.proxy_path || clip.proxy_path_symlink) && (
-                              <div style={{ display: 'flex', gap: '0.25rem', marginLeft: '0.5rem' }}>
-                                <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }} onClick={() => handlePreview(clip.proxy_path_symlink || clip.proxy_path, 'primary')}>🖥️ Preview</button>
-                                <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', backgroundColor: '#334155' }} onClick={() => handlePreview(clip.proxy_path_symlink || clip.proxy_path, 'secondary')}>📺 Ext Preview</button>
-                              </div>
-                            )}
+                            {/* ─── PREVIEW BUTTONS ─── */}
+                            <div style={{ display: 'flex', gap: '0.25rem', marginLeft: '0.5rem' }}>
+                              {/* Left: inline preview in thumbnail */}
+                              <button
+                                className="btn btn-secondary"
+                                style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', opacity: (clip.proxy_path || clip.proxy_path_symlink) ? 1 : 0.35, cursor: (clip.proxy_path || clip.proxy_path_symlink) ? 'pointer' : 'not-allowed' }}
+                                disabled={!(clip.proxy_path || clip.proxy_path_symlink)}
+                                title={(clip.proxy_path || clip.proxy_path_symlink) ? 'Preview proxy inline' : 'No proxy — transcode first'}
+                                onClick={() => {
+                                  if (!(clip.proxy_path || clip.proxy_path_symlink)) return;
+                                  if (playingClip === (clip.id || clip.name)) setPlayingClip(null);
+                                  else setPlayingClip(clip.id || clip.name);
+                                }}
+                              >▶ Preview</button>
+                              {/* Right: floating macOS-style window */}
+                              <button
+                                className="btn btn-secondary"
+                                style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', backgroundColor: '#1e293b', opacity: (clip.proxy_path || clip.proxy_path_symlink) ? 1 : 0.35, cursor: (clip.proxy_path || clip.proxy_path_symlink) ? 'pointer' : 'not-allowed' }}
+                                disabled={!(clip.proxy_path || clip.proxy_path_symlink)}
+                                title={(clip.proxy_path || clip.proxy_path_symlink) ? 'Open floating preview window' : 'No proxy — transcode first'}
+                                onClick={() => {
+                                  if (!(clip.proxy_path || clip.proxy_path_symlink)) return;
+                                  setFloatingPreviewClip(clip);
+                                }}
+                              >🪟 Float</button>
+                            </div>
                           </div>
                           <div className="clip-meta">
                             <span className="badge">{clip.resolution}</span>
@@ -1589,14 +2187,14 @@ function App() {
                           
                           <div className="tagging-form">
                             <div className="input-row">
-                              <input 
+                              <input autoComplete="off" spellCheck="false" 
                                 type="text" 
                                 placeholder="Card" 
                                 value={clip.card || ''} 
                                 onChange={(e) => handleTagUpdate(clip.id, 'card', e.target.value)}
                                 disabled={!!clip.moved_to}
                               />
-                              <input 
+                              <input autoComplete="off" spellCheck="false" 
                                 type="text" 
                                 placeholder="Scene" 
                                 value={clip.scene || ''} 
@@ -1606,7 +2204,7 @@ function App() {
                             </div>
                             <div className="input-row">
                               <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: '0.25rem', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', borderRadius: '4px', paddingRight: '0.25rem' }}>
-                                <input 
+                                <input autoComplete="off" spellCheck="false" 
                                   type="text" 
                                   placeholder="Shot" 
                                   value={clip.shot || ''} 
@@ -1625,12 +2223,32 @@ function App() {
                                   Isolate
                                 </label>
                               </div>
-                              <input 
+                              <input autoComplete="off" spellCheck="false" 
                                 type="text" 
                                 placeholder="Take" 
                                 value={clip.take || ''} 
                                 onChange={(e) => handleTagUpdate(clip.id, 'take', e.target.value)}
                                 disabled={!!clip.moved_to}
+                              />
+                            </div>
+                            <div className="input-row">
+                              <select 
+                                value={clip.int_ext || ''} 
+                                onChange={(e) => handleTagUpdate(clip.id, 'int_ext', e.target.value)}
+                                disabled={!!clip.moved_to}
+                                style={{ flex: 1, minWidth: '80px' }}
+                              >
+                                <option value="">INT/EXT</option>
+                                <option value="INT">INT</option>
+                                <option value="EXT">EXT</option>
+                              </select>
+                              <input autoComplete="off" spellCheck="false" 
+                                type="text" 
+                                placeholder="Location (e.g. Rumah Anta)" 
+                                value={clip.location || ''} 
+                                onChange={(e) => handleTagUpdate(clip.id, 'location', e.target.value)}
+                                disabled={!!clip.moved_to}
+                                style={{ flex: 3 }}
                               />
                             </div>
                             <div className="input-row">
@@ -1674,7 +2292,7 @@ function App() {
           </div>
         )}
 
-        <div style={{ display: activeTab === 5 ? 'block' : 'none', height: '100%' }}>
+        <div style={{ display: activeTab === 6 ? 'block' : 'none', height: '100%' }}>
           {reportsAvailable ? (
             <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
               <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap' }}>
@@ -1682,7 +2300,7 @@ function App() {
                 <button className="btn btn-secondary" onClick={() => handleOpenReport('html_shoot')} style={{ flex: 1 }}>🌐 Open External View (Browser)</button>
                 <button className="btn btn-success" onClick={() => openPicker('export_reports_dest')} style={{ flex: 1 }}>💾 Copy to Flashdisk/Drive</button>
                 <button className="btn btn-success" onClick={() => handleOpenReport('root_folder')} style={{ flex: 1 }}>📂 Buka Folder di Finder</button>
-                <button className="btn btn-secondary" onClick={() => openPicker('fcp_export')} style={{ flex: 1, borderColor: '#E86A25', color: '#E86A25' }}>🎥 Send to NLE (XML)</button>
+                <button className="btn btn-secondary" onClick={() => openPicker('fcp_export')} style={{ flex: 1, borderColor: '#E86A25', color: '#E86A25' }}>🎥 Export to FCP (XML)</button>
                 <button className="btn btn-success" onClick={handleResolve} disabled={clips.length === 0} style={{ flex: 1 }}>🎥 Send to DaVinci Resolve</button>
               </div>
               <iframe 
@@ -1693,28 +2311,32 @@ function App() {
             </div>
           ) : (
             <div className="panel">
-              <p className="text-muted font-mono">NO REPORT AVAILABLE. GO TO PREPARATION TAB AND CLICK CREATE REPORT FIRST.</p>
+              <p className="text-muted font-mono">NO REPORT AVAILABLE. GO TO SHOOT LIST TAB AND CLICK CREATE REPORT FIRST.</p>
             </div>
           )}
         </div>
 
-        <div style={{ display: activeTab === 6 ? 'block' : 'none', height: '100%' }}>
-          {reportsAvailable ? (
-            <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
-              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap' }}>
-                <button className="btn btn-secondary" onClick={() => handleOpenReport('html_gallery')} style={{ flex: 1 }}>🌐 Preview to Browser</button>
-                <button className="btn btn-secondary" onClick={() => alert("Fitur Preview External Monitor sedang dalam pengembangan.")} style={{ flex: 1 }}>🖥️ Preview External Monitor</button>
-                <button className="btn btn-secondary" onClick={() => alert("Fitur Preview to Broadcast Monitor (DeckLink) sedang dalam pengembangan.")} style={{ flex: 1 }}>📺 Preview to Broadcast Monitor</button>
+        <div style={{ display: activeTab === 5 ? 'block' : 'none', height: '100%' }}>
+          {reportsAvailable ? (() => {
+            const galleryReport = 'gallery_report.html'
+            const galleryReportType = 'html_gallery'
+            return (
+              <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
+                <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap' }}>
+                  <button className="btn btn-secondary" onClick={() => handleOpenReport(galleryReportType)} style={{ flex: 1 }}>🌐 Preview to Browser</button>
+                  <button className="btn btn-secondary" onClick={() => alert("Fitur Preview External Monitor sedang dalam pengembangan.")} style={{ flex: 1 }}>🖥️ Preview External Monitor</button>
+                  <button className="btn btn-secondary" onClick={() => alert("Fitur Preview to Broadcast Monitor (DeckLink) sedang dalam pengembangan.")} style={{ flex: 1 }}>📺 Preview to Broadcast Monitor</button>
+                </div>
+                <iframe 
+                  src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/${galleryReport}?t=${reportCacheBuster}`} 
+                  className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }} 
+                  title="Gallery"
+                />
               </div>
-              <iframe 
-                src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/gallery_report.html?t=${reportCacheBuster}`} 
-                className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }} 
-                title="Gallery"
-              />
-            </div>
-          ) : (
+            )
+          })() : (
             <div className="panel">
-              <p className="text-muted font-mono">NO GALLERY AVAILABLE. GO TO PREPARATION TAB AND CLICK CREATE REPORT FIRST.</p>
+              <p className="text-muted font-mono">NO GALLERY AVAILABLE. GO TO SHOOT LIST TAB AND CLICK CREATE REPORT FIRST.</p>
             </div>
           )}
         </div>
@@ -1728,7 +2350,7 @@ function App() {
             <div className="form-group">
               <label>Project Root Directory (e.g. Master Drive)</label>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
-                <input type="text" readOnly value={projectRoot} placeholder="Select project root..." />
+                <input type="text" autoComplete="off" spellCheck="false" readOnly value={projectRoot} placeholder="Select project root..." />
                 <button className="btn btn-secondary" onClick={() => { setPickerTarget('root'); setPickerOpen(true); }}>Browse</button>
               </div>
             </div>
@@ -1762,7 +2384,7 @@ function App() {
                   ))}
                 </select>
 
-                <input 
+                <input autoComplete="off" spellCheck="false" 
                   type="text" 
                   placeholder="Scene (Prefix)..." 
                   value={searchScene}
@@ -1770,9 +2392,44 @@ function App() {
                   style={{ width: '100%', padding: '0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
                 />
 
-                <input 
+                <input autoComplete="off" spellCheck="false" 
                   type="text" 
-                  placeholder="Global Search (Card, Date, Take, etc)..." 
+                  placeholder="Shot..." 
+                  value={searchShot}
+                  onChange={e => setSearchShot(e.target.value)}
+                  style={{ width: '100%', padding: '0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
+                />
+
+                <input autoComplete="off" spellCheck="false" 
+                  type="text" 
+                  placeholder="Take..." 
+                  value={searchTake}
+                  onChange={e => setSearchTake(e.target.value)}
+                  style={{ width: '100%', padding: '0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
+                />
+
+                <select 
+                  value={searchRating} 
+                  onChange={e => setSearchRating(e.target.value)}
+                  style={{ width: '100%', padding: '0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
+                >
+                  <option value="">All Ratings...</option>
+                  <option value="OK">OK</option>
+                  <option value="NG">NG</option>
+                  <option value="ALT">ALT</option>
+                </select>
+
+                <input autoComplete="off" spellCheck="false" 
+                  type="text" 
+                  placeholder="Card Name..." 
+                  value={searchCard}
+                  onChange={e => setSearchCard(e.target.value)}
+                  style={{ width: '100%', padding: '0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
+                />
+
+                <input autoComplete="off" spellCheck="false" 
+                  type="text" 
+                  placeholder="Global Search (Any field)..." 
                   value={dbSearchQuery}
                   onChange={e => setDbSearchQuery(e.target.value)}
                   style={{ width: '100%', padding: '0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
@@ -1786,6 +2443,10 @@ function App() {
                   const matchProject = !searchProject || c.project_title === searchProject;
                   const matchLocation = !searchLocation || c.location === searchLocation;
                   const matchScene = !searchScene || (c.scene || '').toLowerCase().startsWith(searchScene.toLowerCase());
+                  const matchShot = !searchShot || (c.shot || '').toLowerCase() === searchShot.toLowerCase();
+                  const matchTake = !searchTake || (c.take || '').toLowerCase() === searchTake.toLowerCase();
+                  const matchRating = !searchRating || c.rating === searchRating;
+                  const matchCard = !searchCard || (c.card || '').toLowerCase().includes(searchCard.toLowerCase());
                   
                   const matchGlobal = !query || (
                                 (c.scene || '').toLowerCase().includes(query) ||
@@ -1794,14 +2455,15 @@ function App() {
                                 (c.shoot_date || '').toLowerCase().includes(query) ||
                                 (c.card || '').toLowerCase().includes(query) ||
                                 (c.rating || '').toLowerCase().includes(query) ||
-                                (c.name || '').toLowerCase().includes(query)
+                                (c.name || '').toLowerCase().includes(query) ||
+                                (c.notes || '').toLowerCase().includes(query)
                   );
                                 
-                  return matchProject && matchLocation && matchScene && matchGlobal;
+                  return matchProject && matchLocation && matchScene && matchShot && matchTake && matchRating && matchCard && matchGlobal;
                 }).map((clip, idx) => (
                   <div className="clip-card" key={idx}>
-                    {clip.still_path ? (
-                      <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.still_path)}`} alt={clip.name} className="clip-img" />
+                    {(clip.preview_still_path || clip.still_path) ? (
+                      <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.preview_still_path || clip.still_path)}`} alt={clip.name} className="clip-img" />
                     ) : (
                       <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#333' }}>No Still</div>
                     )}
@@ -1893,20 +2555,20 @@ function App() {
               
               <div className="form-group">
                 <label>Project Title / Judul Film</label>
-                <input type="text" value={newProjectTitle} onChange={e => setNewProjectTitle(e.target.value)} placeholder="e.g. Misteri Bakul Nasi" />
+                <input type="text" autoComplete="off" spellCheck="false" value={newProjectTitle} onChange={e => setNewProjectTitle(e.target.value)} placeholder="e.g. Misteri Bakul Nasi" />
               </div>
               
               {newProjectType === 'series' && (
                 <div className="form-group">
                   <label>Episode</label>
-                  <input type="text" value={newProjectEpisode} onChange={e => setNewProjectEpisode(e.target.value)} placeholder="e.g. 02" />
+                  <input type="text" autoComplete="off" spellCheck="false" value={newProjectEpisode} onChange={e => setNewProjectEpisode(e.target.value)} placeholder="e.g. 02" />
                 </div>
               )}
               
               <div className="form-group">
                 <label>Base Directory (Where to create the project folder)</label>
                 <div className="input-row">
-                  <input type="text" value={newProjectBaseDir} readOnly placeholder="Select base directory..." />
+                  <input type="text" autoComplete="off" spellCheck="false" value={newProjectBaseDir} readOnly placeholder="Select base directory..." />
                   <button className="btn btn-secondary" onClick={() => openPicker('new_project_base')}>Browse</button>
                 </div>
               </div>
@@ -1914,9 +2576,9 @@ function App() {
             <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
               <button className="btn btn-secondary" onClick={() => setShowNewProjectModal(false)}>Cancel</button>
               <button className="btn btn-primary" disabled={!newProjectTitle || !newProjectBaseDir || (newProjectType === 'series' && !newProjectEpisode)} onClick={async () => {
-                let safeTitle = newProjectTitle.replace(/ /g, '_');
-                let targetDir = newProjectBaseDir;
                 let newCode = getProjectCode(newProjectTitle);
+                let safeTitle = newCode ? `${newCode}_${newProjectTitle.replace(/ /g, '_')}` : newProjectTitle.replace(/ /g, '_');
+                let targetDir = newProjectBaseDir;
                 
                 if (newProjectType === 'series' && newProjectEpisode) {
                   let safeEpisode = newProjectEpisode.replace(/ /g, '_');
@@ -1946,21 +2608,28 @@ function App() {
                     return; 
                   }
                   
-                  const moveRes = await fetch("http://127.0.0.1:8000/api/clips/move", {
-                    method: "POST", headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ source_dir: destDir, target_dir: targetDir, clip_names: selectedClips })
-                  });
-                  if (moveRes.ok) {
-                    setSelectedClips([]); loadMetadata(destDir); alert("Clips successfully moved to " + targetDir);
-                    setShowNewProjectModal(false);
+                  if (isMovingClips) {
+                    const moveRes = await fetch("http://127.0.0.1:8000/api/clips/move", {
+                      method: "POST", headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ source_dir: destDir, target_dir: targetDir, clip_ids: selectedClips })
+                    });
+                    if (moveRes.ok) {
+                      setSelectedClips([]); loadMetadata(destDir); alert("Clips successfully moved to " + targetDir);
+                      setShowNewProjectModal(false);
+                    } else {
+                      const err = await moveRes.json().catch(() => ({}));
+                      alert("Failed to move clips: " + (err.detail || moveRes.statusText));
+                    }
                   } else {
-                    const err = await moveRes.json().catch(() => ({}));
-                    alert("Failed to move clips: " + (err.detail || moveRes.statusText));
+                    // Normal project creation
+                    setDestDir(targetDir);
+                    loadMetadata(targetDir);
+                    setShowNewProjectModal(false);
                   }
                 } catch (e) {
                   alert("Error creating new project: " + e.message);
                 }
-              }}>Create & Move Clips</button>
+              }}>{isMovingClips ? "Create & Move Clips" : "Create Project"}</button>
             </div>
           </div>
         </div>
@@ -1973,6 +2642,37 @@ function App() {
         onSelect={handlePickerSelect}
         pickFile={pickerTarget === 'lut' || pickerTarget === 'lut2' || pickerTarget.startsWith('lut_card_')}
       />
+
+      {projectSelectionOpen && (
+        <div className="modal-overlay">
+          <div className="modal-content" style={{ maxWidth: '500px', maxHeight: '80vh', overflowY: 'auto' }}>
+            <h2 style={{ marginBottom: '1rem', color: '#f97316' }}>SELECT PROJECT TO OPEN</h2>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+              {scannedProjects.map((proj, idx) => (
+                <button 
+                  key={idx} 
+                  className="btn btn-secondary" 
+                  style={{ textAlign: 'left', padding: '1rem', background: '#262626', border: '1px solid #404040' }}
+                  onClick={() => {
+                    setProjectSelectionOpen(false);
+                    setDestDir(proj.path);
+                    setReportsAvailable(false);
+                    loadMetadata(proj.path);
+                  }}
+                >
+                  <div style={{ fontWeight: 700, fontSize: '1.1rem', color: '#e5e5e5' }}>{proj.title}</div>
+                  <div style={{ fontSize: '0.8rem', color: '#a3a3a3', marginTop: '0.2rem', wordBreak: 'break-all', whiteSpace: 'normal' }}>
+                    {proj.type.toUpperCase()} • {proj.path || proj.dir}
+                  </div>
+                </button>
+              ))}
+            </div>
+            <div style={{ marginTop: '1.5rem', textAlign: 'right' }}>
+              <button className="btn btn-secondary" onClick={() => setProjectSelectionOpen(false)}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
     </>
   )

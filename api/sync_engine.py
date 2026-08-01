@@ -1,14 +1,143 @@
 import os
+import struct
 import subprocess
 import numpy as np
 from scipy import signal
 import json
 import wave
 
+# ─────────────────────────────────────────────────────────────────────────────
+# TIMECODE UTILITIES
+# ─────────────────────────────────────────────────────────────────────────────
+
+def tc_string_to_seconds(tc_str, fps):
+    """Convert HH:MM:SS:FF timecode string to total seconds (float)."""
+    try:
+        parts = tc_str.replace(';', ':').split(':')
+        if len(parts) != 4:
+            return None
+        h, m, s, f = int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3])
+        return h * 3600 + m * 60 + s + (f / fps if fps > 0 else 0)
+    except Exception:
+        return None
+
+
+def read_bwav_timecode(wav_path):
+    """
+    Reads the start timecode from a Broadcast WAV (BWAV) file's bext chunk.
+    TimeReference field = sample count from midnight at the recorder's sample rate.
+
+    Returns (tc_string, total_seconds_from_midnight) or (None, None).
+    """
+    try:
+        with open(wav_path, 'rb') as f:
+            if f.read(4) != b'RIFF':
+                return None, None
+            f.read(4)  # file size
+            if f.read(4) != b'WAVE':
+                return None, None
+
+            sample_rate = None
+            time_ref_samples = None
+
+            while True:
+                chunk_id = f.read(4)
+                if len(chunk_id) < 4:
+                    break
+                sz_bytes = f.read(4)
+                if len(sz_bytes) < 4:
+                    break
+                chunk_size = struct.unpack('<I', sz_bytes)[0]
+
+                if chunk_id == b'fmt ':
+                    fmt_data = f.read(chunk_size)
+                    if len(fmt_data) >= 8:
+                        sample_rate = struct.unpack('<I', fmt_data[4:8])[0]
+                    if chunk_size % 2:
+                        f.read(1)
+
+                elif chunk_id == b'bext':
+                    bext_data = f.read(chunk_size)
+                    # TimeReference is at byte offset 338 in bext payload
+                    # (256 Desc + 32 Originator + 32 OriginRef + 10 Date + 8 Time = 338)
+                    if len(bext_data) >= 346:
+                        time_ref_samples = struct.unpack('<Q', bext_data[338:346])[0]
+                    if chunk_size % 2:
+                        f.read(1)
+                else:
+                    f.seek(chunk_size + (chunk_size % 2), 1)
+
+                if sample_rate and time_ref_samples is not None:
+                    break
+
+            if sample_rate and sample_rate > 0 and time_ref_samples is not None:
+                total_seconds = time_ref_samples / sample_rate
+                h = int(total_seconds // 3600)
+                m = int((total_seconds % 3600) // 60)
+                s = int(total_seconds % 60)
+                fr = int((total_seconds - int(total_seconds)) * 25)
+                tc_str = f"{h:02d}:{m:02d}:{s:02d}:{fr:02d}"
+                return tc_str, total_seconds
+
+    except Exception as e:
+        print(f"BWAV TC read error [{wav_path}]: {e}")
+
+    return None, None
+
+
+def read_video_timecode(video_path):
+    """
+    Uses ffprobe to extract start timecode and fps from a video file.
+    Returns (timecode_string, fps) or (None, None).
+    """
+    try:
+        cmd = [
+            "ffprobe", "-v", "quiet", "-print_format", "json",
+            "-show_streams", "-show_format", video_path
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        if result.returncode != 0:
+            return None, None
+
+        data = json.loads(result.stdout)
+
+        fps = 25.0
+        for stream in data.get("streams", []):
+            r = stream.get("r_frame_rate", "")
+            if r and "/" in r:
+                num, den = r.split("/")
+                if int(den) > 0:
+                    fps = int(num) / int(den)
+                    break
+
+        tc_str = None
+        tags_sources = [data.get("format", {}).get("tags", {})]
+        for stream in data.get("streams", []):
+            tags_sources.append(stream.get("tags", {}))
+
+        for tags in tags_sources:
+            for key in ["timecode", "TIMECODE", "start_timecode"]:
+                if key in tags:
+                    tc_str = tags[key]
+                    break
+            if tc_str:
+                break
+
+        if tc_str:
+            return tc_str, fps
+
+    except Exception as e:
+        print(f"Video TC read error [{video_path}]: {e}")
+
+    return None, None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# WAVEFORM CORRELATION (FALLBACK)
+# ─────────────────────────────────────────────────────────────────────────────
+
 def extract_audio_for_sync(video_path, output_wav_path, sample_rate=8000):
-    """
-    Extracts a mono, downsampled wav file from a video or audio file for fast correlation.
-    """
+    """Extracts a mono, downsampled wav for fast cross-correlation."""
     cmd = [
         "ffmpeg", "-y", "-i", video_path,
         "-ac", "1", "-ar", str(sample_rate),
@@ -21,14 +150,14 @@ def extract_audio_for_sync(video_path, output_wav_path, sample_rate=8000):
     except subprocess.CalledProcessError:
         return False
 
+
 def read_wav(file_path):
     with wave.open(file_path, 'rb') as wf:
-        n_channels = wf.getnchannels()
         sampwidth = wf.getsampwidth()
         framerate = wf.getframerate()
         n_frames = wf.getnframes()
         data = wf.readframes(n_frames)
-        
+
         if sampwidth == 2:
             dtype = np.int16
         elif sampwidth == 1:
@@ -37,61 +166,86 @@ def read_wav(file_path):
             dtype = np.int32
         else:
             raise ValueError(f"Unsupported sample width: {sampwidth}")
-            
-        signal_array = np.frombuffer(data, dtype=dtype)
-        # Normalize to float
-        signal_array = signal_array.astype(np.float32)
+
+        signal_array = np.frombuffer(data, dtype=dtype).astype(np.float32)
         if np.max(np.abs(signal_array)) > 0:
             signal_array /= np.max(np.abs(signal_array))
-            
         return signal_array, framerate
 
+
 def find_audio_offset(ref_wav_path, target_wav_path):
-    """
-    Finds the time offset (in seconds) of target_wav_path relative to ref_wav_path.
-    Positive offset means target starts AFTER ref.
-    """
+    """FFT cross-correlation between two WAV files. Returns (offset_seconds, confidence)."""
     ref_sig, sr1 = read_wav(ref_wav_path)
     tgt_sig, sr2 = read_wav(target_wav_path)
-    
+
     if sr1 != sr2:
         raise ValueError("Sample rates do not match")
-        
-    # Use fftconvolve for fast cross-correlation
+
     correlation = signal.fftconvolve(ref_sig, tgt_sig[::-1], mode='full')
-    
-    # Find the peak
     lag = np.argmax(correlation)
-    confidence = np.max(correlation)
-    
-    # Lag represents how much tgt needs to be shifted to match ref
-    # If lag is len(tgt_sig) - 1, they are perfectly aligned.
-    offset_samples = lag - (len(tgt_sig) - 1)
-    offset_seconds = offset_samples / sr1
-    
+    confidence = float(np.max(correlation))
+    offset_seconds = (lag - (len(tgt_sig) - 1)) / sr1
+
     return offset_seconds, confidence
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MAIN: Timecode-First, Correlation-Fallback
+# ─────────────────────────────────────────────────────────────────────────────
 
 def sync_clip(video_path, audio_path, tmp_dir):
     """
-    High-level function to sync a video and audio file.
-    Returns (offset_in_seconds, confidence).
+    Sync a video clip against an audio WAV file.
+
+    Strategy:
+      1. Timecode Match  — reads BWAV bext chunk (TC) vs video ffprobe TC.
+                           Frame-accurate, near-instant. No audio extraction needed.
+      2. Correlation     — FFT waveform cross-correlation (fallback for non-TC setups).
+
+    Returns:
+      (offset_seconds, confidence, method)
+      method: 'timecode' | 'correlation' | None (failed)
     """
     os.makedirs(tmp_dir, exist_ok=True)
-    ref_wav = os.path.join(tmp_dir, "ref_sync.wav")
-    tgt_wav = os.path.join(tmp_dir, "tgt_sync.wav")
-    
-    if not extract_audio_for_sync(video_path, ref_wav):
-        return None, 0
-        
-    if not extract_audio_for_sync(audio_path, tgt_wav):
-        return None, 0
-        
-    try:
-        offset, confidence = find_audio_offset(ref_wav, tgt_wav)
-    finally:
-        if os.path.exists(ref_wav):
-            os.remove(ref_wav)
-        if os.path.exists(tgt_wav):
-            os.remove(tgt_wav)
+
+    # ── Strategy 1: Timecode ────────────────────────────────────────────────
+    _, wav_tc_seconds = read_bwav_timecode(audio_path)
+    vid_tc_str, vid_fps = read_video_timecode(video_path)
+
+    if wav_tc_seconds is not None and vid_tc_str is not None and vid_fps:
+        vid_tc_seconds = tc_string_to_seconds(vid_tc_str, vid_fps)
+        if vid_tc_seconds is not None:
+            offset = wav_tc_seconds - vid_tc_seconds
             
-    return offset, confidence
+            # Reject absurd offsets (e.g., > 10 minutes) because they are likely mismatched time-of-day timecodes.
+            # Padding a proxy file with 10 hours of silence will create a huge file and crash playback.
+            if abs(offset) > 600:
+                print(f"[TC] {os.path.basename(video_path)} ↔ {os.path.basename(audio_path)} | "
+                      f"Offset={offset:.4f}s (REJECTED: Offset > 10 mins)")
+            else:
+                print(f"[TC] {os.path.basename(video_path)} ↔ {os.path.basename(audio_path)} | "
+                      f"Offset={offset:.4f}s")
+                # Confidence 1.0 = perfect TC match
+                return offset, 1.0, "timecode"
+
+    # ── Strategy 2: Waveform Correlation ────────────────────────────────────
+    vname = os.path.splitext(os.path.basename(video_path))[0]
+    aname = os.path.splitext(os.path.basename(audio_path))[0]
+    ref_wav = os.path.join(tmp_dir, f"ref_{vname}.wav")
+    tgt_wav = os.path.join(tmp_dir, f"tgt_{aname}.wav")
+
+    try:
+        if not extract_audio_for_sync(video_path, ref_wav):
+            return None, 0, None
+        if not extract_audio_for_sync(audio_path, tgt_wav):
+            return None, 0, None
+
+        offset, confidence = find_audio_offset(ref_wav, tgt_wav)
+        print(f"[CORR] {os.path.basename(video_path)} ↔ {os.path.basename(audio_path)} | "
+              f"Offset={offset:.4f}s | Conf={confidence:.3f}")
+        return offset, confidence, "correlation"
+
+    finally:
+        for f in [ref_wav, tgt_wav]:
+            if os.path.exists(f):
+                os.remove(f)

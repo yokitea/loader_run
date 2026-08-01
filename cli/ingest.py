@@ -91,10 +91,18 @@ def detect_camera_info(file_path, ffprobe_data=None):
             
     return brand, log_profile
 
+def get_ffprobe_path():
+    from pathlib import Path
+    base_dir = Path(__file__).parent.parent
+    ffprobe_bin = base_dir / "ffmpeg" / "bin" / "ffprobe"
+    if not ffprobe_bin.exists():
+        return "ffprobe"
+    return str(ffprobe_bin)
+
 def extract_metadata(file_path, ingest_type="camera"):
     """Uses ffprobe to extract media metadata: duration, framerate, resolution, timecode."""
     cmd = [
-        "ffprobe",
+        get_ffprobe_path(),
         "-v", "error",
         "-show_format",
         "-show_streams",
@@ -161,9 +169,16 @@ def extract_metadata(file_path, ingest_type="camera"):
                 start_tc = tags["timecode"]
                 break
 
-    # Default to 00:00:00:00 if not found
+    # Generate pseudo-timecode from file modification time if missing
     if not start_tc:
-        start_tc = "00:00:00:00"
+        try:
+            import datetime
+            mtime = os.path.getmtime(file_path)
+            dt = datetime.datetime.fromtimestamp(mtime)
+            # pseudo timecode starts at HH:MM:SS:00 based on the time the clip was shot/saved
+            start_tc = dt.strftime("%H:%M:%S:00")
+        except Exception:
+            start_tc = "00:00:00:00"
 
     # Detect Camera Info
     camera_brand, log_profile = detect_camera_info(file_path, data)
@@ -286,6 +301,8 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
             
         if not verification_failed:
             successful_dests.append(dp)
+            if progress_callback:
+                progress_callback(base_dest, filename, file_idx, total_files, "verified_log", src_hash)
 
     if not successful_dests:
         raise ValueError(f"Checksum verification failed for all destinations for {filename}")
@@ -570,7 +587,7 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
             if card_name:
                 actual_stills_dir = os.path.join(actual_stills_dir, card_name)
             os.makedirs(actual_stills_dir, exist_ok=True)
-            still_path = os.path.join(actual_stills_dir, f"{base_name}_Still.jpg")
+            still_path = os.path.join(actual_stills_dir, f"{base_name}_RawThumb.jpg")
             extract_quick_thumbnail(dest_files[0], still_path, meta["duration_seconds"])
 
         # Create clip data

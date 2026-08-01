@@ -72,3 +72,9 @@ def clean_ffmpeg_lut(lut_path, dest_dir):
         print(f"Warning: Failed to clean LUT {lut_path}: {e}")
         return lut_path
 
+
+def setup_uuid_for_clips(clips):
+    import uuid
+    for clip in clips:
+        if not clip.get('id'):
+            clip['id'] = str(uuid.uuid4())

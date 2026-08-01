@@ -186,15 +186,16 @@ def main():
 
     # Temporarily hide Homebrew OpenSSL to force PyInstaller to use the macOS 10.9 compatible Python framework versions
     if sys.platform.startswith("darwin"):
-        hide_cmds = [
-            "mv /usr/local/lib/libcrypto.3.dylib /usr/local/lib/libcrypto.3.dylib.bak 2>/dev/null || true",
-            "mv /usr/local/lib/libssl.3.dylib /usr/local/lib/libssl.3.dylib.bak 2>/dev/null || true",
-            "mv /usr/local/Cellar/openssl@3 /usr/local/Cellar/openssl@3.bak 2>/dev/null || true",
-            "mv /opt/homebrew/opt/openssl@3 /opt/homebrew/opt/openssl@3.bak 2>/dev/null || true",
-            "mv /opt/homebrew/Cellar/openssl@3 /opt/homebrew/Cellar/openssl@3.bak 2>/dev/null || true"
-        ]
-        for hc in hide_cmds:
-            subprocess.run(hc, shell=True)
+        pass
+        # hide_cmds = [
+        #     "mv /usr/local/lib/libcrypto.3.dylib /usr/local/lib/libcrypto.3.dylib.bak 2>/dev/null || true",
+        #     "mv /usr/local/lib/libssl.3.dylib /usr/local/lib/libssl.3.dylib.bak 2>/dev/null || true",
+        #     "mv /usr/local/Cellar/openssl@3 /usr/local/Cellar/openssl@3.bak 2>/dev/null || true",
+        #     "mv /opt/homebrew/opt/openssl@3 /opt/homebrew/opt/openssl@3.bak 2>/dev/null || true",
+        #     "mv /opt/homebrew/Cellar/openssl@3 /opt/homebrew/Cellar/openssl@3.bak 2>/dev/null || true"
+        # ]
+        # for hc in hide_cmds:
+        #     subprocess.run(hc, shell=True)
 
     try:
         subprocess.run(cmd, check=True)
@@ -211,9 +212,6 @@ def main():
             for rc in restore_cmds:
                 subprocess.run(rc, shell=True)
 
-    
-    if sys.platform.startswith("darwin") and os.path.exists("entitlements.plist"):
-        os.remove("entitlements.plist")
     
     # Custom macOS Info.plist injection for the native "About" menu
     if sys.platform.startswith("darwin"):
@@ -234,9 +232,13 @@ def main():
             with open(plist_path, "wb") as fp:
                 plistlib.dump(pl, fp)
         
+        # Determine correct app bundle path
+        dist_path_base = "/tmp/loaderflow_dist" if sys.platform.startswith("darwin") else "dist"
+        app_bundle_path = os.path.join(dist_path_base, "LoaderFlow.app")
+        
         # Inject RED SDK redistributable dylibs (exclude macOS ._* metadata files)
         red_src = os.path.join(root_dir, "RED", "R3DSDK", "R3DSDKv9_2_1", "Redistributable", "mac")
-        red_dest = os.path.join(root_dir, "dist", "LoaderFlow.app", "Contents", "Resources", "cli", "transcoders", "red")
+        red_dest = os.path.join(app_bundle_path, "Contents", "Resources", "cli", "transcoders", "red")
         if os.path.exists(red_src) and os.path.exists(red_dest):
             print("Injecting RED SDK dylibs into app bundle...")
             for f in os.listdir(red_src):
@@ -246,6 +248,13 @@ def main():
                     shutil.copy2(src_file, dst_file)
                     os.chmod(dst_file, 0o755)
             print("RED SDK dylibs injected.")
+            
+        print("Resigning app bundle with ad-hoc signature to preserve TCC permissions...")
+        subprocess.run(["codesign", "--force", "--deep", "--entitlements", "entitlements.plist", "--sign", "-", app_bundle_path], check=True)
+        print("App bundle resigned successfully.")
+        
+        if os.path.exists("entitlements.plist"):
+            os.remove("entitlements.plist")
     
     print("\n5. Packaging Wiping Utility & Fix Scripts...")
     os.makedirs("dist", exist_ok=True)

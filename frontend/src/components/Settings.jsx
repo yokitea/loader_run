@@ -8,6 +8,16 @@ export default function Settings({ onClose }) {
   const [activeUploadEngine, setActiveUploadEngine] = useState(null);
 
   const [lutStatus, setLutStatus] = useState(null);
+  
+  const [overrideLoaderName, setOverrideLoaderName] = useState(localStorage.getItem("overrideLoaderName") || "");
+
+  const handleOverrideLoaderChange = (e) => {
+    const val = e.target.value;
+    setOverrideLoaderName(val);
+    localStorage.setItem("overrideLoaderName", val);
+    // Dispatch event so App.jsx can listen to it if needed
+    window.dispatchEvent(new Event('storage'));
+  };
 
   const fetchEngines = async () => {
     try {
@@ -102,7 +112,7 @@ export default function Settings({ onClose }) {
 
   return (
     <div style={styles.overlay}>
-      <input 
+      <input autoComplete="off" spellCheck="false" 
         type="file" 
         accept=".zip" 
         ref={fileInputRef} 
@@ -248,6 +258,28 @@ export default function Settings({ onClose }) {
               <button style={styles.btnSecondary} onClick={handleOpenLutFolder}>
                 📂 Manage LUTs
               </button>
+            </div>
+          </div>
+          
+          <h3 style={{marginTop: '32px', color: '#f3f4f6'}}>User Preferences</h3>
+          <p style={styles.desc}>
+            Customize your application experience.
+          </p>
+          <div style={styles.engineCard}>
+            <div style={styles.engineInfo}>
+              <div style={styles.engineTitle}>Override Loader Name</div>
+              <div style={styles.engineDesc}>
+                By default, LoaderFlow uses your OS username. Enter a name here to override it in all generated reports.
+              </div>
+            </div>
+            <div style={styles.engineAction}>
+              <input autoComplete="off" spellCheck="false" 
+                type="text" 
+                placeholder="Custom Loader Name..." 
+                value={overrideLoaderName}
+                onChange={handleOverrideLoaderChange}
+                style={{ padding: '8px', borderRadius: '4px', border: '1px solid #404040', background: '#1a1a1e', color: '#fff', width: '200px' }}
+              />
             </div>
           </div>
         </div>

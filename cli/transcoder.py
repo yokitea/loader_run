@@ -139,6 +139,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             print(f"Skipping MXF file {input_path} with unknown video resolution (likely Sony RAW/X-OCN). Use DaVinci Engine for X-OCN.", file=sys.stderr)
             return False
         cmd.extend([
+            "-ignore_editlist", "1",
             "-i", input_path
         ])
         
@@ -197,8 +198,11 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         ]
         vf_filters.extend(drawtext_filters)
         
-    map_args = ["-map", "0:v:0", "-map", "0:a?"]
+    # Reset video PTS to 0 to fix HTML5 playback black screen issues on Safari
+    vf_filters.insert(0, "setpts=PTS-STARTPTS")
+        
     if has_sync:
+        map_args = ["-map", "0:v:0"]
         offset_ms = int(sync_offset * 1000)
         complex_filters = []
         if vf_filters:
@@ -206,21 +210,31 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             map_args[1] = "[vout]"
             
         if offset_ms > 0:
-            complex_filters.append(f"[1:a]adelay=delays={offset_ms}:all=1[aout]")
+            complex_filters.append(f"[1:a]adelay=delays={offset_ms}:all=1,asetpts=PTS-STARTPTS[aout]")
         elif offset_ms < 0:
-            complex_filters.append(f"[1:a]atrim=start={abs(sync_offset)}[aout]")
+            complex_filters.append(f"[1:a]atrim=start={abs(sync_offset)},asetpts=PTS-STARTPTS[aout]")
         else:
-            complex_filters.append(f"[1:a]anull[aout]")
+            complex_filters.append(f"[1:a]asetpts=PTS-STARTPTS[aout]")
             
         cmd.extend(["-filter_complex", ";".join(complex_filters)])
         map_args.extend(["-map", "[aout]"])
     else:
+        map_args = ["-map", "0:v:0", "-map", "0:a?"]
         if vf_filters:
             cmd.extend(["-vf", ",".join(vf_filters)])
+        # Reset audio PTS when not syncing
+        cmd.extend(["-af", "asetpts=PTS-STARTPTS"])
+
+    # Force CFR to prevent audio drift for variable frame rate sources (like drones/action cams)
+    if clip_info and clip_info.get("fps"):
+        cmd.extend(["-r", str(clip_info.get("fps"))])
         
+
     if quality.startswith("dnxhr"):
         # DNxHR Profiles
         profile = quality  # e.g., 'dnxhr_lb'
+        if clip_info and clip_info.get("start_tc"):
+            cmd.extend(["-timecode", clip_info.get("start_tc")])
         cmd.extend([
             *map_args,
             "-c:v", "dnxhd",
@@ -231,6 +245,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             "-colorspace", "bt709",
             "-c:a", "pcm_s16le",
             "-ac", "2",
+            "-movflags", "+faststart",
             output_path
         ])
     else:
@@ -243,6 +258,8 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             "prores_4444": "4"
         }
         profile = prores_map.get(quality, "0")
+        if clip_info and clip_info.get("start_tc"):
+            cmd.extend(["-timecode", clip_info.get("start_tc")])
         cmd.extend([
             *map_args,
             "-c:v", "prores_ks",
@@ -254,6 +271,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             "-colorspace", "bt709",
             "-c:a", "pcm_s16le",
             "-ac", "2",
+            "-movflags", "+faststart",
             output_path
         ])
     
@@ -281,22 +299,47 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             import re
             time_regex = re.compile(r"time=(\d+):(\d+):(\d+\.\d+)")
             
-            # Use a while loop with readline so we can check cancel_event even if output is slow
+            base_sec = 0.0
+            if clip_info and "start_tc" in clip_info:
+                parts = clip_info["start_tc"].replace(';', ':').split(':')
+                if len(parts) >= 3:
+                    try:
+                        base_sec = int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+                    except:
+                        pass
+            
+            if cancel_event:
+                import threading
+                def killer():
+                    cancel_event.wait()
+                    if cancel_event.is_set():
+                        if proc and proc.poll() is None:
+                            proc.terminate()
+                        if raw_decoder and raw_decoder.poll() is None:
+                            raw_decoder.terminate()
+                threading.Thread(target=killer, daemon=True).start()
+            
+            # Use a while loop with readline
             while True:
-                if cancel_event and cancel_event.is_set():
-                    proc.terminate()
-                    if raw_decoder: raw_decoder.terminate()
-                    break
                     
                 line = proc.stderr.readline()
-                if not line and proc.poll() is not None:
-                    break
+                if not line:
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.05)
+                    continue
                     
                 match = time_regex.search(line)
                 if match:
                     h, m, s = match.groups()
                     total_seconds = int(h) * 3600 + int(m) * 60 + float(s)
-                    progress_callback(total_seconds)
+                    
+                    if total_seconds >= base_sec and base_sec > 0:
+                        rel_seconds = total_seconds - base_sec
+                    else:
+                        rel_seconds = total_seconds
+                        
+                    progress_callback(rel_seconds)
             
         proc.wait()
         

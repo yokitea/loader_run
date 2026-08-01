@@ -16,3 +16,7 @@
 ### Validate Before Execution (Learn Rule)
 - **Core Value**: Menghindari pengulangan kesalahan konyol dengan menggunakan metode lama atau *snippet* basi.
 - **Actionable**: Sebelum mengeksekusi fitur baru atau menulis kode, SELALU lakukan pencarian silang (*cross-check*) dan bandingkan dengan arsitektur/komponen/fungsi serupa yang SUDAH ADA di dalam aplikasi (misalnya cek fungsi yang sudah mapan untuk *file picker*). Jangan pernah berasumsi, selalu cari perbandingan di *codebase* eksisting.
+
+### Domino Effect Awareness (Learn Rule)
+- **Core Value**: Setiap perubahan pada satu node/komponen (terutama saat melakukan *git checkout* atau *revert*) berpotensi menghapus kode fitur lain yang belum di-commit, menyebabkan efek domino (*regression error*).
+- **Actionable**: Sebelum menimpa (*overwrite*), mereset (*revert/checkout*), atau mengubah sebuah file secara masif, SELALU lakukan *check and recheck* terhadap status perubahan terakhir (*git status/log*) dan pastikan fitur-fitur yang baru saja ditambahkan tidak ikut terhapus (hilang).

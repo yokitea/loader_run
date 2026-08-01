@@ -52,8 +52,11 @@ def export_json(clips_data, output_path, project_metadata=None, preserve_backend
     if project_metadata is not None:
         data["project_metadata"] = project_metadata
         
-    with open(output_path, "w") as f:
+    # Atomic write: write to temp file then rename to prevent corrupt JSON if process crashes mid-write
+    tmp_path = output_path + ".tmp"
+    with open(tmp_path, "w") as f:
         json.dump(data, f, indent=4)
+    os.replace(tmp_path, output_path)
     print(f"Exported JSON metadata to: {output_path}")
 
 def export_edl(clips_data, output_path):
@@ -245,6 +248,10 @@ def export_html_report(clips_data, output_path, project_metadata=None):
             margin: 0;
             padding: 24px;
         }
+        ::-webkit-scrollbar { width: 10px; height: 10px; }
+        ::-webkit-scrollbar-track { background: #121214; }
+        ::-webkit-scrollbar-thumb { background: #323238; border-radius: 5px; }
+        ::-webkit-scrollbar-thumb:hover { background: #4a4a52; }
         .header {
             display: flex;
             justify-content: space-between;
@@ -395,9 +402,9 @@ def export_html_report(clips_data, output_path, project_metadata=None):
         if project_metadata.get("project_title"): project_details_html += f'<div>TITLE:<strong>{project_metadata["project_title"]}</strong></div>'
         if project_metadata.get("director"): project_details_html += f'<div>DIR:<strong>{project_metadata["director"]}</strong></div>'
         if project_metadata.get("dop"): project_details_html += f'<div>DOP:<strong>{project_metadata["dop"]}</strong></div>'
+        if project_metadata.get("ph_studio"): project_details_html += f'<div>PH / STUDIO:<strong>{project_metadata["ph_studio"]}</strong></div>'
         if project_metadata.get("loader"): project_details_html += f'<div>LOADER:<strong>{project_metadata["loader"]}</strong></div>'
         if project_metadata.get("shoot_date"): project_details_html += f'<div>DATE:<strong>{project_metadata["shoot_date"]}</strong></div>'
-        if project_metadata.get("location"): project_details_html += f'<div>LOC:<strong>{project_metadata["location"]}</strong></div>'
         project_details_html += '</div>'
         
     html = html.replace("{total_clips}", str(len(clips_data))).replace("{gen_date}", now_str).replace("{project_details_html}", project_details_html)
@@ -411,7 +418,9 @@ def export_html_report(clips_data, output_path, project_metadata=None):
         grouped_clips[card].append(clip)
         
     for card, card_clips in grouped_clips.items():
-        html += f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px;'>Card: {card}</h2></div>\n"
+        card_shoot_date = next((c.get("shoot_date") for c in card_clips if c.get("shoot_date")), "")
+        date_html = f" <span style='color: #a8a8b3; font-size: 16px; margin-left: 12px; font-weight: normal;'>{card_shoot_date}</span>" if card_shoot_date else ""
+        html += f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card}{date_html}</h2></div>\n"
         
         for clip in card_clips:
             still_rel_path = ""
@@ -441,6 +450,10 @@ def export_html_report(clips_data, output_path, project_metadata=None):
                     <div class="meta-field">
                         <span>Scene / Take</span>
                         SCENE: <strong>{clip.get('scene') or '-'}</strong> | TAKE: <strong>{clip.get('take') or '-'}</strong>
+                    </div>
+                    <div class="meta-field">
+                        <span>Location</span>
+                        <strong>{clip.get('int_ext') or '-'}</strong> | <strong>{clip.get('location') or '-'}</strong>
                     </div>
                     <div class="meta-field">
                         <span>Timecode Range</span>
@@ -519,26 +532,14 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
         pdf.cell(70, 6, str(project_metadata.get('dop', '-')), ln=True)
         
         pdf.set_font("helvetica", "B", 10)
-        pdf.cell(20, 6, "Location:", ln=False)
+        pdf.cell(20, 6, "PH/Studio:", ln=False)
         pdf.set_font("helvetica", "", 10)
-        pdf.cell(70, 6, str(project_metadata.get('location', '-')), ln=False)
+        pdf.cell(70, 6, str(project_metadata.get('ph_studio', '-')), ln=False)
         
         pdf.set_font("helvetica", "B", 10)
         pdf.cell(20, 6, "Loader:", ln=False)
         pdf.set_font("helvetica", "", 10)
         pdf.cell(70, 6, str(project_metadata.get('loader', '-')), ln=True)
-        
-        pdf.set_font("helvetica", "B", 10)
-        pdf.cell(20, 6, "DIT Vault:", ln=False)
-        pdf.set_font("helvetica", "B", 10)
-        vaccine = project_metadata.get('vaccine_status', 'Unsecured')
-        if vaccine == "Secured":
-            pdf.set_text_color(4, 211, 97) # Green
-            pdf.cell(70, 6, "Secured", ln=True)
-        else:
-            pdf.set_text_color(211, 47, 47) # Red
-            pdf.cell(70, 6, "Unsecured", ln=True)
-        pdf.set_text_color(0, 0, 0)
         
         pdf.ln(5)
     
@@ -549,12 +550,18 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
         card = clip.get("card") or "Unknown_Card"
         raw_path = clip.get("path")
         
-        # Calculate Shooting Date with OT Logic (Manual)
-        shooting_date = project_metadata.get('shoot_date', 'Unknown Date')
+        # Calculate Shooting Date — Priority:
+        # 1. Per-clip shoot_date set by user in Shoot List
+        # 2. File modification time (if source file still accessible)
+        # 3. Global project_metadata shoot_date
+        global_date = project_metadata.get('shoot_date', 'Unknown Date')
+        per_clip_date = clip.get('shoot_date', '')
+        
+        shooting_date = per_clip_date or global_date
         is_ot = clip.get("is_ot", False)
         clip_time_str = ""
         
-        if raw_path and os.path.exists(raw_path):
+        if not per_clip_date and raw_path and os.path.exists(raw_path):
             mtime = os.path.getmtime(raw_path)
             dt = datetime.fromtimestamp(mtime)
             clip_time_str = dt.strftime("%H:%M")
@@ -627,6 +634,16 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
             pdf.cell(15, 5, "Take:")
             pdf.set_font("helvetica", "", 9)
             pdf.cell(45, 5, str(clip.get('take', '-')), ln=True)
+            
+            pdf.set_x(75)
+            pdf.set_font("helvetica", "B", 9)
+            pdf.cell(15, 5, "INT/EXT:")
+            pdf.set_font("helvetica", "", 9)
+            pdf.cell(45, 5, str(clip.get('int_ext', '-')))
+            pdf.set_font("helvetica", "B", 9)
+            pdf.cell(15, 5, "Loc:")
+            pdf.set_font("helvetica", "", 9)
+            pdf.cell(45, 5, str(clip.get('location', '-')), ln=True)
             
             pdf.set_x(75)
             pdf.set_font("helvetica", "B", 9)
@@ -816,6 +833,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         if project_metadata.get("project_title"): project_details_html += f'<div>PROJECT:<strong>{project_metadata["project_title"]}</strong></div>'
         if project_metadata.get("director"): project_details_html += f'<div>DIR:<strong>{project_metadata["director"]}</strong></div>'
         if project_metadata.get("dop"): project_details_html += f'<div>DOP:<strong>{project_metadata["dop"]}</strong></div>'
+        if project_metadata.get("ph_studio"): project_details_html += f'<div>PH / STUDIO:<strong>{project_metadata["ph_studio"]}</strong></div>'
         if project_metadata.get("loader"): project_details_html += f'<div>LOADER:<strong>{project_metadata["loader"]}</strong></div>'
         if project_metadata.get("shoot_date"): project_details_html += f'<div>DATE:<strong>{project_metadata["shoot_date"]}</strong></div>'
         if project_metadata.get("location"): project_details_html += f'<div>LOC:<strong>{project_metadata["location"]}</strong></div>'
@@ -830,13 +848,15 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
     report_clips = copy.deepcopy(clips_data)
     for c in report_clips:
         c['stills'] = {}
-        if c.get("still_paths"):
-            for k, v in c['still_paths'].items():
+        if c.get("preview_still_paths") or c.get("still_paths"):
+            paths_to_use = c.get("preview_still_paths") or c.get("still_paths")
+            for k, v in paths_to_use.items():
                 if v:
                     rel_p = os.path.relpath(v, os.path.dirname(output_path)).replace("\\", "/")
                     c['stills'][k] = f"{rel_p}?t={cache_buster}"
-        elif c.get("still_path"):
-             rel_p = os.path.relpath(c['still_path'], os.path.dirname(output_path)).replace("\\", "/")
+        elif c.get("preview_still_path") or c.get("still_path"):
+             target_path = c.get("preview_still_path") or c.get("still_path")
+             rel_p = os.path.relpath(target_path, os.path.dirname(output_path)).replace("\\", "/")
              c['stills']['lut1'] = f"{rel_p}?t={cache_buster}"
              
         if c.get("proxy_path") and os.path.exists(c["proxy_path"]):
@@ -862,13 +882,15 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         body {
             background-color: var(--bg-dark);
             color: var(--text-main);
-            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
             margin: 0;
             display: flex;
             flex-direction: column;
             height: 100vh;
         }
-        
+        ::-webkit-scrollbar { width: 10px; height: 10px; }
+        ::-webkit-scrollbar-track { background: var(--bg-dark); }
+        ::-webkit-scrollbar-thumb { background: var(--border-color); border-radius: 5px; }
+        ::-webkit-scrollbar-thumb:hover { background: #4a4a52; }
         .header {
             display: flex;
             justify-content: space-between;
@@ -920,13 +942,19 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         }
         
         .view-controls {
-            margin-bottom: 15px;
+            position: absolute;
+            top: 15px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 100;
             display: flex;
             gap: 10px;
-            background: var(--panel-bg);
+            background: rgba(18, 18, 20, 0.85);
+            backdrop-filter: blur(10px);
             padding: 6px;
             border-radius: 8px;
-            border: 1px solid var(--border-color);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.5);
         }
         
         .view-btn {
@@ -946,8 +974,18 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             color: var(--text-main);
         }
         .view-btn.active-split {
-            background: var(--accent-gold);
-            color: var(--bg-dark);
+            background: var(--accent-gold) !important;
+            color: var(--bg-dark) !important;
+        }
+        .split-opt {
+            padding: 4px 8px;
+            font-size: 11px;
+            border: 1px solid transparent;
+        }
+        .split-opt.active {
+            color: var(--accent-gold);
+            border-color: var(--accent-gold);
+            background: transparent;
         }
         
         .image-container {
@@ -1168,6 +1206,8 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         body.css-fullscreen .view-controls:hover {
             opacity: 1;
         }
+        
+        }
     </style>
 </head>
 <body>
@@ -1183,21 +1223,24 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
     </div>
     
     <div class="main-stage">
-        <div class="view-controls" id="view-controls" style="display: none;">
-            <button class="view-btn active" data-view="lut1">LUT 1</button>
-            <button class="view-btn" data-view="log">Log</button>
-            <button class="view-btn" data-view="lut2">LUT 2</button>
-            <button class="view-btn" data-view="split">Compare (Split)</button>
-            <button class="view-btn" data-view="play" style="color: var(--accent-gold);">▶ Play Proxy</button>
-            <button class="view-btn" id="btn-external" style="background: #202024; border: 1px solid var(--border-color); color: var(--text-main); font-weight: bold; margin-left: 10px;" title="Open on External Monitor">🖥️ External View</button>
-            <button class="view-btn" id="btn-fullscreen" style="background: var(--accent-gold); color: var(--bg-dark); font-weight: bold; margin-left: 10px;">⛶ Fullscreen</button>
-        </div>
         
         <div class="image-container" id="img-container">
-            <video id="video-proxy" class="video-layer" controls></video>
+            <div class="view-controls" id="view-controls" style="display: none;">
+                <button class="view-btn active" data-view="lut1">LUT 1</button>
+                <button class="view-btn" data-view="log">Log</button>
+                <button class="view-btn" data-view="lut2">LUT 2</button>
+                
+                <button class="view-btn" data-view="split" style="margin-left: 10px;">Compare (Split)</button>
+                
+                <button class="view-btn" id="btn-play-proxy" data-view="proxy" style="color: var(--accent-gold); margin-left: 10px; display: none;">▶ Play Proxy</button>
+                <button class="view-btn" id="btn-external" style="background: #202024; border: 1px solid var(--border-color); color: var(--text-main); font-weight: bold; margin-left: 10px;" title="Open on External Monitor">🖥️ External View</button>
+                <button class="view-btn" id="btn-fullscreen" style="background: #202024; border: 1px solid var(--border-color); color: var(--text-main); font-weight: bold; margin-left: 10px;">⛶ Fullscreen</button>
+            </div>
+            
             <img id="img-log" class="image-layer" src="" alt="Log">
             <img id="img-lut1" class="image-layer active" src="" alt="LUT 1">
             <img id="img-lut2" class="image-layer" src="" alt="LUT 2">
+            <video id="video-proxy" class="video-layer" controls></video>
             
             <div class="split-container" id="split-container">
                 <!-- Background Image (LUT 2 or Log) -->
@@ -1213,6 +1256,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         </div>
         
         <div class="active-meta">
+            <span id="meta-card" style="display: none; margin-right: 15px;">Card: <strong style="color: var(--accent-gold);">-</strong></span>
             <span id="meta-name">Clip: <strong>-</strong></span>
             <span id="meta-scene-take">Scene/Take: <strong>- / -</strong></span>
             <span id="meta-res">Source Res: <strong>-</strong></span>
@@ -1338,21 +1382,17 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             
             doc.getElementById('ext-no-image').style.display = 'none';
             
-            if(currentClip.stills.log) doc.getElementById('ext-log').src = getAbsUrl(currentClip.stills.log);
+            doc.getElementById('ext-log').src = getAbsUrl(currentClip.stills.log);
             if(currentClip.stills.lut1) doc.getElementById('ext-lut1').src = getAbsUrl(currentClip.stills.lut1);
             if(currentClip.stills.lut2) doc.getElementById('ext-lut2').src = getAbsUrl(currentClip.stills.lut2);
             
-            if (currentView === 'split') {
-                if(currentClip.stills.lut1 && currentClip.stills.lut2) {
-                    doc.getElementById('ext-split-fg').src = getAbsUrl(currentClip.stills.lut1);
-                    doc.getElementById('ext-split-bg').src = getAbsUrl(currentClip.stills.lut2);
-                } else if(currentClip.stills.lut1 && currentClip.stills.log) {
-                    doc.getElementById('ext-split-fg').src = getAbsUrl(currentClip.stills.lut1);
-                    doc.getElementById('ext-split-bg').src = getAbsUrl(currentClip.stills.log);
-                } else {
-                    doc.getElementById('ext-split-fg').src = getAbsUrl(currentClip.stills.lut1 || currentClip.stills.log);
-                    doc.getElementById('ext-split-bg').src = getAbsUrl(currentClip.stills.lut1 || currentClip.stills.log);
-                }
+            if (activeViews.length === 2) {
+                const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
+                const sortedViews = [...activeViews].sort((a, b) => orderMap[a] - orderMap[b]);
+                const leftView = sortedViews[0];
+                const rightView = sortedViews[1];
+                doc.getElementById('ext-split-fg').src = getAbsUrl(currentClip.stills[leftView]);
+                doc.getElementById('ext-split-bg').src = getAbsUrl(currentClip.stills[rightView]);
             }
             
             doc.getElementById('ext-log').className = imgLog.className;
@@ -1360,7 +1400,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             doc.getElementById('ext-lut2').className = imgLut2.className;
             doc.getElementById('ext-split-container').className = splitContainer.className;
             
-            if(currentView === 'split') {
+            if(activeViews.length === 2) {
                 doc.getElementById('ext-split-overlay').style.width = splitOverlay.style.width;
                 doc.getElementById('ext-slider-handle').style.left = sliderHandle.style.left;
                 
@@ -1374,8 +1414,11 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         }
         
         btnFullscreen.onclick = () => {
-            document.body.classList.toggle('css-fullscreen');
-            if (currentView === 'split') {
+            const isFull = document.body.classList.toggle('css-fullscreen');
+            if (isFull) btnFullscreen.classList.add('active-split');
+            else btnFullscreen.classList.remove('active-split');
+            
+            if (activeViews.length === 2) {
                 setTimeout(() => {
                     splitFg.style.width = imgContainer.clientWidth + 'px';
                     syncExternal();
@@ -1387,6 +1430,8 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         const imgLut1 = document.getElementById('img-lut1');
         const imgLut2 = document.getElementById('img-lut2');
         const videoProxy = document.getElementById('video-proxy');
+
+        const btnPlayProxy = document.getElementById('btn-play-proxy');
         const splitContainer = document.getElementById('split-container');
         const splitBg = document.getElementById('split-bg');
         const splitFg = document.getElementById('split-fg');
@@ -1401,8 +1446,39 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         const thumbStrip = document.getElementById('thumb-strip');
         
         let currentClip = null;
-        let currentView = 'lut1';
+        let activeViews = ['log'];
+        let splitModeActive = false;
         let isDragging = false;
+        
+        viewBtns.forEach(btn => {
+            btn.onclick = () => {
+                const view = btn.dataset.view;
+                
+                if (view === 'split') {
+                    splitModeActive = !splitModeActive;
+                    if (splitModeActive) {
+                        activeViews = ['lut1', 'log'];
+                        if (currentClip && currentClip.stills) {
+                            if (!currentClip.stills.lut1) activeViews[0] = 'log';
+                            if (!currentClip.stills.log) activeViews[1] = 'lut2';
+                        }
+                    } else {
+                        activeViews = ['log'];
+                        if (currentClip && currentClip.stills && !currentClip.stills.log) activeViews = ['lut1'];
+                    }
+                } else {
+                    if (splitModeActive) {
+                        if (!activeViews.includes(view)) {
+                            activeViews.push(view);
+                            if (activeViews.length > 2) activeViews.shift();
+                        }
+                    } else {
+                        activeViews = [view];
+                    }
+                }
+                updateView();
+            };
+        });
         
         function updateView() {
             if(!currentClip) return;
@@ -1411,12 +1487,8 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             imgLut1.classList.remove('active');
             imgLut2.classList.remove('active');
             videoProxy.classList.remove('active');
+            videoProxy.pause();
             splitContainer.classList.remove('active');
-            
-            // Auto pause video if switching views
-            if (currentView !== 'play' && !videoProxy.paused) {
-                videoProxy.pause();
-            }
             
             if(!currentClip.stills || Object.keys(currentClip.stills).length === 0) {
                 noImageText.style.display = 'block';
@@ -1431,63 +1503,68 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             document.querySelector('[data-view="log"]').style.display = currentClip.stills.log ? 'block' : 'none';
             document.querySelector('[data-view="lut1"]').style.display = currentClip.stills.lut1 ? 'block' : 'none';
             document.querySelector('[data-view="lut2"]').style.display = currentClip.stills.lut2 ? 'block' : 'none';
-            document.querySelector('[data-view="play"]').style.display = currentClip.proxy_rel ? 'block' : 'none';
+            btnPlayProxy.style.display = currentClip.proxy_rel ? 'block' : 'none';
             
-            // Determine fallback if current view is not available for this clip
-            if(!currentClip.stills[currentView] && currentView !== 'split' && currentView !== 'play') {
-                if(currentClip.stills.lut1) currentView = 'lut1';
-                else if(currentClip.stills.log) currentView = 'log';
-                else if(currentClip.stills.lut2) currentView = 'lut2';
-                
-                viewBtns.forEach(btn => {
-                    if(btn.dataset.view === currentView) btn.classList.add('active');
-                    else btn.classList.remove('active');
+            const numStills = ['log', 'lut1', 'lut2'].filter(v => currentClip.stills[v]).length;
+            const splitBtn = document.querySelector('[data-view="split"]');
+            if (splitBtn) splitBtn.style.display = (numStills >= 2) ? 'block' : 'none';
+            
+            activeViews = activeViews.filter(v => currentClip.stills[v] || (v === 'proxy' && currentClip.proxy_rel));
+            
+            if (splitModeActive && activeViews.length < 2) {
+                ['lut1', 'log', 'lut2'].forEach(v => {
+                    if (activeViews.length < 2 && currentClip.stills[v] && !activeViews.includes(v)) {
+                        activeViews.push(v);
+                    }
                 });
+                if (activeViews.length < 2) splitModeActive = false;
             }
             
-            // Check play availability separately
-            if (currentView === 'play' && !currentClip.proxy_rel) {
-                if(currentClip.stills.lut1) currentView = 'lut1';
-                else if(currentClip.stills.log) currentView = 'log';
-                else if(currentClip.stills.lut2) currentView = 'lut2';
-                
-                viewBtns.forEach(btn => {
-                    if(btn.dataset.view === currentView) btn.classList.add('active');
-                    else btn.classList.remove('active');
-                });
+            if (!splitModeActive && activeViews.length === 0) {
+                if(currentClip.stills.log) activeViews = ['log'];
+                else if(currentClip.stills.lut1) activeViews = ['lut1'];
+                else if(currentClip.stills.lut2) activeViews = ['lut2'];
             }
             
-            if(currentView === 'log') {
-                imgLog.src = currentClip.stills.log;
-                imgLog.classList.add('active');
-            } else if(currentView === 'lut1') {
-                imgLut1.src = currentClip.stills.lut1;
-                imgLut1.classList.add('active');
-            } else if(currentView === 'lut2') {
-                imgLut2.src = currentClip.stills.lut2;
-                imgLut2.classList.add('active');
-            } else if(currentView === 'play' && currentClip.proxy_rel) {
-                if (videoProxy.src !== getAbsUrl(currentClip.proxy_rel)) {
-                    videoProxy.src = currentClip.proxy_rel;
+            viewBtns.forEach(btn => {
+                const view = btn.dataset.view;
+                btn.classList.remove('active');
+                btn.classList.remove('active-split');
+                
+                if (view === 'split') {
+                    if (splitModeActive) btn.classList.add('active-split');
+                } else if(activeViews.includes(view)) {
+                    if (splitModeActive) btn.classList.add('active-split');
+                    else btn.classList.add('active');
                 }
-                videoProxy.classList.add('active');
-                videoProxy.play().catch(e => console.log('Autoplay prevented', e));
-            } else if(currentView === 'split') {
+            });
+            
+            if(activeViews.length === 1) {
+                const view = activeViews[0];
+                if(view === 'log') {
+                    imgLog.src = currentClip.stills.log;
+                    imgLog.classList.add('active');
+                } else if(view === 'lut1') {
+                    imgLut1.src = currentClip.stills.lut1;
+                    imgLut1.classList.add('active');
+                } else if(view === 'lut2') {
+                    imgLut2.src = currentClip.stills.lut2;
+                    imgLut2.classList.add('active');
+                } else if(view === 'proxy') {
+                    if (videoProxy.src !== getAbsUrl(currentClip.proxy_rel)) {
+                        videoProxy.src = currentClip.proxy_rel;
+                    }
+                    videoProxy.classList.add('active');
+                    videoProxy.play().catch(e => console.log('Autoplay prevented', e));
+                }
+            } else if(activeViews.length === 2) {
                 splitContainer.classList.add('active');
-                // Compare LUT1 with LUT2 if available, else LUT1 with Log
-                if(currentClip.stills.lut1 && currentClip.stills.lut2) {
-                    splitFg.src = currentClip.stills.lut1;
-                    splitBg.src = currentClip.stills.lut2;
-                } else if(currentClip.stills.lut1 && currentClip.stills.log) {
-                    splitFg.src = currentClip.stills.lut1;
-                    splitBg.src = currentClip.stills.log;
-                } else {
-                    // Fallback
-                    splitFg.src = currentClip.stills.lut1 || currentClip.stills.log;
-                    splitBg.src = currentClip.stills.lut1 || currentClip.stills.log;
-                }
-                
-                // Hack for object-positioning in overlay
+                const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
+                const sortedViews = [...activeViews].sort((a, b) => orderMap[a] - orderMap[b]);
+                const leftView = sortedViews[0];
+                const rightView = sortedViews[1];
+                splitFg.src = currentClip.stills[leftView];
+                splitBg.src = currentClip.stills[rightView];
                 splitFg.style.width = imgContainer.clientWidth + 'px';
             }
             
@@ -1496,19 +1573,12 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         
         // Window resize handler to keep split screen aligned
         window.addEventListener('resize', () => {
-            if(currentView === 'split') {
+            if(activeViews.length === 2) {
                 splitFg.style.width = imgContainer.clientWidth + 'px';
             }
         });
         
-        viewBtns.forEach(btn => {
-            btn.onclick = () => {
-                viewBtns.forEach(b => b.classList.remove('active'));
-                btn.classList.add('active');
-                currentView = btn.dataset.view;
-                updateView();
-            };
-        });
+
         
         function setActiveClip(index) {
             currentClip = clips[index];
@@ -1517,6 +1587,14 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 if(i === index) el.classList.add('active');
                 else el.classList.remove('active');
             });
+            
+            const metaCard = document.getElementById('meta-card');
+            if(currentClip.card) {
+                metaCard.style.display = 'inline';
+                metaCard.innerHTML = `Card: <strong style="color: var(--accent-gold);">${currentClip.card}</strong>`;
+            } else {
+                metaCard.style.display = 'none';
+            }
             
             metaName.innerHTML = `Clip: <strong>${currentClip.name}</strong>`;
             metaSceneTake.innerHTML = `Scene/Take: <strong>${currentClip.scene || '-'} / ${currentClip.take || '-'}</strong>`;
