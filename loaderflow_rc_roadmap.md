@@ -108,6 +108,10 @@ Pusat kontrol *Data Wrangling* dan pengorganisasian metadata tempat kru secara f
 - **Interlock Keamanan:** Tombol `Create Report` tidak akan aktif (disabled) dan tidak bisa ditekan apabila belum dilakukan `Confirm` terhadap perubahan manajemen *footage* yang ada.
 - **Conditional Playback:** Tab Shoot List **TIDAK AKAN memutar video RAW**. Fitur *playback* (klik *thumbnail* untuk memutar video) hanya akan aktif dan bisa digunakan JIKA klip tersebut sudah memiliki Proxy (sudah melewati tab Transcode).
 - **UI Full Path Info:** Menambahkan teks abu-abu (*muted*) yang berisi lokasi/path lengkap target *ingest* (misal: `/Volumes/Master/FX#_card_01`) tepat di sebelah nama *Card* pada tampilan *grid*.
+- **Penyelarasan Kolom & Penguncian Sistem (Etos Kerja Profesional):** Bidang-bidang input sekunder (seperti **INT/EXT**, **Location**, dan **OT**) **TETAP DIPERTAHANKAN** dan tidak akan dihapus. Meskipun operator lapangan (seperti Farid) merasa kolom ini menambah kerjaan, detail tersebut sangat krusial (*urgent*) bagi workflow Sutradara/Sutradara Gambar di produksi kelas menengah ke atas dan pasar internasional (Indie Eropa).
+- **Penguncian Nama Card pada Klip:** Kolom input **Card Name** di setiap kartu klip akan diubah statusnya menjadi **kunci/read-only (tidak bisa diedit)**. Ini bertujuan untuk mencegah kesalahan operasional (*human error*) karena nama Card adalah fondasi sistem untuk pelacakan struktur folder fisik pasca-ingest.
+
+
 
 ### 5. Tab `Gallery` (Tinjauan Visual)
 Tab *Quality Control* (QC) visual, diposisikan sebelum mencetak Report akhir.
@@ -119,6 +123,8 @@ Tempat sentral untuk meninjau hasil akhir, men-generate dokumen PDF, CSV, atau A
 - Akan otomatis terbuka setelah *user* menekan `Create Report` di Tab Shoot List.
 - **Isolasi Logika:** Tab ini murni hanya menampilkan dan mencetak dokumen PDF hasil akhir. Tidak ada lagi fungsi pengeditan metadata di sini.
 - **Satpam DaVinci (Pre-flight Check):** Saat menekan tombol `Send to DaVinci Resolve`, *backend* di `api/main.py` wajib mengecek *process list* OS (`pgrep Resolve`) untuk memastikan DaVinci Resolve Studio (Minimal versi 18) sedang menyala. Jika belum terbuka, sistem akan memblokir eksekusi dan memunculkan *alert* teguran di UI. Ini penting untuk mencegah *FusionScript API* mati/bunuh diri (*Segfault*) yang menyebabkan seluruh aplikasi LoaderFlow ikut *crash* tiba-tiba.
+- **Sorting Laporan Berdasarkan Scene-Shot-Take:** Menambahkan opsi pengelompokan/pengurutan data pada laporan (PDF/HTML) agar tidak hanya dikelompokkan berdasarkan nama Card saja, melainkan diurutkan secara sekuensial berdasarkan **Scene $\rightarrow$ Shot $\rightarrow$ Take**. Hal ini memastikan klip-klip yang diambil secara melompat (*jumping shot*) atau klip hasil impor dari proyek eksternal tetap tersusun rapi secara kronologis cerita saat dicetak.
+
 
 ### 7. Tab `Search Footage` (Fitur Baru!)
 - **Mesin Pencari Global:** Tab baru khusus untuk mencari klip dari seluruh *card* dan metadata yang sudah di-*ingest*.
