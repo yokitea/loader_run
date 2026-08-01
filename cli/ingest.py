@@ -503,6 +503,9 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
     if not video_files:
         return []
 
+    # Sort files alphabetically to ensure chronological camera sequence (C0001, C0002...)
+    video_files.sort()
+
     # Auto-adjust src_dir to the deepest common directory containing the video files.
     common_dir = os.path.commonpath([os.path.dirname(f) for f in video_files])
     if common_dir and os.path.exists(common_dir) and not is_rdc_direct:
