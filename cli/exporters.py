@@ -47,6 +47,8 @@ def export_json(clips_data, output_path, project_metadata=None, preserve_backend
         else:
             existing_clips.append(new_clip)
             
+    # Sort clips alphabetically by filename to keep the JSON on disk clean and chronological
+    existing_clips.sort(key=lambda c: c.get("name", "").lower())
     data["clips"] = existing_clips
     
     if project_metadata is not None:

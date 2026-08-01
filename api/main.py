@@ -586,6 +586,10 @@ def get_metadata(dest_dir: str):
     with open(metadata_path, "r") as f:
         data = json.load(f)
         
+    # Sort clips alphabetically by filename to ensure chronological sequence (fixes existing projects too!)
+    if data.get("clips"):
+        data["clips"].sort(key=lambda c: c.get("name", "").lower())
+        
     # Auto-patch missing prefixes for existing clips
     prefix = data.get("project_metadata", {}).get("project_prefix") or data.get("project_metadata", {}).get("project_code")
     patched = False
