@@ -319,27 +319,67 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                             raw_decoder.terminate()
                 threading.Thread(target=killer, daemon=True).start()
             
-            # Use a while loop with readline
+            import queue
+            import threading
+            
+            q = queue.Queue()
+            
+            def reader(stream, q):
+                try:
+                    for line in iter(stream.readline, ''):
+                        q.put(line)
+                except:
+                    pass
+                finally:
+                    try:
+                        stream.close()
+                    except:
+                        pass
+                        
+            stderr_thread = threading.Thread(target=reader, args=(proc.stderr, q), daemon=True)
+            stderr_thread.start()
+            
+            last_progress_time = time.time()
+            timeout_seconds = 30.0  # 30 seconds of no output from ffmpeg = timeout
+            
             while True:
+                try:
+                    line = q.get(timeout=0.1)
+                    if not line:
+                        if proc.poll() is not None:
+                            break
+                        continue
                     
-                line = proc.stderr.readline()
-                if not line:
+                    # Update progress timer since we received output
+                    last_progress_time = time.time()
+                    
+                    match = time_regex.search(line)
+                    if match:
+                        h, m, s = match.groups()
+                        total_seconds = int(h) * 3600 + int(m) * 60 + float(s)
+                        
+                        if total_seconds >= base_sec and base_sec > 0:
+                            rel_seconds = total_seconds - base_sec
+                        else:
+                            rel_seconds = total_seconds
+                            
+                        progress_callback(rel_seconds)
+                except queue.Empty:
                     if proc.poll() is not None:
                         break
-                    time.sleep(0.05)
-                    continue
-                    
-                match = time_regex.search(line)
-                if match:
-                    h, m, s = match.groups()
-                    total_seconds = int(h) * 3600 + int(m) * 60 + float(s)
-                    
-                    if total_seconds >= base_sec and base_sec > 0:
-                        rel_seconds = total_seconds - base_sec
-                    else:
-                        rel_seconds = total_seconds
-                        
-                    progress_callback(rel_seconds)
+                    # Check if we have been stuck for too long without progress output
+                    if time.time() - last_progress_time > timeout_seconds:
+                        print(f"[Timeout] FFmpeg hung on {input_path} (no output for {timeout_seconds}s). Terminating process.", file=sys.stderr)
+                        try:
+                            proc.terminate()
+                        except:
+                            pass
+                        if raw_decoder:
+                            try:
+                                raw_decoder.terminate()
+                            except:
+                                pass
+                        break
             
         proc.wait()
         
