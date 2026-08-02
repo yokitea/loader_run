@@ -29,6 +29,38 @@ def get_bundled_transcoder(name):
             return p
     return None
 
+def get_ffmpeg_path() -> str:
+    """
+    Resolve the ffmpeg binary path.
+    Priority:
+      1. User-configured path via config.json (engines.ffmpeg)
+      2. Bundled inside app (frozen or dev repo)
+      3. System PATH as last resort
+    Works in: dev mode, PyInstaller frozen app (Mac & Windows)
+    """
+    # 1. User config (engines.ffmpeg key in config.json)
+    config = get_config()
+    user_path = config.get("engines", {}).get("ffmpeg")
+    if user_path and os.path.exists(user_path):
+        return user_path
+
+    # 2. Bundled ffmpeg next to app base (works frozen + dev)
+    base = get_base_path()  # sys._MEIPASS when frozen, repo root when dev
+    exe = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    candidates = [
+        os.path.join(base, "ffmpeg", "bin", exe),
+        os.path.join(base, "ffmpeg", exe),
+        # macOS .app bundle: ../Resources/ffmpeg/bin/ffmpeg
+        os.path.join(os.path.dirname(base), "Resources", "ffmpeg", "bin", exe),
+        os.path.join(os.path.dirname(base), "Resources", "ffmpeg", exe),
+    ]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+
+    # 3. System PATH (last resort)
+    return exe  # 'ffmpeg' or 'ffmpeg.exe'
+
 def get_app_dir():
     if sys.platform.startswith("win"):
         base = os.environ.get("APPDATA", os.path.expanduser("~"))

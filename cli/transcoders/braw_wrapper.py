@@ -1,5 +1,20 @@
 import os
 import subprocess
+from pathlib import Path
+
+def get_ffmpeg_path() -> str:
+    """Resolve bundled ffmpeg binary path. Delegates to config_manager for full cross-platform support."""
+    try:
+        from api.config_manager import get_ffmpeg_path as _get
+        return _get()
+    except Exception:
+        pass
+    from pathlib import Path as _Path
+    repo_root = _Path(__file__).parent.parent.parent
+    for c in [repo_root / "ffmpeg" / "bin" / "ffmpeg", repo_root / "ffmpeg" / "ffmpeg"]:
+        if c.exists():
+            return str(c)
+    return "ffmpeg.exe" if __import__('os').name == 'nt' else "ffmpeg"
 
 def get_braw_transcoder_path():
     try:
@@ -137,7 +152,7 @@ def extract_single_frame(input_path, output_jpg_path, frame_index, auto_cst=Fals
     braw_cmd.extend(["--frame", str(int(frame_index)), input_path])
     
     ffmpeg_cmd = [
-        "ffmpeg", "-y",
+        get_ffmpeg_path(), "-y",
         "-f", "rawvideo",
         "-pixel_format", "rgba",
         "-video_size", f"{width}x{height}",

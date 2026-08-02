@@ -5,6 +5,15 @@ import time
 import queue
 import threading
 
+def get_ffmpeg_path() -> str:
+    """Resolve the bundled or system ffmpeg binary."""
+    try:
+        from api.config_manager import get_ffmpeg_path as _get
+        return _get()
+    except Exception:
+        pass
+    return "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+
 def get_font_file():
     """Detects OS and returns a path to a common TTF font file for FFmpeg drawtext."""
     if sys.platform.startswith("win"):
@@ -42,7 +51,7 @@ def has_drawtext():
     global _has_drawtext_cache
     if _has_drawtext_cache is None:
         try:
-            res = subprocess.run(["ffmpeg", "-filters"], capture_output=True, text=True)
+            res = subprocess.run([get_ffmpeg_path(), "-filters"], capture_output=True, text=True)
             _has_drawtext_cache = "drawtext" in res.stdout
             if not _has_drawtext_cache:
                 print("WARNING: FFMPEG build does not support 'drawtext'. Text overlays will be skipped.", file=sys.stderr)
@@ -57,7 +66,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
     """
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     
-    cmd = ["ffmpeg", "-y"]
+    cmd = [get_ffmpeg_path(), "-y"]
     
     from cli.transcoders.arri_wrapper import is_arri_file, transcode_arri
     from cli.transcoders.braw_wrapper import is_braw_file, transcode_braw
@@ -433,8 +442,8 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                 pass
         return False
 
-def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fps, clip_name, scene, take, rating, notes=None, lut_path=None, output_suffix=None):
-    """Extracts a still frame from the middle of the ProRes/DNxHR proxy and burns in metadata overlays. Applies optional LUT."""
+def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fps, clip_name, scene, take, rating, notes=None, lut_path=None, output_suffix=None, is_image=False):
+    """Extracts a still frame from the middle of the ProRes/DNxHR proxy (or an image) and burns in metadata overlays."""
     if output_suffix:
         base, ext = os.path.splitext(still_path)
         still_path = f"{base}_{output_suffix}{ext}"
@@ -475,12 +484,12 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     ]
     
     base_cmd = [
-        "ffmpeg",
-        "-y",
-        "-ss", str(middle_time),
-        "-i", proxy_path,
-        "-vframes", "1",
+        get_ffmpeg_path(),
+        "-y"
     ]
+    if not is_image:
+        base_cmd.extend(["-ss", str(middle_time)])
+    base_cmd.extend(["-i", proxy_path, "-vframes", "1"])
     quality_args = ["-q:v", "2"]
     
     # --- Attempt 1: Full filter chain (LUT + drawtext overlays) ---

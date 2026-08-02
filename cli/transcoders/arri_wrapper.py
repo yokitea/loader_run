@@ -97,13 +97,66 @@ def get_arri_info(file_path):
             break
             
     # Clean up
-    import shutil
-    try:
-        shutil.rmtree(out_dir)
-    except:
-        pass
+    def cleanup_art_dir(d):
+        try:
+            shutil.rmtree(d)
+        except:
+            pass
+        
+    cleanup_art_dir(out_dir)
         
     return info
+
+def extract_arri_still(file_path, frame_number, output_jpg):
+    """
+    Extracts a single frame from ARRI RAW and saves it as a JPG.
+    """
+    art_cmd = get_art_cmd_path()
+    if not art_cmd:
+        return False
+        
+    out_dir = f"/tmp/arri_still_{uuid.uuid4().hex}"
+    os.makedirs(out_dir, exist_ok=True)
+    out_exr = os.path.join(out_dir, "frame.exr")
+    
+    cmd = [
+        art_cmd, "process",
+        "--input", file_path,
+        "--output", out_exr,
+        "--start", str(int(frame_number)),
+        "--duration", "1"
+    ]
+    
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            print(f"art-cmd failed to extract still: {res.stderr}")
+            return False
+            
+        if not os.path.exists(out_exr):
+            return False
+            
+        # Convert EXR to JPG using ffmpeg
+        from api.config_manager import get_engine_path
+        ffmpeg_path = get_engine_path("ffmpeg") or "ffmpeg"
+        
+        ffmpeg_cmd = [
+            ffmpeg_path, "-y",
+            "-i", out_exr,
+            "-update", "1",
+            output_jpg
+        ]
+        res_ff = subprocess.run(ffmpeg_cmd, capture_output=True, text=True)
+        if res_ff.returncode == 0 and os.path.exists(output_jpg):
+            return True
+            
+    except Exception as e:
+        print(f"Error extracting ARRI still: {e}")
+    finally:
+        if os.path.exists(out_dir):
+            shutil.rmtree(out_dir)
+        
+    return False
 
 def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=False, progress_callback=None):
     """

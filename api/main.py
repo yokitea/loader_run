@@ -1611,11 +1611,52 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                 
             stills = {}
             
+            is_arri = False
+            is_braw = False
+            is_r3d = False
+            
+            try:
+                from cli.transcoders.arri_wrapper import is_arri_file
+                if is_arri_file(input_path): is_arri = True
+                
+                from cli.transcoders.braw_wrapper import is_braw_file
+                if is_braw_file(input_path): is_braw = True
+                
+                from cli.transcoders.red_wrapper import is_red_file
+                if is_red_file(input_path): is_r3d = True
+            except: pass
+            
+            is_image = False
+            temp_jpg = os.path.join(still_base_path, f"{basename}_temp.jpg")
+            mid_frame = c.get("duration_frames", 0) // 2
+            
+            if is_arri:
+                from cli.transcoders.arri_wrapper import extract_arri_still
+                if extract_arri_still(input_path, mid_frame, temp_jpg):
+                    input_path = temp_jpg
+                    is_image = True
+            elif is_braw:
+                from cli.transcoders.braw_wrapper import extract_single_frame
+                try:
+                    extract_single_frame(input_path, temp_jpg, mid_frame)
+                    if os.path.exists(temp_jpg):
+                        input_path = temp_jpg
+                        is_image = True
+                except: pass
+            elif is_r3d:
+                from cli.transcoders.red_wrapper import extract_single_frame
+                try:
+                    extract_single_frame(input_path, temp_jpg, mid_frame)
+                    if os.path.exists(temp_jpg):
+                        input_path = temp_jpg
+                        is_image = True
+                except: pass
+            
             res_log = grab_still_from_proxy(
                 proxy_path=input_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                 start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
                 scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                notes=c.get("notes", ""), lut_path=None, output_suffix="Log"
+                notes=c.get("notes", ""), lut_path=None, output_suffix="Log", is_image=is_image
             )
             if res_log: stills["log"] = res_log
             
@@ -1632,7 +1673,7 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                     proxy_path=input_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                     start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
                     scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                    notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1"
+                    notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1", is_image=is_image
                 )
                 if res_lut1: stills["lut1"] = res_lut1
                 if os.path.exists(clean_lut1) and clean_lut1 != lut_to_use:
@@ -1645,7 +1686,7 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                     proxy_path=input_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                     start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
                     scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                    notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
+                    notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2", is_image=is_image
                 )
                 if res_lut2: stills["lut2"] = res_lut2
                 if os.path.exists(clean_lut2) and clean_lut2 != lut2:
