@@ -192,6 +192,41 @@ function App() {
   const [scannedProjects, setScannedProjects] = useState([])
   const [cardName, setCardName] = useState("")
   const [cardName2, setCardName2] = useState("")
+  const [isSingleFileSrc1, setIsSingleFileSrc1] = useState(false)
+  const [isSingleFileSrc2, setIsSingleFileSrc2] = useState(false)
+  const [isTranscodeStandalone, setIsTranscodeStandalone] = useState(false)
+  const [standaloneTranscodeSrc, setStandaloneTranscodeSrc] = useState("")
+  const [standaloneTranscodeCard, setStandaloneTranscodeCard] = useState("")
+  const [standaloneCardFiles, setStandaloneCardFiles] = useState([])
+  const [standaloneLut, setStandaloneLut] = useState("")
+
+  useEffect(() => {
+    if (standaloneTranscodeCard && destDir) {
+      const fetchFiles = async () => {
+        try {
+          const cardPath = `${destDir}/ingested_raw/${standaloneTranscodeCard}`
+          const res = await fetch(`http://127.0.0.1:8000/api/fs/list_videos?path=${encodeURIComponent(cardPath)}`)
+          const data = await res.json()
+          if (data && data.videos) {
+            setStandaloneCardFiles(data.videos)
+            setStandaloneTranscodeSrc("") // Reset selected file
+          } else {
+            setStandaloneCardFiles([])
+            setStandaloneTranscodeSrc("")
+          }
+        } catch (e) {
+          console.error(e)
+          setStandaloneCardFiles([])
+          setStandaloneTranscodeSrc("")
+        }
+      }
+      fetchFiles()
+    } else {
+      setStandaloneCardFiles([])
+      setStandaloneTranscodeSrc("")
+    }
+  }, [standaloneTranscodeCard, destDir])
+
   
   const [projectTitle, setProjectTitle] = useState(localStorage.getItem("projectTitle") || "")
   const [projectType, setProjectType] = useState(localStorage.getItem("projectType") || "movie")
@@ -269,6 +304,8 @@ function App() {
 
   const [reportsAvailable, setReportsAvailable] = useState(false)
   const [reportCacheBuster, setReportCacheBuster] = useState(Date.now())
+  const [dailyReportDate, setDailyReportDate] = useState(() => new Date().toISOString().split('T')[0])
+  const [dailyReportLoading, setDailyReportLoading] = useState(false)
   const [aboutOpen, setAboutOpen] = useState(false)
   const [trialStatus, setTrialStatus] = useState({ days_remaining: 30, expired: false })
 
@@ -492,8 +529,8 @@ function App() {
     ws.current.onmessage = (event) => {
       const data = JSON.parse(event.data)
       setProgressState(data)
-      if (data.overall_status === 'completed' || data.overall_status === 'error' || data.status === 'completed' || data.status === 'error') {
-        if (data.overall_status === 'completed' || data.status === 'completed') {
+      if (data.overall_status === 'completed' || data.overall_status === 'error' || data.status === 'completed' || data.status === 'error' || data.status === 'success') {
+        if (data.overall_status === 'completed' || data.status === 'completed' || data.status === 'success') {
            // Avoid race condition with destDirRef by checking backend's destinations
            const dests = data.destinations ? Object.keys(data.destinations) : []
            const targetDir = dests.length > 0 ? dests[0] : destDirRef.current
@@ -555,6 +592,8 @@ function App() {
     if (pickerTarget === 'dest') {
       setDestDir(path);
     }
+    if (pickerTarget === 'standalone_transcode') setStandaloneTranscodeSrc(path);
+    if (pickerTarget === 'standalone_lut') setStandaloneLut(path);
     if (pickerTarget === 'open_project') {
       try {
         const res = await fetch("http://127.0.0.1:8000/api/project/scan_root", {
@@ -642,7 +681,30 @@ function App() {
     }
   }
 
+  const handleGenerateDailyReport = async () => {
+    if (!destDir || !dailyReportDate) return;
+    setDailyReportLoading(true);
+    try {
+      const res = await fetch('http://127.0.0.1:8000/api/export_daily_report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dest_dir: destDir, report_date: dailyReportDate })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert('Gagal generate laporan harian: ' + (data.detail || 'Unknown error'));
+      }
+      // PDF opened automatically by backend
+    } catch (e) {
+      console.error(e);
+      alert('Error generating daily report.');
+    } finally {
+      setDailyReportLoading(false);
+    }
+  }
+
   const handleCopyReports = async (targetPath) => {
+
     if (!destDir || !targetPath) return;
     alert("Copying reports to " + targetPath + "...");
     try {
@@ -736,7 +798,7 @@ function App() {
     setLoadingClips(false)
   }
 
-  const handleIngest = async () => {
+  const handleIngest = async (isEmergency = false) => {
     if ((!srcDir && !srcDir2) || !destDir) return
     if (!cardName || cardName.trim() === '') {
       alert("Please enter a Source Card Name for Source 1 before starting ingestion.")
@@ -750,10 +812,21 @@ function App() {
       alert("Please enter a Project Title (Metadata tab) before starting ingestion.")
       return
     }
+    
+    const validAdditionalDirs = additionalDestDirs.filter(d => d.trim() !== '')
+    if (isEmergency && validAdditionalDirs.length === 0) {
+      alert("Please add at least one Backup Destination for the full SD card clone during Quick Ingest.")
+      return
+    }
+    
     try {
       setProgressState({ overall_status: 'running', status: 'running', progress: 0, description: 'Initializing ingest...' })
       setJobId(null)
-      const allDests = Array.from(new Set([destDir, ...additionalDestDirs.filter(d => d.trim() !== '')]))
+      
+      const allDests = [destDir]
+      if (!isEmergency) {
+        allDests.push(...validAdditionalDirs)
+      }
       
       const res = await fetch('http://127.0.0.1:8000/api/ingest', {
         method: 'POST',
@@ -772,7 +845,9 @@ function App() {
           shoot_date: shootDate,
           location: location,
           ingest_type: ingestType,
-          card_names: [cardName, cardName2].filter(Boolean)
+          card_names: [cardName, cardName2].filter(Boolean),
+          quick_mode: isEmergency === true,
+          backup_dir: isEmergency ? validAdditionalDirs[0] : null
         })
       })
       const data = await res.json()
@@ -864,6 +939,41 @@ function App() {
       // The backend will gracefully stop and update progressState
     } catch (e) {
       console.error(e);
+    }
+  }
+
+  const handleTranscodeSingle = async () => {
+    if (!standaloneTranscodeSrc) {
+      alert("Please select a Source Video File first.");
+      return;
+    }
+    if (!destDir) {
+      alert("Please select a Destination Directory.");
+      return;
+    }
+
+    try {
+      const res = await fetch('http://127.0.0.1:8000/api/transcode_single', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+          src_file: standaloneTranscodeSrc,
+          dest_dir: destDir, 
+          lut: standaloneLut === 'custom_file' ? null : (standaloneLut || null), 
+          engine: engine,
+          quality: transcodeQuality,
+          resolution: transcodeResolution
+        })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setJobId(data.job_id);
+        setProgressState({ overall_status: 'running', status: 'running', progress: 0, description: 'Initializing standalone transcode...' });
+      } else {
+        alert("Transcode Error: " + (data.detail || "Unknown error"));
+      }
+    } catch (e) {
+      alert("Transcode Request Failed! Backend error (500).");
     }
   }
 
@@ -1412,20 +1522,46 @@ function App() {
             </div>
             <div className="form-group">
               <label>Ingest Type</label>
-              <div className="input-row" style={{ gap: '1.5rem', color: 'var(--text-muted)' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  <input type="radio" name="ingestType" value="camera" checked={ingestType === 'camera'} onChange={() => setIngestType('camera')} />
-                  📹 Camera Card (Video)
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  <input type="radio" name="ingestType" value="sound" checked={ingestType === 'sound'} onChange={() => setIngestType('sound')} />
-                  🎧 Sound Card (Audio WAV)
-                </label>
+              <div className="input-row" style={{ gap: '1rem' }}>
+                <button 
+                  className="btn" 
+                  onClick={() => setIngestType('camera')}
+                  style={{ 
+                    padding: '0.4rem 1rem', 
+                    fontWeight: 'bold',
+                    fontSize: '0.85rem',
+                    background: ingestType === 'camera' ? 'var(--accent)' : 'var(--bg-main)',
+                    color: ingestType === 'camera' ? 'black' : 'var(--text-muted)',
+                    border: ingestType === 'camera' ? '1px solid var(--accent)' : '1px solid var(--border-color)'
+                  }}
+                >
+                  📹 CAMERA CARD (VIDEO)
+                </button>
+                <button 
+                  className="btn" 
+                  onClick={() => setIngestType('sound')}
+                  style={{ 
+                    padding: '0.4rem 1rem', 
+                    fontWeight: 'bold',
+                    fontSize: '0.85rem',
+                    background: ingestType === 'sound' ? 'var(--accent)' : 'var(--bg-main)',
+                    color: ingestType === 'sound' ? 'black' : 'var(--text-muted)',
+                    border: ingestType === 'sound' ? '1px solid var(--accent)' : '1px solid var(--border-color)'
+                  }}
+                >
+                  🎧 SOUND CARD (AUDIO WAV)
+                </button>
               </div>
             </div>
             <div className="form-group" style={{ display: 'grid', gridTemplateColumns: '1fr 300px', gap: '1rem' }}>
               <div>
-                <label>{ingestType === 'camera' ? 'Source Camera Card 1 (src 1)' : 'Source Sound Card 1 (src 1)'}</label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                  <label style={{ margin: 0 }}>{ingestType === 'camera' ? 'Source Camera Card 1 (src 1)' : 'Source Sound Card 1 (src 1)'}</label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                    <input type="checkbox" checked={isSingleFileSrc1} onChange={(e) => setIsSingleFileSrc1(e.target.checked)} />
+                    Select Single File
+                  </label>
+                </div>
                 <div className="input-row">
                   <input type="text" autoComplete="off" spellCheck="false" value={srcDir} readOnly placeholder="Select source directory 1..." />
                   {srcDir && (
@@ -1447,7 +1583,13 @@ function App() {
 
             <div className="form-group" style={{ display: 'grid', gridTemplateColumns: '1fr 300px', gap: '1rem' }}>
               <div>
-                <label>{ingestType === 'camera' ? 'Source Camera Card 2 (src 2 - Optional)' : 'Source Sound Card 2 (src 2 - Optional)'}</label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                  <label style={{ margin: 0 }}>{ingestType === 'camera' ? 'Source Camera Card 2 (src 2 - Optional)' : 'Source Sound Card 2 (src 2 - Optional)'}</label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                    <input type="checkbox" checked={isSingleFileSrc2} onChange={(e) => setIsSingleFileSrc2(e.target.checked)} />
+                    Select Single File
+                  </label>
+                </div>
                 <div className="input-row">
                   <input type="text" autoComplete="off" spellCheck="false" value={srcDir2} readOnly placeholder="Select source directory 2..." />
                   {srcDir2 && (
@@ -1547,16 +1689,29 @@ function App() {
               ))}
             </div>
 
+            <div style={{ display: 'flex', gap: '1rem', marginTop: '2rem' }}>
+              <button 
+                className="btn btn-primary" 
+                onClick={() => handleIngest(false)} 
+                disabled={(!srcDir && !srcDir2) || !destDir || !cardName || (progressState && progressState.status === 'running')}
+                style={{ flex: 1 }}
+              >
+                🚀 Start Ingestion
+              </button>
 
-            
-            <button 
-              className="btn btn-primary" 
-              onClick={handleIngest} 
-              disabled={(!srcDir && !srcDir2) || !destDir || !cardName || (progressState && progressState.status === 'running')}
-            >
-              🚀 Start Ingestion
-            </button>
-
+              <button 
+                className="btn" 
+                style={{ background: 'var(--warning)', color: 'black', fontWeight: 'bold', flex: 1 }}
+                onClick={() => {
+                    if (window.confirm("Are you sure you want to perform a QUICK INGEST? No MHL report will be generated and checksums will be skipped.")) {
+                        handleIngest(true);
+                    }
+                }}
+                disabled={(!srcDir && !srcDir2) || !destDir || !cardName || (progressState && progressState.status === 'running')}
+              >
+                ⚡ Quick Ingest (No Hash)
+              </button>
+            </div>
             {progressState && (progressState.overall_status === 'running' || progressState.overall_status === 'error' || progressState.status === 'running') && (
               <div className="progress-container" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                 {progressState.destinations ? (
@@ -1645,14 +1800,12 @@ function App() {
                 <div style={{ paddingTop: '0' }}>
 
             
-                  <div className="panel-header" style={{ marginBottom: '1rem' }}>
-
-            
-                    <span className="panel-header-icon">🔄</span>
-
-            
-                    <h2>Post-Ingest Transcode</h2>
-              </div>
+                  <div className="panel-header" style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <span className="panel-header-icon">🔄</span>
+                      <h2>Post-Ingest Transcode</h2>
+                    </div>
+                  </div>
               {/* Kelompok ATAS: Preview on Gallery */}
               <div style={{ background: 'rgba(0,0,0,0.2)', padding: '1.5rem', borderRadius: '8px', marginBottom: '2rem', border: '1px solid var(--border-color)' }}>
                 <h3 style={{ marginBottom: '1rem', color: 'var(--accent)', fontSize: '1.1rem' }}>🖼️ Preview on Gallery (Stills & LUT)</h3>
@@ -1743,8 +1896,122 @@ function App() {
 
               {/* Kelompok BAWAH: Render Transcode */}
               <div style={{ background: 'rgba(0,0,0,0.2)', padding: '1.5rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-                <h3 style={{ marginBottom: '1rem', color: 'var(--accent)', fontSize: '1.1rem' }}>⚙️ Render Transcode</h3>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+                  <h3 style={{ color: 'var(--accent)', fontSize: '1.1rem', margin: 0 }}>⚙️ Render Transcode</h3>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                    <input type="checkbox" checked={isTranscodeStandalone} onChange={(e) => setIsTranscodeStandalone(e.target.checked)} />
+                    Standalone Mode (Single File)
+                  </label>
+                </div>
                 
+              {isTranscodeStandalone ? (
+                <div style={{ background: 'rgba(255, 193, 7, 0.05)', padding: '1.5rem', borderRadius: '8px', border: '1px solid var(--warning)', marginBottom: '2rem' }}>
+                  <h3 style={{ marginBottom: '1rem', color: 'var(--warning)', fontSize: '1.1rem' }}>⚡ Standalone Transcode (Single File)</h3>
+                  <div className="form-group" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1rem' }}>
+                    <div>
+                      <label>Select Card</label>
+                      <select 
+                        value={standaloneTranscodeCard}
+                        onChange={(e) => setStandaloneTranscodeCard(e.target.value)}
+                        style={{ width: '100%', padding: '0.75rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px' }}
+                      >
+                        <option value="">-- Select Card --</option>
+                        {availableCards.map(card => (
+                          <option key={card} value={card}>{card}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label>Source Video File</label>
+                      <select 
+                        value={standaloneTranscodeSrc}
+                        onChange={(e) => setStandaloneTranscodeSrc(e.target.value)}
+                        disabled={!standaloneTranscodeCard}
+                        style={{ width: '100%', padding: '0.75rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px' }}
+                      >
+                        <option value="">{standaloneCardFiles.length > 0 ? "-- Select a single video file --" : (standaloneTranscodeCard ? "Loading..." : "Select card first")}</option>
+                        {standaloneCardFiles.map((file, i) => (
+                          <option key={i} value={file.path} title={file.rel_path}>{file.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label>Embedded LUT</label>
+                      <select 
+                        value={standaloneLut === 'custom_file' ? 'custom_file' : standaloneLut}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === 'custom_file') openPicker('standalone_lut');
+                          else setStandaloneLut(val);
+                        }}
+                        style={{ width: '100%', padding: '0.75rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px' }}
+                      >
+                        <option value="">None (As Source)</option>
+                        {availableLuts.map((lut, i) => (
+                          <option key={i} value={lut.path}>{lut.name}</option>
+                        ))}
+                        <option value="custom_file">Custom LUT File...</option>
+                      </select>
+                      {standaloneLut && !availableLuts.find(l => l.path === standaloneLut) && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.5rem' }}>
+                          <input type="text" autoComplete="off" spellCheck="false" value={standaloneLut} readOnly style={{ flex: 1, fontSize: '0.75rem', padding: '0.3rem' }} />
+                          <button className="btn btn-secondary" style={{ padding: '0.3rem', fontSize: '0.75rem' }} onClick={() => openPicker('standalone_lut')}>Browse</button>
+                          <button className="btn btn-secondary" style={{ padding: '0.3rem', fontSize: '0.75rem' }} onClick={() => setStandaloneLut('')}>Clear</button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  
+                  <div style={{ display: 'flex', gap: '1.5rem', marginTop: '1.5rem', marginBottom: '1.5rem', color: 'var(--text-muted)', fontSize: '0.875rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                      Resolution:
+                      <select value={transcodeResolution} onChange={(e) => setTranscodeResolution(e.target.value)} style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}>
+                        <option value="720p">HD (720p)</option>
+                        <option value="1080p">FHD (1080p)</option>
+                        <option value="2k">2K</option>
+                        <option value="4k">4K</option>
+                        <option value="same">Same as Source</option>
+                      </select>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                      Codec:
+                      <select 
+                        value={transcodeQuality} 
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setTranscodeQuality(val);
+                          if (val === 'prores_proxy' || val === 'dnxhr_lb') {
+                            setTranscodeResolution('1080p');
+                          } else {
+                            setTranscodeResolution('same');
+                          }
+                        }} 
+                        style={{ padding: '0.35rem', width: 'auto', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px' }}
+                      >
+                        <optgroup label="Offline Editing (Proxy)">
+                          <option value="prores_proxy">ProRes Proxy</option>
+                          <option value="dnxhr_lb">DNxHR LB</option>
+                          <option value="h264_proxy">H.264 (Low Bitrate)</option>
+                        </optgroup>
+                        <optgroup label="Online/Delivery (High Quality)">
+                          <option value="prores_422">ProRes 422</option>
+                          <option value="prores_422hq">ProRes 422 HQ</option>
+                          <option value="dnxhr_sq">DNxHR SQ</option>
+                          <option value="dnxhr_hqx">DNxHR HQX (10-bit)</option>
+                          <option value="h265_hq">H.265 (High Bitrate)</option>
+                        </optgroup>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '1rem', marginTop: '1rem' }}>
+                    <button className="btn" style={{ background: 'var(--warning)', color: 'black', fontWeight: 'bold' }} onClick={handleTranscodeSingle} disabled={progressState?.status === 'running' || !standaloneTranscodeSrc || !destDir}>
+                      🎬 Start Standalone Transcode
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
                 <div style={{ display: 'flex', gap: '1.5rem', marginBottom: '1.5rem', color: 'var(--text-muted)', fontSize: '0.875rem', flexWrap: 'wrap', alignItems: 'center' }}>
                   <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
                     Resolution:
@@ -1973,8 +2240,9 @@ function App() {
                     )}
                   </div>
                 )}
+                </>
+              )}
               </div>
-
             {progressState && (progressState.overall_status === 'running' || progressState.overall_status === 'error' || progressState.status === 'running' || progressState.status === 'error') && progressState.progress !== undefined && (
               <div className="progress-container" style={{ marginTop: '1.5rem' }}>
                 <div className="progress-text">
@@ -1987,6 +2255,19 @@ function App() {
                     style={{ width: `${progressState.progress || 0}%`, background: progressState.status === 'error' || progressState.overall_status === 'error' ? 'var(--danger)' : 'var(--accent)' }}
                   ></div>
                 </div>
+                
+                {progressState.transcode_log && progressState.transcode_log.length > 0 && (
+                  <div style={{ marginTop: '15px', padding: '15px', background: '#000000', borderRadius: '6px', border: '1px solid #1f2937', fontFamily: 'monospace', maxHeight: '200px', overflowY: 'auto' }}>
+                    <h4 style={{ color: '#00ff00', marginTop: 0, marginBottom: '10px', borderBottom: '1px solid #00ff00', paddingBottom: '5px', fontSize: '13px' }}>[ TRANSCODE LOG: {progressState.transcode_log.length} CLIPS PROCESSED ]</h4>
+                    {progressState.transcode_log.map((logItem, lIdx) => (
+                      <div key={`tlog-${lIdx}`} style={{ color: logItem.status === 'success' ? '#88cc88' : logItem.status === 'skipped' ? '#cccccc' : '#ff6666', fontSize: '12px', marginBottom: '4px' }}>
+                        <span style={{ color: logItem.status === 'success' ? '#00ff00' : logItem.status === 'skipped' ? '#ffffff' : '#ff0000', fontWeight: 'bold' }}>
+                          [{logItem.status.toUpperCase()}]
+                        </span> {logItem.clip}
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {progressState.status === 'running' && (
                   <button className="btn btn-secondary" onClick={handleCancelTranscode} style={{ marginTop: '0.5rem', padding: '0.3rem 0.6rem', fontSize: '0.8rem', borderColor: 'var(--danger)', color: 'var(--danger)' }}>
                     ⏹ Stop Transcode
@@ -2338,17 +2619,45 @@ function App() {
         <div style={{ display: activeTab === 6 ? 'block' : 'none', height: '100%' }}>
           {reportsAvailable ? (
             <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
-              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap' }}>
-                <button className="btn btn-secondary" onClick={() => handleOpenReport('pdf')} style={{ flex: 1 }}>📄 Open PDF Native</button>
+              {/* ── Baris 1: Aksi laporan utama ─────────────────────────── */}
+              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.5rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <span style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--accent)', textTransform: 'uppercase', letterSpacing: 1, whiteSpace: 'nowrap' }}>📄 PDF GLOBAL:</span>
+                <button className="btn btn-secondary" onClick={() => handleOpenReport('pdf')} style={{ flex: 1 }}>📋 Open DIT Report (Global)</button>
+                <button className="btn btn-secondary" onClick={() => handleOpenReport('pdf_editor')} style={{ flex: 1 }}>🎬 Open Editor Report (Per Scene)</button>
                 <button className="btn btn-secondary" onClick={() => handleOpenReport('html_shoot')} style={{ flex: 1 }}>🌐 Open External View (Browser)</button>
                 <button className="btn btn-success" onClick={() => openPicker('export_reports_dest')} style={{ flex: 1 }}>💾 Copy to Flashdisk/Drive</button>
                 <button className="btn btn-success" onClick={() => handleOpenReport('root_folder')} style={{ flex: 1 }}>📂 Buka Folder di Finder</button>
                 <button className="btn btn-secondary" onClick={() => openPicker('fcp_export')} style={{ flex: 1, borderColor: '#E86A25', color: '#E86A25' }}>🎥 Export to FCP (XML)</button>
                 <button className="btn btn-success" onClick={handleResolve} disabled={clips.length === 0} style={{ flex: 1 }}>🎥 Send to DaVinci Resolve</button>
               </div>
-              <iframe 
-                src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/shoot_list_report.html?t=${reportCacheBuster}`} 
-                className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }} 
+              {/* ── Baris 2: Laporan Harian ──────────────────────────────── */}
+              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <span style={{ fontSize: '0.7rem', fontWeight: 600, color: '#F59E0B', textTransform: 'uppercase', letterSpacing: 1, whiteSpace: 'nowrap' }}>📅 LAPORAN HARIAN:</span>
+                <input
+                  type="date"
+                  id="daily-report-date"
+                  value={dailyReportDate}
+                  onChange={e => setDailyReportDate(e.target.value)}
+                  style={{
+                    background: 'var(--input-bg, #1a1a2e)', color: 'var(--text-main)', border: '1px solid var(--border)',
+                    borderRadius: '6px', padding: '0.35rem 0.6rem', fontSize: '0.85rem', cursor: 'pointer'
+                  }}
+                />
+                <button
+                  className="btn btn-warning"
+                  onClick={handleGenerateDailyReport}
+                  disabled={dailyReportLoading || !dailyReportDate}
+                  style={{ minWidth: 200, fontWeight: 700, background: '#F59E0B', color: '#000', border: 'none' }}
+                >
+                  {dailyReportLoading ? '⏳ Generating...' : '📅 Generate & Open Laporan Harian'}
+                </button>
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                  Hanya menampilkan card yang syuting di tanggal tersebut
+                </span>
+              </div>
+              <iframe
+                src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/shoot_list_report.html?t=${reportCacheBuster}`}
+                className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }}
                 title="Shoot List"
               />
             </div>
@@ -2683,7 +2992,7 @@ function App() {
         isOpen={pickerOpen} 
         onClose={() => setPickerOpen(false)} 
         onSelect={handlePickerSelect}
-        pickFile={pickerTarget === 'lut' || pickerTarget === 'lut2' || pickerTarget.startsWith('lut_card_')}
+        pickFile={pickerTarget === 'lut' || pickerTarget === 'lut2' || pickerTarget.startsWith('lut_card_') || (pickerTarget === 'src' && isSingleFileSrc1) || (pickerTarget === 'src2' && isSingleFileSrc2) || pickerTarget === 'standalone_transcode'}
       />
 
       {projectSelectionOpen && (

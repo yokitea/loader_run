@@ -690,6 +690,380 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
         print(f"Error generating PDF: {e}")
         raise e
 
+# ---------------------------------------------------------------------------
+# Helper: Convert date string to Indonesian long-form date
+# ---------------------------------------------------------------------------
+def _format_tanggal_indonesia(date_obj):
+    """Returns e.g. 'MINGGU, 02 AGUSTUS 2026'"""
+    HARI = ['SENIN', 'SELASA', 'RABU', 'KAMIS', 'JUMAT', 'SABTU', 'MINGGU']
+    BULAN = ['JANUARI','FEBRUARI','MARET','APRIL','MEI','JUNI',
+             'JULI','AGUSTUS','SEPTEMBER','OKTOBER','NOVEMBER','DESEMBER']
+    nama_hari  = HARI[date_obj.weekday()]
+    nama_bulan = BULAN[date_obj.month - 1]
+    return f"{nama_hari}, {date_obj.day:02d} {nama_bulan} {date_obj.year}"
+
+
+def _resolve_shooting_date(clip, project_metadata):
+    """Returns a date string for a clip using the same logic as export_pdf_report."""
+    from datetime import datetime, timedelta
+    global_date = (project_metadata or {}).get('shoot_date', '')
+    per_clip    = clip.get('shoot_date', '')
+    is_ot       = clip.get('is_ot', False)
+    if per_clip:
+        return per_clip
+    raw_path = clip.get('path') or clip.get('ingested_path') or clip.get('original_path')
+    if raw_path and os.path.exists(raw_path):
+        dt = datetime.fromtimestamp(os.path.getmtime(raw_path))
+        if is_ot:
+            dt = dt - timedelta(days=1)
+        return dt.strftime("%d %B %Y")
+    return global_date or 'Unknown Date'
+
+
+def _pdf_header_info(pdf, project_metadata, extra_title_line=None):
+    """Renders consistent project header block onto a DITReport PDF."""
+    pm = project_metadata or {}
+    if pm:
+        pdf.set_font("helvetica", "B", 10)
+        pdf.cell(20, 6, "Project:", ln=False)
+        pdf.set_font("helvetica", "", 10)
+        pdf.cell(70, 6, str(pm.get('project_title', '-')), ln=False)
+        pdf.set_font("helvetica", "B", 10)
+        pdf.cell(20, 6, "Director:", ln=False)
+        pdf.set_font("helvetica", "", 10)
+        pdf.cell(70, 6, str(pm.get('director', '-')), ln=True)
+
+        pdf.set_font("helvetica", "B", 10)
+        pdf.cell(20, 6, "DoP:", ln=False)
+        pdf.set_font("helvetica", "", 10)
+        pdf.cell(70, 6, str(pm.get('dop', '-')), ln=False)
+        pdf.set_font("helvetica", "B", 10)
+        pdf.cell(20, 6, "PH/Studio:", ln=False)
+        pdf.set_font("helvetica", "", 10)
+        pdf.cell(70, 6, str(pm.get('ph_studio', '-')), ln=True)
+
+        pdf.set_font("helvetica", "B", 10)
+        pdf.cell(20, 6, "Loader:", ln=False)
+        pdf.set_font("helvetica", "", 10)
+        pdf.cell(70, 6, str(pm.get('loader', '-')), ln=True)
+
+        proj_dirs = pm.get('project_dirs', [])
+        if proj_dirs:
+            audio_dir = os.path.join(proj_dirs[0], 'ingested_audio')
+            if os.path.isdir(audio_dir):
+                pdf.set_font("helvetica", "B", 10)
+                pdf.cell(30, 6, "External Audio:", ln=False)
+                pdf.set_font("helvetica", "", 10)
+                pdf.cell(0, 6, str(audio_dir), ln=True)
+
+    if extra_title_line:
+        pdf.ln(2)
+        pdf.set_font("helvetica", "B", 14)
+        pdf.set_text_color(4, 211, 97)
+        pdf.cell(0, 8, extra_title_line, ln=True)
+        pdf.set_text_color(0, 0, 0)
+    pdf.ln(3)
+
+
+def _pdf_clip_row(pdf, clip, show_path=False):
+    """Renders one clip entry on the PDF. Re-used by both new report types."""
+    if pdf.get_y() > 240:
+        pdf.add_page()
+
+    start_y = pdf.get_y()
+
+    # Thumbnail
+    still_abs = ""
+    sp = clip.get("still_path") or (clip.get("still_paths") or {}).get("lut1") or \
+         (clip.get("still_paths") or {}).get("log")
+    if sp and os.path.exists(sp):
+        still_abs = os.path.abspath(sp)
+        try:
+            pdf.image(still_abs, x=10, y=start_y, w=60)
+        except Exception:
+            pass
+    else:
+        pdf.set_xy(10, start_y)
+        pdf.set_font("helvetica", "I", 10)
+        pdf.cell(60, 30, "No Image", border=1, align="C")
+
+    # Clip Info
+    pdf.set_xy(75, start_y)
+    pdf.set_font("helvetica", "B", 10)
+    ot_tag     = " [OT]" if clip.get("is_ot") else ""
+    clip_title = f"{clip.get('name','?')}{ot_tag}  (Rating: {clip.get('rating') or 'UNRATED'})"
+    if clip.get("is_ot"):
+        pdf.set_text_color(211, 47, 47)
+    pdf.cell(0, 6, clip_title, ln=True)
+    pdf.set_text_color(0, 0, 0)
+
+    # Row 1: Scene / Take
+    pdf.set_x(75)
+    pdf.set_font("helvetica", "B", 9); pdf.cell(18, 5, "Scene:")
+    pdf.set_font("helvetica", "",  9); pdf.cell(42, 5, str(clip.get('scene', '-')))
+    pdf.set_font("helvetica", "B", 9); pdf.cell(18, 5, "Take:")
+    pdf.set_font("helvetica", "",  9); pdf.cell(30, 5, str(clip.get('take', '-')), ln=True)
+
+    # Row 2: INT/EXT / Loc
+    pdf.set_x(75)
+    pdf.set_font("helvetica", "B", 9); pdf.cell(18, 5, "INT/EXT:")
+    pdf.set_font("helvetica", "",  9); pdf.cell(42, 5, str(clip.get('int_ext', '-')))
+    pdf.set_font("helvetica", "B", 9); pdf.cell(18, 5, "Loc:")
+    pdf.set_font("helvetica", "",  9); pdf.cell(30, 5, str(clip.get('location', '-')), ln=True)
+
+    # Row 3: TC / Format
+    pdf.set_x(75)
+    pdf.set_font("helvetica", "B", 9); pdf.cell(18, 5, "Start TC:")
+    pdf.set_font("helvetica", "",  9); pdf.cell(42, 5, str(clip.get('start_tc', '-')))
+    pdf.set_font("helvetica", "B", 9); pdf.cell(18, 5, "Dur:")
+    pdf.set_font("helvetica", "",  9); pdf.cell(30, 5, f"{float(clip.get('duration_seconds') or 0):.1f}s", ln=True)
+
+    # Row 4: Resolution / FPS
+    pdf.set_x(75)
+    pdf.set_font("helvetica", "B", 9); pdf.cell(18, 5, "Format:")
+    pdf.set_font("helvetica", "",  9); pdf.cell(42, 5, f"{clip.get('resolution','-')} @ {float(clip.get('fps') or 0):.2f}fps")
+    pdf.set_font("helvetica", "B", 9); pdf.cell(18, 5, "Card:")
+    pdf.set_font("helvetica", "",  9); pdf.cell(30, 5, str(clip.get('card', '-')), ln=True)
+
+    if show_path:
+        # Ingest path
+        ingest = clip.get('ingested_path', '')
+        if ingest:
+            ingest_dir = os.path.dirname(ingest)
+            pdf.set_x(75)
+            pdf.set_font("helvetica", "B", 8); pdf.cell(22, 5, "Ingest Path:")
+            pdf.set_font("helvetica", "",  7)
+            old_m = pdf.l_margin
+            pdf.set_left_margin(97)
+            pdf.set_y(pdf.get_y())
+            pdf.multi_cell(0, 4, ingest_dir)
+            pdf.set_left_margin(old_m)
+
+        # Proxy path
+        proxy = clip.get('proxy_path', '')
+        if proxy and os.path.exists(proxy):
+            proxy_dir = os.path.dirname(proxy)
+            pdf.set_x(75)
+            pdf.set_font("helvetica", "B", 8); pdf.cell(22, 5, "Proxy Path:")
+            pdf.set_font("helvetica", "",  7)
+            old_m = pdf.l_margin
+            pdf.set_left_margin(97)
+            pdf.set_y(pdf.get_y())
+            pdf.multi_cell(0, 4, proxy_dir)
+            pdf.set_left_margin(old_m)
+
+        # Still path
+        sp_dir = ""
+        still_p = clip.get('still_path') or (clip.get('still_paths') or {}).get('lut1')
+        if still_p:
+            sp_dir = os.path.dirname(still_p)
+        if sp_dir:
+            pdf.set_x(75)
+            pdf.set_font("helvetica", "B", 8); pdf.cell(22, 5, "Stills Path:")
+            pdf.set_font("helvetica", "",  7)
+            old_m = pdf.l_margin
+            pdf.set_left_margin(97)
+            pdf.set_y(pdf.get_y())
+            pdf.multi_cell(0, 4, sp_dir)
+            pdf.set_left_margin(old_m)
+
+        # Audio path (if explicitly synced)
+        sync_aud = clip.get('sync_audio_path', '')
+        if sync_aud and os.path.exists(sync_aud):
+            pdf.set_x(75)
+            pdf.set_font("helvetica", "B", 8); pdf.cell(22, 5, "Audio Path:")
+            pdf.set_font("helvetica", "",  7)
+            old_m = pdf.l_margin
+            pdf.set_left_margin(97)
+            pdf.set_y(pdf.get_y())
+            pdf.multi_cell(0, 4, sync_aud)
+            pdf.set_left_margin(old_m)
+
+    # Notes
+    pdf.set_x(75)
+    pdf.set_font("helvetica", "B", 9); pdf.cell(18, 5, "Notes:")
+    pdf.set_font("helvetica", "", 9)
+    old_m = pdf.l_margin
+    pdf.set_left_margin(93)
+    pdf.set_y(pdf.get_y())
+    pdf.multi_cell(0, 5, str(clip.get('notes', '-') or '-'))
+    pdf.set_left_margin(old_m)
+
+    end_y = max(pdf.get_y(), start_y + 35)
+    pdf.set_y(end_y + 4)
+
+
+# ---------------------------------------------------------------------------
+# LAPORAN 2: PDF Harian
+# ---------------------------------------------------------------------------
+def export_pdf_daily_report(clips_data, output_path, project_metadata=None, target_date=None):
+    """
+    Generates a daily DIT Report PDF.
+    - target_date: datetime.date object or ISO string (YYYY-MM-DD) for the day to report.
+    - Only clips whose shooting date matches target_date are included.
+    - Date is displayed as: NAMA_HARI, DD BULAN YYYY (Indonesian, all caps).
+    """
+    try:
+        from fpdf import FPDF
+    except ImportError:
+        print("fpdf2 not installed, skipping daily PDF generation.")
+        return
+
+    from datetime import datetime, date as date_cls
+
+    if project_metadata is None:
+        project_metadata = {}
+
+    # Resolve target_date to a date object
+    if target_date is None:
+        target_date = date_cls.today()
+    elif isinstance(target_date, str):
+        target_date = datetime.strptime(target_date[:10], "%Y-%m-%d").date()
+
+    d = os.path.dirname(output_path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+
+    class DITDailyReport(FPDF):
+        def header(self):
+            self.set_font("helvetica", "B", 18)
+            self.cell(0, 10, "LoaderFlow - LAPORAN HARIAN DIT", align="L", ln=True)
+            self.line(10, 20, 200, 20)
+            self.ln(5)
+        def footer(self):
+            self.set_y(-15)
+            self.set_font("helvetica", "I", 8)
+            self.cell(0, 10, f"Hal {self.page_no()}", align="C")
+
+    pdf = DITDailyReport()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+
+    tanggal_str = _format_tanggal_indonesia(target_date)
+    _pdf_header_info(pdf, project_metadata,
+                     extra_title_line=f"HARI LAPORAN:  {tanggal_str}")
+
+    # Filter clips for this date
+    matched = []
+    target_str_iso = target_date.strftime("%Y-%m-%d")
+
+    for clip in clips_data:
+        sd = _resolve_shooting_date(clip, project_metadata)
+        # Try to parse sd into a date for comparison
+        clip_date = None
+        for fmt in ("%d %B %Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+            try:
+                clip_date = datetime.strptime(sd, fmt).date()
+                break
+            except Exception:
+                continue
+        if clip_date == target_date:
+            matched.append(clip)
+
+    if not matched:
+        pdf.set_font("helvetica", "I", 11)
+        pdf.cell(0, 10, f"Tidak ada clip yang tercatat pada tanggal {tanggal_str}.", ln=True)
+    else:
+        # Group by card
+        grouped = {}
+        for clip in matched:
+            card = clip.get("card") or "Unknown_Card"
+            grouped.setdefault(card, []).append(clip)
+
+        for card, card_clips in sorted(grouped.items()):
+            pdf.set_font("helvetica", "B", 13)
+            pdf.set_text_color(4, 211, 97)
+            pdf.cell(0, 9, f"Card: {card} - Total {len(card_clips)} clip(s)", ln=True, border='B')
+            pdf.set_text_color(0, 0, 0)
+            pdf.ln(3)
+            for clip in card_clips:
+                _pdf_clip_row(pdf, clip, show_path=False)
+
+    try:
+        pdf.output(output_path)
+        print(f"Exported Daily PDF Report to: {output_path}")
+        return True
+    except Exception as e:
+        print(f"Error generating daily PDF: {e}")
+        raise e
+
+
+# ---------------------------------------------------------------------------
+# LAPORAN 3: PDF Editor (per Scene)
+# ---------------------------------------------------------------------------
+def export_pdf_editor_report(clips_data, output_path, project_metadata=None):
+    """
+    Generates an Editor-oriented PDF Report grouped by Scene.
+    Each clip entry includes ingested_path, proxy_path, and stills_path
+    so the editor can locate any file directly from the PDF.
+    """
+    try:
+        from fpdf import FPDF
+    except ImportError:
+        print("fpdf2 not installed, skipping editor PDF generation.")
+        return
+
+    if project_metadata is None:
+        project_metadata = {}
+
+    d = os.path.dirname(output_path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+
+    class DITEditorReport(FPDF):
+        def header(self):
+            self.set_font("helvetica", "B", 18)
+            self.cell(0, 10, "LoaderFlow - LAPORAN EDITOR (Per Scene)", align="L", ln=True)
+            self.line(10, 20, 200, 20)
+            self.ln(5)
+        def footer(self):
+            self.set_y(-15)
+            self.set_font("helvetica", "I", 8)
+            self.cell(0, 10, f"Hal {self.page_no()}", align="C")
+
+    pdf = DITEditorReport()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+
+    _pdf_header_info(pdf, project_metadata,
+                     extra_title_line="Laporan ini dikelompokkan berdasarkan SCENE")
+
+    # Group by scene — preserve scene numbering order
+    grouped = {}
+    for clip in clips_data:
+        scene = str(clip.get("scene", "")).strip() or "No Scene"
+        grouped.setdefault(scene, []).append(clip)
+
+    def scene_sort_key(s):
+        try:
+            return (0, int(s))
+        except (ValueError, TypeError):
+            return (1, str(s).lower())
+
+    for scene, scene_clips in sorted(grouped.items(), key=lambda x: scene_sort_key(x[0])):
+        if pdf.get_y() > 230:
+            pdf.add_page()
+
+        pdf.set_font("helvetica", "B", 14)
+        pdf.set_text_color(4, 211, 97)
+        pdf.cell(0, 9,
+                 f"SCENE {scene} - {len(scene_clips)} clip(s)",
+                 ln=True, border='B')
+        pdf.set_text_color(0, 0, 0)
+        pdf.ln(3)
+
+        for clip in scene_clips:
+            _pdf_clip_row(pdf, clip, show_path=True)
+
+    try:
+        pdf.output(output_path)
+        print(f"Exported Editor PDF Report to: {output_path}")
+        return True
+    except Exception as e:
+        print(f"Error generating editor PDF: {e}")
+        raise e
+
+
 def export_ale(clips_data, output_path, project_metadata=None):
     """Generates an Avid Log Exchange (ALE) file for metadata handoff."""
     if project_metadata is None: project_metadata = {}

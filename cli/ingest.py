@@ -198,8 +198,8 @@ def extract_metadata(file_path, ingest_type="camera"):
 
 # --- Copy & Verification ---
 
-def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=None, filename="", file_idx=0, total_files=0):
-    """Copies a file from src to multiple dests simultaneously and verifies it using xxHash (or MD5 fallback)."""
+def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=None, filename="", file_idx=0, total_files=0, quick_mode=False):
+    """Copies a file from src to multiple dests simultaneously and verifies it using xxHash (or MD5 fallback). If quick_mode is True, skips hashing and verification."""
     try:
         import xxhash
         src_hash_obj = xxhash.xxh64()
@@ -241,7 +241,8 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
                 if not buf:
                     break
                 
-                src_hash_obj.update(buf)
+                if not quick_mode:
+                    src_hash_obj.update(buf)
                 
                 # Write to all successfully opened destinations
                 dead_dests = []
@@ -269,6 +270,14 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
         finally:
             for fdest in dest_files:
                 fdest.close()
+
+    if quick_mode:
+        src_hash = "EMERGENCY_NO_HASH"
+        hash_name = "none"
+        if progress_callback:
+            for _, base_dest in active_dests:
+                progress_callback(base_dest, filename, file_idx, total_files, "verified_log", src_hash)
+        return src_hash, hash_name
 
     src_hash = src_hash_obj.hexdigest()
 
@@ -473,71 +482,114 @@ def generate_mhl(dest_dir, hash_name, clips):
         f.write("\n".join(xml_lines))
 
 
-def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None, ingest_type="camera", card_name=None):
+def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None, ingest_type="camera", card_name=None, quick_mode=False, backup_dir=None):
     """
     Recursively scans src_dir for video/audio clips, copies them to dest_dirs preserving folder structure relative to src_dir,
     and returns a list of clip metadata dictionaries.
+    If quick_mode and backup_dir are provided, it performs an Emergency Fast Copy of the entire SD card to backup_dir.
     """
     supported_extensions = (".mov", ".mxf", ".mp4", ".r3d", ".braw") if ingest_type == "camera" else (".wav", ".mp3", ".aif")
     ingested_clips = []
 
     if not os.path.exists(src_dir):
-        raise FileNotFoundError(f"Source directory '{src_dir}' does not exist.")
+        raise FileNotFoundError(f"Source path '{src_dir}' does not exist.")
         
+    is_single_file = os.path.isfile(src_dir)
     # Check if user selected an .RDC folder directly
-    is_rdc_direct = src_dir.lower().endswith('.rdc')
+    is_rdc_direct = src_dir.lower().endswith('.rdc') if not is_single_file else False
     original_src_dir = src_dir
 
     for dest_dir in dest_dirs:
         os.makedirs(dest_dir, exist_ok=True)
 
     # Walk directory to find video files
-    video_files = []
-    for root, _, files in os.walk(src_dir):
-        for file in files:
-            if file.startswith('.'):
-                continue
-            if file.lower().endswith(supported_extensions):
-                video_files.append(os.path.join(root, file))
+    all_files = []
+    video_files_set = set()
+    
+    if is_single_file:
+        all_files.append(original_src_dir)
+        if original_src_dir.lower().endswith(supported_extensions):
+            video_files_set.add(original_src_dir)
+        src_dir = os.path.dirname(original_src_dir) # Adjust src_dir for relative path calculations below
+    else:
+        for root, dirs, files in os.walk(src_dir):
+            if quick_mode and backup_dir:
+                if is_rdc_direct:
+                    rel_root = os.path.join(os.path.basename(original_src_dir), os.path.relpath(root, original_src_dir))
+                else:
+                    rel_root = os.path.relpath(root, original_src_dir)
+                os.makedirs(os.path.join(backup_dir, rel_root), exist_ok=True)
+            for file in files:
+                if file.startswith('.'):
+                    continue
+                full_path = os.path.join(root, file)
+                all_files.append(full_path)
+                if file.lower().endswith(supported_extensions):
+                    video_files_set.add(full_path)
 
-    if not video_files:
+    if not all_files:
         return []
 
     # Sort files alphabetically to ensure chronological camera sequence (C0001, C0002...)
-    video_files.sort()
+    all_files.sort()
+    
+    # Extract just video files for common_dir adjustment (only applies to dest_dirs)
+    video_files = [f for f in all_files if f in video_files_set]
 
-    # Auto-adjust src_dir to the deepest common directory containing the video files.
-    common_dir = os.path.commonpath([os.path.dirname(f) for f in video_files])
+    # Auto-adjust src_dir to the deepest common directory containing the video files for dest_dirs.
+    common_dir = os.path.commonpath([os.path.dirname(f) for f in video_files]) if video_files else None
     if common_dir and os.path.exists(common_dir) and not is_rdc_direct:
         if not any('.rdc' in f.lower() for f in video_files):
             src_dir = common_dir
 
-    print(f"Found {len(video_files)} video files to ingest. Base source directory: {src_dir}")
+    print(f"Found {len(all_files)} total files ({len(video_files)} video files) to ingest. Base source directory: {src_dir}")
     
     # Ingest each file
-    for idx, src_file in enumerate(video_files):
-        if is_rdc_direct:
-            rel_path = os.path.join(os.path.basename(original_src_dir), os.path.relpath(src_file, original_src_dir))
-        else:
-            rel_path = os.path.relpath(src_file, src_dir)
+    for idx, src_file in enumerate(all_files):
+        is_video = src_file in video_files_set
+        
+        current_dest_files = []
+        current_dest_dirs = []
+
+        if is_video:
+            if is_rdc_direct:
+                rel_path = os.path.join(os.path.basename(original_src_dir), os.path.relpath(src_file, original_src_dir))
+            else:
+                rel_path = os.path.relpath(src_file, src_dir)
+            current_dest_files.extend([os.path.join(dest_dir, rel_path) for dest_dir in dest_dirs])
+            current_dest_dirs.extend(dest_dirs)
             
-        dest_files = [os.path.join(dest_dir, rel_path) for dest_dir in dest_dirs]
+        if quick_mode and backup_dir:
+            # Backup keeps the exact relative path from original_src_dir to preserve DCIM/ etc.
+            if is_rdc_direct:
+                backup_rel = os.path.join(os.path.basename(original_src_dir), os.path.relpath(src_file, original_src_dir))
+            else:
+                backup_rel = os.path.relpath(src_file, original_src_dir)
+            current_dest_files.append(os.path.join(backup_dir, backup_rel))
+            current_dest_dirs.append(dest_dirs[0]) # Map backup progress to the first dest progress bar
+            
+        if not current_dest_files:
+            continue
+
         filename = os.path.basename(src_file)
 
         if progress_callback:
-            for dest_dir in dest_dirs:
-                # Pass dest_dir directly to match the dictionary keys in job_progress
-                progress_callback(dest_dir, filename, idx + 1, len(video_files), "copying", 0)
+            for d in current_dest_dirs:
+                progress_callback(d, filename, idx + 1, len(all_files), "copying", 0)
 
         # Copy & get checksum (parallel write, individual verify)
-        checksum, hash_name = copy_file_with_checksum(src_file, dest_files, dest_dirs, progress_callback, filename, idx + 1, len(video_files))
+        checksum, hash_name = copy_file_with_checksum(src_file, current_dest_files, current_dest_dirs, progress_callback, filename, idx + 1, len(all_files), quick_mode=quick_mode)
+
+        if not is_video:
+            continue
 
         if progress_callback:
-            for dest_dir in dest_dirs:
-                progress_callback(dest_dir, filename, idx + 1, len(video_files), "analyzing", 100.0)
+            for d in dest_dirs:
+                progress_callback(d, filename, idx + 1, len(all_files), "analyzing", 100.0)
 
         # Extract metadata (only need to extract from the first destination)
-        meta = extract_metadata(dest_files[0], ingest_type)
+        dest_video_path = current_dest_files[0]
+        meta = extract_metadata(dest_video_path, ingest_type)
         if not meta or meta.get("duration_seconds", 0) == 0.0:
             if not meta:
                 meta = {
@@ -555,7 +607,7 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
                 if lower_name.endswith('.r3d'):
                     try:
                         from cli.transcoders.red_wrapper import get_r3d_info
-                        r_info = get_r3d_info(dest_files[0])
+                        r_info = get_r3d_info(dest_video_path)
                         meta["resolution"] = f"{r_info['width']}x{r_info['height']}"
                         meta["fps"] = float(r_info['framerate'])
                         if r_info.get('frame_count', 0) > 0 and meta["fps"] > 0:
@@ -566,8 +618,8 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
                 else:
                     try:
                         from cli.transcoders.arri_wrapper import is_arri_file, get_arri_info
-                        if is_arri_file(dest_files[0]):
-                            a_info = get_arri_info(dest_files[0])
+                        if is_arri_file(dest_video_path):
+                            a_info = get_arri_info(dest_video_path)
                             meta["resolution"] = f"{a_info['width']}x{a_info['height']}"
                             meta["fps"] = float(a_info['framerate'])
                             meta["start_tc"] = a_info['start_tc']
@@ -579,13 +631,13 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
                 
                 # Ensure camera_brand and log_profile are set even if ffprobe failed
                 if "camera_brand" not in meta:
-                    brand, profile = detect_camera_info(dest_files[0])
+                    brand, profile = detect_camera_info(dest_video_path)
                     meta["camera_brand"] = brand
                     meta["log_profile"] = profile                
                 if lower_name.endswith('.braw'):
                     try:
                         from cli.transcoders.braw_wrapper import get_braw_info
-                        b_info = get_braw_info(dest_files[0])
+                        b_info = get_braw_info(dest_video_path)
                         meta["resolution"] = f"{b_info['width']}x{b_info['height']}"
                         meta["fps"] = float(b_info['framerate'])
                         meta["start_tc"] = b_info['start_tc']
@@ -603,14 +655,14 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
                 actual_stills_dir = os.path.join(actual_stills_dir, card_name)
             os.makedirs(actual_stills_dir, exist_ok=True)
             still_path = os.path.join(actual_stills_dir, f"{base_name}_RawThumb.jpg")
-            extract_quick_thumbnail(dest_files[0], still_path, meta["duration_seconds"])
+            extract_quick_thumbnail(dest_video_path, still_path, meta["duration_seconds"])
 
         # Create clip data
         clip_data = {
             "id": str(uuid.uuid4()),
             "name": filename,
             "original_path": src_file,
-            "ingested_path": dest_files[0], # Frontend relies on primary ingested path
+            "ingested_path": dest_video_path, # Frontend relies on primary ingested path
             "proxy_path": "",
             "still_path": still_path if os.path.exists(still_path) else "",
             "checksum": checksum,
@@ -629,15 +681,16 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
         }
         ingested_clips.append(clip_data)
 
-    # Generate MHL report in each project root
-    for dest_dir in dest_dirs:
-        project_root = os.path.dirname(dest_dir)
-        # Create a modified clips list pointing to this specific destination's path for MHL size checking
-        local_clips = []
-        for clip in ingested_clips:
-            local_clip = clip.copy()
-            local_clip['ingested_path'] = os.path.join(dest_dir, clip['name'])
-            local_clips.append(local_clip)
-        generate_mhl(project_root, hash_name, local_clips)
+    if not quick_mode:
+        # Generate MHL report in each project root
+        for dest_dir in dest_dirs:
+            project_root = os.path.dirname(dest_dir)
+            # Create a modified clips list pointing to this specific destination's path for MHL size checking
+            local_clips = []
+            for clip in ingested_clips:
+                local_clip = clip.copy()
+                local_clip['ingested_path'] = os.path.join(dest_dir, clip['name'])
+                local_clips.append(local_clip)
+            generate_mhl(project_root, hash_name, local_clips)
 
     return ingested_clips

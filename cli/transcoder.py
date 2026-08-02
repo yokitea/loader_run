@@ -1,6 +1,9 @@
 import os
 import sys
 import subprocess
+import time
+import queue
+import threading
 
 def get_font_file():
     """Detects OS and returns a path to a common TTF font file for FFmpeg drawtext."""
@@ -388,15 +391,28 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             if raw_decoder.returncode != 0:
                 err = raw_decoder.stderr.read().decode() if raw_decoder.stderr else "Unknown RAW decoding error"
                 print(f"RAW Decoder error: {err}", file=sys.stderr)
+                if os.path.exists(output_path):
+                    try:
+                        os.remove(output_path)
+                    except:
+                        pass
                 return False
                 
         if cancel_event and cancel_event.is_set():
             if os.path.exists(output_path):
-                os.remove(output_path) # cleanup partial file
+                try:
+                    os.remove(output_path) # cleanup partial file
+                except:
+                    pass
             return False
             
         if proc.returncode != 0:
             print(f"Error transcoding {input_path}: ffmpeg exit code {proc.returncode}", file=sys.stderr)
+            if os.path.exists(output_path):
+                try:
+                    os.remove(output_path)
+                except:
+                    pass
             return False
             
         if arri_intermediate and os.path.exists(arri_intermediate):
@@ -405,6 +421,11 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         return True
     except (subprocess.CalledProcessError, FileNotFoundError, Exception) as e:
         print(f"Error transcoding {input_path}: {e}", file=sys.stderr)
+        if 'output_path' in locals() and os.path.exists(output_path):
+            try:
+                os.remove(output_path)
+            except:
+                pass
         if 'arri_intermediate' in locals() and arri_intermediate and os.path.exists(arri_intermediate):
             try:
                 os.remove(arri_intermediate)

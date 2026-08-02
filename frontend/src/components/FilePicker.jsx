@@ -58,12 +58,12 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
                 <li key={idx} className="fs-item" onClick={() => {
                   if (item.is_dir) {
                     loadPath(item.path);
-                  } else if (pickFile && item.name.toLowerCase().endsWith('.cube')) {
+                  } else if (pickFile) {
                     onSelect(item.path);
                   }
                 }}>
                   <span className="fs-icon">{item.is_dir ? '📁' : '📄'}</span>
-                  <span style={{ opacity: (!item.is_dir && pickFile && !item.name.toLowerCase().endsWith('.cube')) ? 0.3 : 1 }}>{item.name}</span>
+                  <span>{item.name}</span>
                 </li>
               ))}
             </ul>

@@ -10,6 +10,7 @@ from typing import Optional, List, Dict
 import threading
 import time
 import logging
+import uuid
 
 LOG_DIR = os.path.expanduser("~/.loaderflow")
 os.makedirs(LOG_DIR, exist_ok=True)
@@ -50,7 +51,7 @@ sys.path.append(get_base_path())
 from cli.utils import add_ffmpeg_to_path, generate_proxy_filename, clean_ffmpeg_lut
 from cli.ingest import scan_and_ingest
 from cli.transcoder import transcode_video, grab_still_from_proxy
-from cli.exporters import export_json, export_edl, export_html_report, export_fcpxml, export_pdf_report, export_ale
+from cli.exporters import export_json, export_edl, export_html_report, export_fcpxml, export_pdf_report, export_ale, export_pdf_daily_report, export_pdf_editor_report
 import shutil
 
 app = FastAPI(title="LoaderFlow API")
@@ -152,6 +153,8 @@ class IngestRequest(BaseModel):
     ingest_type: Optional[str] = "camera"
     card_names: Optional[List[str]] = None
     card_name: Optional[str] = None
+    quick_mode: Optional[bool] = False
+    backup_dir: Optional[str] = None
 
 class TranscodeRequest(BaseModel):
     dest_dir: str
@@ -175,6 +178,14 @@ class TranscodeRequest(BaseModel):
     skip_existing: Optional[bool] = True
     selected_cards: Optional[list[str]] = []
     card_lut_map: Optional[dict] = {}
+
+class TranscodeSingleRequest(BaseModel):
+    src_file: str
+    dest_dir: str
+    lut: Optional[str] = None
+    engine: str = "ffmpeg"
+    quality: Optional[str] = "proxy"
+    resolution: Optional[str] = "1080p"
 
 class CancelRequest(BaseModel):
     job_id: str
@@ -343,6 +354,30 @@ def list_fs(path: str = ""):
     except Exception as e:
         raise HTTPException(status_code=403, detail=str(e))
 
+@app.get("/api/fs/list_videos")
+def list_videos(path: str):
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Path not found")
+        
+    try:
+        videos = []
+        valid_exts = {".mov", ".mp4", ".mxf", ".avi"}
+        for root, dirs, files in os.walk(path):
+            for file in files:
+                ext = os.path.splitext(file)[1].lower()
+                if ext in valid_exts and not file.startswith("._"):
+                    full_path = os.path.join(root, file).replace('\\', '/')
+                    videos.append({
+                        "name": file,
+                        "path": full_path,
+                        "rel_path": os.path.relpath(full_path, path).replace('\\', '/')
+                    })
+        
+        videos.sort(key=lambda x: x["name"].lower())
+        return {"current_path": path.replace('\\', '/'), "videos": videos}
+    except Exception as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
 @app.get("/api/luts")
 def list_luts():
     luts = []
@@ -377,7 +412,7 @@ async def websocket_progress(websocket: WebSocket):
     except WebSocketDisconnect:
         pass
 
-def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_type: str = "camera", card_names: List[str] = None, project_metadata: dict = None):
+def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_type: str = "camera", card_names: List[str] = None, project_metadata: dict = None, quick_mode: bool = False, backup_dir: str = None):
     progress_dict = {}
     for d in dest_dirs:
         progress_dict[d] = {"status": "running", "progress": 0, "description": "Starting ingest..."}
@@ -456,13 +491,22 @@ def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_ty
                     p = os.path.join(p, safe_c_name)
                 ingested_raw_dirs.append(p)
             
+            effective_backup_dir = backup_dir
+            if quick_mode and backup_dir:
+                project_folder_name = os.path.basename(os.path.normpath(dest_dirs[0]))
+                effective_backup_dir = os.path.join(backup_dir, project_folder_name)
+                if safe_c_name:
+                    effective_backup_dir = os.path.join(effective_backup_dir, safe_c_name)
+
             clips = scan_and_ingest(
                 src_dir, 
                 ingested_raw_dirs, 
                 make_progress_cb(idx, total_srcs), 
                 stills_dir=stills_dir, 
                 ingest_type=ingest_type, 
-                card_name=safe_c_name
+                card_name=safe_c_name,
+                quick_mode=quick_mode,
+                backup_dir=effective_backup_dir
             )
             if clips:
                 all_clips.extend(clips)
@@ -568,7 +612,7 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
         "location": req.location or "",
         "project_dirs": project_dirs
     }
-    background_tasks.add_task(run_ingest, job_id, srcs, project_dirs, req.ingest_type, cards, pm)
+    background_tasks.add_task(run_ingest, job_id, srcs, project_dirs, req.ingest_type, cards, pm, req.quick_mode, req.backup_dir)
     return {"job_id": job_id, "project_dir": project_dirs[0], "project_dirs": project_dirs}
 
 @app.get("/api/status/{job_id}")
@@ -608,6 +652,24 @@ def get_metadata(dest_dir: str):
                             patched = True
                         break
                         
+    # Auto-link missing proxies (backward compatibility for old projects)
+    if data.get("clips"):
+        proxies_dir = os.path.join(dest_dir, "proxies")
+        if os.path.exists(proxies_dir):
+            proxy_map = {}
+            for root_dir, _, files in os.walk(proxies_dir):
+                for f in files:
+                    if f.endswith(".mov") or f.endswith(".mp4"):
+                        base = os.path.splitext(f)[0].replace('_Proxy', '').upper()
+                        proxy_map[base] = os.path.join(root_dir, f).replace("\\", "/")
+            
+            for c in data["clips"]:
+                if not c.get("proxy_path"):
+                    name_base = os.path.splitext(c.get("name", ""))[0].upper()
+                    if name_base in proxy_map:
+                        c["proxy_path"] = proxy_map[name_base]
+                        patched = True
+
     if patched:
         try:
             with open(metadata_path, "w") as f:
@@ -868,13 +930,165 @@ def create_episode(req: CreateEpisodeRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
+    try:
+        cancel_event = threading.Event()
+        job_cancel_events[job_id] = cancel_event
+        job_progress[job_id] = {"status": "running", "progress": 0, "description": "Extracting metadata..."}
 
+        import os
+        from cli.ingest import detect_camera_info
+        from cli.transcoder import transcode_video
+        from cli.ingest import extract_quick_thumbnail
+        
+        src = req.src_file
+        if not os.path.exists(src):
+            raise Exception("Source file not found")
+            
+        base_name = os.path.splitext(os.path.basename(src))[0]
+        clip_info = {
+            "name": base_name,
+            "original_path": src,
+            "start_tc": "00:00:00:00",
+            "resolution": "1920x1080",
+            "fps": 25.0
+        }
+        
+        lower_name = src.lower()
+        if lower_name.endswith('.r3d'):
+            try:
+                from cli.transcoders.red_wrapper import get_r3d_info
+                r_info = get_r3d_info(src)
+                clip_info["resolution"] = f"{r_info['width']}x{r_info['height']}"
+                clip_info["fps"] = float(r_info['framerate'])
+            except: pass
+        elif lower_name.endswith('.braw'):
+            try:
+                from cli.transcoders.braw_wrapper import get_braw_info
+                b_info = get_braw_info(src)
+                clip_info["resolution"] = f"{b_info['width']}x{b_info['height']}"
+                clip_info["fps"] = float(b_info['framerate'])
+                clip_info["start_tc"] = b_info.get('start_tc', "00:00:00:00")
+            except: pass
+        else:
+            try:
+                from cli.transcoders.arri_wrapper import is_arri_file, get_arri_info
+                if is_arri_file(src):
+                    a_info = get_arri_info(src)
+                    clip_info["resolution"] = f"{a_info['width']}x{a_info['height']}"
+                    clip_info["fps"] = float(a_info['framerate'])
+                    clip_info["start_tc"] = a_info.get('start_tc', "00:00:00:00")
+            except: pass
+            
+        brand, profile = detect_camera_info(src)
+        clip_info["camera_brand"] = brand
+        clip_info["log_profile"] = profile
+
+        out_ext = ".mov" if req.quality in ["prores_proxy", "prores_lt", "prores_422", "prores_hq"] else ".mp4"
+        
+        proxy_path = None
+        still_path = None
+        metadata_file = os.path.join(req.dest_dir, "metadata.json")
+        if os.path.exists(metadata_file):
+            with open(metadata_file, 'r') as f:
+                meta = json.load(f)
+                for clip in meta.get("clips", []):
+                    if clip.get("ingested_path") == src or clip.get("original_path") == src:
+                        proxy_path = clip.get("proxy_path")
+                        still_path = clip.get("still_path")
+                        if still_path and still_path.endswith("_Still_Log.jpg"):
+                            # The main ingest might have created _Proxy_Still_Log.jpg, but we want the raw thumb for standalone unless we just overwrite what's there
+                            pass 
+                        break
+        
+        if not proxy_path:
+            if "ingested_raw" in src:
+                proxy_path = src.replace("ingested_raw", "proxies")
+                proxy_path = os.path.splitext(proxy_path)[0] + f"_Proxy{out_ext}"
+            else:
+                proxy_path = os.path.join(req.dest_dir, f"{base_name}_Proxy{out_ext}")
+                
+        if not still_path:
+            if "ingested_raw" in src:
+                still_path = src.replace("ingested_raw", "stills")
+                still_path = os.path.splitext(still_path)[0] + "_RawThumb.jpg"
+            else:
+                still_path = os.path.join(req.dest_dir, f"{base_name}_RawThumb.jpg")
+                
+        os.makedirs(os.path.dirname(proxy_path), exist_ok=True)
+        os.makedirs(os.path.dirname(still_path), exist_ok=True)
+
+        def progress_cb(prog):
+            if not cancel_event.is_set():
+                job_progress[job_id]["progress"] = prog
+                job_progress[job_id]["description"] = f"Transcoding {base_name}... {prog}%"
+
+        job_progress[job_id]["description"] = f"Transcoding {base_name}..."
+        transcode_video(src, proxy_path, quality=req.quality, resolution=req.resolution, thermal_safe=True, lut_path=req.lut, auto_cst=True, clip_info=clip_info, progress_callback=progress_cb, cancel_event=cancel_event)
+        
+        if cancel_event.is_set():
+            job_progress[job_id] = {"status": "error", "progress": 0, "description": "Cancelled"}
+            return
+            
+        job_progress[job_id]["description"] = "Extracting Still Image..."
+        extract_quick_thumbnail(proxy_path if os.path.exists(proxy_path) else src, still_path, 1.0)
+        
+        # Update metadata.json to register the new proxy_path and still_path
+        job_progress[job_id]["description"] = "Updating metadata..."
+        try:
+            metadata_file = os.path.join(req.dest_dir, "metadata.json")
+            if os.path.exists(metadata_file):
+                with open(metadata_file, 'r') as f:
+                    meta = json.load(f)
+                
+                clip_found = False
+                for clip in meta.get("clips", []):
+                    if clip.get("ingested_path") == src or clip.get("original_path") == src:
+                        if os.path.exists(proxy_path):
+                            clip["proxy_path"] = proxy_path
+                        if os.path.exists(still_path):
+                            clip["still_path"] = still_path
+                        clip_found = True
+                        break
+                
+                if clip_found:
+                    with open(metadata_file, 'w') as f:
+                        json.dump(meta, f, indent=4, ensure_ascii=False)
+                    
+                    # If reports exist, regenerate them to include the new proxy
+                    reports_dir = os.path.join(req.dest_dir, "reports")
+                    if os.path.exists(reports_dir) and meta.get("clips"):
+                        try:
+                            from cli.exporters import export_html_report, export_pdf_report, export_gallery_report
+                            pm = meta.get("project_metadata")
+                            export_html_report(meta["clips"], os.path.join(reports_dir, "shoot_list_report.html"), pm)
+                            export_pdf_report(meta["clips"], os.path.join(reports_dir, "DIT_Report.pdf"), pm)
+                            export_gallery_report(meta["clips"], os.path.join(reports_dir, "gallery_report.html"), pm)
+                            export_pdf_editor_report(meta["clips"], os.path.join(reports_dir, "Editor_Scene_Report.pdf"), pm)
+                        except Exception as export_e:
+                            print(f"Warning: Could not regenerate reports: {export_e}", file=sys.stderr)
+        except Exception as meta_e:
+            print(f"Warning: Could not update metadata.json: {meta_e}", file=sys.stderr)
+
+        
+        job_progress[job_id] = {"status": "success", "progress": 100, "description": "Completed"}
+    except Exception as e:
+        job_progress[job_id] = {"status": "error", "progress": 0, "description": f"Failed: {str(e)}"}
 def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None, card_lut_map: dict = None):
     try:
         cancel_event = threading.Event()
         job_cancel_events[job_id] = cancel_event
+        transcode_log = []
         
-        job_progress[job_id] = {"status": "running", "progress": 0, "description": f"Starting transcode using {engine}..."}
+        def update_state(status, progress, description):
+            job_progress[job_id] = {
+                "status": status,
+                "progress": progress,
+                "description": description,
+                "transcode_log": transcode_log
+            }
+        
+        update_state("running", 0, f"Starting transcode using {engine}...")
         
         metadata_path = os.path.join(dest_dir, "metadata.json")
         if not os.path.exists(metadata_path):
@@ -901,7 +1115,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
         if engine == "ffmpeg":
             for idx, c in enumerate(clips):
                 if cancel_event.is_set():
-                    job_progress[job_id] = {"status": "error", "progress": (idx / max(len(clips), 1)) * 100, "description": "Transcode Cancelled by User"}
+                    update_state("error", (idx / max(len(clips), 1)) * 100, "Transcode Cancelled by User")
                     break
 
                 clip_name = c["name"]
@@ -971,12 +1185,13 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 # Check skip existing
                 if skip_existing and c.get("proxy_path") and os.path.exists(c["proxy_path"]) and os.path.getsize(c["proxy_path"]) > 0:
                     base_prog = (idx / len(clips)) * 100
-                    job_progress[job_id] = {"status": "running", "progress": base_prog + (100/len(clips)), "description": f"Skipping {clip_name} (Already exists)"}
+                    update_state("running", base_prog + (100/len(clips)), f"Skipping {clip_name} (Already exists)")
+                    transcode_log.append({"clip": clip_name, "status": "skipped"})
                     continue
                 
                 # Transcode logic (Proxy / Final)
                 base_prog = (idx / len(clips)) * 100
-                job_progress[job_id] = {"status": "running", "progress": base_prog, "description": f"Transcoding {idx+1}/{len(clips)}: {clip_name} to {quality.upper()}"}
+                update_state("running", base_prog, f"Transcoding {idx+1}/{len(clips)}: {clip_name} to {quality.upper()}")
                 
                 def update_progress(seconds):
                     dur = c.get("duration_seconds", 0.0)
@@ -989,6 +1204,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 
                 # Determine Embedded LUT
                 embedded_lut_path = None
+                c_lut = None
                 if card_lut_map and card:
                     c_lut = card_lut_map.get(card)
                     if c_lut:
@@ -1028,7 +1244,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             c["proxy_path_symlink"] = symlink_path
                         except Exception as e:
                             print(f"Warning: Failed to create symlink: {e}")
-                    job_progress[job_id] = {"status": "running", "progress": base_prog + (100/len(clips)*0.5), "description": f"Grabbing stills for {clip_name}..."}
+                    update_state("running", base_prog + (100/len(clips)*0.5), f"Grabbing stills for {clip_name}...")
                     
                     stills = {}
                     
@@ -1071,8 +1287,10 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         else:
                             c["still_paths"] = stills
                         c["still_path"] = c["still_paths"].get("lut1") or c["still_paths"].get("log") or log_path
+                    transcode_log.append({"clip": clip_name, "status": "success"})
                 else:
                     failed_count += 1
+                    transcode_log.append({"clip": clip_name, "status": "error"})
         else:
             # DaVinci Resolve Engine
             script_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "resolve", "resolve_transcode.py")
@@ -1115,7 +1333,10 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         parts = line.split("|")
                         prog = float(parts[0].replace("PROGRESS:", "").strip())
                         desc = parts[1].strip() if len(parts) > 1 else "Rendering in Resolve..."
-                        job_progress[job_id] = {"status": "running", "progress": prog, "description": desc}
+                        if cancel_event.is_set():
+                            update_state("error", prog, "Transcode Cancelled by User")
+                            break
+                        update_state("running", prog, desc)
                     except:
                         pass
                 elif line.startswith("ERROR:"):
@@ -1186,7 +1407,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     
                     stills = c.get("still_paths", {})
                     if not stills:
-                        job_progress[job_id] = {"status": "running", "progress": 100, "description": f"Grabbing stills for {clip_name}..."}
+                        update_state("running", 100, f"Grabbing stills for {clip_name}...")
                         
                         if lut_to_use:
                             # Proxy is already graded! A plain grab yields the LUT1 image.
@@ -1229,7 +1450,6 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                                     notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
                                 )
                                 if res_lut2: stills["lut2"] = res_lut2
-                            if res_lut2: stills["lut2"] = res_lut2
                             
                     if stills:
                         existing_stills = c.get("still_paths", {})
@@ -1240,8 +1460,10 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         else:
                             c["still_paths"] = stills
                         c["still_path"] = c["still_paths"].get("lut1") or c["still_paths"].get("log") or c.get("still_path")
+                        transcode_log.append({"clip": clip_name, "status": "success"})
                 else:
                     failed_count += 1
+                    transcode_log.append({"clip": clip_name, "status": "error"})
             
         export_json(clips, metadata_path, data.get("project_metadata"), preserve_backend_paths=False)
         
@@ -1253,15 +1475,15 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 export_html_report(clips, os.path.join(reports_dir, "shoot_list_report.html"), data.get("project_metadata"))
                 export_pdf_report(clips, os.path.join(reports_dir, "DIT_Report.pdf"), data.get("project_metadata"))
                 export_gallery_report(clips, os.path.join(reports_dir, "gallery_report.html"), data.get("project_metadata"))
+                export_pdf_editor_report(clips, os.path.join(reports_dir, "Editor_Scene_Report.pdf"), data.get("project_metadata"))
             except Exception as e:
                 print(f"Warning: Failed to regenerate reports after preview stills: {e}")
         
-        if failed_count == 0:
-            final_msg = "Transcoding completed!"
-        else:
-            final_msg = f"Transcoding completed ({failed_count} failed)"
+        final_msg = f"Completed ({len(clips) - failed_count}/{len(clips)} successful)"
+        if failed_count > 0:
+            final_msg += f" - {failed_count} failed."
             
-        job_progress[job_id] = {"status": "completed", "progress": 100, "description": final_msg}
+        update_state("completed", 100, final_msg)
         
         # Cleanup temp LUTs
         if clean_lut1 and os.path.exists(clean_lut1) and clean_lut1 != lut:
@@ -1303,11 +1525,10 @@ async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTas
             with open(metadata_path, "w") as f:
                 json.dump(data, f, indent=4)
         except Exception as e:
-            print(f"Warning: Could not update project metadata: {e}")
-
-    # Start background task
-    job_id = f"transcode_{int(time.time())}"
-    job_progress[job_id] = {"status": "running", "progress": 0, "description": "Initializing..."}
+            print(f"Error updating project metadata: {e}")
+            
+    job_id = str(uuid.uuid4())
+    job_progress[job_id] = {"status": "pending", "progress": 0}
     background_tasks.add_task(
         run_transcode, 
         job_id, 
@@ -1315,17 +1536,24 @@ async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTas
         req.lut, 
         req.lut2, 
         req.engine, 
-        req.project_type,
-        req.rename_proxy,
-        req.quality,
-        req.resolution,
-        req.thermal_safe,
-        req.proxy_structure,
-        req.stills_structure,
-        req.skip_existing,
+        req.project_type, 
+        req.rename_proxy, 
+        req.quality, 
+        req.resolution, 
+        req.thermal_safe, 
+        req.proxy_structure, 
+        req.stills_structure, 
+        req.skip_existing, 
         req.selected_cards,
         req.card_lut_map
     )
+    return {"job_id": job_id}
+
+@app.post("/api/transcode_single")
+async def start_transcode_single(req: TranscodeSingleRequest, background_tasks: BackgroundTasks):
+    job_id = str(uuid.uuid4())
+    job_progress[job_id] = {"status": "pending", "progress": 0}
+    background_tasks.add_task(run_transcode_single, job_id, req)
     return {"job_id": job_id}
 
 def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_type: str, stills_structure: str, selected_cards: list, card_lut_map: dict, skip_existing: bool):
@@ -1625,10 +1853,16 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
         
         pdf_path = os.path.join(reports_dir, "DIT_Report.pdf")
         try:
-            from cli.exporters import export_pdf_report
             export_pdf_report(clips, pdf_path, project_metadata)
         except Exception as e:
             print(f"Warning: PDF export failed: {e}")
+
+        # Laporan PDF Editor (per Scene) — auto-generated every time
+        try:
+            editor_pdf_path = os.path.join(reports_dir, "Editor_Scene_Report.pdf")
+            export_pdf_editor_report(clips, editor_pdf_path, project_metadata)
+        except Exception as e:
+            print(f"Warning: Editor PDF export failed: {e}")
             
         job_progress[job_id] = {"status": "completed", "progress": 100, "description": "Export completed!"}
         
@@ -1858,12 +2092,77 @@ def auto_sync_audio(req: SyncAutoRequest, background_tasks: BackgroundTasks):
     background_tasks.add_task(run_auto_sync, job_id, req.dest_dir, req.pairs)
     return {"job_id": job_id}
 
+class DailyReportRequest(BaseModel):
+    dest_dir: str
+    report_date: str  # ISO format: YYYY-MM-DD
+
+@app.post("/api/export_daily_report")
+def export_daily_report_endpoint(req: DailyReportRequest):
+    """Generate a Laporan Harian DIT PDF for the given date."""
+    metadata_path = os.path.join(req.dest_dir, "metadata.json")
+    if not os.path.exists(metadata_path):
+        raise HTTPException(status_code=404, detail="metadata.json not found")
+
+    with open(metadata_path, "r") as f:
+        data = json.load(f)
+
+    clips = data.get("clips", [])
+    project_metadata = data.get("project_metadata", {})
+
+    from datetime import datetime, date as date_cls
+    try:
+        target_date = datetime.strptime(req.report_date[:10], "%Y-%m-%d").date()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
+
+    from cli.exporters import _format_tanggal_indonesia
+    tanggal_str = _format_tanggal_indonesia(target_date)
+    # Safe filename: e.g. DIT_Report_Harian_2026-08-02.pdf
+    safe_date = target_date.strftime("%Y-%m-%d")
+    reports_dir = os.path.join(req.dest_dir, "reports")
+    os.makedirs(reports_dir, exist_ok=True)
+    output_path = os.path.join(reports_dir, f"DIT_Report_Harian_{safe_date}.pdf")
+
+    try:
+        export_pdf_daily_report(clips, output_path, project_metadata, target_date)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to generate daily PDF: {e}")
+
+    # Open immediately in native PDF viewer
+    import subprocess
+    try:
+        env = os.environ.copy()
+        env.pop("DYLD_LIBRARY_PATH", None)
+        env.pop("LD_LIBRARY_PATH", None)
+        if sys.platform.startswith("darwin"):
+            subprocess.run(["open", output_path], env=env)
+        elif sys.platform.startswith("win"):
+            os.startfile(output_path)
+        else:
+            subprocess.run(["xdg-open", output_path])
+    except Exception:
+        pass
+
+    return {
+        "status": "success",
+        "file": output_path,
+        "tanggal": tanggal_str
+    }
+
 @app.post("/api/reports/open")
+
 def open_report(req: ReportActionRequest):
     import subprocess
     reports_dir = os.path.join(req.dest_dir, "reports")
     if req.report_type == 'pdf':
         file_path = os.path.join(reports_dir, "DIT_Report.pdf")
+    elif req.report_type == 'pdf_editor':
+        file_path = os.path.join(reports_dir, "Editor_Scene_Report.pdf")
+    elif req.report_type == 'pdf_daily':
+        # Open the most recent daily report if exists
+        import glob
+        daily_pdfs = sorted(glob.glob(os.path.join(reports_dir, "DIT_Report_Harian_*.pdf")), reverse=True)
+        file_path = daily_pdfs[0] if daily_pdfs else os.path.join(reports_dir, "DIT_Report.pdf")
     elif req.report_type == 'html_shoot':
         file_path = os.path.join(reports_dir, "shoot_list_report.html")
     elif req.report_type == 'html_gallery':
