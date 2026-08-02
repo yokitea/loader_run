@@ -1904,6 +1904,28 @@ def run_export_fcp(req: ExportFCPRequest):
     
     return {"status": "success", "fcpxml_ok_path": fcpxml_ok_path, "fcpxml_all_path": fcpxml_all_path}
 
+@app.get("/api/resolve/status")
+def check_resolve_status():
+    import subprocess
+    import sys
+    is_running = False
+    try:
+        if sys.platform.startswith("win"):
+            output = subprocess.check_output('tasklist | findstr /I "Resolve.exe"', shell=True, text=True)
+            if "Resolve.exe" in output:
+                is_running = True
+        else:
+            output = subprocess.check_output(['pgrep', '-x', 'Resolve'], text=True)
+            if output.strip():
+                is_running = True
+    except subprocess.CalledProcessError:
+        is_running = False
+    except Exception as e:
+        print(f"Error checking Resolve status: {e}")
+        is_running = False
+        
+    return {"is_running": is_running}
+
 @app.post("/api/resolve")
 def run_resolve(req: FcpExportRequest):
     metadata_path = os.path.join(req.dest_dir, "metadata.json")
