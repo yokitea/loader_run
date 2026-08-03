@@ -2804,7 +2804,7 @@ function App() {
                       }
                       btn.classList.add('active-ext');
                       btn.innerHTML = '🖥️ Tutup External Monitor';
-                      btn.style.backgroundColor = 'var(--accent-gold)';
+                      btn.style.backgroundColor = '#fba84a';
                       btn.style.color = '#000000';
                     }
                   }} style={{ flex: 1 }}>🖥️ Buka External Monitor</button>

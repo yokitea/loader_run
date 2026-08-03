@@ -268,11 +268,7 @@ def main():
                 "LoaderFlow - External Gallery", 
                 url, 
                 screen=target_screen, 
-                width=target_screen.width,
-                height=target_screen.height,
-                x=target_screen.x,
-                y=target_screen.y,
-                fullscreen=False,
+                fullscreen=True,
                 background_color='#000000',
                 frameless=True,
                 js_api=self
