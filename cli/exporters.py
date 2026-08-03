@@ -1648,10 +1648,26 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
     <script>
         const clips = {clips_json};
         
+        const isCleanMode = new URLSearchParams(window.location.search).get('clean') === '1';
+        
         const viewControls = document.getElementById('view-controls');
         const viewBtns = document.querySelectorAll('.view-btn:not(#btn-fullscreen)');
         const btnFullscreen = document.getElementById('btn-fullscreen');
         let externalWindow = null;
+        
+        if (isCleanMode) {
+            document.querySelector('.header').style.display = 'none';
+            document.querySelector('.thumbnail-strip').style.display = 'none';
+            document.querySelector('.active-meta').style.display = 'none';
+            viewControls.style.display = 'none';
+            document.querySelector('.main-stage').style.height = '100vh';
+            document.body.style.background = '#000000';
+            
+            // Hide the view-controls inside img-container just in case
+            const style = document.createElement('style');
+            style.innerHTML = '.view-controls { display: none !important; }';
+            document.head.appendChild(style);
+        }
         
         function getAbsUrl(relPath) {
             if(!relPath) return '';
