@@ -1374,7 +1374,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             display: flex;
             justify-content: center;
             align-items: center;
-            background: #000;
+            background: var(--bg-dark);
             border-radius: 12px;
             border: 1px solid var(--border-color);
             overflow: hidden;
@@ -1401,7 +1401,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             height: 100%;
             object-fit: contain;
             display: none;
-            background: #000;
+            background: var(--bg-dark);
         }
         .video-layer.active { display: block; }
         
@@ -1511,7 +1511,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             cursor: pointer;
             opacity: 0.6;
             transition: all 0.2s;
-            background: #000;
+            background: var(--bg-dark);
             display: flex;
             justify-content: center;
             align-items: center;
@@ -1566,7 +1566,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             right: 0;
             bottom: 0;
             z-index: 100;
-            background: #000;
+            background: var(--bg-dark);
         }
         body.css-fullscreen .image-container {
             height: 100vh;
