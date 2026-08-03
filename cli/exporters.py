@@ -425,15 +425,18 @@ def export_html_report(clips_data, output_path, project_metadata=None):
         html += f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card}{date_html}</h2></div>\n"
         
         for clip in card_clips:
+            best_still = clip.get("preview_still_path")
+            if not best_still or not os.path.exists(best_still):
+                best_still = clip.get("still_path")
+                
             still_rel_path = ""
-            if clip.get("still_path"):
-                # Make path relative to report file for portability
-                still_rel_path = os.path.relpath(clip['still_path'], os.path.dirname(output_path)).replace("\\", "/")
+            if best_still and os.path.exists(best_still):
+                still_rel_path = os.path.relpath(best_still, os.path.dirname(output_path)).replace("\\", "/")
                 
             badge_class = clip.get("rating", "").lower() or "none"
             card_class = clip.get("rating", "") or "NONE"
             
-            still_html = f"<img src='{still_rel_path}' alt='Still'>" if still_rel_path and os.path.exists(clip["still_path"]) else "<span class='no-image'>No Still Grab</span>"
+            still_html = f"<img src='{still_rel_path}' alt='Still'>" if still_rel_path else "<span class='no-image'>No Still Grab</span>"
             
             notes_html = f"<div class='meta-notes'><span>Notes</span>{clip['notes']}</div>" if clip.get("notes") else ""
             
@@ -1609,7 +1612,6 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 <button class="view-btn" data-view="split" style="margin-left: 10px;">Compare (Split)</button>
                 
                 <button class="view-btn" id="btn-play-proxy" data-view="proxy" style="color: var(--accent-gold); margin-left: 10px; display: none;">▶ Play Proxy</button>
-                <button class="view-btn" id="btn-external" style="background: #202024; border: 1px solid var(--border-color); color: var(--text-main); font-weight: bold; margin-left: 10px;" title="Open on External Monitor">🖥️ External View</button>
                 <button class="view-btn" id="btn-fullscreen" style="background: #202024; border: 1px solid var(--border-color); color: var(--text-main); font-weight: bold; margin-left: 10px;">⛶ Fullscreen</button>
             </div>
             
@@ -1647,93 +1649,9 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         const clips = {clips_json};
         
         const viewControls = document.getElementById('view-controls');
-        const viewBtns = document.querySelectorAll('.view-btn:not(#btn-fullscreen):not(#btn-external)');
+        const viewBtns = document.querySelectorAll('.view-btn:not(#btn-fullscreen)');
         const btnFullscreen = document.getElementById('btn-fullscreen');
-        const btnExternal = document.getElementById('btn-external');
         let externalWindow = null;
-        
-        btnExternal.onclick = async () => {
-            if(externalWindow && !externalWindow.closed) {
-                externalWindow.focus();
-                return;
-            }
-            
-            // Open synchronously to bypass popup blockers
-            const features = `width=1920,height=1080,menubar=no,toolbar=no,location=no,status=no`;
-            externalWindow = window.open('', 'LoaderFlowExternalView', features);
-            
-            if(!externalWindow) {
-                alert("Please allow popups to use External View.");
-                return;
-            }
-            
-            // Now that the window is opened, we can safely await
-            if ('getScreenDetails' in window) {
-                try {
-                    const screenDetails = await window.getScreenDetails();
-                    const currentScreen = screenDetails.currentScreen;
-                    const externalScreen = screenDetails.screens.find(s => s !== currentScreen) || screenDetails.screens[0];
-                    
-                    if (externalScreen) {
-                        externalWindow.moveTo(externalScreen.availLeft, externalScreen.availTop);
-                        externalWindow.resizeTo(externalScreen.width, externalScreen.height);
-                    }
-                } catch (e) {
-                    console.log("Window Management API permission denied:", e);
-                }
-            }
-            
-            const extDoc = externalWindow.document;
-            extDoc.write(`
-                <!DOCTYPE html>
-                <html>
-                <head>
-                    <title>External View</title>
-                    <style>
-                        body { margin: 0; background: #000; overflow: hidden; display: flex; align-items: center; justify-content: center; height: 100vh; }
-                        .image-layer { width: 100%; height: 100%; object-fit: contain; position: absolute; top:0; left:0; display: none; }
-                        .image-layer.active { display: block; }
-                        .split-container { width: 100%; height: 100%; position: absolute; top:0; left:0; display: none; }
-                        .split-container.active { display: block; }
-                        .split-image { width: 100%; height: 100%; object-fit: contain; position: absolute; top:0; left:0; }
-                        .split-overlay { position: absolute; top:0; left:0; width: 50%; height: 100%; overflow: hidden; }
-                        .split-overlay img { width: 100vw; height: 100vh; object-fit: contain; position: absolute; top:0; left:0; }
-                        .slider-handle { position: absolute; top: 0; bottom: 0; width: 4px; background: #fba84a; left: 50%; transform: translateX(-50%); z-index: 10; }
-                        .no-image { color: #a8a8b3; font-size: 24px; font-family: sans-serif; display: none; z-index: 20;}
-                    </style>
-                </head>
-                <body>
-                    <img id="ext-log" class="image-layer" src="">
-                    <img id="ext-lut1" class="image-layer active" src="">
-                    <img id="ext-lut2" class="image-layer" src="">
-                    <div class="split-container" id="ext-split-container">
-                        <img class="split-image" id="ext-split-bg" src="">
-                        <div class="split-overlay" id="ext-split-overlay">
-                            <img id="ext-split-fg" src="">
-                        </div>
-                        <div class="slider-handle" id="ext-slider-handle"></div>
-                    </div>
-                    <div id="ext-no-image" class="no-image">No Image Available</div>
-                    <script>
-                        window.addEventListener('resize', () => {
-                            if(document.getElementById('ext-split-container').classList.contains('active')) {
-                                const w = window.innerWidth + 'px';
-                                const h = window.innerHeight + 'px';
-                                document.getElementById('ext-split-fg').style.width = w;
-                                document.getElementById('ext-split-fg').style.height = h;
-                                document.getElementById('ext-split-bg').style.width = w;
-                                document.getElementById('ext-split-bg').style.height = h;
-                            }
-                        });
-                        // Remove double click native fullscreen to avoid mac black screen issue
-                    <\/script>
-                </body>
-                </html>
-            `);
-            extDoc.close();
-            
-            setTimeout(syncExternal, 100);
-        };
         
         function getAbsUrl(relPath) {
             if(!relPath) return '';

@@ -7,13 +7,25 @@ import multiprocessing
 import uvicorn
 import webview
 
+if sys.platform.startswith("win"):
+    _original_popen = subprocess.Popen
+    def _patched_popen(*args, **kwargs):
+        if 'creationflags' not in kwargs:
+            kwargs['creationflags'] = 0
+        kwargs['creationflags'] |= subprocess.CREATE_NO_WINDOW
+        return _original_popen(*args, **kwargs)
+    subprocess.Popen = _patched_popen
+
 def get_base_path():
     if getattr(sys, 'frozen', False):
         return sys._MEIPASS
     return os.path.dirname(os.path.abspath(__file__))
 
 def setup_luts_folder():
-    user_movies = os.path.expanduser("~/Movies")
+    if sys.platform.startswith("win"):
+        user_movies = os.path.expanduser("~/Videos")
+    else:
+        user_movies = os.path.expanduser("~/Movies")
     luts_base = os.path.join(user_movies, "LoaderFlow_LUTs")
     
     folders = {
@@ -196,6 +208,14 @@ def main():
             import os
             os._exit(0)
             
+        def confirm_dialog(self, title, message):
+            import webview
+            try:
+                window = [w for w in webview.windows if 'External Monitor' not in w.title][0]
+                return window.create_confirmation_dialog(title, message)
+            except Exception:
+                return False
+            
         def set_title(self, title):
             import webview
             for w in webview.windows:
@@ -223,6 +243,29 @@ def main():
             
             self.ext_window = webview.create_window(
                 "LoaderFlow - External Monitor", 
+                url, 
+                screen=target_screen, 
+                fullscreen=True,
+                background_color='#000000',
+                frameless=True
+            )
+
+        def open_gallery_external(self, url):
+            import webview
+            
+            if self.ext_window is not None:
+                try:
+                    self.ext_window.load_url(url)
+                    self.ext_window.show()
+                    return
+                except Exception:
+                    self.ext_window = None
+
+            screens = webview.screens
+            target_screen = screens[1] if len(screens) > 1 else screens[0]
+            
+            self.ext_window = webview.create_window(
+                "LoaderFlow - External Gallery", 
                 url, 
                 screen=target_screen, 
                 fullscreen=True,
