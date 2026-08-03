@@ -161,7 +161,7 @@ input, textarea {
 
 .tab-button {
   background: transparent;
-  color: #d1d5db;
+  color: #8a8a8a;
   border: none;
   padding: 0.75rem 1.25rem;
   font-size: 0.95rem;
@@ -173,19 +173,40 @@ input, textarea {
   transition: all 0.2s ease;
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 1rem;
   border-radius: 6px;
   margin: 0.25rem 1rem;
+}
+
+.tab-button svg {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  stroke: #8a8a8a;
+  stroke-width: 1.5;
+  transition: all 0.2s ease;
+}
+
+.tab-button span {
+  flex: 1;
+  letter-spacing: 0.5px;
 }
 
 .tab-button:hover {
   background: rgba(255, 255, 255, 0.05);
   color: #ccc;
 }
+.tab-button:hover svg {
+  stroke: #ccc;
+}
 
 .tab-button.active {
   background: #2a2a2a;
-  color: #f3f4f6;
+  color: var(--accent);
+}
+
+.tab-button.active svg {
+  stroke: var(--accent);
 }
 
 .sidebar-footer {
