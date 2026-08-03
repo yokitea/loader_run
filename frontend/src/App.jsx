@@ -2796,7 +2796,7 @@ function App() {
                       btn.style.backgroundColor = '';
                       btn.style.color = '';
                     } else {
-                      const url = `http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/gallery_report.html?t=${reportCacheBuster}&clean=1`;
+                      const url = `http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/gallery_report.html?t=${reportCacheBuster}`;
                       if (window.pywebview && window.pywebview.api) {
                         window.pywebview.api.open_gallery_external(url);
                       } else {
