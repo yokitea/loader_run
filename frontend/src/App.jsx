@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import FilePicker from './components/FilePicker'
 import Settings from './components/Settings'
+import { useAppModal } from './components/AppModal'
 
 // ─── macOS-style Floating Preview Window ───
 function FloatingPreview({ clip, onClose }) {
@@ -179,6 +180,7 @@ function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [splashState, setSplashState] = useState('showing')
+  const { modal: appModal, showAlert, showConfirm } = useAppModal()
   const [splashText, setSplashText] = useState('Initializing workspace...')
   const [srcDir, setSrcDir] = useState(localStorage.getItem("srcDir") || "")
   const [srcDir2, setSrcDir2] = useState(localStorage.getItem("srcDir2") || "")
@@ -195,6 +197,7 @@ function App() {
   const [isSingleFileSrc1, setIsSingleFileSrc1] = useState(false)
   const [isSingleFileSrc2, setIsSingleFileSrc2] = useState(false)
   const [isTranscodeStandalone, setIsTranscodeStandalone] = useState(false)
+  const [forceOverwrite, setForceOverwrite] = useState(false)
   const [standaloneTranscodeSrc, setStandaloneTranscodeSrc] = useState("")
   const [standaloneTranscodeCard, setStandaloneTranscodeCard] = useState("")
   const [standaloneCardFiles, setStandaloneCardFiles] = useState([])
@@ -581,7 +584,26 @@ function App() {
     setShowNewProjectModal(true);
   };
 
-  const openPicker = (target) => {
+  const openPicker = async (target) => {
+    if (target.startsWith('lut') || target === 'standalone_lut') {
+      try {
+        const res = await fetch("http://127.0.0.1:8000/api/settings/pick_lut_file", { method: 'POST' });
+        const data = await res.json();
+        if (data.path) {
+          if (target === 'lut') setLutDir(data.path);
+          if (target === 'lut2') setLut2Dir(data.path);
+          if (target === 'standalone_lut') setStandaloneLut(data.path);
+          if (target.startsWith('lut_card_')) {
+            const cardName = target.replace('lut_card_', '');
+            handleCardLutChange(cardName, 'path', data.path);
+          }
+        }
+      } catch (e) {
+        console.error("Native LUT picker failed", e);
+      }
+      return;
+    }
+
     setPickerTarget(target)
     setPickerOpen(true)
   }
@@ -612,10 +634,10 @@ function App() {
             setProjectSelectionOpen(true);
           }
         } else {
-          alert("Tidak ditemukan Project LoaderFlow (metadata.json) di folder ini atau subfoldernya.");
+          await showAlert("Tidak ditemukan Project LoaderFlow (metadata.json) di folder ini atau subfoldernya.");
         }
       } catch (e) {
-        alert("Error scanning folder.");
+        await showAlert("Error scanning folder.");
       }
     }
     if (pickerTarget.startsWith('add_dest_')) {
@@ -651,12 +673,12 @@ function App() {
           if (moveRes.ok) {
             setSelectedClips([]); 
             loadMetadata(destDir); 
-            alert("Clips successfully moved to " + targetDir);
+            await showAlert("Clips successfully moved to " + targetDir);
           } else {
             const err = await moveRes.json().catch(() => ({}));
-            alert("Failed to move clips: " + (err.detail || moveRes.statusText));
+            await showAlert("Failed to move clips: " + (err.detail || moveRes.statusText));
           }
-        } catch (e) { alert("Error moving clips."); }
+        } catch (e) { await showAlert("Error moving clips."); }
       }
     }
 
@@ -673,11 +695,11 @@ function App() {
       });
       if (!res.ok) {
         const data = await res.json();
-        alert("Failed to open report: " + (data.detail || "Unknown error"));
+        await showAlert("Failed to open report: " + (data.detail || "Unknown error"));
       }
     } catch (e) {
       console.error(e);
-      alert("Error opening report.");
+      await showAlert("Error opening report.");
     }
   }
 
@@ -692,12 +714,12 @@ function App() {
       });
       const data = await res.json();
       if (!res.ok) {
-        alert('Gagal generate laporan harian: ' + (data.detail || 'Unknown error'));
+        await showAlert('Gagal generate laporan harian: ' + (data.detail || 'Unknown error'));
       }
       // PDF opened automatically by backend
     } catch (e) {
       console.error(e);
-      alert('Error generating daily report.');
+      await showAlert('Error generating daily report.');
     } finally {
       setDailyReportLoading(false);
     }
@@ -706,7 +728,7 @@ function App() {
   const handleCopyReports = async (targetPath) => {
 
     if (!destDir || !targetPath) return;
-    alert("Copying reports to " + targetPath + "...");
+    await showAlert("Copying reports to " + targetPath + "...");
     try {
       const res = await fetch('http://127.0.0.1:8000/api/reports/copy', {
         method: 'POST',
@@ -715,20 +737,20 @@ function App() {
       });
       if (res.ok) {
         const data = await res.json();
-        alert("Reports successfully copied to: " + data.copied_to);
+        await showAlert("Reports successfully copied to: " + data.copied_to);
       } else {
         const data = await res.json();
-        alert("Copy failed: " + (data.detail || "Unknown error"));
+        await showAlert("Copy failed: " + (data.detail || "Unknown error"));
       }
     } catch (e) {
       console.error(e);
-      alert("Error copying reports.");
+      await showAlert("Error copying reports.");
     }
   }
 
   const handleFcpExport = async (targetPath) => {
     if (!destDir || !targetPath) return;
-    alert("Exporting FCPXML to selected folder...");
+    await showAlert("Exporting FCPXML to selected folder...");
     try {
       const res = await fetch('http://127.0.0.1:8000/api/export_fcp', {
         method: 'POST',
@@ -736,13 +758,13 @@ function App() {
         body: JSON.stringify({ dest_dir: destDir, target_dir: targetPath })
       });
       if (res.ok) {
-        alert("FCPXML Exported Successfully to " + targetPath);
+        await showAlert("FCPXML Exported Successfully to " + targetPath);
       } else {
-        alert("Export failed.");
+        await showAlert("Export failed.");
       }
     } catch (e) {
       console.error(e);
-      alert("Error exporting XML.");
+      await showAlert("Error exporting XML.");
     }
   }
 
@@ -801,21 +823,21 @@ function App() {
   const handleIngest = async (isEmergency = false) => {
     if ((!srcDir && !srcDir2) || !destDir) return
     if (!cardName || cardName.trim() === '') {
-      alert("Please enter a Source Card Name for Source 1 before starting ingestion.")
+      await showAlert("Please enter a Source Card Name for Source 1 before starting ingestion.")
       return
     }
     if (srcDir2 && (!cardName2 || cardName2.trim() === '')) {
-      alert("Please enter a Source Card Name for Source 2 before starting ingestion.")
+      await showAlert("Please enter a Source Card Name for Source 2 before starting ingestion.")
       return
     }
     if (!projectTitle || projectTitle.trim() === '') {
-      alert("Please enter a Project Title (Metadata tab) before starting ingestion.")
+      await showAlert("Please enter a Project Title (Metadata tab) before starting ingestion.")
       return
     }
     
     const validAdditionalDirs = additionalDestDirs.filter(d => d.trim() !== '')
     if (isEmergency && validAdditionalDirs.length === 0) {
-      alert("Please add at least one Backup Destination for the full SD card clone during Quick Ingest.")
+      await showAlert("Please add at least one Backup Destination for the full SD card clone during Quick Ingest.")
       return
     }
     
@@ -847,6 +869,7 @@ function App() {
           ingest_type: ingestType,
           card_names: [cardName, cardName2].filter(Boolean),
           quick_mode: isEmergency === true,
+          force_overwrite: forceOverwrite,
           backup_dir: isEmergency ? validAdditionalDirs[0] : null
         })
       })
@@ -877,6 +900,8 @@ function App() {
                 return // stop polling
               } else if (state.overall_status === 'error' || state.status === 'error') {
                 return // stop polling on error too
+              } else if (state.overall_status === 'cancelled' || state.status === 'cancelled') {
+                return // stop polling on cancel
               }
             }
           } catch (e) {
@@ -886,14 +911,40 @@ function App() {
         }
         setTimeout(pollStatus, 500) // start polling after 500ms
       } else {
-        alert("Ingestion Error: " + (data.detail || "Unknown error"))
+        await showAlert("Ingestion Error: " + (data.detail || "Unknown error"))
       }
     } catch (e) {
       console.error(e)
-      alert("Network Error starting ingestion.")
+      await showAlert("Network Error starting ingestion.")
     }
   }
 
+
+  const handleDeleteClip = async (clipId, clipName) => {
+    if (!window.confirm(`Are you sure you want to remove the clip "${clipName}" from the Shoot List and Report?\n\nThis action cannot be undone.`)) {
+      return;
+    }
+    
+    try {
+      const res = await fetch('http://127.0.0.1:8000/api/clip/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dest_dir: destDir,
+          clip_id: clipId
+        })
+      });
+      if (!res.ok) throw new Error('Failed to delete clip');
+      // Update local state to remove the clip immediately
+      setClips(prevClips => prevClips.filter(c => (c.id || c.name) !== clipId));
+      if (selectedClips.includes(clipId)) {
+        setSelectedClips(prev => prev.filter(id => id !== clipId));
+      }
+      setIsShootListConfirmed(false);
+    } catch (err) {
+      alert("Error deleting clip: " + err.message);
+    }
+  }
 
   const handleTagUpdate = async (clipId, field, value) => {
     setClips(prevClips => prevClips.map(c => 
@@ -944,11 +995,11 @@ function App() {
 
   const handleTranscodeSingle = async () => {
     if (!standaloneTranscodeSrc) {
-      alert("Please select a Source Video File first.");
+      await showAlert("Please select a Source Video File first.");
       return;
     }
     if (!destDir) {
-      alert("Please select a Destination Directory.");
+      await showAlert("Please select a Destination Directory.");
       return;
     }
 
@@ -970,10 +1021,10 @@ function App() {
         setJobId(data.job_id);
         setProgressState({ overall_status: 'running', status: 'running', progress: 0, description: 'Initializing standalone transcode...' });
       } else {
-        alert("Transcode Error: " + (data.detail || "Unknown error"));
+        await showAlert("Transcode Error: " + (data.detail || "Unknown error"));
       }
     } catch (e) {
-      alert("Transcode Request Failed! Backend error (500).");
+      await showAlert("Transcode Request Failed! Backend error (500).");
     }
   }
 
@@ -982,7 +1033,7 @@ function App() {
     
 
     if (selectedCards.length === 0) {
-      alert("Please select at least one card to transcode.");
+      await showAlert("Please select at least one card to transcode.");
       return;
     }
 
@@ -1016,13 +1067,13 @@ function App() {
     try {
       data = await res.json();
     } catch (e) {
-      alert("Transcode Request Failed! Backend error (500). Cek terminal server.");
+      await showAlert("Transcode Request Failed! Backend error (500). Cek terminal server.");
       return;
     }
     if (res.ok) {
       setJobId(data.job_id)
     } else {
-      alert("Transcode Error: " + (data.detail || "Unknown error"))
+      await showAlert("Transcode Error: " + (data.detail || "Unknown error"))
     }
   }
 
@@ -1030,7 +1081,7 @@ function App() {
     if (!destDir) return
     
     if (!selectedPreviewCard) {
-      alert("Please select a sample card to preview stills.");
+      await showAlert("Please select a sample card to preview stills.");
       return;
     }
 
@@ -1052,14 +1103,14 @@ function App() {
     try {
       data = await res.json()
     } catch (e) {
-      alert("Preview Stills Request Failed! Backend error (500).");
+      await showAlert("Preview Stills Request Failed! Backend error (500).");
       return;
     }
     if (res.ok) {
       setStillsGenerated(true)
       setJobId(data.job_id) // We'll reuse the job progress UI for this
     } else {
-      alert("Preview Stills Error: " + (data.detail || "Unknown error"))
+      await showAlert("Preview Stills Error: " + (data.detail || "Unknown error"))
     }
   }
 
@@ -1102,7 +1153,7 @@ function App() {
           } else if (pState.status === 'error' || pState.overall_status === 'error') {
             setJobId(null)
             isConfirmingRef.current = false
-            alert("Metadata Confirm Error: " + pState.description)
+            await showAlert("Metadata Confirm Error: " + pState.description)
             return
           }
         } catch (e) {
@@ -1112,7 +1163,7 @@ function App() {
       }
       setTimeout(pollProgress, 500)
     } else {
-      alert("Metadata Confirm Error: " + (data.detail || "Unknown error"))
+      await showAlert("Metadata Confirm Error: " + (data.detail || "Unknown error"))
     }
   }
 
@@ -1144,13 +1195,13 @@ function App() {
           const pState = await pRes.json()
           if (pState.status === 'completed') {
             setJobId(null)
-            alert("Export successful!")
+            await showAlert("Export successful!")
             setReportsAvailable(true)
             setReportCacheBuster(Date.now())
             loadMetadata(destDir) // refresh metadata because paths might have changed
           } else if (pState.status === 'error') {
             setJobId(null)
-            alert("Export failed: " + pState.description)
+            await showAlert("Export failed: " + pState.description)
           } else {
             setTimeout(pollProgress, 1000)
           }
@@ -1160,7 +1211,7 @@ function App() {
       }
       pollProgress()
     } else {
-      alert("Export failed to start: " + JSON.stringify(data))
+      await showAlert("Export failed to start: " + JSON.stringify(data))
     }
   }
 
@@ -1179,14 +1230,14 @@ function App() {
       });
       if (!res.ok) {
         const data = await res.json();
-        alert("Sync error: " + (data.detail || "Unknown"));
+        await showAlert("Sync error: " + (data.detail || "Unknown"));
         return;
       }
       const data = await res.json();
       setJobId(data.job_id);
     } catch (e) {
       console.error(e);
-      alert("Failed to run Sync Audio");
+      await showAlert("Failed to run Sync Audio");
     }
   }
 
@@ -1198,14 +1249,14 @@ function App() {
       const statusRes = await fetch('http://127.0.0.1:8000/api/resolve/status')
       const statusData = await statusRes.json()
       if (!statusData.is_running) {
-        alert("⚠️ DaVinci Resolve is NOT running!\n\nPlease open DaVinci Resolve first, create or open a project, then try sending again.")
+        await showAlert("⚠️ DaVinci Resolve is NOT running!\n\nPlease open DaVinci Resolve first, create or open a project, then try sending again.")
         return
       }
     } catch (e) {
       console.warn("Could not check Resolve status:", e)
     }
     
-    alert("Sending to DaVinci Resolve...")
+    await showAlert("Sending to DaVinci Resolve...")
     const res = await fetch('http://127.0.0.1:8000/api/resolve', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1213,9 +1264,9 @@ function App() {
     })
     const data = await res.json()
     if (res.ok) {
-      alert("Sent to DaVinci Resolve successfully!\n" + (data.output || ''))
+      await showAlert("Sent to DaVinci Resolve successfully!\n" + (data.output || ''))
     } else {
-      alert("Failed to send to Resolve: " + (data.detail || 'Unknown error'))
+      await showAlert("Failed to send to Resolve: " + (data.detail || 'Unknown error'))
     }
   }
 
@@ -1240,7 +1291,7 @@ function App() {
       });
       if (!res.ok) {
         const data = await res.json();
-        alert("Preview error: " + (data.detail || "Unknown"));
+        await showAlert("Preview error: " + (data.detail || "Unknown"));
       }
     } catch (e) {
       console.error(e);
@@ -1255,10 +1306,13 @@ function App() {
   }
 
   const handleQuit = async () => {
-    if (confirm("Are you sure you want to quit LoaderFlow?")) {
-      if (window.pywebview && window.pywebview.api) {
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.confirm_dialog) {
+      const ok = await window.pywebview.api.confirm_dialog("Quit LoaderFlow", "Are you sure you want to quit LoaderFlow?");
+      if (ok) {
         window.pywebview.api.quit_app();
-      } else {
+      }
+    } else {
+      if (await showConfirm("Are you sure you want to quit LoaderFlow?")) {
         try {
           await fetch('http://127.0.0.1:8000/api/exit', { method: 'POST' });
         } catch (e) {
@@ -1498,6 +1552,7 @@ function App() {
                     type="date"
                     value={shootDate}
                     onChange={e => setShootDate(e.target.value)}
+                    onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
                     style={{ flex: 1, cursor: 'pointer' }}
                   />
                   <button
@@ -1689,7 +1744,19 @@ function App() {
               ))}
             </div>
 
-            <div style={{ display: 'flex', gap: '1rem', marginTop: '2rem' }}>
+            <div style={{ display: 'flex', gap: '1rem', marginTop: '1.5rem', marginBottom: '0.5rem' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-main)', cursor: 'pointer', userSelect: 'none' }}>
+                <input 
+                  type="checkbox" 
+                  checked={forceOverwrite} 
+                  onChange={(e) => setForceOverwrite(e.target.checked)} 
+                  style={{ width: '1.2rem', height: '1.2rem' }}
+                />
+                Force Overwrite Existing Files (Do not resume if cancelled previously)
+              </label>
+            </div>
+
+            <div style={{ display: 'flex', gap: '1rem', marginTop: '1rem' }}>
               <button 
                 className="btn btn-primary" 
                 onClick={() => handleIngest(false)} 
@@ -1702,8 +1769,8 @@ function App() {
               <button 
                 className="btn" 
                 style={{ background: 'var(--warning)', color: 'black', fontWeight: 'bold', flex: 1 }}
-                onClick={() => {
-                    if (window.confirm("Are you sure you want to perform a QUICK INGEST? No MHL report will be generated and checksums will be skipped.")) {
+                onClick={async () => {
+                    if (await showConfirm("Are you sure you want to perform a QUICK INGEST? No MHL report will be generated and checksums will be skipped.")) {
                         handleIngest(true);
                     }
                 }}
@@ -1768,6 +1835,40 @@ function App() {
                     </div>
                   </div>
                 )}
+                {progressState.overall_status === 'running' && (
+                  <div style={{ display: 'flex', justifyContent: 'center', marginTop: '1rem' }}>
+                    <button
+                      className="btn"
+                      style={{ background: 'var(--danger)', color: 'white', padding: '0.5rem 1.5rem', fontWeight: 'bold' }}
+                      onClick={async () => {
+                        if (await showConfirm("Are you sure you want to CANCEL this ingest? Partial files will be deleted.")) {
+                          try {
+                            const jId = progressState.job_id || jobId;
+                            if (jId) {
+                              await fetch(`http://127.0.0.1:8000/api/ingest/cancel/${jId}`, { method: 'POST' });
+                            }
+                          } catch (err) {
+                            console.error("Cancel error:", err);
+                          }
+                        }
+                      }}
+                    >
+                      🛑 Cancel Ingest
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            
+            {progressState && progressState.overall_status === 'cancelled' && (
+              <div style={{ marginTop: '2rem', padding: '1.5rem', background: 'rgba(239, 68, 68, 0.1)', border: '1px solid var(--danger)', borderRadius: '8px', textAlign: 'center' }}>
+                <h3 style={{ color: 'var(--danger)', marginBottom: '1rem' }}>🛑 Ingest Cancelled</h3>
+                <p style={{ color: 'var(--text-main)', marginBottom: '1.5rem' }}>The ingest was cancelled by the user. Partially copied files were cleaned up, but fully copied files are saved.</p>
+                <div style={{ display: 'flex', gap: '1rem', justifyContent: 'center' }}>
+                  <button className="btn btn-secondary" onClick={() => { setProgressState(null); setJobId(null); }}>
+                    Dismiss
+                  </button>
+                </div>
               </div>
             )}
             
@@ -2403,8 +2504,9 @@ function App() {
                     <input autoComplete="off" spellCheck="false" 
                       type="date" 
                       className="input-field" 
-                      style={{ width: 'auto', padding: '0.2rem 0.5rem', fontSize: '0.9rem' }} 
+                      style={{ width: 'auto', padding: '0.2rem 0.5rem', fontSize: '0.9rem', cursor: 'pointer' }} 
                       value={groupClips[0]?.shoot_date || ""}
+                      onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
                       onChange={(e) => {
                         const newDate = e.target.value;
                         groupClips.forEach(c => {
@@ -2453,7 +2555,7 @@ function App() {
                         )}
                         
                         <div className="clip-info">
-                          <div className="clip-name" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <div className="clip-name" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', alignItems: 'flex-start' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                               <input 
                                 type="checkbox" 
@@ -2468,7 +2570,7 @@ function App() {
                               />
                               {renderStatus(clip.rating)}
                               <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                <span>{clip.name}</span>
+                                <span style={{ wordBreak: 'break-all' }}>{clip.name}</span>
                                 {clip.move_history && clip.move_history.length > 0 && (
                                   <span style={{ fontSize: '0.65rem', color: '#f59e0b', background: 'rgba(245,158,11,0.1)', padding: '0.1rem 0.3rem', borderRadius: '2px', marginTop: '2px' }}>
                                     from: {clip.move_history[clip.move_history.length - 1]}
@@ -2477,7 +2579,7 @@ function App() {
                               </div>
                             </div>
                             {/* ─── PREVIEW BUTTONS ─── */}
-                            <div style={{ display: 'flex', gap: '0.25rem', marginLeft: '0.5rem' }}>
+                            <div style={{ display: 'flex', gap: '0.25rem', alignSelf: 'flex-end' }}>
                               {/* Left: inline preview in thumbnail */}
                               <button
                                 className="btn btn-secondary"
@@ -2501,6 +2603,13 @@ function App() {
                                   setFloatingPreviewClip(clip);
                                 }}
                               >🪟 Float</button>
+                              {/* Right: delete button */}
+                              <button
+                                className="btn btn-danger"
+                                style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', backgroundColor: '#7f1d1d', color: '#fca5a5' }}
+                                title="Remove clip from Shoot List & Report"
+                                onClick={() => handleDeleteClip(clip.id || clip.name, clip.name)}
+                              >🗑️</button>
                             </div>
                           </div>
                           <div className="clip-meta">
@@ -2637,6 +2746,7 @@ function App() {
                   type="date"
                   id="daily-report-date"
                   value={dailyReportDate}
+                  onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
                   onChange={e => setDailyReportDate(e.target.value)}
                   style={{
                     background: 'var(--input-bg, #1a1a2e)', color: 'var(--text-main)', border: '1px solid var(--border)',
@@ -2675,9 +2785,7 @@ function App() {
             return (
               <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
                 <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap' }}>
-                  <button className="btn btn-secondary" onClick={() => handleOpenReport(galleryReportType)} style={{ flex: 1 }}>🌐 Preview to Browser</button>
-                  <button className="btn btn-secondary" onClick={() => alert("Fitur Preview External Monitor sedang dalam pengembangan.")} style={{ flex: 1 }}>🖥️ Preview External Monitor</button>
-                  <button className="btn btn-secondary" onClick={() => alert("Fitur Preview to Broadcast Monitor (DeckLink) sedang dalam pengembangan.")} style={{ flex: 1 }}>📺 Preview to Broadcast Monitor</button>
+                  <button className="btn btn-secondary" onClick={() => handleOpenReport(galleryReportType)} style={{ flex: 1 }}>🖥️ Preview External Monitor</button>
                 </div>
                 <iframe 
                   src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/${galleryReport}?t=${reportCacheBuster}`} 
@@ -2956,7 +3064,7 @@ function App() {
                   });
                   if (!initRes.ok) { 
                     const err = await initRes.json().catch(() => ({}));
-                    alert("Failed to initialize project: " + (err.detail || initRes.statusText)); 
+                    await showAlert("Failed to initialize project: " + (err.detail || initRes.statusText)); 
                     return; 
                   }
                   
@@ -2966,11 +3074,11 @@ function App() {
                       body: JSON.stringify({ source_dir: destDir, target_dir: targetDir, clip_ids: selectedClips })
                     });
                     if (moveRes.ok) {
-                      setSelectedClips([]); loadMetadata(destDir); alert("Clips successfully moved to " + targetDir);
+                      setSelectedClips([]); loadMetadata(destDir); await showAlert("Clips successfully moved to " + targetDir);
                       setShowNewProjectModal(false);
                     } else {
                       const err = await moveRes.json().catch(() => ({}));
-                      alert("Failed to move clips: " + (err.detail || moveRes.statusText));
+                      await showAlert("Failed to move clips: " + (err.detail || moveRes.statusText));
                     }
                   } else {
                     // Normal project creation
@@ -2979,7 +3087,7 @@ function App() {
                     setShowNewProjectModal(false);
                   }
                 } catch (e) {
-                  alert("Error creating new project: " + e.message);
+                  await showAlert("Error creating new project: " + e.message);
                 }
               }}>{isMovingClips ? "Create & Move Clips" : "Create Project"}</button>
             </div>
@@ -3026,8 +3134,11 @@ function App() {
         </div>
       )}
     </div>
+    {appModal}
     </>
   )
 }
 
 export default App
+
+
