@@ -2591,13 +2591,13 @@ function App() {
                       <div className="clip-card" key={clip.id || clip.name}>
                         {/* ─── THUMBNAIL AREA ─── */}
                         {playingClip === (clip.id || clip.name) && (clip.proxy_path || clip.proxy_path_symlink) ? (
-                          <div style={{ position: 'relative', background: '#000' }}>
+                          <div style={{ position: 'relative', background: 'var(--panel-bg)' }}>
                             <video
                               src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.proxy_path_symlink || clip.proxy_path)}`}
                               className="clip-img"
                               controls
                               autoPlay
-                              style={{ width: '100%', display: 'block', maxHeight: '180px', objectFit: 'contain', background: '#000' }}
+                              style={{ width: '100%', display: 'block', maxHeight: '180px', objectFit: 'contain', background: 'var(--panel-bg)' }}
                               onEnded={() => setPlayingClip(null)}
                             />
                             <button

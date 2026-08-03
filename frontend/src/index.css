@@ -456,7 +456,7 @@ input[type="radio"]:checked::before {
 .clip-img {
   width: 100%;
   height: 160px;
-  background: #000;
+  background: var(--panel-bg);
   object-fit: contain;
   border-bottom: 1px solid var(--border-color);
 }
