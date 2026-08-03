@@ -2785,19 +2785,29 @@ function App() {
             return (
               <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
                 <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap' }}>
-                  <button className="btn btn-secondary" onClick={() => {
-                    const url = `http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/gallery_report.html?t=${reportCacheBuster}&clean=1`;
-                    if (window.pywebview && window.pywebview.api) {
-                      window.pywebview.api.open_gallery_external(url);
+                  <button id="btn-ext-monitor" className="btn btn-secondary" onClick={(e) => {
+                    const btn = e.currentTarget;
+                    if (btn.classList.contains('active-ext')) {
+                      if (window.pywebview && window.pywebview.api) {
+                        window.pywebview.api.close_gallery_external();
+                      }
+                      btn.classList.remove('active-ext');
+                      btn.innerHTML = '🖥️ Buka External Monitor';
+                      btn.style.backgroundColor = '';
+                      btn.style.color = '';
                     } else {
-                      handleOpenReport(galleryReportType);
+                      const url = `http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/gallery_report.html?t=${reportCacheBuster}&clean=1`;
+                      if (window.pywebview && window.pywebview.api) {
+                        window.pywebview.api.open_gallery_external(url);
+                      } else {
+                        handleOpenReport(galleryReportType);
+                      }
+                      btn.classList.add('active-ext');
+                      btn.innerHTML = '🖥️ Tutup External Monitor';
+                      btn.style.backgroundColor = 'var(--accent-gold)';
+                      btn.style.color = '#000000';
                     }
-                  }} style={{ flex: 1, backgroundColor: '#0066cc', color: 'white' }}>🖥️ Buka External Monitor</button>
-                  <button className="btn btn-secondary" onClick={() => {
-                    if (window.pywebview && window.pywebview.api) {
-                      window.pywebview.api.close_gallery_external();
-                    }
-                  }} style={{ flex: 1, backgroundColor: '#cc3300', color: 'white' }}>❌ Tutup External Monitor</button>
+                  }} style={{ flex: 1 }}>🖥️ Buka External Monitor</button>
                 </div>
                 <iframe 
                   src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/${galleryReport}?t=${reportCacheBuster}`} 

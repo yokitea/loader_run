@@ -286,6 +286,23 @@ def main():
                     pass
                 self.ext_window = None
 
+            # Sync button state in main window
+            import webview
+            for w in webview.windows:
+                if 'External Monitor' not in w.title and 'External Gallery' not in w.title:
+                    try:
+                        w.evaluate_js("""
+                            const btn = document.getElementById('btn-ext-monitor');
+                            if(btn) {
+                                btn.classList.remove('active-ext');
+                                btn.innerHTML = '🖥️ Buka External Monitor';
+                                btn.style.backgroundColor = '';
+                                btn.style.color = '';
+                            }
+                        """)
+                    except Exception:
+                        pass
+
     api = AppAPI()
     window = webview.create_window(
         'LoaderFlow', 
