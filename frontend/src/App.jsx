@@ -2792,7 +2792,12 @@ function App() {
                     } else {
                       handleOpenReport(galleryReportType);
                     }
-                  }} style={{ flex: 1 }}>🖥️ Preview External Monitor</button>
+                  }} style={{ flex: 1, backgroundColor: '#0066cc', color: 'white' }}>🖥️ Buka External Monitor</button>
+                  <button className="btn btn-secondary" onClick={() => {
+                    if (window.pywebview && window.pywebview.api) {
+                      window.pywebview.api.close_gallery_external();
+                    }
+                  }} style={{ flex: 1, backgroundColor: '#cc3300', color: 'white' }}>❌ Tutup External Monitor</button>
                 </div>
                 <iframe 
                   src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/${galleryReport}?t=${reportCacheBuster}`} 

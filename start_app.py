@@ -274,8 +274,17 @@ def main():
                 y=target_screen.y,
                 fullscreen=False,
                 background_color='#000000',
-                frameless=True
+                frameless=True,
+                js_api=self
             )
+
+        def close_gallery_external(self):
+            if self.ext_window is not None:
+                try:
+                    self.ext_window.destroy()
+                except Exception:
+                    pass
+                self.ext_window = None
 
     api = AppAPI()
     window = webview.create_window(

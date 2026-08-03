@@ -1667,6 +1667,18 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             const style = document.createElement('style');
             style.innerHTML = '.view-controls { display: none !important; }';
             document.head.appendChild(style);
+
+            // Allow closing via ESC or double click
+            window.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && window.pywebview && window.pywebview.api) {
+                    window.pywebview.api.close_gallery_external();
+                }
+            });
+            document.body.addEventListener('dblclick', () => {
+                if (window.pywebview && window.pywebview.api) {
+                    window.pywebview.api.close_gallery_external();
+                }
+            });
         }
         
         function getAbsUrl(relPath) {
