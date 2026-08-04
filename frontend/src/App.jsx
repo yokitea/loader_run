@@ -3009,14 +3009,53 @@ function App() {
                   return matchProject && matchLocation && matchScene && matchShot && matchTake && matchRating && matchCard && matchGlobal;
                 }).map((clip, idx) => (
                   <div className="clip-card" key={idx}>
-                    {(clip.preview_still_path || clip.still_path) ? (
-                      <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.preview_still_path || clip.still_path)}`} alt={clip.name} className="clip-img" />
+                    {playingClip === (clip.id || clip.name) && (clip.proxy_path || clip.proxy_path_symlink) ? (
+                      <div style={{ position: 'relative', background: 'var(--panel-bg)' }}>
+                        <video
+                          src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.proxy_path_symlink || clip.proxy_path)}`}
+                          className="clip-img"
+                          controls
+                          autoPlay
+                          style={{ width: '100%', display: 'block', maxHeight: '180px', objectFit: 'contain', background: 'var(--panel-bg)' }}
+                          onEnded={() => setPlayingClip(null)}
+                        />
+                        <button
+                          onClick={() => setPlayingClip(null)}
+                          style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(0,0,0,0.7)', border: 'none', color: 'white', borderRadius: '4px', padding: '2px 8px', cursor: 'pointer', fontSize: '0.75rem', lineHeight: 1.5 }}
+                        >✕ Close</button>
+                      </div>
+                    ) : (clip.preview_still_path || clip.still_path) ? (
+                      <div style={{ position: 'relative' }}>
+                        <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.preview_still_path || clip.still_path)}`} alt={clip.name} className="clip-img" />
+                      </div>
                     ) : (
                       <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#333' }}>No Still</div>
                     )}
                     <div className="clip-info">
-                      <div className="clip-name" title={clip.name}>{clip.name}</div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--primary)', marginBottom: '0.5rem' }}>
+                      <div className="clip-name" title={clip.name} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                        <span style={{ wordBreak: 'break-all', paddingRight: '0.5rem' }}>{clip.name}</span>
+                        <div style={{ display: 'flex', gap: '0.25rem', alignSelf: 'flex-start', flexShrink: 0 }}>
+                          <button
+                            className="btn btn-secondary"
+                            style={{ padding: '0.15rem 0.4rem', fontSize: '0.65rem', display: 'flex', alignItems: 'center', gap: '0.2rem' }}
+                            disabled={!(clip.proxy_path || clip.proxy_path_symlink)}
+                            onClick={() => setPlayingClip(playingClip === (clip.id || clip.name) ? null : (clip.id || clip.name))}
+                            title={!(clip.proxy_path || clip.proxy_path_symlink) ? "No proxy available" : "Preview inline"}
+                          >
+                            ▶
+                          </button>
+                          <button
+                            className="btn btn-danger"
+                            style={{ padding: '0.15rem 0.4rem', fontSize: '0.65rem', display: 'flex', alignItems: 'center', gap: '0.2rem' }}
+                            disabled={!(clip.proxy_path || clip.proxy_path_symlink)}
+                            onClick={() => window.open(`http://127.0.0.1:8000/api/preview/${encodeURIComponent(clip.proxy_path_symlink || clip.proxy_path)}`, '_blank', 'width=1280,height=720')}
+                            title={!(clip.proxy_path || clip.proxy_path_symlink) ? "No proxy available" : "Float in new window"}
+                          >
+                            🪟
+                          </button>
+                        </div>
+                      </div>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--primary)', marginBottom: '0.5rem', marginTop: '0.25rem' }}>
                         {clip.shoot_date} • {clip.project_title}
                       </div>
                       
