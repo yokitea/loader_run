@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import { FileEdit, ShieldCheck, RefreshCw, Film, Search, FileText, ClipboardList, Clapperboard, Globe, Save, FolderOpen, Video, Calendar, ListVideo } from 'lucide-react'
 import FilePicker from './components/FilePicker'
 import Settings from './components/Settings'
 import { useAppModal } from './components/AppModal'
@@ -1544,7 +1545,7 @@ function App() {
         {activeTab === 1 && (
           <div className="panel">
             <div className="panel-header">
-              <span className="panel-header-icon">📝</span>
+              <FileEdit size={24} className="panel-header-icon" />
               <h2>Project Metadata</h2>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '1rem' }}>
@@ -1562,7 +1563,7 @@ function App() {
                   }}
                   onClick={() => setProjectType('movie')}
                 >
-                  🎬 FEATURE FILM / MOVIE
+                  <><Clapperboard size={16} /> FEATURE FILM / MOVIE</>
                 </button>
                 <button 
                   className="btn"
@@ -1637,7 +1638,7 @@ function App() {
         {activeTab === 2 && (
           <div className="panel">
             <div className="panel-header">
-              <span className="panel-header-icon">🛡️</span>
+              <ShieldCheck size={24} className="panel-header-icon" />
               <h2>Workspace Setup</h2>
             </div>
             <div className="form-group">
@@ -1968,7 +1969,7 @@ function App() {
             
                   <div className="panel-header" style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                      <span className="panel-header-icon">🔄</span>
+                      <RefreshCw size={24} className="panel-header-icon" />
                       <h2>Post-Ingest Transcode</h2>
                     </div>
                   </div>
@@ -2172,7 +2173,7 @@ function App() {
 
                   <div style={{ display: 'flex', gap: '1rem', marginTop: '1rem' }}>
                     <button className="btn" style={{ background: 'var(--warning)', color: 'black', fontWeight: 'bold' }} onClick={handleTranscodeSingle} disabled={progressState?.status === 'running' || !standaloneTranscodeSrc || !destDir}>
-                      🎬 Start Standalone Transcode
+                      <><Clapperboard size={16} /> Start Standalone Transcode</>
                     </button>
                   </div>
                 </div>
@@ -2364,7 +2365,7 @@ function App() {
                     </div>
                   </div>
                   <button className="btn btn-primary" onClick={handleTranscode} disabled={progressState?.status === 'running' || clips.length === 0} style={{ fontWeight: 'bold', minWidth: '200px', alignSelf: 'flex-end' }}>
-                    🎬 Transcode Video
+                    <><Clapperboard size={16} /> Transcode Video</>
                   </button>
                 </div>
                 
@@ -2461,7 +2462,7 @@ function App() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
               <div>
                 <div className="panel-header" style={{ marginBottom: '0.5rem' }}>
-                  <span className="panel-header-icon">🎞️</span>
+                  <ListVideo size={24} className="panel-header-icon" />
                   <h2>SHOOT LIST ({clips.length} Clips)</h2>
                 </div>
               </div>
@@ -2526,7 +2527,7 @@ function App() {
                     setIsShootListConfirmed(true);
                   }}
                 >
-                  {isShootListConfirmed ? "✅ Metadata Confirmed" : "💾 Confirm Metadata"}
+                  {isShootListConfirmed ? <><ShieldCheck size={16} /> Metadata Confirmed</> : <><Save size={16} /> Confirm Metadata</>}
                 </button>
                 <button 
                   className="btn btn-secondary" 
@@ -2534,7 +2535,7 @@ function App() {
                   disabled={!isShootListConfirmed}
                   title={!isShootListConfirmed ? "Please confirm metadata first" : ""}
                 >
-                  📄 Create Report
+                  <><FileText size={16} /> Create Report</>
                 </button>
               </div>
             </div>
@@ -2795,14 +2796,14 @@ function App() {
             <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
               {/* ── Baris 1: Aksi laporan utama ─────────────────────────── */}
               <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.5rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--accent)', textTransform: 'uppercase', letterSpacing: 1, whiteSpace: 'nowrap' }}>📄 PDF GLOBAL:</span>
-                <button className="btn btn-secondary" onClick={() => handleOpenReport('pdf')} style={{ flex: 1 }}>📋 Open DIT Report (Global)</button>
-                <button className="btn btn-secondary" onClick={() => handleOpenReport('pdf_editor')} style={{ flex: 1 }}>🎬 Open Editor Report (Per Scene)</button>
-                <button className="btn btn-secondary" onClick={() => handleOpenReport('html_shoot')} style={{ flex: 1 }}>🌐 Open External View (Browser)</button>
-                <button className="btn btn-success" onClick={() => openPicker('export_reports_dest')} style={{ flex: 1 }}>💾 Copy to Flashdisk/Drive</button>
-                <button className="btn btn-success" onClick={() => handleOpenReport('root_folder')} style={{ flex: 1 }}>📂 Buka Folder di Finder</button>
-                <button className="btn btn-secondary" onClick={() => openPicker('fcp_export')} style={{ flex: 1, borderColor: '#E86A25', color: '#E86A25' }}>🎥 Export to FCP (XML)</button>
-                <button className="btn btn-success" onClick={handleResolve} disabled={clips.length === 0} style={{ flex: 1 }}>🎥 Send to DaVinci Resolve</button>
+                <span style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--accent)', textTransform: 'uppercase', letterSpacing: 1, whiteSpace: 'nowrap' }}><span style={{display: "flex", alignItems: "center", gap: "0.25rem"}}><FileText size={16} /> PDF GLOBAL:</span></span>
+                <button className="btn btn-secondary" onClick={() => handleOpenReport('pdf')} style={{ flex: 1 }}><><ClipboardList size={16} /> Open DIT Report (Global)</></button>
+                <button className="btn btn-secondary" onClick={() => handleOpenReport('pdf_editor')} style={{ flex: 1 }}><><Clapperboard size={16} /> Open Editor Report (Per Scene)</></button>
+                <button className="btn btn-secondary" onClick={() => handleOpenReport('html_shoot')} style={{ flex: 1 }}><><Globe size={16} /> Open External View (Browser)</></button>
+                <button className="btn btn-success" onClick={() => openPicker('export_reports_dest')} style={{ flex: 1 }}><><Save size={16} /> Copy to Flashdisk/Drive</></button>
+                <button className="btn btn-success" onClick={() => handleOpenReport('root_folder')} style={{ flex: 1 }}><><FolderOpen size={16} /> Buka Folder di Finder</></button>
+                <button className="btn btn-secondary" onClick={() => openPicker('fcp_export')} style={{ flex: 1, borderColor: '#E86A25', color: '#E86A25' }}><><Video size={16} /> Export to FCP (XML)</></button>
+                <button className="btn btn-success" onClick={handleResolve} disabled={clips.length === 0} style={{ flex: 1 }}><><Video size={16} /> Send to DaVinci Resolve</></button>
               </div>
               {/* ── Baris 2: Laporan Harian ──────────────────────────────── */}
               <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -2891,7 +2892,7 @@ function App() {
         <div style={{ display: activeTab === 7 ? 'block' : 'none' }}>
           <div className="panel">
             <div className="panel-header">
-              <span className="panel-header-icon">🔍</span>
+              <Search size={24} className="panel-header-icon" />
               <h2>Database Search</h2>
             </div>
             <div className="form-group">
@@ -2989,9 +2990,9 @@ function App() {
                   
                   const matchProject = !searchProject || c.project_title === searchProject;
                   const matchLocation = !searchLocation || c.location === searchLocation;
-                  const matchScene = !searchScene || (c.scene || '').toLowerCase().startsWith(searchScene.toLowerCase());
-                  const matchShot = !searchShot || (c.shot || '').toLowerCase() === searchShot.toLowerCase();
-                  const matchTake = !searchTake || (c.take || '').toLowerCase() === searchTake.toLowerCase();
+                  const matchScene = !searchScene || (c.scene || '').toLowerCase().includes(searchScene.toLowerCase());
+                  const matchShot = !searchShot || (c.shot || '').toLowerCase().includes(searchShot.toLowerCase());
+                  const matchTake = !searchTake || (c.take || '').toLowerCase().includes(searchTake.toLowerCase());
                   const matchRating = !searchRating || c.rating === searchRating;
                   const matchCard = !searchCard || (c.card || '').toLowerCase().includes(searchCard.toLowerCase());
                   
@@ -3035,6 +3036,20 @@ function App() {
                       <div className="clip-name" title={clip.name} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                         <span style={{ wordBreak: 'break-all', paddingRight: '0.5rem' }}>{clip.name}</span>
                         <div style={{ display: 'flex', gap: '0.25rem', alignSelf: 'flex-start', flexShrink: 0 }}>
+                          <button
+                            className="btn btn-secondary"
+                            style={{ padding: '0.15rem 0.4rem', fontSize: '0.65rem', display: 'flex', alignItems: 'center', gap: '0.2rem' }}
+                            onClick={() => {
+                              fetch("http://127.0.0.1:8000/api/system/open_in_finder", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ path: clip.ingested_path || clip.folder_location })
+                              });
+                            }}
+                            title="Reveal Original File in Finder"
+                          >
+                            📂
+                          </button>
                           <button
                             className="btn btn-secondary"
                             style={{ padding: '0.15rem 0.4rem', fontSize: '0.65rem', display: 'flex', alignItems: 'center', gap: '0.2rem' }}
@@ -3131,7 +3146,7 @@ function App() {
               <div className="form-group" style={{ display: 'flex', gap: '2rem', padding: '0.5rem 0' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: 'var(--text-main)' }}>
                   <input type="radio" name="newProjectType" value="movie" checked={newProjectType === 'movie'} onChange={(e) => setNewProjectType(e.target.value)} />
-                  🎬 Feature Film / Movie
+                  <><Clapperboard size={16} /> Feature Film / Movie</>
                 </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: 'var(--text-main)' }}>
                   <input type="radio" name="newProjectType" value="series" checked={newProjectType === 'series'} onChange={(e) => setNewProjectType(e.target.value)} />
