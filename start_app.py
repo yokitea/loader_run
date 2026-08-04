@@ -7,6 +7,85 @@ import multiprocessing
 import uvicorn
 import webview
 
+# ─────────────────────────────────────────────
+# Splash Screen (tkinter + Pillow, cross-platform)
+# ─────────────────────────────────────────────
+_splash_window = None
+_splash_done = threading.Event()
+
+def show_splash():
+    """Display a borderless splash screen image with a fade-out effect.
+    Runs in the main thread via a short-lived Tk loop.
+    """
+    global _splash_window
+    try:
+        import tkinter as tk
+        from PIL import Image, ImageTk
+
+        base = get_base_path()
+        img_path = os.path.join(base, "Splash_Screen.png")
+        if not os.path.exists(img_path):
+            return
+
+        img = Image.open(img_path).convert("RGBA")
+        sw, sh = img.size
+
+        root = tk.Tk()
+        root.overrideredirect(True)   # no window chrome
+        root.attributes("-topmost", True)
+        root.configure(bg="black")
+
+        # macOS transparency support
+        try:
+            root.attributes("-transparent", True)
+            root.configure(bg="systemTransparent")
+        except Exception:
+            pass
+
+        # Centre on screen
+        screen_w = root.winfo_screenwidth()
+        screen_h = root.winfo_screenheight()
+        x = (screen_w - sw) // 2
+        y = (screen_h - sh) // 2
+        root.geometry(f"{sw}x{sh}+{x}+{y}")
+
+        tk_img = ImageTk.PhotoImage(img)
+        label = tk.Label(root, image=tk_img, bg="black", bd=0)
+        label.pack()
+
+        _splash_window = root
+
+        def _fade_out():
+            """Called when server is ready — gracefully fades the window to 0 alpha."""
+            steps = 20
+            delay_ms = 30  # total ~600 ms fade
+            for i in range(steps):
+                alpha = 1.0 - (i + 1) / steps
+                try:
+                    root.attributes("-alpha", alpha)
+                except Exception:
+                    break
+                time.sleep(delay_ms / 1000)
+            try:
+                root.destroy()
+            except Exception:
+                pass
+
+        def _poll_done():
+            """Poll every 100 ms until the server-ready event fires, then fade out."""
+            if _splash_done.is_set():
+                threading.Thread(target=_fade_out, daemon=True).start()
+            else:
+                root.after(100, _poll_done)
+
+        root.attributes("-alpha", 1.0)
+        root.after(100, _poll_done)
+        root.mainloop()
+
+    except Exception as e:
+        print(f"Splash screen error (non-critical): {e}")
+        _splash_done.set()  # don't block startup
+
 if sys.platform.startswith("win"):
     _original_popen = subprocess.Popen
     def _patched_popen(*args, **kwargs):
@@ -184,6 +263,12 @@ def main():
     # Start server in a background thread
     server_thread = threading.Thread(target=run_server, daemon=True)
     server_thread.start()
+
+    # Show splash screen in a background thread so the main thread can continue
+    # (on macOS tkinter MUST run on the main thread, so we keep it here and
+    #  instead start the uvicorn wait loop in a helper thread)
+    splash_thread = threading.Thread(target=show_splash, daemon=True)
+    splash_thread.start()
     
     # Wait for server to start
     import urllib.request
@@ -194,6 +279,11 @@ def main():
             break
         except Exception:
             time.sleep(0.5)
+
+    # Signal the splash to begin fading out
+    _splash_done.set()
+    # Give the fade-out a moment to start before the WebView window pops up
+    time.sleep(0.65)
 
     print("Opening native window...")
     # Create the pywebview window with a dark background to match the theme seamlessly
