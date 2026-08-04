@@ -7,6 +7,7 @@ import shutil
 
 def download_ffmpeg():
     is_mac = sys.platform.startswith("darwin")
+    is_linux = sys.platform.startswith("linux")
     if is_mac:
         import platform
         import gzip
@@ -15,14 +16,22 @@ def download_ffmpeg():
             url = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-arm64.gz"
         else:
             url = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-x64.gz"
+    elif is_linux:
+        import platform
+        import gzip
+        arch = platform.machine().lower()
+        if 'arm' in arch or 'aarch64' in arch:
+            url = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-arm64.gz"
+        else:
+            url = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-x64.gz"
     else:
         url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
         
-    zip_path = "ffmpeg.gz" if is_mac else "ffmpeg.zip"
+    zip_path = "ffmpeg.gz" if (is_mac or is_linux) else "ffmpeg.zip"
     extract_path = "ffmpeg_temp"
     final_path = "ffmpeg"
     
-    ffmpeg_exe = "ffmpeg" if is_mac else "ffmpeg.exe"
+    ffmpeg_exe = "ffmpeg" if (is_mac or is_linux) else "ffmpeg.exe"
     if os.path.exists(final_path) and os.path.exists(os.path.join(final_path, "bin", ffmpeg_exe)):
         print("FFmpeg already downloaded.")
         return

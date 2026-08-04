@@ -3135,11 +3135,15 @@ function App() {
             </div>
             <div className="modal-body" style={{ lineHeight: '1.6', fontSize: '14px', color: '#ccc', padding: '20px' }}>
               <div style={{ textAlign: 'center', marginBottom: '20px' }}>
-                <h2 style={{ color: '#ff9900', margin: '0 0 5px 0' }}>LOADERFLOW</h2>
+                <h2 style={{ color: '#ff9900', margin: '0 0 5px 0' }}>LOADERFLOW PRO</h2>
                 <div style={{ fontSize: '12px', letterSpacing: '2px' }}>DATA PROTECTION SUITE</div>
-                <div style={{ marginTop: '10px', color: '#888' }}>Release BETA 1</div>
+                <div style={{ marginTop: '10px', color: '#888' }}>Version 1.0 (Release Candidate)</div>
               </div>
               <hr style={{ borderColor: '#333', margin: '15px 0' }}/>
+              <div style={{ marginBottom: '15px', color: '#aaa', fontSize: '13px' }}>
+                <strong>Credits:</strong> Designed and Engineered for DITs and Data Wranglers.<br/>
+                <strong>License Holder:</strong> Yokitea Studios (Single-User Pro License)
+              </div>
               <p style={{ color: '#ff5555', fontWeight: 'bold' }}>DISCLAIMER OF LIABILITY</p>
               <p style={{ marginBottom: '15px' }}>
                 LoaderFlow is provided "as is", without warranty of any kind, express or implied. 
