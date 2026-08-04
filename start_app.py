@@ -15,7 +15,8 @@ _splash_done = threading.Event()
 
 def show_splash():
     """Display a borderless splash screen image with a fade-out effect.
-    Runs in the main thread via a short-lived Tk loop.
+    MUST be called from the MAIN thread on macOS (tkinter requirement).
+    Blocks until the splash fully fades out.
     """
     global _splash_window
     try:
@@ -25,6 +26,7 @@ def show_splash():
         base = get_base_path()
         img_path = os.path.join(base, "Splash_Screen.png")
         if not os.path.exists(img_path):
+            _splash_done.set()
             return
 
         img = Image.open(img_path).convert("RGBA")
@@ -54,33 +56,31 @@ def show_splash():
         label.pack()
 
         _splash_window = root
+        _alpha = [1.0]  # mutable container for alpha value
 
-        def _fade_out():
-            """Called when server is ready — gracefully fades the window to 0 alpha."""
-            steps = 20
-            delay_ms = 30  # total ~600 ms fade
-            for i in range(steps):
-                alpha = 1.0 - (i + 1) / steps
-                try:
-                    root.attributes("-alpha", alpha)
-                except Exception:
-                    break
-                time.sleep(delay_ms / 1000)
-            try:
+        def _do_fade_step():
+            """One step of the fade-out animation, scheduled on the tkinter event loop."""
+            _alpha[0] -= 1.0 / 20  # 20 steps total
+            if _alpha[0] <= 0:
                 root.destroy()
+                return
+            try:
+                root.attributes("-alpha", max(0.0, _alpha[0]))
             except Exception:
-                pass
+                root.destroy()
+                return
+            root.after(30, _do_fade_step)  # next step in 30ms (~600ms total)
 
         def _poll_done():
-            """Poll every 100 ms until the server-ready event fires, then fade out."""
+            """Poll every 100ms until server-ready event fires, then start fade."""
             if _splash_done.is_set():
-                threading.Thread(target=_fade_out, daemon=True).start()
+                _do_fade_step()
             else:
                 root.after(100, _poll_done)
 
         root.attributes("-alpha", 1.0)
         root.after(100, _poll_done)
-        root.mainloop()
+        root.mainloop()  # blocks until root.destroy() is called in _do_fade_step
 
     except Exception as e:
         print(f"Splash screen error (non-critical): {e}")
@@ -264,26 +264,29 @@ def main():
     server_thread = threading.Thread(target=run_server, daemon=True)
     server_thread.start()
 
-    # Show splash screen in a background thread so the main thread can continue
-    # (on macOS tkinter MUST run on the main thread, so we keep it here and
-    #  instead start the uvicorn wait loop in a helper thread)
-    splash_thread = threading.Thread(target=show_splash, daemon=True)
-    splash_thread.start()
-    
-    # Wait for server to start
-    import urllib.request
-    print("Waiting for server to start...")
-    for _ in range(30):
-        try:
-            urllib.request.urlopen("http://127.0.0.1:8000/", timeout=1)
-            break
-        except Exception:
-            time.sleep(0.5)
+    # Wait for server to be ready IN A BACKGROUND THREAD
+    # so the main thread is free to run the tkinter splash screen.
+    def _wait_for_server():
+        import urllib.request as _req
+        print("Waiting for server to start...")
+        for _ in range(30):
+            try:
+                _req.urlopen("http://127.0.0.1:8000/", timeout=1)
+                break
+            except Exception:
+                time.sleep(0.5)
+        # Server is ready — signal the splash to begin fading out
+        _splash_done.set()
 
-    # Signal the splash to begin fading out
-    _splash_done.set()
-    # Give the fade-out a moment to start before the WebView window pops up
-    time.sleep(0.65)
+    server_wait_thread = threading.Thread(target=_wait_for_server, daemon=True)
+    server_wait_thread.start()
+
+    # Run splash on the MAIN THREAD (mandatory on macOS).
+    # This blocks until the splash has fully faded out.
+    show_splash()
+
+    # Wait for server_wait_thread to finish (already done if splash was long enough)
+    server_wait_thread.join(timeout=5)
 
     print("Opening native window...")
     # Create the pywebview window with a dark background to match the theme seamlessly
