@@ -1056,8 +1056,29 @@ function App() {
       });
       const data = await res.json();
       if (res.ok) {
-        setJobId(data.job_id);
+        const jobId = data.job_id;
+        setJobId(jobId);
         setProgressState({ overall_status: 'running', status: 'running', progress: 0, description: 'Initializing standalone transcode...' });
+        
+        const pollStatus = async () => {
+          try {
+            const statusRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`)
+            if (statusRes.ok) {
+              const state = await statusRes.json()
+              setProgressState(state)
+              if (state.overall_status === 'completed' || state.status === 'completed' || state.status === 'success') {
+                await loadMetadata(destDir)
+                return
+              } else if (state.overall_status === 'error' || state.status === 'error' || state.overall_status === 'cancelled' || state.status === 'cancelled') {
+                return
+              }
+            }
+          } catch (e) {
+            console.error('Polling error:', e)
+          }
+          setTimeout(pollStatus, 600)
+        }
+        setTimeout(pollStatus, 500)
       } else {
         await showAlert("Transcode Error: " + (data.detail || "Unknown error"));
       }
@@ -1109,7 +1130,28 @@ function App() {
       return;
     }
     if (res.ok) {
-      setJobId(data.job_id)
+      const jobId = data.job_id;
+      setJobId(jobId)
+      
+      const pollStatus = async () => {
+        try {
+          const statusRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`)
+          if (statusRes.ok) {
+            const state = await statusRes.json()
+            setProgressState(state)
+            if (state.overall_status === 'completed' || state.status === 'completed' || state.status === 'success') {
+              await loadMetadata(destDir)
+              return
+            } else if (state.overall_status === 'error' || state.status === 'error' || state.overall_status === 'cancelled' || state.status === 'cancelled') {
+              return
+            }
+          }
+        } catch (e) {
+          console.error('Polling error:', e)
+        }
+        setTimeout(pollStatus, 600)
+      }
+      setTimeout(pollStatus, 500)
     } else {
       await showAlert("Transcode Error: " + (data.detail || "Unknown error"))
     }
@@ -1146,7 +1188,28 @@ function App() {
     }
     if (res.ok) {
       setStillsGenerated(true)
-      setJobId(data.job_id) // We'll reuse the job progress UI for this
+      const jobId = data.job_id;
+      setJobId(jobId) // We'll reuse the job progress UI for this
+      
+      const pollStatus = async () => {
+        try {
+          const statusRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`)
+          if (statusRes.ok) {
+            const state = await statusRes.json()
+            setProgressState(state)
+            if (state.overall_status === 'completed' || state.status === 'completed' || state.status === 'success') {
+              await loadMetadata(destDir)
+              return
+            } else if (state.overall_status === 'error' || state.status === 'error' || state.overall_status === 'cancelled' || state.status === 'cancelled') {
+              return
+            }
+          }
+        } catch (e) {
+          console.error('Polling error:', e)
+        }
+        setTimeout(pollStatus, 600)
+      }
+      setTimeout(pollStatus, 500)
     } else {
       await showAlert("Preview Stills Error: " + (data.detail || "Unknown error"))
     }
