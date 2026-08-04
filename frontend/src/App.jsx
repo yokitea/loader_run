@@ -3059,15 +3059,6 @@ function App() {
                           >
                             ▶
                           </button>
-                          <button
-                            className="btn btn-danger"
-                            style={{ padding: '0.15rem 0.4rem', fontSize: '0.65rem', display: 'flex', alignItems: 'center', gap: '0.2rem' }}
-                            disabled={!(clip.proxy_path || clip.proxy_path_symlink)}
-                            onClick={() => window.open(`http://127.0.0.1:8000/api/preview/${encodeURIComponent(clip.proxy_path_symlink || clip.proxy_path)}`, '_blank', 'width=1280,height=720')}
-                            title={!(clip.proxy_path || clip.proxy_path_symlink) ? "No proxy available" : "Float in new window"}
-                          >
-                            🪟
-                          </button>
                         </div>
                       </div>
                       <div style={{ fontSize: '0.75rem', color: 'var(--primary)', marginBottom: '0.5rem', marginTop: '0.25rem' }}>
