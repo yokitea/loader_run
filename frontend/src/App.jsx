@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { FileEdit, ShieldCheck, RefreshCw, Film, Search, FileText, ClipboardList, Clapperboard, Globe, Save, FolderOpen, Video, Calendar, ListVideo } from 'lucide-react'
+import { FileEdit, ShieldCheck, RefreshCw, Film, Search, FileText, ClipboardList, Clapperboard, Globe, Save, FolderOpen, Video, Calendar, ListVideo, Image } from 'lucide-react'
 import FilePicker from './components/FilePicker'
 import Settings from './components/Settings'
 import { useAppModal } from './components/AppModal'
@@ -1975,7 +1975,7 @@ function App() {
                   </div>
               {/* Kelompok ATAS: Preview on Gallery */}
               <div style={{ background: 'rgba(0,0,0,0.2)', padding: '1.5rem', borderRadius: '8px', marginBottom: '2rem', border: '1px solid var(--border-color)' }}>
-                <h3 style={{ marginBottom: '1rem', color: 'var(--accent)', fontSize: '1.1rem' }}>🖼️ Preview on Gallery (Stills & LUT)</h3>
+                <h3 style={{ marginBottom: '1rem', color: 'var(--accent)', fontSize: '1.1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}><Image size={20} /> Preview on Gallery (Stills & LUT)</h3>
                 
                 <div style={{ marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
                   <label style={{ fontWeight: 'bold' }}>Card Selector (Sample):</label>
