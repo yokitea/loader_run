@@ -58,10 +58,16 @@ app = FastAPI(title="LoaderFlow API")
 metadata_lock = threading.Lock()
 
 try:
-    from api.config_manager import router as config_router
+    from api.config_manager import router as config_router, get_config, save_config
     app.include_router(config_router)
-except ImportError as e:
-    print(f"Warning: Failed to import config_manager router: {e}")
+except ImportError:
+    try:
+        from config_manager import router as config_router, get_config, save_config
+        app.include_router(config_router)
+    except ImportError as e:
+        print(f"Warning: Failed to import config_manager router: {e}")
+        def get_config(): return {}
+        def save_config(c): pass
 
 app.add_middleware(
     CORSMiddleware,
@@ -75,7 +81,7 @@ app.add_middleware(
 add_ffmpeg_to_path()
 
 def init_lut_directories():
-    base_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs")
+    base_dir = os.path.expanduser("~/Videos/LoaderFlow_LUTs" if sys.platform.startswith("win") else "~/Movies/LoaderFlow_LUTs")
     brands = {
         "ARRI": "Expected filenames must contain 'logc' or 'logc3' or 'logc4'.\nExample: ARRI_LogC3_to_Rec709.cube",
         "BLACKMAGIC": "Expected filenames must contain 'film'.\nExample: Blackmagic_Film_to_Video.cube",
@@ -97,7 +103,7 @@ def init_lut_directories():
 init_lut_directories()
 
 def find_auto_cst_lut(camera_brand: str, log_profile: str) -> Optional[str]:
-    base_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs")
+    base_dir = os.path.expanduser("~/Videos/LoaderFlow_LUTs" if sys.platform.startswith("win") else "~/Movies/LoaderFlow_LUTs")
     if not camera_brand or not log_profile:
         return None
     
@@ -136,6 +142,23 @@ def find_auto_cst_lut(camera_brand: str, log_profile: str) -> Optional[str]:
 class PathRequest(BaseModel):
     path: str
 
+@app.post("/api/system/open_in_finder")
+def open_in_finder(req: PathRequest):
+    if not os.path.exists(req.path):
+        raise HTTPException(status_code=404, detail="Path not found")
+        
+    import subprocess
+    try:
+        if sys.platform == "darwin":
+            subprocess.run(["open", "-R", req.path])
+        elif sys.platform == "win32":
+            subprocess.run(f'explorer /select,"{os.path.normpath(req.path)}"')
+        else:
+            subprocess.run(["xdg-open", os.path.dirname(req.path)])
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"status": "ok"}
+
 class IngestRequest(BaseModel):
     src_dirs: Optional[List[str]] = None
     src_dir: Optional[str] = None
@@ -150,10 +173,11 @@ class IngestRequest(BaseModel):
     loader: Optional[str] = None
     shoot_date: Optional[str] = None
     location: Optional[str] = None
-    ingest_type: Optional[str] = "camera"
-    card_names: Optional[List[str]] = None
+    ingest_type: str = "camera"
+    card_names: list[str] = []
     card_name: Optional[str] = None
-    quick_mode: Optional[bool] = False
+    quick_mode: bool = False
+    force_overwrite: bool = False
     backup_dir: Optional[str] = None
 
 class TranscodeRequest(BaseModel):
@@ -207,6 +231,10 @@ class FcpExportRequest(BaseModel):
 class ExportFCPRequest(BaseModel):
     dest_dir: str
     target_dir: str
+
+class DeleteClipRequest(BaseModel):
+    dest_dir: str
+    clip_id: str
 
 class TagRequest(BaseModel):
     dest_dir: str
@@ -378,10 +406,20 @@ def list_videos(path: str):
     except Exception as e:
         raise HTTPException(status_code=403, detail=str(e))
 
+def get_lut_library_dir():
+    try:
+        config = get_config()
+        configured = config.get("lut_dir")
+        if configured and os.path.exists(configured):
+            return configured
+    except Exception:
+        pass
+    return os.path.expanduser("~/Videos/LoaderFlow_LUTs" if sys.platform.startswith("win") else "~/Movies/LoaderFlow_LUTs")
+
 @app.get("/api/luts")
 def list_luts():
     luts = []
-    lut_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs")
+    lut_dir = get_lut_library_dir()
     if os.path.exists(lut_dir):
         for root, _, files in os.walk(lut_dir):
             for file in files:
@@ -406,13 +444,13 @@ async def websocket_progress(websocket: WebSocket):
                     state = job_progress.get(job_id)
                     if state:
                         await websocket.send_json(state)
-                        if state.get("status") in ["completed", "error"] or state.get("overall_status") in ["completed", "error"]:
+                        if state.get("status") in ["completed", "error", "cancelled"] or state.get("overall_status") in ["completed", "error", "cancelled"]:
                             break
                     await asyncio.sleep(0.5)
     except WebSocketDisconnect:
         pass
 
-def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_type: str = "camera", card_names: List[str] = None, project_metadata: dict = None, quick_mode: bool = False, backup_dir: str = None):
+def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_type: str = "camera", card_names: List[str] = None, project_metadata: dict = None, quick_mode: bool = False, backup_dir: str = None, force_overwrite: bool = False):
     progress_dict = {}
     for d in dest_dirs:
         progress_dict[d] = {"status": "running", "progress": 0, "description": "Starting ingest..."}
@@ -444,6 +482,9 @@ def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_ty
             
             def make_progress_cb(src_index, total_srcs):
                 def progress_cb(dest, filename, current, total, phase, sub_progress=0):
+                    if job_progress.get(job_id, {}).get("cancel_requested"):
+                        return False
+                        
                     root_dest = resolve_dest_key(dest)
                     percent_per_file = 100 / (total if total > 0 else 1)
                     base_percent = (current - 1) * percent_per_file
@@ -456,7 +497,7 @@ def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_ty
                             "file": filename,
                             "checksum": sub_progress
                         })
-                        return
+                        return True
 
                     if phase in ["copying", "verifying", "hashing"]:
                         p = base_percent + ((sub_progress / 100.0) * 0.9 * percent_per_file)
@@ -472,6 +513,7 @@ def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_ty
                     dest_entry["status"] = "running"
                     dest_entry["progress"] = overall_p
                     dest_entry["description"] = desc
+                    return True
                 return progress_cb
 
             stills_dir = os.path.join(dest_dirs[0], "stills")
@@ -506,7 +548,8 @@ def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_ty
                 ingest_type=ingest_type, 
                 card_name=safe_c_name,
                 quick_mode=quick_mode,
-                backup_dir=effective_backup_dir
+                backup_dir=effective_backup_dir,
+                force_overwrite=force_overwrite
             )
             if clips:
                 all_clips.extend(clips)
@@ -525,6 +568,14 @@ def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_ty
                         pass
                 
                 existing_clips = existing_data.get("clips", [])
+                
+                # Match newly ingested clips with existing clips by name and card_name to prevent duplicates
+                existing_name_map = {f"{c.get('name')}_{c.get('card_name')}": c for c in existing_clips if c.get('name')}
+                for c in all_clips:
+                    k = f"{c.get('name')}_{c.get('card_name')}"
+                    if k in existing_name_map and existing_name_map[k].get('id'):
+                        c['id'] = existing_name_map[k]['id']
+
                 from cli.utils import setup_uuid_for_clips
                 setup_uuid_for_clips(existing_clips)
                 setup_uuid_for_clips(all_clips)
@@ -544,6 +595,9 @@ def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_ty
                 
                 try:
                     with metadata_lock:
+                        if os.path.exists(metadata_path):
+                            import shutil
+                            shutil.copy2(metadata_path, metadata_path + ".bak")
                         # Atomic write: write to temp file then rename to avoid corrupt JSON on crash
                         tmp_path = metadata_path + ".tmp"
                         with open(tmp_path, 'w') as mf:
@@ -552,15 +606,27 @@ def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_ty
                 except Exception as e:
                     pass
 
+        is_cancelled = job_progress.get(job_id, {}).get("cancel_requested")
         for d in dest_dirs:
-            job_progress[job_id]["destinations"][d] = {"status": "completed", "progress": 100, "description": "Ingest complete!"}
-        job_progress[job_id]["overall_status"] = "completed"
+            if is_cancelled:
+                job_progress[job_id]["destinations"][d] = {"status": "cancelled", "progress": 100, "description": "Ingest cancelled. Partial files saved."}
+            else:
+                job_progress[job_id]["destinations"][d] = {"status": "completed", "progress": 100, "description": "Ingest complete!"}
+        job_progress[job_id]["overall_status"] = "cancelled" if is_cancelled else "completed"
     except Exception as e:
         import traceback
         traceback.print_exc()
         for d in dest_dirs:
             job_progress[job_id]["destinations"][d] = {"status": "error", "progress": 0, "description": str(e)}
         job_progress[job_id]["overall_status"] = "error"
+
+@app.post("/api/ingest/cancel/{job_id}")
+def cancel_ingest(job_id: str):
+    state = job_progress.get(job_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    state["cancel_requested"] = True
+    return {"status": "Cancellation requested"}
 
 @app.post("/api/ingest")
 async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
@@ -612,7 +678,7 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
         "location": req.location or "",
         "project_dirs": project_dirs
     }
-    background_tasks.add_task(run_ingest, job_id, srcs, project_dirs, req.ingest_type, cards, pm, req.quick_mode, req.backup_dir)
+    background_tasks.add_task(run_ingest, job_id, srcs, project_dirs, req.ingest_type, cards, pm, req.quick_mode, req.backup_dir, req.force_overwrite)
     return {"job_id": job_id, "project_dir": project_dirs[0], "project_dirs": project_dirs}
 
 @app.get("/api/status/{job_id}")
@@ -670,6 +736,43 @@ def get_metadata(dest_dir: str):
                         c["proxy_path"] = proxy_map[name_base]
                         patched = True
 
+    # Auto-patch absolute paths for cross-platform / cross-drive portability
+    def reanchor_path(path_str):
+        if not path_str: return path_str
+        norm = path_str.replace("\\", "/")
+        known_folders = ["/ingested_raw/", "/ingested_audio/", "/proxies/", "/stills/", "/export_xml/", "/reports/", "/davinci_project/"]
+        for f in known_folders:
+            if f in norm:
+                idx = norm.find(f)
+                rel_part = norm[idx+1:]
+                new_path = os.path.join(dest_dir, os.path.normpath(rel_part))
+                # Only replace if the new path differs (e.g. drive letter or mount point changed)
+                # Ensure the path is stored using forward slashes for cross-compatibility
+                new_path = new_path.replace("\\", "/")
+                if new_path != norm:
+                    return new_path
+        return path_str
+
+    if data.get("clips"):
+        for c in data["clips"]:
+            # Check and patch all path fields
+            for field in ["ingested_path", "proxy_path", "still_path", "preview_still_path"]:
+                old_p = c.get(field)
+                if old_p:
+                    new_p = reanchor_path(old_p)
+                    if new_p != old_p.replace("\\", "/"):
+                        c[field] = new_p
+                        patched = True
+            
+            # Check dictionaries
+            for dict_field in ["still_paths", "preview_still_paths"]:
+                if c.get(dict_field):
+                    for k, old_p in list(c[dict_field].items()):
+                        new_p = reanchor_path(old_p)
+                        if new_p != old_p.replace("\\", "/"):
+                            c[dict_field][k] = new_p
+                            patched = True
+
     if patched:
         try:
             with open(metadata_path, "w") as f:
@@ -680,6 +783,16 @@ def get_metadata(dest_dir: str):
     reports_dir = os.path.join(dest_dir, "reports")
     if os.path.exists(os.path.join(reports_dir, "shoot_list_report.html")):
         data["has_reports"] = True
+        
+    # Inject file modification time for the frontend
+    try:
+        import time
+        mtime = os.path.getmtime(metadata_path)
+        if "project_metadata" not in data:
+            data["project_metadata"] = {}
+        data["project_metadata"]["last_modified"] = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(mtime))
+    except Exception:
+        pass
     
     return data
 
@@ -766,6 +879,35 @@ def update_tag(req: TagRequest):
         os.replace(tmp_path, metadata_path)
         
     return {"status": "success"}
+
+@app.post("/api/clip/delete")
+def delete_clip(req: DeleteClipRequest):
+    metadata_path = os.path.join(req.dest_dir, "metadata.json")
+    if not os.path.exists(metadata_path):
+        raise HTTPException(status_code=404, detail="metadata.json not found")
+
+    with metadata_lock:
+        with open(metadata_path, "r") as f:
+            data = json.load(f)
+
+        clips = data.get("clips", [])
+        original_length = len(clips)
+        
+        # Remove clip matching id or name
+        clips = [c for c in clips if not (c.get("id") == req.clip_id or c["name"] == req.clip_id or os.path.basename(c["name"]) == req.clip_id)]
+        
+        if len(clips) == original_length:
+            raise HTTPException(status_code=404, detail="Clip not found")
+            
+        data["clips"] = clips
+
+        # Atomic write with lock
+        tmp_path = metadata_path + ".tmp"
+        with open(tmp_path, "w") as f:
+            json.dump(data, f, indent=4)
+        os.replace(tmp_path, metadata_path)
+        
+    return {"status": "success", "message": "Clip removed from report"}
 
 @app.post("/api/clips/move")
 def move_clips(req: MoveClipRequest):
@@ -1112,6 +1254,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
         clean_lut2 = clean_ffmpeg_lut(lut2, dest_dir)
         
         failed_count = 0
+        speed_profiles = {}
         if engine == "ffmpeg":
             for idx, c in enumerate(clips):
                 if cancel_event.is_set():
@@ -1193,11 +1336,50 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 base_prog = (idx / len(clips)) * 100
                 update_state("running", base_prog, f"Transcoding {idx+1}/{len(clips)}: {clip_name} to {quality.upper()}")
                 
+                ext = os.path.splitext(c.get("original_path", c.get("ingested_path", "")))[1].lower()
+                
+                # Default speeds if not profiled yet (seconds processed per real-time second)
+                # MP4/MOV (FX3 etc) with HW accel can easily do 50+ fps (2x realtime). R3D might do 0.5x realtime.
+                if ext not in speed_profiles:
+                    speed_profiles[ext] = 2.0 if ext in ['.mp4', '.mov', '.mxf'] else 0.5
+                
+                job_start_time = time.time()
+                current_clip_start_time = time.time()
+                
                 def update_progress(seconds):
                     dur = c.get("duration_seconds", 0.0)
                     if dur > 0:
                         pct = (seconds / dur) * (100 / len(clips)) * 0.5
                         job_progress[job_id]["progress"] = base_prog + pct
+                        
+                    # Calculate Codec-Aware ETA
+                    elapsed = time.time() - current_clip_start_time
+                    if elapsed > 2.0 and seconds > 0:
+                        # Update speed profile for this extension (moving average)
+                        current_speed = seconds / elapsed
+                        speed_profiles[ext] = (speed_profiles[ext] * 0.7) + (current_speed * 0.3)
+                    
+                    # Calculate remaining time
+                    total_eta = 0.0
+                    
+                    # 1. Remaining time for current clip
+                    if dur > 0:
+                        rem_sec_current = max(0, dur - seconds)
+                        total_eta += rem_sec_current / speed_profiles[ext]
+                        
+                    # 2. Remaining time for future clips in the queue
+                    for future_idx in range(idx + 1, len(clips)):
+                        fc = clips[future_idx]
+                        f_ext = os.path.splitext(fc.get("original_path", fc.get("ingested_path", "")))[1].lower()
+                        f_dur = fc.get("duration_seconds", 0.0)
+                        
+                        f_speed = speed_profiles.get(f_ext, 2.0 if f_ext in ['.mp4', '.mov', '.mxf'] else 0.5)
+                        total_eta += f_dur / f_speed
+                        
+                    # Format ETA string
+                    eta_mins = int(total_eta // 60)
+                    eta_secs = int(total_eta % 60)
+                    job_progress[job_id]["eta"] = f"{eta_mins}m {eta_secs}s"
                         
                 sync_audio_path = c.get("sync_audio_path")
                 sync_offset = c.get("sync_offset", 0.0)
@@ -2354,9 +2536,9 @@ def get_trial_status():
 
 @app.get("/api/luts/status")
 def get_lut_status():
-    base_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs")
+    base_dir = get_lut_library_dir()
     if not os.path.exists(base_dir):
-        return {"status": "missing_base_dir"}
+        return {"status": "missing_base_dir", "path": base_dir}
     
     status = {}
     for brand in ["ARRI", "BLACKMAGIC", "RED", "SONY", "Custom"]:
@@ -2368,11 +2550,11 @@ def get_lut_status():
         else:
             status[brand] = 0
             
-    return {"status": "ok", "counts": status}
+    return {"status": "ok", "counts": status, "path": base_dir}
 
 @app.post("/api/luts/open_folder")
 def open_lut_folder():
-    base_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs")
+    base_dir = get_lut_library_dir()
     if not os.path.exists(base_dir):
         init_lut_directories()
         
@@ -2388,10 +2570,47 @@ def open_lut_folder():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.post("/api/settings/pick_lut_dir")
+def pick_lut_dir():
+    import webview
+    if not webview.windows:
+        return {"error": "No window"}
+    window = webview.windows[0]
+    result = window.create_file_dialog(webview.FOLDER_DIALOG)
+    if result and len(result) > 0:
+        try:
+            config = get_config()
+            config["lut_dir"] = result[0]
+            save_config(config)
+        except Exception:
+            pass
+        return {"path": result[0]}
+    return {"path": None}
+
+@app.post("/api/settings/pick_lut_file")
+def pick_lut_file():
+    import webview
+    if not webview.windows:
+        return {"error": "No window"}
+    window = webview.windows[0]
+    result = window.create_file_dialog(
+        webview.OPEN_DIALOG,
+        file_types=("LUT Files (*.cube *.dat *.3dl)", "All Files (*.*)")
+    )
+    if result and len(result) > 0:
+        return {"path": result[0]}
+    return {"path": None}
+
 
 @app.get("/api/file")
 def get_file(path: str):
     from fastapi.responses import FileResponse
+    
+    if path.lower().endswith(('.mov', '.mxf')):
+        web_proxy = os.path.splitext(path)[0] + "_web.mp4"
+        if os.path.exists(web_proxy):
+            path = web_proxy
+            
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="File not found")
     return FileResponse(path)
@@ -2410,6 +2629,11 @@ def serve_workspace_file(b64_dest_dir: str, rest_of_path: str):
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid workspace path: {str(e)}")
         
+    if file_path.lower().endswith(('.mov', '.mxf')):
+        web_proxy = os.path.splitext(file_path)[0] + "_web.mp4"
+        if os.path.exists(web_proxy):
+            file_path = web_proxy
+            
     if not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="File not found")
     return FileResponse(file_path)

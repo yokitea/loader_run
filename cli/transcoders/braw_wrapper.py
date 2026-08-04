@@ -1,7 +1,7 @@
 import os
+import sys
 import subprocess
 from pathlib import Path
-
 def get_ffmpeg_path() -> str:
     """Resolve bundled ffmpeg binary path. Delegates to config_manager for full cross-platform support."""
     try:
@@ -102,22 +102,41 @@ def transcode_braw(input_path, output_proxy_path, clip_info, auto_cst=False):
         height = info['height']
         framerate = info['framerate']
         
-    ffmpeg_cmd = [
-        "ffmpeg", "-y",
-        "-f", "rawvideo",
-        "-pixel_format", "rgba",
-        "-video_size", f"{width}x{height}",
-        "-framerate", str(framerate),
-        "-i", "pipe:0",  # Read from stdin
-        "-c:v", "prores_ks",
-        "-profile:v", "0", # Proxy
-        "-pix_fmt", "yuv422p10le",
-        "-vendor", "apl0",
-        "-color_primaries", "bt709",
-        "-color_trc", "bt709",
-        "-colorspace", "bt709",
-        output_proxy_path
-    ]
+    is_mac = sys.platform.startswith("darwin")
+    if is_mac:
+        ffmpeg_cmd = [
+            "ffmpeg", "-y",
+            "-f", "rawvideo",
+            "-pixel_format", "rgba",
+            "-video_size", f"{width}x{height}",
+            "-framerate", str(framerate),
+            "-i", "pipe:0",
+            "-c:v", "prores_videotoolbox",
+            "-allow_sw", "1",
+            "-profile:v", "0",
+            "-pix_fmt", "p210le",
+            "-color_primaries", "bt709",
+            "-color_trc", "bt709",
+            "-colorspace", "bt709",
+            output_proxy_path
+        ]
+    else:
+        ffmpeg_cmd = [
+            "ffmpeg", "-y",
+            "-f", "rawvideo",
+            "-pixel_format", "rgba",
+            "-video_size", f"{width}x{height}",
+            "-framerate", str(framerate),
+            "-i", "pipe:0",
+            "-c:v", "prores_ks",
+            "-profile:v", "0",
+            "-pix_fmt", "yuv422p10le",
+            "-vendor", "apl0",
+            "-color_primaries", "bt709",
+            "-color_trc", "bt709",
+            "-colorspace", "bt709",
+            output_proxy_path
+        ]
     
     try:
         braw_proc = subprocess.Popen(braw_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)

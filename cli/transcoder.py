@@ -107,10 +107,21 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             from cli.transcoders.red_wrapper import get_r3d_info
             r3d_info = get_r3d_info(input_path)
             
-            # Keep standard RED decoding res (we will scale later if needed)
-            res_str = "half" if quality in ["proxy", "lt"] else "full"
-            dec_w = r3d_info["width"] // 2 if res_str == "half" else r3d_info["width"]
-            dec_h = r3d_info["height"] // 2 if res_str == "half" else r3d_info["height"]
+            # Optimize RED decoding resolution for proxies based on source width
+            if quality in ["proxy", "lt"]:
+                w = r3d_info["width"]
+                if w > 6000:
+                    res_str = "eighth"
+                    dec_w, dec_h = w // 8, r3d_info["height"] // 8
+                elif w > 3000:
+                    res_str = "quarter"
+                    dec_w, dec_h = w // 4, r3d_info["height"] // 4
+                else:
+                    res_str = "half"
+                    dec_w, dec_h = w // 2, r3d_info["height"] // 2
+            else:
+                res_str = "full"
+                dec_w, dec_h = r3d_info["width"], r3d_info["height"]
             fps = r3d_info["framerate"]
             
             from cli.transcoders.red_wrapper import get_red_transcoder_path, _find_r3d_lib_path
@@ -147,13 +158,14 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                 os.remove(arri_intermediate)
             return False
     else:
-        if input_path.lower().endswith('.mxf') and clip_info and not clip_info.get("width"):
+        if input_path.lower().endswith('.mxf') and clip_info and clip_info.get("resolution") == "Unknown":
             print(f"Skipping MXF file {input_path} with unknown video resolution (likely Sony RAW/X-OCN). Use DaVinci Engine for X-OCN.", file=sys.stderr)
             return False
-        cmd.extend([
-            "-ignore_editlist", "1",
-            "-i", input_path
-        ])
+        if sys.platform.startswith("darwin"):
+            cmd.extend(["-hwaccel", "videotoolbox"])
+        if input_path.lower().endswith(('.mp4', '.mov', '.m4v')):
+            cmd.extend(['-ignore_editlist', '1'])
+        cmd.extend(["-i", input_path])
         
     has_sync = bool(sync_audio_path and os.path.exists(sync_audio_path))
     if has_sync:
@@ -272,20 +284,38 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         profile = prores_map.get(quality, "0")
         if clip_info and clip_info.get("start_tc"):
             cmd.extend(["-timecode", clip_info.get("start_tc")])
-        cmd.extend([
-            *map_args,
-            "-c:v", "prores_ks",
-            "-profile:v", profile,
-            "-vendor", "apl0",
-            "-pix_fmt", "yuv422p10le" if profile != "4" else "yuva444p10le",
-            "-color_primaries", "bt709",
-            "-color_trc", "bt709",
-            "-colorspace", "bt709",
-            "-c:a", "pcm_s16le",
-            "-ac", "2",
-            "-movflags", "+faststart",
-            output_path
-        ])
+            
+        is_mac = sys.platform.startswith("darwin")
+        if is_mac:
+            cmd.extend([
+                *map_args,
+                "-c:v", "prores_videotoolbox",
+                "-allow_sw", "1",
+                "-profile:v", profile,
+                "-pix_fmt", "p210le" if profile != "4" else "p410le",
+                "-color_primaries", "bt709",
+                "-color_trc", "bt709",
+                "-colorspace", "bt709",
+                "-c:a", "pcm_s16le",
+                "-ac", "2",
+                "-movflags", "+faststart",
+                output_path
+            ])
+        else:
+            cmd.extend([
+                *map_args,
+                "-c:v", "prores_ks",
+                "-profile:v", profile,
+                "-vendor", "apl0",
+                "-pix_fmt", "yuv422p10le" if profile != "4" else "yuva444p10le",
+                "-color_primaries", "bt709",
+                "-color_trc", "bt709",
+                "-colorspace", "bt709",
+                "-c:a", "pcm_s16le",
+                "-ac", "2",
+                "-movflags", "+faststart",
+                output_path
+            ])
     
     try:
         preexec_fn = None
@@ -426,7 +456,41 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             
         if arri_intermediate and os.path.exists(arri_intermediate):
             os.remove(arri_intermediate)
-            
+
+        if output_path.lower().endswith(('.mov', '.mxf')):
+            web_proxy_path = os.path.splitext(output_path)[0] + '_web.mp4'
+            print(f'Generating web preview proxy for {output_path}...', file=sys.stderr)
+            is_mac = sys.platform.startswith("darwin")
+            if is_mac:
+                web_cmd = [
+                    get_ffmpeg_path(), '-y', '-i', output_path,
+                    "-c:v", "h264_videotoolbox",
+                    "-allow_sw", "1",
+                    "-b:v", "2000k",
+                    "-vf", "scale=-2:540",
+                    "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "128k",
+                    "-movflags", "+faststart",
+                    web_proxy_path
+                ]
+            else:
+                web_cmd = [
+                    get_ffmpeg_path(), '-y', '-i', output_path,
+                    "-c:v", "libx264",
+                    "-preset", "ultrafast",
+                    "-crf", "28",
+                    "-vf", "scale=-2:540",
+                    "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "128k",
+                    "-movflags", "+faststart",
+                    web_proxy_path
+                ]
+            try:
+                subprocess.run(web_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                print(f'Web proxy generated: {web_proxy_path}', file=sys.stderr)
+            except Exception as e:
+                print(f'Warning: Failed to generate web proxy for {output_path}: {e}', file=sys.stderr)
+
         return True
     except (subprocess.CalledProcessError, FileNotFoundError, Exception) as e:
         print(f"Error transcoding {input_path}: {e}", file=sys.stderr)

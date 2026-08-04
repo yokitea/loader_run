@@ -112,6 +112,7 @@ def main():
     
     print("\n4. Packaging with PyInstaller...")
     
+    entitlements_path = os.path.abspath("entitlements.plist")
     if sys.platform.startswith("darwin"):
         entitlements_content = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -133,7 +134,7 @@ def main():
     <true/>
 </dict>
 </plist>"""
-        with open("entitlements.plist", "w") as f:
+        with open(entitlements_path, "w") as f:
             f.write(entitlements_content)
 
     # Create the pyinstaller command
@@ -143,7 +144,7 @@ def main():
         "--distpath", "/tmp/loaderflow_dist" if sys.platform.startswith("darwin") else "dist",
         "--workpath", "/tmp/loaderflow_work" if sys.platform.startswith("darwin") else "build",
         "--onedir" if sys.platform.startswith("darwin") else "--onefile",
-        "--windowed" if sys.platform.startswith("darwin") else "--console",
+        "--windowed",
         "--name", "LoaderFlow", "--icon", "Icon/loaderflow_final.icns" if sys.platform.startswith("darwin") else "Icon/loaderflow_final_orange.ico",
         "--add-data", f"frontend/dist{os.pathsep}frontend/dist",
         "--add-data", f"resolve{os.pathsep}resolve",
@@ -172,7 +173,7 @@ def main():
     ]
     
     if sys.platform.startswith("darwin"):
-        cmd.extend(["--codesign-identity", "-", "--osx-entitlements-file", "entitlements.plist"])
+        cmd.extend(["--codesign-identity", "-", "--osx-entitlements-file", entitlements_path])
         
     cmd.append("start_app.py")
     

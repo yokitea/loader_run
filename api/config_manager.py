@@ -208,7 +208,10 @@ async def autodetect_engine(engine_name: str):
 
         win_paths = [
             r"C:\Program Files\Blackmagic Design\DaVinci Resolve\BlackmagicRawAPI.dll",
-            r"C:\Program Files\Blackmagic Design\Blackmagic RAW\Blackmagic RAW Player\BlackmagicRawAPI.dll"
+            r"C:\Program Files\Blackmagic Design\Blackmagic RAW\Blackmagic RAW Player\BlackmagicRawAPI.dll",
+            r"C:\Program Files\Blackmagic Design\Blackmagic RAW\BlackmagicRawAPI.dll",
+            r"C:\Program Files\Blackmagic Design\Blackmagic RAW SDK\Windows\Libraries\BlackmagicRawAPI.dll",
+            r"C:\Program Files\Blackmagic Design\Blackmagic RAW\Blackmagic RAW SDK\Windows\Libraries\BlackmagicRawAPI.dll"
         ]
         found_win_path = next((p for p in win_paths if os.path.exists(p)), None)
         
@@ -251,7 +254,10 @@ async def autodetect_engine(engine_name: str):
                 return {"status": "success", "engine": "red", "path": target_bin}
 
         win_paths = [
-            r"C:\Program Files\REDCINE-X Professional\REDR3D.dll"
+            r"C:\Program Files\REDCINE-X Professional\REDR3D.dll",
+            r"C:\Program Files\RED R3D SDK\REDR3D.dll",
+            r"C:\Program Files\RED\REDR3D.dll",
+            r"C:\Program Files\RED\REDCINE-X Professional\REDR3D.dll"
         ]
         found_win_path = next((p for p in win_paths if os.path.exists(p)), None)
         
@@ -334,7 +340,7 @@ async def install_engine(engine_name: str, file: UploadFile = File(...)):
         for root, dirs, files in os.walk(engine_dir):
             for f in files:
                 f_lower = f.lower()
-                if (f_lower.startswith("libredr3d") or f_lower.startswith("redr3d")) and f_lower.endswith(".dylib"):
+                if (f_lower.startswith("libredr3d") or f_lower.startswith("redr3d")) and (f_lower.endswith(".dylib") or f_lower.endswith(".dll")):
                     found_lib_dir = root
                     break
             if found_lib_dir:
@@ -343,14 +349,15 @@ async def install_engine(engine_name: str, file: UploadFile = File(...)):
         if found_lib_dir:
             # Copy our bundled red_transcoder to the engine dir
             bundled_red = get_bundled_transcoder("red")
-            target_bin = os.path.join(engine_dir, "red_transcoder")
+            target_bin = os.path.join(engine_dir, "red_transcoder" + (".exe" if sys.platform.startswith("win") else ""))
             if bundled_red:
                 shutil.copy2(bundled_red, target_bin)
-                os.chmod(target_bin, 0o755)
+                if not sys.platform.startswith("win"):
+                    os.chmod(target_bin, 0o755)
                 
-            # Copy dylibs from the uploaded SDK zip's lib dir to engine_dir
+            # Copy dylibs/dlls from the uploaded SDK zip's lib dir to engine_dir
             for fname in os.listdir(found_lib_dir):
-                if fname.endswith(".dylib") and not fname.startswith("._"):
+                if (fname.endswith(".dylib") or fname.endswith(".dll")) and not fname.startswith("._"):
                     shutil.copy2(os.path.join(found_lib_dir, fname), os.path.join(engine_dir, fname))
 
     elif engine_name == "braw":
@@ -373,7 +380,8 @@ async def install_engine(engine_name: str, file: UploadFile = File(...)):
             
             if bundled_braw:
                 shutil.copy2(bundled_braw, target_bin)
-                os.chmod(target_bin, 0o755)
+                if not sys.platform.startswith("win"):
+                    os.chmod(target_bin, 0o755)
                 
                 if sys.platform.startswith("darwin"):
                     sdk_dir = os.path.join(engine_dir, "sdk")
@@ -382,6 +390,8 @@ async def install_engine(engine_name: str, file: UploadFile = File(...)):
                     if os.path.exists(dest_framework): shutil.rmtree(dest_framework)
                     shutil.copytree(found_lib, dest_framework)
                     subprocess.run(["install_name_tool", "-add_rpath", "@loader_path/sdk/BlackmagicRawAPI.framework/Versions/A", target_bin], capture_output=True)
+                elif sys.platform.startswith("win"):
+                    shutil.copy2(found_lib, os.path.join(engine_dir, "BlackmagicRawAPI.dll"))
 
     if not target_bin:
         shutil.rmtree(engine_dir)

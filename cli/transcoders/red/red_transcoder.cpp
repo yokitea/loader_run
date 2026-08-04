@@ -85,8 +85,15 @@ int main(int argc, char * argv[])
         return -1;
     }
 
-    // Initialize the R3DSDK with Metal GPU acceleration (0x08)
-    InitializeStatus status = InitializeSdk(libpath, 0x08);
+    // Initialize the R3DSDK with appropriate OS acceleration
+#ifdef _WIN32
+    unsigned int initOption = 0x00; // Use CPU by default on Windows to avoid CUDA/OpenCL crashes if drivers missing
+#elif __APPLE__
+    unsigned int initOption = 0x08; // Metal on Mac
+#else
+    unsigned int initOption = 0x00;
+#endif
+    InitializeStatus status = InitializeSdk(libpath, initOption);
     if (status != ISInitializeOK) {
         fprintf(stderr, "Failed to initialize SDK at %s: %d\n", libpath, status);
         return 1;

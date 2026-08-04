@@ -1,5 +1,9 @@
 import os
 import sys
+
+class IngestCancelledException(Exception):
+    pass
+
 import hashlib
 import json
 import subprocess
@@ -93,8 +97,11 @@ def detect_camera_info(file_path, ffprobe_data=None):
 
 def get_ffprobe_path():
     from pathlib import Path
+    import sys
+
     base_dir = Path(__file__).parent.parent
-    ffprobe_bin = base_dir / "ffmpeg" / "bin" / "ffprobe"
+    exe_suffix = ".exe" if sys.platform.startswith("win") else ""
+    ffprobe_bin = base_dir / "ffmpeg" / "bin" / f"ffprobe{exe_suffix}"
     if not ffprobe_bin.exists():
         return "ffprobe"
     return str(ffprobe_bin)
@@ -198,7 +205,7 @@ def extract_metadata(file_path, ingest_type="camera"):
 
 # --- Copy & Verification ---
 
-def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=None, filename="", file_idx=0, total_files=0, quick_mode=False):
+def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=None, filename="", file_idx=0, total_files=0, quick_mode=False, force_overwrite=False):
     """Copies a file from src to multiple dests simultaneously and verifies it using xxHash (or MD5 fallback). If quick_mode is True, skips hashing and verification."""
     try:
         import xxhash
@@ -223,59 +230,92 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
     bytes_copied = 0
     dest_files = []
     active_dests = []
+    skipped_dests = []
     
     with open(src_path, "rb") as fsrc:
         for dp, base_dest in zip(dest_paths, dest_dirs):
             try:
+                # RESUME LOGIC: Check if file already exists with same size
+                if not force_overwrite and os.path.exists(dp) and os.path.getsize(dp) == total_size:
+                    skipped_dests.append((dp, base_dest))
+                    print(f"Skipping write for {filename} to {dp} (already exists and size matches)", file=sys.stderr)
+                    continue
                 dest_files.append(open(dp, "wb"))
                 active_dests.append((dp, base_dest))
             except Exception as e:
                 print(f"Warning: Failed to open {dp} for writing: {e}", file=sys.stderr)
 
-        if not dest_files:
+        if not dest_files and not skipped_dests:
             raise ValueError(f"Failed to open any destination files for {filename}")
 
         try:
-            while True:
-                buf = fsrc.read(4 * 1024 * 1024)
-                if not buf:
-                    break
+            if not dest_files and quick_mode:
+                # If all files are skipped and we are in quick mode, we don't need to read the source file at all!
+                if progress_callback:
+                    for _, base_dest in skipped_dests:
+                        cancel = progress_callback(base_dest, filename, file_idx, total_files, "copying", 100.0)
+                        if cancel is False:
+                            raise IngestCancelledException("Ingest Cancelled")
+            else:
+                while True:
+                    buf = fsrc.read(4 * 1024 * 1024)
+                    if not buf:
+                        break
+                    
+                    if not quick_mode:
+                        src_hash_obj.update(buf)
                 
-                if not quick_mode:
-                    src_hash_obj.update(buf)
-                
-                # Write to all successfully opened destinations
-                dead_dests = []
-                for i, fdest in enumerate(dest_files):
-                    try:
-                        fdest.write(buf)
-                    except Exception as e:
-                        print(f"Warning: Failed writing to {active_dests[i][0]}: {e}", file=sys.stderr)
-                        dead_dests.append(i)
-                
-                # Close and remove dead destinations to avoid partial writes
-                if dead_dests:
-                    for i in reversed(dead_dests):
-                        dest_files[i].close()
-                        dest_files.pop(i)
-                        active_dests.pop(i)
-                    if not dest_files:
-                        raise ValueError(f"All destinations failed while writing {filename}")
+                    # Write to all successfully opened destinations
+                    dead_dests = []
+                    for i, fdest in enumerate(dest_files):
+                        try:
+                            fdest.write(buf)
+                        except Exception as e:
+                            print(f"Warning: Failed writing to {active_dests[i][0]}: {e}", file=sys.stderr)
+                            dead_dests.append(i)
+                    
+                    # Close and remove dead destinations to avoid partial writes
+                    if dead_dests:
+                        for i in reversed(dead_dests):
+                            dest_files[i].close()
+                            dest_files.pop(i)
+                            active_dests.pop(i)
+                        if not dest_files and not skipped_dests:
+                            raise ValueError(f"All destinations failed while writing {filename}")
 
-                bytes_copied += len(buf)
-                if progress_callback and total_size > 0:
-                    cb_percent = (bytes_copied / total_size) * 100
-                    for _, base_dest in active_dests:
-                        progress_callback(base_dest, filename, file_idx, total_files, "copying", cb_percent)
+                    bytes_copied += len(buf)
+                    if progress_callback and total_size > 0:
+                        cb_percent = (bytes_copied / total_size) * 100
+                        for _, base_dest in active_dests + skipped_dests:
+                            cancel = progress_callback(base_dest, filename, file_idx, total_files, "copying", cb_percent)
+                            if cancel is False:
+                                raise IngestCancelledException("Ingest Cancelled")
+        except IngestCancelledException:
+            # Clean up partial files before re-raising
+            for fdest in dest_files:
+                try:
+                    fdest.close()
+                except:
+                    pass
+            for dp, _ in active_dests:
+                try:
+                    if os.path.exists(dp):
+                        os.remove(dp)
+                except Exception as e:
+                    pass
+            raise
         finally:
             for fdest in dest_files:
-                fdest.close()
+                try:
+                    fdest.close()
+                except:
+                    pass
 
     if quick_mode:
         src_hash = "EMERGENCY_NO_HASH"
         hash_name = "none"
         if progress_callback:
-            for _, base_dest in active_dests:
+            for _, base_dest in active_dests + skipped_dests:
                 progress_callback(base_dest, filename, file_idx, total_files, "verified_log", src_hash)
         return src_hash, hash_name
 
@@ -283,9 +323,19 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
 
     # Pass 2: Verify all destinations
     successful_dests = []
-    for dp, base_dest in active_dests:
+    # We only verify active_dests since skipped_dests might just be skipped for speed, but ideally we should verify them too. 
+    # For now, we will verify skipped dests to ensure they actually match the hash!
+    for dp, base_dest in active_dests + skipped_dests:
         bytes_verified = 0
-        dest_hash_obj = dest_hash_objs[dp]
+        dest_hash_obj = dest_hash_objs[dp] if dp in dest_hash_objs else None
+        if not dest_hash_obj:
+            if hash_name == "xxhash":
+                import xxhash
+                dest_hash_obj = xxhash.xxh64()
+            else:
+                import hashlib
+                dest_hash_obj = hashlib.md5()
+            
         verification_failed = False
         try:
             with open(dp, "rb") as fdest:
@@ -297,13 +347,17 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
                     bytes_verified += len(buf)
                     if progress_callback and total_size > 0:
                         cb_percent = (bytes_verified / total_size) * 100
-                        progress_callback(base_dest, filename, file_idx, total_files, "verifying", cb_percent)
+                        cancel = progress_callback(base_dest, filename, file_idx, total_files, "verifying", cb_percent)
+                        if cancel is False:
+                            raise IngestCancelledException("Ingest Cancelled")
                         
             dest_hash = dest_hash_obj.hexdigest()
             if src_hash != dest_hash:
                 print(f"Warning: Checksum mismatch for {filename} on drive {dp}! (Src: {src_hash}, Dest: {dest_hash})", file=sys.stderr)
                 os.remove(dp)
                 verification_failed = True
+        except IngestCancelledException:
+            raise
         except Exception as e:
             print(f"Warning: Failed during verification of {dp}: {e}", file=sys.stderr)
             verification_failed = True
@@ -482,7 +536,7 @@ def generate_mhl(dest_dir, hash_name, clips):
         f.write("\n".join(xml_lines))
 
 
-def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None, ingest_type="camera", card_name=None, quick_mode=False, backup_dir=None):
+def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None, ingest_type="camera", card_name=None, quick_mode=False, backup_dir=None, force_overwrite=False):
     """
     Recursively scans src_dir for video/audio clips, copies them to dest_dirs preserving folder structure relative to src_dir,
     and returns a list of clip metadata dictionaries.
@@ -578,7 +632,11 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
                 progress_callback(d, filename, idx + 1, len(all_files), "copying", 0)
 
         # Copy & get checksum (parallel write, individual verify)
-        checksum, hash_name = copy_file_with_checksum(src_file, current_dest_files, current_dest_dirs, progress_callback, filename, idx + 1, len(all_files), quick_mode=quick_mode)
+        try:
+            checksum, hash_name = copy_file_with_checksum(src_file, current_dest_files, current_dest_dirs, progress_callback, filename, idx + 1, len(all_files), quick_mode=quick_mode, force_overwrite=force_overwrite)
+        except IngestCancelledException:
+            print(f"Ingest cancelled by user during {filename}", file=sys.stderr)
+            break
 
         if not is_video:
             continue

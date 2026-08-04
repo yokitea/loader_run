@@ -3,9 +3,31 @@
 #include <chrono>
 #include <thread>
 #include <atomic>
+#ifdef __APPLE__
 #include <mach-o/dyld.h>
-#include "sdk/Include/BlackmagicRawAPI.h"
+#else
+#include <windows.h>
+#endif
+#include "BlackmagicRawAPI.h"
+#ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
+#else
+#include <comutil.h>
+#pragma comment(lib, "comsuppw.lib")
+#endif
+
+
+#ifdef __APPLE__
+    typedef StringRef StringRef;
+    #define CREATE_STRING(x) CFStringCreateWithCString(NULL, x, kCFStringEncodingUTF8)
+    #define RELEASE_STRING(x) if(x) RELEASE_STRING(x)
+    #define GET_CSTRING(src, dst, size) CFStringGetCString(src, dst, size, kCFStringEncodingUTF8)
+#else
+    typedef BSTR StringRef;
+    #define CREATE_STRING(x) _com_util::ConvertStringToBSTR(x)
+    #define RELEASE_STRING(x) if(x) SysFreeString(x)
+    #define GET_CSTRING(src, dst, size) { char* tmp = _com_util::ConvertBSTRToString(src); strncpy_s(dst, size, tmp, _TRUNCATE); delete[] tmp; }
+#endif
 
 #define VERIFY(condition) if (FAILED(condition)) { std::cerr << "Failed at " << __LINE__ << std::endl; return 1; }
 
@@ -67,8 +89,8 @@ public:
     virtual void DecodeComplete(IBlackmagicRawJob*, HRESULT) {}
     virtual void TrimProgress(IBlackmagicRawJob*, float) {}
     virtual void TrimComplete(IBlackmagicRawJob*, HRESULT) {}
-    virtual void SidecarMetadataParseWarning(IBlackmagicRawClip*, CFStringRef, uint32_t, CFStringRef) {}
-    virtual void SidecarMetadataParseError(IBlackmagicRawClip*, CFStringRef, uint32_t, CFStringRef) {}
+    virtual void SidecarMetadataParseWarning(IBlackmagicRawClip*, StringRef, uint32_t, StringRef) {}
+    virtual void SidecarMetadataParseError(IBlackmagicRawClip*, StringRef, uint32_t, StringRef) {}
     virtual void PreparePipelineComplete(void*, HRESULT) {}
     
     virtual HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, LPVOID*) { return E_NOTIMPL; }
@@ -104,10 +126,10 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     
-    CFStringRef clipName = CFStringCreateWithCString(NULL, filePath.c_str(), kCFStringEncodingUTF8);
+    StringRef clipName = CREATE_STRING(filePath.c_str());
     
-    // Get executable path
     IBlackmagicRawFactory* factory = nullptr;
+#ifdef __APPLE__
     char execPath[1024];
     uint32_t size = sizeof(execPath);
     if (_NSGetExecutablePath(execPath, &size) == 0) {
@@ -119,16 +141,19 @@ int main(int argc, char* argv[]) {
                 execDir = execDir.substr(0, lastSlash);
             }
             std::string sdkPath = execDir + "/sdk";
-            CFStringRef sdkPathRef = CFStringCreateWithCString(NULL, sdkPath.c_str(), kCFStringEncodingUTF8);
+            StringRef sdkPathRef = CREATE_STRING(sdkPath.c_str());
             factory = CreateBlackmagicRawFactoryInstanceFromPath(sdkPathRef);
-            CFRelease(sdkPathRef);
+            RELEASE_STRING(sdkPathRef);
         }
     }
     
     if (!factory) {
-        // Fallback to standard instantiation if it's already in the environment paths
         factory = CreateBlackmagicRawFactoryInstance();
     }
+#else
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    CoCreateInstance(CLSID_CBlackmagicRawFactory, NULL, CLSCTX_INPROC_SERVER, IID_IBlackmagicRawFactory, (void**)&factory);
+#endif
     
     if (!factory) {
         std::cerr << "Failed to create IBlackmagicRawFactory (SDK not loaded?)" << std::endl;
@@ -147,7 +172,7 @@ int main(int argc, char* argv[]) {
     uint32_t width = 0, height = 0;
     float fps = 0.0f;
     uint64_t frameCount = 0;
-    CFStringRef tcRef = nullptr;
+    StringRef tcRef = nullptr;
     
     clip->GetWidth(&width);
     clip->GetHeight(&height);
@@ -157,8 +182,8 @@ int main(int argc, char* argv[]) {
     
     char tcStr[64] = "00:00:00:00";
     if (tcRef) {
-        CFStringGetCString(tcRef, tcStr, sizeof(tcStr), kCFStringEncodingUTF8);
-        CFRelease(tcRef);
+        GET_CSTRING(tcRef, tcStr, sizeof(tcStr));
+        RELEASE_STRING(tcRef);
     }
     
     if (infoOnly) {
@@ -173,17 +198,17 @@ int main(int argc, char* argv[]) {
     if (auto_cst) {
         IBlackmagicRawClipProcessingAttributes* clipAttributes = nullptr;
         if (SUCCEEDED(clip->QueryInterface(IID_IBlackmagicRawClipProcessingAttributes, (void**)&clipAttributes))) {
-            Variant vColorSpace, vGamma;
+            VARIANT vColorSpace, vGamma;
             VariantInit(&vColorSpace);
             VariantInit(&vGamma);
             
             vColorSpace.vt = blackmagicRawVariantTypeString;
-            vColorSpace.bstrVal = CFStringCreateWithCString(NULL, "Rec.709", kCFStringEncodingUTF8);
+            vColorSpace.bstrVal = CREATE_STRING("Rec.709");
             clipAttributes->SetClipAttribute(blackmagicRawClipProcessingAttributeGamut, &vColorSpace);
             VariantClear(&vColorSpace);
             
             vGamma.vt = blackmagicRawVariantTypeString;
-            vGamma.bstrVal = CFStringCreateWithCString(NULL, "Gamma 2.4", kCFStringEncodingUTF8);
+            vGamma.bstrVal = CREATE_STRING("Gamma 2.4");
             clipAttributes->SetClipAttribute(blackmagicRawClipProcessingAttributeGamma, &vGamma);
             VariantClear(&vGamma);
             
@@ -222,7 +247,7 @@ int main(int argc, char* argv[]) {
     if (clip) clip->Release();
     if (codec) codec->Release();
     if (factory) factory->Release();
-    CFRelease(clipName);
+    RELEASE_STRING(clipName);
     
     return 0;
 }

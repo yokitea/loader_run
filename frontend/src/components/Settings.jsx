@@ -54,7 +54,6 @@ export default function Settings({ onClose }) {
     }
   };
 
-
   const triggerFileUpload = (engineName) => {
     setActiveUploadEngine(engineName);
     if (fileInputRef.current) {
@@ -169,7 +168,7 @@ export default function Settings({ onClose }) {
               <div style={styles.engineInfo}>
                 <div style={styles.engineTitle}>Blackmagic RAW SDK</div>
                 <div style={styles.engineDesc}>
-                  <a href="https://www.blackmagicdesign.com/developer/products/braw/sdk-and-software" target="_blank" rel="noreferrer" style={{color: '#60a5fa', textDecoration: 'none'}}>Download & Install Blackmagic RAW</a> on your Mac.
+                  <a href="https://www.blackmagicdesign.com/developer/products/braw/sdk-and-software" target="_blank" rel="noreferrer" style={{color: '#60a5fa', textDecoration: 'none'}}>Download & Install Blackmagic RAW</a> on your system.
                 </div>
                 <div style={styles.engineStatus}>
                   Status: {engines?.braw?.installed ? 
@@ -247,7 +246,7 @@ export default function Settings({ onClose }) {
           </p>
           <div style={styles.engineCard}>
             <div style={styles.engineInfo}>
-              <div style={styles.engineTitle}>LUT Library (~/Movies/LoaderFlow_LUTs/)</div>
+              <div style={styles.engineTitle}>LUT Library ({navigator.userAgent.indexOf('Win') > -1 ? '~/Videos/LoaderFlow_LUTs/' : '~/Movies/LoaderFlow_LUTs/'})</div>
               <div style={styles.engineDesc}>
                 {lutStatus?.counts ? Object.entries(lutStatus.counts).map(([brand, count]) => (
                   <span key={brand} style={{marginRight: '12px'}}>{brand}: <strong style={{color: count > 0 ? '#4ade80' : '#f87171'}}>{count}</strong></span>

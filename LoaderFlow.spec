@@ -31,7 +31,7 @@ exe = EXE(
     argv_emulation=False,
     target_arch=None,
     codesign_identity='-',
-    entitlements_file='entitlements.plist',
+    entitlements_file='/Volumes/krupuk/loader_run/entitlements.plist',
     icon=['Icon/loaderflow_final.icns'],
 )
 coll = COLLECT(

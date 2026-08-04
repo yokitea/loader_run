@@ -272,7 +272,39 @@ function App() {
 
   const getEffectiveLoaderName = () => overrideLoaderName || systemLoaderName || "Unknown"
   const [shootDate, setShootDate] = useState(new Date().toISOString().split('T')[0])
+  const [lastModifiedDate, setLastModifiedDate] = useState('')
   const [location, setLocation] = useState(localStorage.getItem("location") || "")
+  
+  const formatNiceDate = (dateString) => {
+    if (!dateString) return '';
+    try {
+      // Force interpretation as local time if it's YYYY-MM-DD
+      const parts = dateString.split('-');
+      let d;
+      if (parts.length === 3 && !dateString.includes(':')) {
+        d = new Date(parts[0], parts[1] - 1, parts[2]);
+      } else {
+        d = new Date(dateString);
+      }
+      
+      if (isNaN(d.getTime())) return dateString;
+      const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+      const months = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+      const dayName = days[d.getDay()];
+      const date = String(d.getDate()).padStart(2, '0');
+      const monthName = months[d.getMonth()];
+      const year = d.getFullYear();
+      
+      // If it includes time
+      if (dateString.includes(':')) {
+        const time = d.toTimeString().split(' ')[0];
+        return `${dayName} - ${date} - ${monthName} - ${year} | ${time}`;
+      }
+      return `${dayName} - ${date} - ${monthName} - ${year}`;
+    } catch (e) {
+      return dateString;
+    }
+  }
   
   const [jobId, setJobId] = useState(null)
   const [progressState, setProgressState] = useState(null)
@@ -791,6 +823,11 @@ function App() {
           // Only set shoot_date if the backend has one stored; don't override user's existing date with today
           if (data.project_metadata.shoot_date) {
             setShootDate(data.project_metadata.shoot_date)
+          }
+          if (data.project_metadata.last_modified) {
+            setLastModifiedDate(data.project_metadata.last_modified)
+          } else {
+            setLastModifiedDate('')
           }
           setLocation(data.project_metadata.location || '')
           
@@ -1609,26 +1646,18 @@ function App() {
                   👤 {getEffectiveLoaderName()} {overrideLoaderName ? <span style={{fontSize: '0.7rem', color: 'var(--accent-gold)'}}>(Overridden)</span> : ""}
                 </div>
               </div>
-              <div className="form-group">
-                <label>Project Start Date</label>
-                <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                  <input 
-                    autoComplete="off"
-                    spellCheck="false"
-                    type="date"
-                    value={shootDate}
-                    onChange={e => setShootDate(e.target.value)}
-                    onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
-                    style={{ flex: 1, cursor: 'pointer' }}
-                  />
-                  <button
-                    className="btn btn-secondary"
-                    style={{ padding: '0.5rem 0.75rem', fontSize: '0.8rem', whiteSpace: 'nowrap' }}
-                    onClick={() => setShootDate(new Date().toISOString().split('T')[0])}
-                    title="Set to today"
-                  >
-                    📅 Today
-                  </button>
+              <div style={{ display: 'flex', gap: '1rem' }}>
+                <div className="form-group" style={{ flex: 1 }}>
+                  <label>Project Start Date</label>
+                  <div style={{ padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '4px', border: '1px solid var(--border-color)', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', height: '100%', minHeight: '38px', fontSize: '0.9rem' }}>
+                    📅 {formatNiceDate(shootDate)}
+                  </div>
+                </div>
+                <div className="form-group" style={{ flex: 1 }}>
+                  <label>Project Last Modified</label>
+                  <div style={{ padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '4px', border: '1px solid var(--border-color)', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', height: '100%', minHeight: '38px', fontSize: '0.9rem' }}>
+                    🕒 {lastModifiedDate ? formatNiceDate(lastModifiedDate) : "New Project"}
+                  </div>
                 </div>
               </div>
               </div>
@@ -2413,7 +2442,10 @@ function App() {
             {progressState && (progressState.overall_status === 'running' || progressState.overall_status === 'error' || progressState.status === 'running' || progressState.status === 'error') && progressState.progress !== undefined && (
               <div className="progress-container" style={{ marginTop: '1.5rem' }}>
                 <div className="progress-text">
-                  <span>{progressState.description}</span>
+                  <span>
+                    {progressState.description}
+                    {progressState.eta && <span style={{ marginLeft: '10px', color: '#ffb86c', fontWeight: 'bold' }}>| ETA: {progressState.eta}</span>}
+                  </span>
                   <span>{Math.round(progressState.progress)}%</span>
                 </div>
                 <div className="progress-bar-bg">

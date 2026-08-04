@@ -37,18 +37,39 @@ def _find_r3d_lib_path(transcoder_path: Path) -> Path:
     """Find the RED SDK library path, checking binary directory first."""
     engine_dir = transcoder_path.parent
     
+    is_win = sys.platform.startswith("win")
+    is_mac = sys.platform == "darwin"
+    
+    # Platform-specific DLL names to look for
+    if is_win:
+        target_names = ["REDR3D-x64.dll", "REDR3D-a64.dll", "REDR3D.dll"]
+    elif is_mac:
+        target_names = ["REDR3D.dylib", "libREDR3D.dylib"]
+    else:
+        target_names = ["REDR3D-x64.so", "libREDR3D.so"]
+
     # Check the binary's own directory first (bundled app)
-    for fname in ["REDR3D.dylib", "libREDR3D.dylib", "REDR3D.dll"]:
+    for fname in target_names:
         if (engine_dir / fname).exists():
             return engine_dir
-    
-    # Walk subdirectories
+
+    # Walk all subdirectories looking for the DLL
     for root, dirs, files in os.walk(engine_dir):
-        if "libREDR3D.dylib" in files or "REDR3D.dylib" in files or "REDR3D.dll" in files:
-            return Path(root)
-    
-    # Fallback for dev environment
-    return Path(__file__).parent.parent.parent / "RED" / "R3DSDK" / "R3DSDKv9_2_1" / "Redistributable" / "mac"
+        for fname in target_names:
+            if fname in files:
+                return Path(root)
+
+    # Fallback: check Redistributable subdir inside R3DSDK
+    platform_subdir = "win" if is_win else ("mac" if is_mac else "linux")
+    for root, dirs, files in os.walk(engine_dir):
+        if os.path.basename(root) == platform_subdir:
+            for fname in target_names:
+                if fname in files:
+                    return Path(root)
+
+    # Last resort fallback
+    platform_subdir_fb = "win" if is_win else "mac"
+    return Path(__file__).parent.parent.parent / "RED" / "R3DSDK" / "R3DSDKv9_2_1" / "Redistributable" / platform_subdir_fb
 
 def get_r3d_info(r3d_path: str):
     """
@@ -121,18 +142,36 @@ def transcode_r3d_to_prores(r3d_path: str, output_path: str, resolution="half"):
     )
     
     # Subprocess for ffmpeg encoding (reads raw frames from stdin)
-    ffmpeg_cmd = [
-        get_ffmpeg_path(), "-y",
-        "-f", "rawvideo",
-        "-pix_fmt", "rgb48le",  # 16-bit RGB Interleaved maps to rgb48le
-        "-s", f"{dec_w}x{dec_h}",
-        "-r", str(fps),
-        "-i", "pipe:0",
-        "-c:v", "prores_ks",
-        "-profile:v", "3",      # ProRes 422 HQ
-        "-pix_fmt", "yuv422p10le", # Standard ProRes pixel format
-        output_path
-    ]
+    is_mac = sys.platform.startswith("darwin")
+    if is_mac:
+        ffmpeg_cmd = [
+            get_ffmpeg_path(),
+            "-y",
+            "-f", "rawvideo",
+            "-pix_fmt", "rgb48le",
+            "-s", f"{dec_w}x{dec_h}",
+            "-r", str(fps),
+            "-i", "pipe:0",
+            "-c:v", "prores_videotoolbox",
+            "-allow_sw", "1",
+            "-profile:v", "3",
+            "-pix_fmt", "p210le",
+            output_path
+        ]
+    else:
+        ffmpeg_cmd = [
+            get_ffmpeg_path(),
+            "-y",
+            "-f", "rawvideo",
+            "-pix_fmt", "rgb48le",
+            "-s", f"{dec_w}x{dec_h}",
+            "-r", str(fps),
+            "-i", "pipe:0",
+            "-c:v", "prores_ks",
+            "-profile:v", "3",
+            "-pix_fmt", "yuv422p10le",
+            output_path
+        ]
     
     encoder = subprocess.Popen(
         ffmpeg_cmd,

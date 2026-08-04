@@ -11,6 +11,14 @@ Dokumen ini merangkum peta jalan (roadmap) pengembangan **LoaderFlow** menuju ve
 
 ---
 
+## 💎 Product Tiers (Rencana Komersial)
+LoaderFlow akan dibagi menjadi 3 tingkatan (tiers) sesuai kebutuhan dan kemampuan perangkat keras di lapangan:
+1. **LF Standar:** 1 *Source Ingest*. Tanpa fitur *External Preview*.
+2. **LF Pro:** 2 *Source Ingest* secara paralel. Dilengkapi fitur *External Preview* (untuk *2nd Monitor*).
+3. **LF Studio:** 3 *Source Ingest* atau lebih (tidak terbatas, tergantung kekuatan *hardware* & *USB/Thunderbolt card reader*). Dilengkapi fitur *External Preview* (*2nd Monitor*) dan output profesional ke **Broadcast Monitor via hardware DeckLink**.
+
+---
+
 ## 🛤️ Skenario Alur Kerja (Workflow)
 Desain tab dan tombol navigasi difokuskan untuk mengakomodasi dua kutub kebutuhan lapangan:
 
