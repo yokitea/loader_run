@@ -226,14 +226,23 @@ def main():
     
     # Custom macOS Info.plist injection for the native "About" menu
     if sys.platform.startswith("darwin"):
-        plist_path = os.path.join(root_dir, "dist", "LoaderFlow.app", "Contents", "Info.plist")
+        dist_path_base = "/tmp/loaderflow_dist" if sys.platform.startswith("darwin") else "dist"
+        app_bundle_path = os.path.join(dist_path_base, "LoaderFlow.app")
+        
+        plist_path = os.path.join(app_bundle_path, "Contents", "Info.plist")
+        if not os.path.exists(plist_path):
+            plist_path = os.path.join(root_dir, "dist", "LoaderFlow.app", "Contents", "Info.plist")
+            
         if os.path.exists(plist_path):
             import plistlib
             with open(plist_path, "rb") as fp:
                 pl = plistlib.load(fp)
-            pl["CFBundleShortVersionString"] = "Release BETA 1"
-            pl["CFBundleVersion"] = "1.0.0"
-            pl["NSHumanReadableCopyright"] = "Copyright © 2026 LoaderFlow. All rights reserved."
+            pl["CFBundleName"] = "LoaderFlow Pro"
+            pl["CFBundleDisplayName"] = "LoaderFlow Pro"
+            pl["CFBundleShortVersionString"] = "1.0.0 (Release Candidate 1)"
+            pl["CFBundleVersion"] = "1.0.0-RC1"
+            pl["NSHumanReadableCopyright"] = "Copyright © 2026 yokitea — CBUS Multimedia. Designed for DITs & Data Wranglers."
+            pl["CFBundleGetInfoString"] = "LoaderFlow Pro v1.0.0-RC1 Cinema Data Protection Suite"
             # macOS Privacy Prompts for File Access
             pl["NSDocumentsFolderUsageDescription"] = "LoaderFlow needs access to your Documents folder to load LUTs and project files."
             pl["NSDesktopFolderUsageDescription"] = "LoaderFlow needs access to your Desktop to save files and logs."
@@ -242,10 +251,6 @@ def main():
             pl["NSNetworkVolumesUsageDescription"] = "LoaderFlow needs access to network drives for ingest and backup."
             with open(plist_path, "wb") as fp:
                 plistlib.dump(pl, fp)
-        
-        # Determine correct app bundle path
-        dist_path_base = "/tmp/loaderflow_dist" if sys.platform.startswith("darwin") else "dist"
-        app_bundle_path = os.path.join(dist_path_base, "LoaderFlow.app")
         
         # Inject RED SDK redistributable dylibs (exclude macOS ._* metadata files)
         red_src = os.path.join(root_dir, "RED", "R3DSDK", "R3DSDKv9_2_1", "Redistributable", "mac")

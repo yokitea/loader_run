@@ -482,14 +482,15 @@ def extract_quick_thumbnail(video_path, still_path, duration_seconds):
             
         else:
             # Standard video formats using native FFmpeg
+            base, _ = os.path.splitext(still_path)
+            still_path = f"{base}.png"
             cmd = [
-                "ffmpeg",
+                get_ffmpeg_path(),
                 "-y",
                 "-ss", f"{middle_time:.3f}",
                 "-i", video_path,
                 "-vframes", "1",
                 "-vf", "scale=640:-1",
-                "-q:v", "5",
                 still_path
             ]
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
@@ -712,7 +713,7 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
             if card_name:
                 actual_stills_dir = os.path.join(actual_stills_dir, card_name)
             os.makedirs(actual_stills_dir, exist_ok=True)
-            still_path = os.path.join(actual_stills_dir, f"{base_name}_RawThumb.jpg")
+            still_path = os.path.join(actual_stills_dir, f"{base_name}_RawThumb.png")
             extract_quick_thumbnail(dest_video_path, still_path, meta["duration_seconds"])
 
         # Create clip data

@@ -174,7 +174,7 @@ def transcode(dest, lut, rename, quality):
             proxy_filename = f"{proxy_basename}.mov"
             proxy_path = os.path.join(proxy_dir, proxy_filename)
             
-            still_filename = f"{proxy_basename}_Still.jpg"
+            still_filename = f"{proxy_basename}_Still.png"
             still_path = os.path.join(stills_dir, still_filename)
             
             # 1. Transcode to ProRes/DNxHR
@@ -369,7 +369,7 @@ def transcode(dest, lut, rename, quality):
             proxy_filename = f"{proxy_basename}.mov"
             proxy_path = os.path.join(proxy_dir, proxy_filename)
             
-            still_filename = f"{proxy_basename}_Still.jpg"
+            still_filename = f"{proxy_basename}_Still.png"
             still_path = os.path.join(stills_dir, still_filename)
             
             # 1. Transcode to ProRes/DNxHR

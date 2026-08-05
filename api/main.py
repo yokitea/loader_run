@@ -1138,8 +1138,8 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
                     if clip.get("ingested_path") == src or clip.get("original_path") == src:
                         proxy_path = clip.get("proxy_path")
                         still_path = clip.get("still_path")
-                        if still_path and still_path.endswith("_Still_Log.jpg"):
-                            # The main ingest might have created _Proxy_Still_Log.jpg, but we want the raw thumb for standalone unless we just overwrite what's there
+                        if still_path and (still_path.endswith("_Still_Log.png") or still_path.endswith("_Still_Log.jpg")):
+                            # The main ingest might have created _Proxy_Still_Log.png, but we want the raw thumb for standalone unless we just overwrite what's there
                             pass 
                         break
         
@@ -1153,9 +1153,9 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
         if not still_path:
             if "ingested_raw" in src:
                 still_path = src.replace("ingested_raw", "stills")
-                still_path = os.path.splitext(still_path)[0] + "_RawThumb.jpg"
+                still_path = os.path.splitext(still_path)[0] + "_RawThumb.png"
             else:
-                still_path = os.path.join(req.dest_dir, f"{base_name}_RawThumb.jpg")
+                still_path = os.path.join(req.dest_dir, f"{base_name}_RawThumb.png")
                 
         os.makedirs(os.path.dirname(proxy_path), exist_ok=True)
         os.makedirs(os.path.dirname(still_path), exist_ok=True)
@@ -1323,7 +1323,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     still_base_path = stills_dir
                 os.makedirs(still_base_path, exist_ok=True)
                 
-                still_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
+                still_path = os.path.join(still_base_path, f"{proxy_basename}_Still.png")
                 
                 # Check skip existing
                 if skip_existing and c.get("proxy_path") and os.path.exists(c["proxy_path"]) and os.path.getsize(c["proxy_path"]) > 0:
@@ -1431,7 +1431,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     stills = {}
                     
                     # 1. Grab Log (No LUT)
-                    log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
+                    log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.png")
                     res_log = grab_still_from_proxy(
                         proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                         start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
@@ -1593,7 +1593,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         
                         if lut_to_use:
                             # Proxy is already graded! A plain grab yields the LUT1 image.
-                            lut1_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
+                            lut1_path = os.path.join(still_base_path, f"{proxy_basename}_Still.png")
                             res_lut1 = grab_still_from_proxy(
                                 proxy_path=proxy_path, still_path=lut1_path, duration_seconds=c["duration_seconds"],
                                 start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
@@ -1605,7 +1605,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             # We cannot get a Log still from a graded proxy, so we leave the ingest Log still intact.
                         else:
                             # Proxy is Log (no LUT baked). A plain grab yields the Log image.
-                            log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
+                            log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.png")
                             res_log = grab_still_from_proxy(
                                 proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                                 start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
@@ -1785,7 +1785,7 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             os.makedirs(still_base_path, exist_ok=True)
             
             basename = os.path.splitext(clip_name)[0]
-            log_path = os.path.join(still_base_path, f"{basename}_Still.jpg")
+            log_path = os.path.join(still_base_path, f"{basename}_Still.png")
             
             input_path = c.get("ingested_path")
             if not input_path or not os.path.exists(input_path):
@@ -1809,28 +1809,28 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             except: pass
             
             is_image = False
-            temp_jpg = os.path.join(still_base_path, f"{basename}_temp.jpg")
+            temp_png = os.path.join(still_base_path, f"{basename}_temp.png")
             mid_frame = c.get("duration_frames", 0) // 2
             
             if is_arri:
                 from cli.transcoders.arri_wrapper import extract_arri_still
-                if extract_arri_still(input_path, mid_frame, temp_jpg):
-                    input_path = temp_jpg
+                if extract_arri_still(input_path, mid_frame, temp_png):
+                    input_path = temp_png
                     is_image = True
             elif is_braw:
                 from cli.transcoders.braw_wrapper import extract_single_frame
                 try:
-                    extract_single_frame(input_path, temp_jpg, mid_frame)
-                    if os.path.exists(temp_jpg):
-                        input_path = temp_jpg
+                    extract_single_frame(input_path, temp_png, mid_frame)
+                    if os.path.exists(temp_png):
+                        input_path = temp_png
                         is_image = True
                 except: pass
             elif is_r3d:
                 from cli.transcoders.red_wrapper import extract_single_frame
                 try:
-                    extract_single_frame(input_path, temp_jpg, mid_frame)
-                    if os.path.exists(temp_jpg):
-                        input_path = temp_jpg
+                    extract_single_frame(input_path, temp_png, mid_frame)
+                    if os.path.exists(temp_png):
+                        input_path = temp_png
                         is_image = True
                 except: pass
             

@@ -252,9 +252,59 @@ Penyesuaian yang akan dilakukan:
   1. Mengubah default ekstraksi thumbnail cepat ke detik ke-3 atau ke-5 di awal video (fokus menangkap klep).
   2. Atau, menyediakan pilihan opsi di Preferences: **"Thumbnail Mode: Clapperboard (Detik ke-3)"** atau **"Thumbnail Mode: Action (Tengah Video)"**.
 
+### 17. Evaluasi & Catatan Perbedaan Lintas Platform (Windows vs macOS vs Linux)
+- **Kompatibilitas Codec Proxy (FFmpeg):**
+  - *macOS:* ProRes (`prores_videotoolbox` & `prores_ks`) dan H.264 (`h264_videotoolbox`) didukung penuh hardware acceleration.
+  - *Windows:* ProRes menggunakan `prores_ks` (CPU-based software encoding). Untuk H.264 proxy, memanfaatkan `h264_nvenc` (NVIDIA) / `h264_amf` (AMD) / `h264_qsv` (Intel) jika tersedia.
+  - *Linux (Ubuntu/Rocky):* ProRes menggunakan `prores_ks`. Kompatibilitas `h264_nvenc` / `h264_vaapi` bergantung pada kelengkapan driver grafik di distro.
+- **Playback Browser HTML5 (pywebview):**
+  - *macOS (WebKit):* Native playback untuk MP4 (H.264/AAC) dan beberapa varian ProRes.
+  - *Windows (WebView2 / Edge Chromium):* Native playback sangat lancar untuk H.264/AAC MP4.
+  - *Linux (WebKitGTK):* Membutuhkan paket codec `gstreamer1.0-plugins-good`, `gstreamer1.0-plugins-bad`, dan `gstreamer1.0-libav` agar HTML5 video MP4 dapat berputar di UI tanpa layar hitam.
+- **Monitoring Feedback Lapangan (Beta Testing):** Memantau laporan bug pengguna Windows & Linux terkait kegagalan render proxy, playback preview, serta penanganan path lokasi drive (seperti format `C:\` vs `/Volumes/`).
 
-### 14. Penghapusan Validasi Mandatory Embedded LUT pada Series
-- **Validasi Terdeteksi:** Saat ini di `App.jsx` (baris 872), terdapat pemblokiran transcode untuk tipe proyek **Series** apabila ada card yang tidak memiliki LUT terpilih (memilih "None (As Source)"). UI akan mengeluarkan pesan `FATAL ERROR: Tipe proyek adalah 'Series'. Penggunaan LUT tertanam (Embedded LUT) per card bersifat Wajib...`.
-- **Rencana Perbaikan:** Aturan kewajiban LUT ter-embed ini sudah ditiadakan untuk tipe proyek Series. Validasi pemblokiran berupa fungsi `alert` tersebut akan dihapus dari logika `handleTranscode` di `App.jsx`, sehingga user bebas melakukan transcode Series tanpa harus menyertakan LUT (misal jika ingin menghasilkan proksi flat/log).
+### 18. Interactive Floating Tooltips (Micro-Edukasi UI)
+- **Kebutuhan Lapangan:** Mengatasi masalah *operator* (seperti Farid/kru +62) yang melewatkan fitur-fitur canggih (seperti *Quick Ingest*, *Parallel Backup Drive*, *Auto-CST*) karena tidak membaca manual atau takut mencoba tombol baru.
+- **Rencana Fitur:**
+  - Menambahkan *micro-tooltip* melayang (*floating tooltip*) di setiap tombol, input field, dan menu utama saat kursor *mouse* diarahkan (*hover*).
+  - Teks penjelasan dibuat **singkat, padat, dan bahasa praktis lapangan** (contoh pada tombol Quick Ingest: *"Bypass Hash — Copy super cepat ke 2+ HDD sekaligus tanpa membebankan verifikasi checksum. Cocok saat kru kamera terburu-buru!"*).
+  - Efek visual dibuat estetik ala UI pro (dark glassmorphism, *fade-in delay* 300ms agar tidak mengganggu).
+  - Menyediakan toggle di Preferences: **"Show Helpful Tooltips"** (default: On).
 
+### 19. Disiplin Arsitektur: Redesain UI Standalone Mode (Murni Single File)
+- **Masalah UI/UX:** Posisi checkbox `[ ] Standalone Mode (Single File)` yang berdampingan dengan `[ ] Thermal Safe Mode` membuat antarmuka membingungkan — terkesan seperti opsi modifier padahal ia adalah skenario eksekusi tersendiri.
+- **Rencana Redesain UI:**
+  - Menghapus kontrol bentuk *checkbox* untuk Standalone Mode.
+  - Memisahkan Standalone Transcode menjadi blok modal/panel tersendiri yang dipicu oleh tombol aksi khusus (misal: tombol **`+ Transcode Standalone File`**), sehingga tidak membingungkan hirarki kontrol *Card Transcode*.
+- **Prinsip Murni Single File (Anti-Bloatware):**
+  - Mode Standalone **DIKUNCI HANYA UNTUK 1 FILE PER EKSEKUSI**. Tidak akan dikembangkan menjadi multi-file / batch picker.
+  - *Filosofi:* Mengantisipasi kegagalan berantai dan menjaga performa sistem. Jika ada klip yang gagal dalam transcode massal per-card, *user* cukup memanfaatkan fitur eksisting **`Skip Already Transcoded Clips (Resume)`**.
+  - Mencegah aplikasi menjadi gemuk dan kompleks hanya demi mengakomodasi logika impulsif pengguna yang enggan mengikuti alur terstruktur.
+
+### 20. Dual Language i18n System (Bahasa Indonesia & English)
+- **Masalah UI/UX:** Tampilan antarmuka saat ini masih bercampur ("gado-gado") antara istilah bahasa Inggris dan bahasa Indonesia. Beberapa istilah teknis (seperti *"Skip Already Transcoded Clips"*) sering membuat operator lapangan (seperti Farid) kebingungan menerjemahkan artinya.
+- **Rencana Implementasi:**
+  - Membangun modul i18n (*internationalization*) terpusat untuk mengelola seluruh teks UI, tombol, label, opsi menu, hingga *floating tooltip*.
+  - Menyediakan toggle pemilih bahasa di Preferences & Header utama: **`🌐 Language / Bahasa: [ Bahasa Indonesia | English ]`**.
+  - **Bahasa Indonesia (Lokal Lapangan):** Menerjemahkan seluruh istilah teknis ke dalam Bahasa Indonesia praktis yang ramah operator (contoh: *"Skip Already Transcoded Clips"* $\rightarrow$ *"Lewati Klip yang Sudah Ditranscode (Lanjutkan)"*).
+  - **English (International Standard):** Tampilan standar internasional untuk kebutuhan produksi mancanegara / kru asing.
+  - **Pengecualian (Except About Box):** Panel *About Box* tetap menggunakan Bahasa Inggris utuh (*LoaderFlow - Release Candidate 1*, developer `yokitea - CBUS Multimedia`) demi konsistensi *branding* dan identitas legalitas pengembang secara global.
+
+### 21. Cross-Platform Color & Gamma Consistency (Preview Still vs Playback Proxy Sync)
+- **Masalah Lapangan:** Ditemukan perbedaan tampilan warna (khususnya warna merah baju & *skin tone*) antara foto sampel **Preview Still (JPG)** dengan video **Playback Proxy (MOV/MP4)** meskipun menggunakan file 3D LUT yang sama (`.cube`).
+- **Penyebab Utama:**
+  1. *Color Range Mismatch:* JPG Still diolah dalam *Full Range RGB (0-255)* sedangkan Video Proxy dienkode dalam *Limited/Legal Range YUV (16-235)*.
+  2. *macOS AVFoundation Gamma Shift:* Player video WebKit Mac me-render video tanpa tag Rec.709 menggunakan *Gamma 1.96* alih-alih *sRGB/Gamma 2.4*, menyebabkan warna merah/skin tone terlihat lebih pucat/oranye pada video.
+  3. *Missing Color Primaries Tags:* FFmpeg tidak menyuntikkan tag metadata warna secara eksplisit pada stream video proxy.
+  4. *Cross-Platform Behavior (Windows WebView2 & Linux GStreamer):* Windows GPU driver dan Linux GStreamer memerlukan metadata `-color_primaries bt709` agar matriks konversi YUV-ke-RGB konsisten 1:1 dengan rendering foto JPG.
+- **Rencana Solusi Komprehensif (Mac, Windows, & Linux):**
+  - **Enkoding Video Proxy (FFmpeg):** Menyuntikkan flag metadata warna eksplisit `-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv` pada seluruh enkoder (ProRes & H.264).
+  - **Ekstraksi Preview Still (JPG):** Menyamakan matriks konversi `scale=in_color_matrix=bt709:out_color_matrix=bt709,lut3d=...` dengan `-color_range tv` agar rumus YUV-ke-RGB foto dan video 100% identik.
+  - **Frontend CSS Hinting:** Menambahkan `video { color-interpolation: sRGB; }` pada styling frontend.
+
+### 22. Future Enhancement: Unified About Box with Splash Screen Graphic
+- **Rencana Penyempurnaan:**
+  - Menyatukan menu About native macOS dan About Modal UI React agar memiliki *branding* dan alur yang terintegrasi penuh.
+  - Memasukkan karya seni / grafik **Splash Screen** resmi LoaderFlow Pro ke dalam About Box.
+  - Menyusun teks narasi lengkap, credits, dan lisensi resmi setelah draft materi dipaketkan oleh developer.
 

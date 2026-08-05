@@ -3,6 +3,7 @@ import { FileEdit, ShieldCheck, RefreshCw, Film, Search, FileText, ClipboardList
 import FilePicker from './components/FilePicker'
 import Settings from './components/Settings'
 import { useAppModal } from './components/AppModal'
+import { translations } from './i18n'
 
 // ─── macOS-style Floating Preview Window ───
 function FloatingPreview({ clip, onClose }) {
@@ -321,11 +322,28 @@ function App() {
     }
   })
   
+  const [lang, setLang] = useState(() => localStorage.getItem('loaderflow_lang') || 'id')
+  const t = (key) => translations[lang]?.[key] || translations['id']?.[key] || key
+
+  const toggleLanguage = () => {
+    const nextLang = lang === 'id' ? 'en' : 'id'
+    setLang(nextLang)
+    localStorage.setItem('loaderflow_lang', nextLang)
+  }
+
   const [activeTab, setActiveTab] = useState(1)
   const [transcodeQuality, setTranscodeQuality] = useState('prores_proxy')
   const [transcodeResolution, setTranscodeResolution] = useState('1080p')
   const [cardLutMap, setCardLutMap] = useState({})
   const [isShootListConfirmed, setIsShootListConfirmed] = useState(false)
+  const [shootListCardFilter, setShootListCardFilter] = useState('ALL')
+  const [shootListSearchQuery, setShootListSearchQuery] = useState('')
+  const [shootListFilterScene, setShootListFilterScene] = useState('')
+  const [shootListFilterShot, setShootListFilterShot] = useState('')
+  const [shootListFilterTake, setShootListFilterTake] = useState('')
+  const [shootListFilterRating, setShootListFilterRating] = useState('')
+  const [shootListFilterLocation, setShootListFilterLocation] = useState('')
+  const [shootListFilterIntExt, setShootListFilterIntExt] = useState('')
   const isConfirmingRef = useRef(false)
   
   const handleCardLutChange = (card, field, value) => {
@@ -1461,8 +1479,28 @@ function App() {
       )}
 
       <div className="app-container">      <div className="sidebar">
-        <div className="sidebar-header" style={{ padding: '1.5rem', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'center' }}>
-          <img src="/logo_full.png" alt="LoaderFlow Data Protection Suite" style={{ maxWidth: '100%', height: 'auto', maxHeight: '50px' }} />
+        <div className="sidebar-header" style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <img src="/logo_full.png" alt="LoaderFlow Data Protection Suite" style={{ maxWidth: '140px', height: 'auto', maxHeight: '42px' }} />
+          <button 
+            onClick={toggleLanguage}
+            data-tooltip={t('tooltips').languageToggle}
+            style={{
+              background: '#27272a',
+              border: '1px solid #3f3f46',
+              color: '#f4f4f5',
+              borderRadius: '6px',
+              padding: '4px 8px',
+              fontSize: '0.75rem',
+              fontWeight: 600,
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              transition: 'all 0.2s'
+            }}
+          >
+            <Globe size={13} /> {lang.toUpperCase()}
+          </button>
         </div>
         
         <div className="active-project-box" style={{ padding: '1rem', borderBottom: '1px solid var(--border-color)' }}>
@@ -1554,7 +1592,7 @@ function App() {
               <path d="M14 9V6a1 1 0 0 0-1-1H7a1 1 0 0 0-1 1v4" />
               <path d="M8 9h6" />
             </svg>
-            <span>PROJECT</span>
+            <span>{t('navProject')}</span>
           </button>
           
           <button className={`tab-button ${activeTab === 2 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode))} onClick={() => setActiveTab(2)}>
@@ -1562,7 +1600,7 @@ function App() {
               <path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" />
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1Z" />
             </svg>
-            <span>INGEST</span>
+            <span>{t('navIngest')}</span>
           </button>
           
           <button className={`tab-button ${activeTab === 3 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(3)}>
@@ -1572,7 +1610,7 @@ function App() {
               <path d="m7 22-4-4 4-4" />
               <path d="M21 13v1a4 4 0 0 1-4 4H3" />
             </svg>
-            <span>TRANSCODE</span>
+            <span>{t('navTranscode')}</span>
           </button>
           
           <button className={`tab-button ${activeTab === 4 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(4)}>
@@ -1583,7 +1621,7 @@ function App() {
               <line x1="4" y1="12" x2="12" y2="12" />
               <line x1="4" y1="15" x2="8" y2="15" />
             </svg>
-            <span>SHOOT LIST</span>
+            <span>{t('navShootList')}</span>
           </button>
           
           <button className={`tab-button ${activeTab === 5 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(5)}>
@@ -1592,7 +1630,7 @@ function App() {
               <circle cx="8.5" cy="8.5" r="1.5" />
               <polyline points="21 15 16 10 5 21" />
             </svg>
-            <span>GALLERY</span>
+            <span>{t('navGallery')}</span>
           </button>
           
           <button className={`tab-button ${activeTab === 6 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(6)}>
@@ -1600,7 +1638,7 @@ function App() {
               <path d="M3 3v18h18" />
               <path d="m19 9-5 5-4-4-3 3" />
             </svg>
-            <span>REPORT</span>
+            <span>{t('navReport')}</span>
           </button>
           
           <button className={`tab-button ${activeTab === 7 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode))} onClick={() => setActiveTab(7)}>
@@ -1608,7 +1646,7 @@ function App() {
               <circle cx="11" cy="11" r="8" />
               <line x1="21" y1="21" x2="16.65" y2="16.65" />
             </svg>
-            <span>SEARCH FOOTAGE</span>
+            <span>{t('navSearchFootage')}</span>
           </button>
           
           <div style={{ flex: 1 }}></div>
@@ -1619,7 +1657,7 @@ function App() {
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1Z" />
             </svg>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start' }}>
-              <span>PREFERENCE</span>
+              <span>{t('navPreference')}</span>
               <span style={{ fontSize: '0.65rem', color: '#6b7280', textTransform: 'none', marginTop: '2px', letterSpacing: '0px' }}>Application Settings</span>
             </div>
             <svg style={{ marginLeft: 'auto', width: '14px', height: '14px', fill: '#4b5563', stroke: 'none' }} viewBox="0 0 24 24">
@@ -2336,9 +2374,9 @@ function App() {
                       <option value="by_scene_take">By Scene & Take</option>
                     </select>
                   </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }} data-tooltip={t('tooltips').thermalSafe}>
                     <input type="checkbox" checked={thermalSafe} onChange={(e) => setThermalSafe(e.target.checked)} />
-                    Thermal Safe Mode (Limit CPU Load)
+                    {t('thermalSafeLabel')}
                   </label>
                 </div>
 
@@ -2418,9 +2456,9 @@ function App() {
                   </div>
                 )}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '1.5rem', marginBottom: '1rem' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontWeight: 'bold' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontWeight: 'bold' }} data-tooltip={t('tooltips').skipTranscoded}>
                     <input type="checkbox" checked={skipExisting} onChange={e => setSkipExisting(e.target.checked)} />
-                    Skip Already Transcoded Clips (Resume)
+                    {t('skipAlreadyTranscodedLabel')}
                   </label>
                 </div>
 
@@ -2658,15 +2696,254 @@ function App() {
             )}
             
             {(() => {
-              const groupedClips = clips.reduce((acc, clip) => {
+              // Extract all unique card names and locations for filtering
+              const allCardNames = Array.from(new Set(clips.map(c => c.card || c.camera_brand || "Unknown Card")));
+              const allLocations = Array.from(new Set(clips.map(c => c.location).filter(Boolean))).sort();
+
+              // Filter clips by structured discrete fields + card filter
+              const query = shootListSearchQuery.toLowerCase().trim();
+              const filteredClips = clips.filter(clip => {
+                const cardName = clip.card || clip.camera_brand || "Unknown Card";
+                const matchesCard = shootListCardFilter === 'ALL' || cardName === shootListCardFilter;
+                if (!matchesCard) return false;
+
+                if (shootListFilterLocation && clip.location !== shootListFilterLocation) return false;
+                if (shootListFilterScene && (!clip.scene || !String(clip.scene).toLowerCase().startsWith(shootListFilterScene.toLowerCase().trim()))) return false;
+                if (shootListFilterShot && (!clip.shot || !String(clip.shot).toLowerCase().includes(shootListFilterShot.toLowerCase().trim()))) return false;
+                if (shootListFilterTake && (!clip.take || !String(clip.take).toLowerCase().includes(shootListFilterTake.toLowerCase().trim()))) return false;
+                if (shootListFilterRating && clip.rating !== shootListFilterRating) return false;
+                if (shootListFilterIntExt && clip.int_ext !== shootListFilterIntExt) return false;
+
+                if (query) {
+                  const matchName = clip.name && clip.name.toLowerCase().includes(query);
+                  const matchNotes = clip.notes && clip.notes.toLowerCase().includes(query);
+                  const matchCard = cardName.toLowerCase().includes(query);
+                  const matchLoc = clip.location && clip.location.toLowerCase().includes(query);
+                  if (!matchName && !matchNotes && !matchCard && !matchLoc) return false;
+                }
+
+                return true;
+              });
+
+              // Check if any filter is active for reset button
+              const isAnyFilterActive = shootListCardFilter !== 'ALL' || shootListSearchQuery || shootListFilterScene || shootListFilterShot || shootListFilterTake || shootListFilterRating || shootListFilterLocation || shootListFilterIntExt;
+
+              const resetAllFilters = () => {
+                setShootListCardFilter('ALL');
+                setShootListSearchQuery('');
+                setShootListFilterScene('');
+                setShootListFilterShot('');
+                setShootListFilterTake('');
+                setShootListFilterRating('');
+                setShootListFilterLocation('');
+                setShootListFilterIntExt('');
+              };
+
+              // Group filtered clips by Card
+              const groupedClips = filteredClips.reduce((acc, clip) => {
                 const groupKey = clip.card || clip.camera_brand || "Unknown Card";
                 if (!acc[groupKey]) acc[groupKey] = [];
                 acc[groupKey].push(clip);
                 return acc;
               }, {});
 
-              return Object.entries(groupedClips).map(([groupKey, groupClips]) => (
-                <div key={groupKey} style={{ marginBottom: '2rem' }}>
+              return (
+                <>
+                  {/* ─── STRUCTURED DISCRETE TAG FILTER BAR ─── */}
+                  <div style={{ 
+                    background: '#18181b', 
+                    border: '1px solid #27272a', 
+                    borderRadius: '8px', 
+                    padding: '14px 16px', 
+                    marginBottom: '1.5rem',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '12px'
+                  }}>
+                    {/* Top Row: Structured Filter Inputs Grid (Matching Search Footage UI) */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px', alignItems: 'center' }}>
+                      {/* Location Filter */}
+                      <select 
+                        value={shootListFilterLocation} 
+                        onChange={e => setShootListFilterLocation(e.target.value)}
+                        className="input-field"
+                        style={{ background: '#09090b', borderColor: '#3f3f46', fontSize: '0.8rem', height: '36px', padding: '0 8px' }}
+                      >
+                        <option value="">All Locations...</option>
+                        {allLocations.map(loc => (
+                          <option key={loc} value={loc}>{loc}</option>
+                        ))}
+                      </select>
+
+                      {/* Scene Filter */}
+                      <input 
+                        type="text" 
+                        placeholder="Scene (Prefix)..." 
+                        value={shootListFilterScene}
+                        onChange={e => setShootListFilterScene(e.target.value)}
+                        className="input-field"
+                        style={{ background: '#09090b', borderColor: '#3f3f46', fontSize: '0.8rem', height: '36px', padding: '0 8px' }}
+                      />
+
+                      {/* Shot Filter */}
+                      <input 
+                        type="text" 
+                        placeholder="Shot..." 
+                        value={shootListFilterShot}
+                        onChange={e => setShootListFilterShot(e.target.value)}
+                        className="input-field"
+                        style={{ background: '#09090b', borderColor: '#3f3f46', fontSize: '0.8rem', height: '36px', padding: '0 8px' }}
+                      />
+
+                      {/* Take Filter */}
+                      <input 
+                        type="text" 
+                        placeholder="Take..." 
+                        value={shootListFilterTake}
+                        onChange={e => setShootListFilterTake(e.target.value)}
+                        className="input-field"
+                        style={{ background: '#09090b', borderColor: '#3f3f46', fontSize: '0.8rem', height: '36px', padding: '0 8px' }}
+                      />
+
+                      {/* Rating Filter */}
+                      <select 
+                        value={shootListFilterRating} 
+                        onChange={e => setShootListFilterRating(e.target.value)}
+                        className="input-field"
+                        style={{ background: '#09090b', borderColor: '#3f3f46', fontSize: '0.8rem', height: '36px', padding: '0 8px' }}
+                      >
+                        <option value="">All Ratings...</option>
+                        <option value="OK">⭐ OK (Good Take)</option>
+                        <option value="NG">❌ NG (No Good)</option>
+                        <option value="ALT">🔄 ALT (Alternative)</option>
+                      </select>
+
+                      {/* INT / EXT Filter */}
+                      <select 
+                        value={shootListFilterIntExt} 
+                        onChange={e => setShootListFilterIntExt(e.target.value)}
+                        className="input-field"
+                        style={{ background: '#09090b', borderColor: '#3f3f46', fontSize: '0.8rem', height: '36px', padding: '0 8px' }}
+                      >
+                        <option value="">All INT/EXT...</option>
+                        <option value="INT">INT</option>
+                        <option value="EXT">EXT</option>
+                      </select>
+
+                      {/* Global Search Input */}
+                      <div style={{ position: 'relative', gridColumn: 'span 2', minWidth: '200px' }}>
+                        <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#71717a' }} />
+                        <input 
+                          type="text"
+                          value={shootListSearchQuery}
+                          onChange={(e) => setShootListSearchQuery(e.target.value)}
+                          placeholder="Global Search (Name, Notes...)"
+                          className="input-field"
+                          style={{ 
+                            paddingLeft: '30px', 
+                            paddingRight: '28px',
+                            background: '#09090b', 
+                            borderColor: '#3f3f46',
+                            fontSize: '0.8rem',
+                            height: '36px',
+                            width: '100%'
+                          }}
+                        />
+                        {shootListSearchQuery && (
+                          <button 
+                            onClick={() => setShootListSearchQuery('')}
+                            style={{ 
+                              position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)',
+                              background: 'transparent', border: 'none', color: '#a1a1aa', cursor: 'pointer' 
+                            }}
+                          >✕</button>
+                        )}
+                      </div>
+
+                      {/* Reset Button */}
+                      {isAnyFilterActive && (
+                        <button
+                          type="button"
+                          onClick={resetAllFilters}
+                          className="btn btn-secondary"
+                          style={{ height: '36px', fontSize: '0.75rem', padding: '0 12px', background: '#3f3f46', color: '#fff', border: 'none' }}
+                        >
+                          ✕ Reset
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Bottom Row: Card Pills */}
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', borderTop: '1px solid #27272a', paddingTop: '10px' }}>
+                      <span style={{ fontSize: '0.75rem', color: '#a1a1aa', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', marginRight: '4px' }}>
+                        CARDS ({allCardNames.length}):
+                      </span>
+                      
+                      {/* ALL CLIPS Pill */}
+                      <button
+                        type="button"
+                        onClick={() => setShootListCardFilter('ALL')}
+                        style={{
+                          padding: '4px 12px',
+                          borderRadius: '20px',
+                          fontSize: '0.75rem',
+                          fontWeight: 'bold',
+                          cursor: 'pointer',
+                          background: shootListCardFilter === 'ALL' ? 'var(--accent-orange)' : '#27272a',
+                          color: shootListCardFilter === 'ALL' ? '#ffffff' : '#a1a1aa',
+                          border: shootListCardFilter === 'ALL' ? '1px solid var(--accent-orange)' : '1px solid #3f3f46',
+                          transition: 'all 0.15s ease'
+                        }}
+                      >
+                        ALL CLIPS ({clips.length})
+                      </button>
+
+                      {/* Card-specific Pills */}
+                      {allCardNames.map(card => {
+                        const count = clips.filter(c => (c.card || c.camera_brand || "Unknown Card") === card).length;
+                        const isActive = shootListCardFilter === card;
+                        return (
+                          <button
+                            key={card}
+                            type="button"
+                            onClick={() => setShootListCardFilter(card)}
+                            style={{
+                              padding: '4px 12px',
+                              borderRadius: '20px',
+                              fontSize: '0.75rem',
+                              fontWeight: 'bold',
+                              cursor: 'pointer',
+                              background: isActive ? 'var(--accent-orange)' : '#27272a',
+                              color: isActive ? '#ffffff' : '#e4e4e7',
+                              border: isActive ? '1px solid var(--accent-orange)' : '1px solid #3f3f46',
+                              transition: 'all 0.15s ease'
+                            }}
+                          >
+                            📂 {card} ({count} Clips)
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Empty Filtered State */}
+                  {Object.keys(groupedClips).length === 0 && (
+                    <div style={{ textAlign: 'center', padding: '3rem', color: '#71717a', background: '#18181b', borderRadius: '8px', border: '1px dashed #3f3f46' }}>
+                      <Search size={32} style={{ marginBottom: '0.5rem', opacity: 0.5 }} />
+                      <p style={{ margin: 0, fontWeight: 600 }}>No clips found matching your search or card filter.</p>
+                      <button 
+                        className="btn btn-secondary" 
+                        style={{ marginTop: '1rem', fontSize: '0.8rem' }}
+                        onClick={() => { setShootListCardFilter('ALL'); setShootListSearchQuery(''); }}
+                      >
+                        Reset Filter
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Render Grouped Cards */}
+                  {Object.entries(groupedClips).map(([groupKey, groupClips]) => (
+                    <div key={groupKey} style={{ marginBottom: '2rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem', marginBottom: '1rem' }}>
                     <h3 style={{ margin: 0, color: 'var(--text-main)' }}>{groupKey}</h3>
                     <input autoComplete="off" spellCheck="false" 
@@ -2880,16 +3157,17 @@ function App() {
                                 onChange={(e) => handleTagUpdate(clip.id, 'is_ot', e.target.checked)}
                                 disabled={!!clip.moved_to}
                               />
-                              <label style={{ fontSize: '0.75rem', cursor: clip.moved_to ? 'not-allowed' : 'pointer' }}>Over Time (OT)</label>
+                            </div>
                             </div>
                           </div>
                         </div>
-                      </div>
-                    ))}
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ));
-            })()}
+                ))}
+            </>
+          );
+        })()}
           </div>
         )}
 
@@ -3196,39 +3474,57 @@ function App() {
         </div>
       </div>
 
+      <button id="btn-about" style={{ display: 'none' }} onClick={() => setAboutOpen(true)} />
+
       {aboutOpen && (
         <div className="modal-overlay" onClick={() => setAboutOpen(false)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }}>
-            <div className="modal-header">
-              <h3>About LoaderFlow</h3>
-              <button className="close-button" onClick={() => setAboutOpen(false)}>✕</button>
-            </div>
-            <div className="modal-body" style={{ lineHeight: '1.6', fontSize: '14px', color: '#ccc', padding: '20px' }}>
-              <div style={{ textAlign: 'center', marginBottom: '20px' }}>
-                <h2 style={{ color: '#ff9900', margin: '0 0 5px 0' }}>LOADERFLOW PRO</h2>
-                <div style={{ fontSize: '12px', letterSpacing: '2px' }}>DATA PROTECTION SUITE</div>
-                <div style={{ marginTop: '10px', color: '#ff9900', fontWeight: 'bold' }}>LoaderFlow - Release Candidate 1</div>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '540px', background: '#18181b', border: '1px solid #3f3f46', borderRadius: '12px', boxShadow: '0 20px 40px rgba(0,0,0,0.6)' }}>
+            <div className="modal-header" style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid #27272a', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <img src="/logo.png" alt="LoaderFlow" style={{ width: '28px', height: '28px' }} />
+                <h3 style={{ margin: 0, fontSize: '1.1rem', color: '#f4f4f5', fontWeight: 600 }}>About LoaderFlow</h3>
               </div>
-              <hr style={{ borderColor: '#333', margin: '15px 0' }}/>
-              <div style={{ marginBottom: '15px', color: '#aaa', fontSize: '13px', lineHeight: '1.8' }}>
-                <strong>Developer:</strong> <span style={{ color: '#e5e7eb' }}>yokitea - CBUS Multimedia</span><br/>
-                <strong>Credits:</strong> Designed and Engineered for DITs and Data Wranglers.<br/>
-                <strong>License Holder:</strong> CBUS Multimedia (Single-User Pro License)
-              </div>
-              <p style={{ color: '#ff5555', fontWeight: 'bold' }}>DISCLAIMER OF LIABILITY</p>
-              <p style={{ marginBottom: '15px' }}>
-                LoaderFlow is provided "as is", without warranty of any kind, express or implied. 
-                In no event shall the authors or copyright holders be liable for any claim, 
-                damages, data loss, or other liability arising from, out of, or in connection 
-                with the software or the use or other dealings in the software.
-              </p>
-              <p>
-                Always verify your backups and checksums independently before formatting any camera media.
-                The user assumes all responsibility for data integrity during the offload and transcoding process.
-              </p>
+              <button className="close-button" onClick={() => setAboutOpen(false)} style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', fontSize: '1.2rem' }}>✕</button>
             </div>
-            <div className="modal-footer">
-              <button className="btn btn-primary" onClick={() => setAboutOpen(false)}>I Understand</button>
+            <div className="modal-body" style={{ lineHeight: '1.6', fontSize: '13px', color: '#d4d4d8', padding: '1.5rem' }}>
+              <div style={{ textAlign: 'center', marginBottom: '1.5rem', background: 'rgba(232, 106, 37, 0.08)', padding: '1.25rem', borderRadius: '10px', border: '1px solid rgba(232, 106, 37, 0.2)' }}>
+                <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '220px', height: 'auto', marginBottom: '10px' }} />
+                <div style={{ fontSize: '0.75rem', letterSpacing: '3px', color: '#e86a25', fontWeight: 700 }}>DATA PROTECTION SUITE</div>
+                <div style={{ marginTop: '8px', color: '#f4f4f5', fontWeight: 600, fontSize: '0.85rem' }}>Version 1.0.0 (Release Candidate 1)</div>
+                <div style={{ fontSize: '0.75rem', color: '#71717a', marginTop: '2px' }}>Build: 2026.08.06 • Mac / Win / Linux</div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '1.25rem', background: '#27272a', padding: '1rem', borderRadius: '8px', fontSize: '0.78rem' }}>
+                <div>
+                  <span style={{ color: '#a1a1aa' }}>Developer:</span><br/>
+                  <strong style={{ color: '#f4f4f5' }}>yokitea — CBUS Multimedia</strong>
+                </div>
+                <div>
+                  <span style={{ color: '#a1a1aa' }}>License Holder:</span><br/>
+                  <strong style={{ color: '#e86a25' }}>Single-User Pro License</strong>
+                </div>
+                <div>
+                  <span style={{ color: '#a1a1aa' }}>Target Engine:</span><br/>
+                  <span style={{ color: '#d4d4d8' }}>FFmpeg + DaVinci Resolve Bridge</span>
+                </div>
+                <div>
+                  <span style={{ color: '#a1a1aa' }}>Supported Formats:</span><br/>
+                  <span style={{ color: '#d4d4d8' }}>ARRI, RED, BRAW, ProRes, DNxHR</span>
+                </div>
+              </div>
+
+              <div style={{ fontSize: '0.75rem', color: '#a1a1aa', marginBottom: '1rem', background: 'rgba(0,0,0,0.3)', padding: '0.85rem', borderRadius: '6px', borderLeft: '3px solid #e86a25' }}>
+                <strong style={{ color: '#f4f4f5', display: 'block', marginBottom: '4px' }}>🛡️ Official MHL Standard Verification:</strong>
+                Includes real-time xxHash64, MD5, and SHA1 checksum verification, producing official ASC Media Hash List (.mhl) reports for cinema insurance & laboratory handoff.
+              </div>
+
+              <div style={{ fontSize: '0.72rem', color: '#71717a', lineHeight: '1.5', borderTop: '1px solid #27272a', paddingTop: '1rem' }}>
+                <strong style={{ color: '#ef4444', display: 'block', marginBottom: '2px' }}>DISCLAIMER OF LIABILITY:</strong>
+                LoaderFlow is provided "as is" without warranty. Always perform independent verification of your backup media prior to formatting camera cards. User assumes full responsibility for data handling.
+              </div>
+            </div>
+            <div className="modal-footer" style={{ padding: '1rem 1.5rem', borderTop: '1px solid #27272a', display: 'flex', justifyContent: 'flex-end' }}>
+              <button className="btn btn-primary" onClick={() => setAboutOpen(false)} style={{ padding: '0.5rem 1.5rem', fontSize: '0.85rem', fontWeight: 600 }}>Close</button>
             </div>
           </div>
         </div>

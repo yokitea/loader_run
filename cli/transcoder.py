@@ -469,6 +469,10 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                     "-b:v", "2000k",
                     "-vf", "scale=-2:540",
                     "-pix_fmt", "yuv420p",
+                    "-color_primaries", "bt709",
+                    "-color_trc", "bt709",
+                    "-colorspace", "bt709",
+                    "-color_range", "tv",
                     "-c:a", "aac", "-b:a", "128k",
                     "-movflags", "+faststart",
                     web_proxy_path
@@ -481,6 +485,10 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                     "-crf", "28",
                     "-vf", "scale=-2:540",
                     "-pix_fmt", "yuv420p",
+                    "-color_primaries", "bt709",
+                    "-color_trc", "bt709",
+                    "-colorspace", "bt709",
+                    "-color_range", "tv",
                     "-c:a", "aac", "-b:a", "128k",
                     "-movflags", "+faststart",
                     web_proxy_path
@@ -507,10 +515,12 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         return False
 
 def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fps, clip_name, scene, take, rating, notes=None, lut_path=None, output_suffix=None, is_image=False):
-    """Extracts a still frame from the middle of the ProRes/DNxHR proxy (or an image) and burns in metadata overlays."""
+    """Extracts a still frame from the middle of the proxy (or an image) and saves as lossless PNG with metadata overlays."""
+    base, ext = os.path.splitext(still_path)
     if output_suffix:
-        base, ext = os.path.splitext(still_path)
-        still_path = f"{base}_{output_suffix}{ext}"
+        still_path = f"{base}_{output_suffix}.png"
+    else:
+        still_path = f"{base}.png"
 
     os.makedirs(os.path.dirname(still_path), exist_ok=True)
     
@@ -554,14 +564,13 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     if not is_image:
         base_cmd.extend(["-ss", str(middle_time)])
     base_cmd.extend(["-i", proxy_path, "-vframes", "1"])
-    quality_args = ["-q:v", "2"]
+    quality_args = []
     
     # --- Attempt 1: Full filter chain (LUT + drawtext overlays) ---
     all_filters = []
     if lut_filter:
         all_filters.append(lut_filter)
-        # Force full range output for JPEG when LUT is applied to avoid crushed blacks
-        all_filters.append("scale=out_color_matrix=bt709:out_range=pc")
+        all_filters.append("scale=in_color_matrix=bt709:out_color_matrix=bt709")
     if has_drawtext():
         all_filters.extend(drawtext_filters)
     
@@ -575,7 +584,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     
     # --- Attempt 2: LUT only ---
     if lut_filter:
-        lut_and_scale = f"{lut_filter},scale=out_color_matrix=bt709:out_range=pc"
+        lut_and_scale = f"{lut_filter},scale=in_color_matrix=bt709:out_color_matrix=bt709"
         cmd_lut_only = base_cmd + ["-vf", lut_and_scale] + quality_args + [still_path]
         try:
             subprocess.run(cmd_lut_only, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)

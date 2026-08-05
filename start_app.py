@@ -415,6 +415,37 @@ def main():
         js_api=api
     )
     
+    def quit_app():
+        import os
+        os._exit(0)
+
+    # Bind window closing/closed events for instant cross-platform termination
+    try:
+        window.events.closing += quit_app
+        window.events.closed += quit_app
+    except Exception:
+        pass
+
+    # Hook macOS Cocoa NSApplication termination (Cmd+Q / Dock Quit) via NSNotificationCenter observer
+    # (Without overriding NSApp.setDelegate_ which destroys pywebview's internal Cocoa delegate)
+    if sys.platform.startswith("darwin"):
+        try:
+            from AppKit import NSNotificationCenter, NSObject
+            class TerminateObserver(NSObject):
+                def applicationWillTerminate_(self, notification):
+                    import os
+                    os._exit(0)
+            
+            _term_observer = TerminateObserver.alloc().init()
+            NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(
+                _term_observer,
+                "applicationWillTerminate:",
+                "NSApplicationWillTerminateNotification",
+                None
+            )
+        except Exception as e:
+            print(f"Cocoa notification observer note: {e}")
+
     # Define native menu items
     import webview.menu as wm
     
@@ -422,17 +453,16 @@ def main():
         window.evaluate_js("document.getElementById('btn-settings').click()")
         
     def open_about():
-        window.evaluate_js("document.getElementById('btn-about').click()")
-        
-    def quit_app():
-        import os
-        os._exit(0)
+        try:
+            window.evaluate_js("const b = document.getElementById('btn-about'); if (b) b.click();")
+        except Exception as e:
+            print(f"open_about error: {e}")
         
     menu_items = [
         wm.Menu(
             'LoaderFlow',
             [
-                wm.MenuAction('About LoaderFlow', open_about),
+                wm.MenuAction('About LoaderFlow Pro...', open_about),
                 wm.MenuSeparator(),
                 wm.MenuAction('Preferences...', open_settings),
                 wm.MenuSeparator(),
