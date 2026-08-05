@@ -12,6 +12,9 @@ import webview
 # ─────────────────────────────────────────────
 _splash_window = None
 _splash_done = threading.Event()
+SPLASH_MIN_SECONDS = 3.5   # minimum time (seconds) the splash is visible
+_splash_start_time = 0.0   # recorded when splash starts showing
+
 
 def show_splash():
     """Display a borderless splash screen image with a fade-out effect.
@@ -60,7 +63,7 @@ def show_splash():
 
         def _do_fade_step():
             """One step of the fade-out animation, scheduled on the tkinter event loop."""
-            _alpha[0] -= 1.0 / 20  # 20 steps total
+            _alpha[0] -= 1.0 / 25  # 25 steps — smoother & slightly longer (~750ms)
             if _alpha[0] <= 0:
                 root.destroy()
                 return
@@ -69,7 +72,7 @@ def show_splash():
             except Exception:
                 root.destroy()
                 return
-            root.after(30, _do_fade_step)  # next step in 30ms (~600ms total)
+            root.after(30, _do_fade_step)  # next step in 30ms
 
         def _poll_done():
             """Poll every 100ms until server-ready event fires, then start fade."""
@@ -77,6 +80,10 @@ def show_splash():
                 _do_fade_step()
             else:
                 root.after(100, _poll_done)
+
+        # Record splash start time for minimum display enforcement
+        global _splash_start_time
+        _splash_start_time = time.time()
 
         root.attributes("-alpha", 1.0)
         root.after(100, _poll_done)
@@ -275,7 +282,12 @@ def main():
                 break
             except Exception:
                 time.sleep(0.5)
-        # Server is ready — signal the splash to begin fading out
+        # Enforce minimum splash display time before signalling fade-out
+        elapsed = time.time() - _splash_start_time
+        remaining = SPLASH_MIN_SECONDS - elapsed
+        if remaining > 0:
+            time.sleep(remaining)
+        # Server is ready & minimum time met — signal the splash to begin fading out
         _splash_done.set()
 
     server_wait_thread = threading.Thread(target=_wait_for_server, daemon=True)
@@ -412,6 +424,10 @@ def main():
     def open_about():
         window.evaluate_js("document.getElementById('btn-about').click()")
         
+    def quit_app():
+        import os
+        os._exit(0)
+        
     menu_items = [
         wm.Menu(
             'LoaderFlow',
@@ -419,6 +435,8 @@ def main():
                 wm.MenuAction('About LoaderFlow', open_about),
                 wm.MenuSeparator(),
                 wm.MenuAction('Preferences...', open_settings),
+                wm.MenuSeparator(),
+                wm.MenuAction('Quit LoaderFlow', quit_app),
             ]
         )
     ]

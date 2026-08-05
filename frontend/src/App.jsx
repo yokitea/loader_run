@@ -1632,7 +1632,14 @@ function App() {
           <div style={{ textAlign: 'center', marginBottom: '10px', color: '#f97316', fontSize: '11px', fontWeight: '800', letterSpacing: '1px' }}>
             TRIAL: {trialStatus?.days_remaining || 0} DAYS LEFT
           </div>
-          <button onClick={() => window.location.href = 'http://127.0.0.1:8000/api/download_logs'} className="btn btn-secondary" style={{ width: '100%', marginBottom: '8px', background: '#374151', color: '#e5e7eb', border: '1px solid #4b5563', padding: '0.5rem', fontSize: '0.75rem', letterSpacing: '1px' }}>
+          <button onClick={() => {
+            const a = document.createElement('a');
+            a.href = 'http://127.0.0.1:8000/api/download_logs';
+            a.download = 'LoaderFlow_Debug.log';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+          }} className="btn btn-secondary" style={{ width: '100%', marginBottom: '8px', background: '#374151', color: '#e5e7eb', border: '1px solid #4b5563', padding: '0.5rem', fontSize: '0.75rem', letterSpacing: '1px' }}>
             🐛 DOWNLOAD DEBUG LOGS
           </button>
           <button onClick={handleQuit} className="btn btn-danger" style={{ width: '100%', marginBottom: '0', background: '#262626', color: '#9ca3af', border: '1px solid #374151', padding: '0.5rem', fontSize: '0.75rem', letterSpacing: '1px' }}>

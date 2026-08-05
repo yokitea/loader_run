@@ -1259,6 +1259,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             --accent-gold: #fba84a;
         }
         body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
             background-color: var(--bg-dark);
             color: var(--text-main);
             margin: 0;
