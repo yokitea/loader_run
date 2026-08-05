@@ -557,6 +557,27 @@ input[type="radio"]:checked::before {
   color: var(--accent);
 }
 
+.close-button {
+  background: #262626;
+  border: 1px solid #374151;
+  color: #9ca3af;
+  font-size: 0.85rem;
+  font-weight: bold;
+  cursor: pointer;
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.2s ease;
+}
+.close-button:hover {
+  background: #374151;
+  color: #ffffff;
+  border-color: #4b5563;
+}
+
 .modal-body {
   padding: 1rem 1.5rem;
   overflow-y: auto;

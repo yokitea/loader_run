@@ -3207,12 +3207,13 @@ function App() {
               <div style={{ textAlign: 'center', marginBottom: '20px' }}>
                 <h2 style={{ color: '#ff9900', margin: '0 0 5px 0' }}>LOADERFLOW PRO</h2>
                 <div style={{ fontSize: '12px', letterSpacing: '2px' }}>DATA PROTECTION SUITE</div>
-                <div style={{ marginTop: '10px', color: '#888' }}>Version 1.0 (Release Candidate)</div>
+                <div style={{ marginTop: '10px', color: '#ff9900', fontWeight: 'bold' }}>LoaderFlow - Release Candidate 1</div>
               </div>
               <hr style={{ borderColor: '#333', margin: '15px 0' }}/>
-              <div style={{ marginBottom: '15px', color: '#aaa', fontSize: '13px' }}>
+              <div style={{ marginBottom: '15px', color: '#aaa', fontSize: '13px', lineHeight: '1.8' }}>
+                <strong>Developer:</strong> <span style={{ color: '#e5e7eb' }}>yokitea - CBUS Multimedia</span><br/>
                 <strong>Credits:</strong> Designed and Engineered for DITs and Data Wranglers.<br/>
-                <strong>License Holder:</strong> Yokitea Studios (Single-User Pro License)
+                <strong>License Holder:</strong> CBUS Multimedia (Single-User Pro License)
               </div>
               <p style={{ color: '#ff5555', fontWeight: 'bold' }}>DISCLAIMER OF LIABILITY</p>
               <p style={{ marginBottom: '15px' }}>
@@ -3240,15 +3241,40 @@ function App() {
               <button className="close-button" onClick={() => setShowNewProjectModal(false)}>✕</button>
             </div>
             <div className="modal-body" style={{ padding: '20px' }}>
-              <div className="form-group" style={{ display: 'flex', gap: '2rem', padding: '0.5rem 0' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: 'var(--text-main)' }}>
-                  <input type="radio" name="newProjectType" value="movie" checked={newProjectType === 'movie'} onChange={(e) => setNewProjectType(e.target.value)} />
-                  <><Clapperboard size={16} /> Feature Film / Movie</>
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: 'var(--text-main)' }}>
-                  <input type="radio" name="newProjectType" value="series" checked={newProjectType === 'series'} onChange={(e) => setNewProjectType(e.target.value)} />
-                  📺 Series / Miniseries
-                </label>
+              <div className="form-group" style={{ padding: '0.25rem 0 0.75rem 0' }}>
+                <label style={{ display: 'block', marginBottom: '8px', fontSize: '11px', color: '#9ca3af', letterSpacing: '0.05em' }}>PROJECT TYPE</label>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <button 
+                    type="button"
+                    onClick={() => setNewProjectType('movie')}
+                    style={{
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                      padding: '10px 14px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px',
+                      background: newProjectType === 'movie' ? 'var(--accent-orange)' : '#262626',
+                      color: newProjectType === 'movie' ? '#ffffff' : '#9ca3af',
+                      border: newProjectType === 'movie' ? '1px solid var(--accent-orange)' : '1px solid #374151',
+                      boxShadow: newProjectType === 'movie' ? '0 0 12px rgba(249, 115, 22, 0.4)' : 'none',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    <Clapperboard size={16} /> Feature Film / Movie
+                  </button>
+                  <button 
+                    type="button"
+                    onClick={() => setNewProjectType('series')}
+                    style={{
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                      padding: '10px 14px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px',
+                      background: newProjectType === 'series' ? 'var(--accent-orange)' : '#262626',
+                      color: newProjectType === 'series' ? '#ffffff' : '#9ca3af',
+                      border: newProjectType === 'series' ? '1px solid var(--accent-orange)' : '1px solid #374151',
+                      boxShadow: newProjectType === 'series' ? '0 0 12px rgba(249, 115, 22, 0.4)' : 'none',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    📺 Series / Miniseries
+                  </button>
+                </div>
               </div>
               
               <div className="form-group">
