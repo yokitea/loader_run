@@ -3513,6 +3513,7 @@ function App() {
                     <div><strong style={{ color: '#f4f4f5' }}>farid</strong> <span style={{ color: '#a1a1aa' }}>— qc field (stress test)</span></div>
                     <div><strong style={{ color: '#f4f4f5' }}>ismoyo</strong> <span style={{ color: '#a1a1aa' }}>— technical consultant</span></div>
                     <div><strong style={{ color: '#f4f4f5' }}>sigit</strong> <span style={{ color: '#a1a1aa' }}>— operasional &amp; logistic</span></div>
+                    <div style={{ gridColumn: '1 / -1' }}><strong style={{ color: '#f4f4f5' }}>antigravity</strong> <span style={{ color: '#a1a1aa' }}>— ai coding assistant</span></div>
                   </div>
                 </div>
                 <div style={{ height: '1px', background: '#3f3f46', margin: '12px 0' }}></div>
