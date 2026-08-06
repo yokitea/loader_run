@@ -322,7 +322,7 @@ function App() {
     }
   })
   
-  const [lang, setLang] = useState(() => localStorage.getItem('loaderflow_lang') || 'id')
+  const [lang, setLang] = useState(() => localStorage.getItem('loaderflow_lang') || 'en')
   const t = (key) => translations[lang]?.[key] || translations['id']?.[key] || key
 
   const toggleLanguage = () => {
@@ -344,6 +344,7 @@ function App() {
   const [shootListFilterRating, setShootListFilterRating] = useState('')
   const [shootListFilterLocation, setShootListFilterLocation] = useState('')
   const [shootListFilterIntExt, setShootListFilterIntExt] = useState('')
+  const [shootListFilterDate, setShootListFilterDate] = useState('')
   const isConfirmingRef = useRef(false)
   
   const handleCardLutChange = (card, field, value) => {
@@ -1481,26 +1482,6 @@ function App() {
       <div className="app-container">      <div className="sidebar">
         <div className="sidebar-header" style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <img src="/logo_full.png" alt="LoaderFlow Data Protection Suite" style={{ maxWidth: '140px', height: 'auto', maxHeight: '42px' }} />
-          <button 
-            onClick={toggleLanguage}
-            data-tooltip={t('tooltips').languageToggle}
-            style={{
-              background: '#27272a',
-              border: '1px solid #3f3f46',
-              color: '#f4f4f5',
-              borderRadius: '6px',
-              padding: '4px 8px',
-              fontSize: '0.75rem',
-              fontWeight: 600,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-              transition: 'all 0.2s'
-            }}
-          >
-            <Globe size={13} /> {lang.toUpperCase()}
-          </button>
         </div>
         
         <div className="active-project-box" style={{ padding: '1rem', borderBottom: '1px solid var(--border-color)' }}>
@@ -1670,15 +1651,8 @@ function App() {
           <div style={{ textAlign: 'center', marginBottom: '10px', color: '#f97316', fontSize: '11px', fontWeight: '800', letterSpacing: '1px' }}>
             TRIAL: {trialStatus?.days_remaining || 0} DAYS LEFT
           </div>
-          <button onClick={() => {
-            const a = document.createElement('a');
-            a.href = 'http://127.0.0.1:8000/api/download_logs';
-            a.download = 'LoaderFlow_Debug.log';
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-          }} className="btn btn-secondary" style={{ width: '100%', marginBottom: '8px', background: '#374151', color: '#e5e7eb', border: '1px solid #4b5563', padding: '0.5rem', fontSize: '0.75rem', letterSpacing: '1px' }}>
-            🐛 DOWNLOAD DEBUG LOGS
+          <button id="btn-about" onClick={() => setShowAbout(true)} className="btn btn-secondary" style={{ width: '100%', marginBottom: '8px', background: '#27272a', color: '#d4d4d8', border: '1px solid #3f3f46', padding: '0.5rem', fontSize: '0.75rem', letterSpacing: '1px', fontWeight: 'bold' }}>
+            ABOUT LOADERFLOW
           </button>
           <button onClick={handleQuit} className="btn btn-danger" style={{ width: '100%', marginBottom: '0', background: '#262626', color: '#9ca3af', border: '1px solid #374151', padding: '0.5rem', fontSize: '0.75rem', letterSpacing: '1px' }}>
             ⏻ QUIT APP
@@ -2697,12 +2671,19 @@ function App() {
             
             {(() => {
               // Extract all unique card names and locations for filtering
-              const allCardNames = Array.from(new Set(clips.map(c => c.card || c.camera_brand || "Unknown Card")));
-              const allLocations = Array.from(new Set(clips.map(c => c.location).filter(Boolean))).sort();
+              const getClipDate = (c) => c.shoot_date || shootDate || 'Unknown Date';
+              const allDates = Array.from(new Set(clips.map(c => getClipDate(c)))).sort();
+
+              const filteredClipsByDate = shootListFilterDate 
+                ? clips.filter(c => getClipDate(c) === shootListFilterDate)
+                : clips;
+
+              const allCardNames = Array.from(new Set(filteredClipsByDate.map(c => c.card || c.camera_brand || "Unknown Card")));
+              const allLocations = Array.from(new Set(filteredClipsByDate.map(c => c.location).filter(Boolean))).sort();
 
               // Filter clips by structured discrete fields + card filter
               const query = shootListSearchQuery.toLowerCase().trim();
-              const filteredClips = clips.filter(clip => {
+              const filteredClips = filteredClipsByDate.filter(clip => {
                 const cardName = clip.card || clip.camera_brand || "Unknown Card";
                 const matchesCard = shootListCardFilter === 'ALL' || cardName === shootListCardFilter;
                 if (!matchesCard) return false;
@@ -2726,9 +2707,10 @@ function App() {
               });
 
               // Check if any filter is active for reset button
-              const isAnyFilterActive = shootListCardFilter !== 'ALL' || shootListSearchQuery || shootListFilterScene || shootListFilterShot || shootListFilterTake || shootListFilterRating || shootListFilterLocation || shootListFilterIntExt;
+              const isAnyFilterActive = shootListFilterDate || shootListCardFilter !== 'ALL' || shootListSearchQuery || shootListFilterScene || shootListFilterShot || shootListFilterTake || shootListFilterRating || shootListFilterLocation || shootListFilterIntExt;
 
               const resetAllFilters = () => {
+                setShootListFilterDate('');
                 setShootListCardFilter('ALL');
                 setShootListSearchQuery('');
                 setShootListFilterScene('');
@@ -2762,6 +2744,22 @@ function App() {
                   }}>
                     {/* Top Row: Structured Filter Inputs Grid (Matching Search Footage UI) */}
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px', alignItems: 'center' }}>
+                      {/* Date Filter */}
+                      <select 
+                        value={shootListFilterDate} 
+                        onChange={e => {
+                           setShootListFilterDate(e.target.value);
+                           setShootListCardFilter('ALL');
+                        }}
+                        className="input-field"
+                        style={{ background: '#09090b', borderColor: '#3f3f46', fontSize: '0.8rem', height: '36px', padding: '0 8px' }}
+                      >
+                        <option value="">All Dates...</option>
+                        {allDates.map(d => (
+                          <option key={d} value={d}>{d}</option>
+                        ))}
+                      </select>
+
                       {/* Location Filter */}
                       <select 
                         value={shootListFilterLocation} 
@@ -3230,7 +3228,15 @@ function App() {
             const galleryReportType = 'html_gallery'
             return (
               <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
-                <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'none' }}>
+                  {/* We moved the external monitor button to the bottom */}
+                </div>
+                <iframe 
+                  src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/${galleryReport}?t=${reportCacheBuster}`} 
+                  className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }} 
+                  title="Gallery"
+                />
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '0.5rem' }}>
                   <button id="btn-ext-monitor" className="btn btn-secondary" onClick={(e) => {
                     const btn = e.currentTarget;
                     if (btn.classList.contains('active-ext')) {
@@ -3253,13 +3259,8 @@ function App() {
                       btn.style.backgroundColor = '#fba84a';
                       btn.style.color = '#000000';
                     }
-                  }} style={{ flex: 1 }}>🖥️ Buka External Monitor</button>
+                  }} style={{ fontSize: '11px', padding: '4px 8px' }}>🖥️ Buka External Monitor</button>
                 </div>
-                <iframe 
-                  src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/${galleryReport}?t=${reportCacheBuster}`} 
-                  className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }} 
-                  title="Gallery"
-                />
               </div>
             )
           })() : (
@@ -3487,40 +3488,61 @@ function App() {
               <button className="close-button" onClick={() => setAboutOpen(false)} style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', fontSize: '1.2rem' }}>✕</button>
             </div>
             <div className="modal-body" style={{ lineHeight: '1.6', fontSize: '13px', color: '#d4d4d8', padding: '1.5rem' }}>
-              <div style={{ textAlign: 'center', marginBottom: '1.5rem', background: 'rgba(232, 106, 37, 0.08)', padding: '1.25rem', borderRadius: '10px', border: '1px solid rgba(232, 106, 37, 0.2)' }}>
-                <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '220px', height: 'auto', marginBottom: '10px' }} />
-                <div style={{ fontSize: '0.75rem', letterSpacing: '3px', color: '#e86a25', fontWeight: 700 }}>DATA PROTECTION SUITE</div>
-                <div style={{ marginTop: '8px', color: '#f4f4f5', fontWeight: 600, fontSize: '0.85rem' }}>Version 1.0.0 (Release Candidate 1)</div>
-                <div style={{ fontSize: '0.75rem', color: '#71717a', marginTop: '2px' }}>Build: 2026.08.06 • Mac / Win / Linux</div>
+              <div style={{ position: 'relative', textAlign: 'center', marginBottom: '1.5rem', borderRadius: '10px', overflow: 'hidden', border: '1px solid #3f3f46', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <img src="/Pic_About_Box.png" alt="Background" style={{ width: '100%', height: 'auto', display: 'block' }} />
+                <div style={{ 
+                  position: 'absolute', 
+                  width: '90%',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  textShadow: '0 4px 16px rgba(0,0,0,0.9), 0 2px 4px rgba(0,0,0,1)'
+                }}>
+                  <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '140px', height: 'auto', marginBottom: '10px', filter: 'drop-shadow(0px 8px 16px rgba(0,0,0,0.8))' }} />
+                  <div style={{ fontSize: '0.8rem', letterSpacing: '3px', color: '#e86a25', fontWeight: 800 }}>DATA PROTECTION SUITE</div>
+                  <div style={{ marginTop: '8px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.95rem' }}>Version 1.0.0 (Release Candidate 1)</div>
+                  <div style={{ fontSize: '0.75rem', color: '#e4e4e7', marginTop: '4px', fontWeight: 600 }}>Build: 2026.08.06 &bull; Mac / Win / Linux</div>
+                </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '1.25rem', background: '#27272a', padding: '1rem', borderRadius: '8px', fontSize: '0.78rem' }}>
-                <div>
-                  <span style={{ color: '#a1a1aa' }}>Developer:</span><br/>
-                  <strong style={{ color: '#f4f4f5' }}>yokitea — CBUS Multimedia</strong>
+              <div style={{ background: '#27272a', padding: '1rem', borderRadius: '8px', marginBottom: '1.25rem', fontSize: '0.78rem' }}>
+                <div style={{ marginBottom: '10px' }}>
+                  <span style={{ color: '#a1a1aa', fontWeight: 600, letterSpacing: '1px', fontSize: '0.7rem' }}>CBUS MULTIMEDIA TEAM:</span>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', marginTop: '6px' }}>
+                    <div><strong style={{ color: '#f4f4f5' }}>yokitea</strong> <span style={{ color: '#a1a1aa' }}>— design programm</span></div>
+                    <div><strong style={{ color: '#f4f4f5' }}>farid</strong> <span style={{ color: '#a1a1aa' }}>— qc field (stress test)</span></div>
+                    <div><strong style={{ color: '#f4f4f5' }}>ismoyo</strong> <span style={{ color: '#a1a1aa' }}>— technical consultant</span></div>
+                    <div><strong style={{ color: '#f4f4f5' }}>sigit</strong> <span style={{ color: '#a1a1aa' }}>— operasional &amp; logistic</span></div>
+                  </div>
                 </div>
-                <div>
-                  <span style={{ color: '#a1a1aa' }}>License Holder:</span><br/>
-                  <strong style={{ color: '#e86a25' }}>Single-User Pro License</strong>
-                </div>
-                <div>
-                  <span style={{ color: '#a1a1aa' }}>Target Engine:</span><br/>
-                  <span style={{ color: '#d4d4d8' }}>FFmpeg + DaVinci Resolve Bridge</span>
-                </div>
-                <div>
-                  <span style={{ color: '#a1a1aa' }}>Supported Formats:</span><br/>
-                  <span style={{ color: '#d4d4d8' }}>ARRI, RED, BRAW, ProRes, DNxHR</span>
+                <div style={{ height: '1px', background: '#3f3f46', margin: '12px 0' }}></div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <div>
+                    <span style={{ color: '#a1a1aa' }}>License Holder:</span><br/>
+                    <strong style={{ color: '#e86a25' }}>Single-User Pro License</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: '#a1a1aa' }}>Target Engine:</span><br/>
+                    <span style={{ color: '#d4d4d8' }}>FFmpeg + DaVinci Resolve Bridge</span>
+                  </div>
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <span style={{ color: '#a1a1aa' }}>Supported Formats:</span><br/>
+                    <span style={{ color: '#d4d4d8' }}>ARRI, RED, BRAW, ProRes, DNxHR</span>
+                  </div>
                 </div>
               </div>
 
               <div style={{ fontSize: '0.75rem', color: '#a1a1aa', marginBottom: '1rem', background: 'rgba(0,0,0,0.3)', padding: '0.85rem', borderRadius: '6px', borderLeft: '3px solid #e86a25' }}>
                 <strong style={{ color: '#f4f4f5', display: 'block', marginBottom: '4px' }}>🛡️ Official MHL Standard Verification:</strong>
-                Includes real-time xxHash64, MD5, and SHA1 checksum verification, producing official ASC Media Hash List (.mhl) reports for cinema insurance & laboratory handoff.
+                Includes real-time xxHash64, MD5, and SHA1 checksum verification, producing official ASC Media Hash List (.mhl) reports for cinema insurance &amp; laboratory handoff.
               </div>
 
               <div style={{ fontSize: '0.72rem', color: '#71717a', lineHeight: '1.5', borderTop: '1px solid #27272a', paddingTop: '1rem' }}>
                 <strong style={{ color: '#ef4444', display: 'block', marginBottom: '2px' }}>DISCLAIMER OF LIABILITY:</strong>
                 LoaderFlow is provided "as is" without warranty. Always perform independent verification of your backup media prior to formatting camera cards. User assumes full responsibility for data handling.
+                <br/><br/>
+                <strong style={{ color: '#a1a1aa', display: 'block', marginBottom: '2px' }}>TRADEMARKS &amp; OPEN SOURCE:</strong>
+                ARRI, RED, Blackmagic Design, and DaVinci Resolve are registered trademarks of their respective owners. This software uses FFmpeg and other open-source libraries under their respective licenses.
               </div>
             </div>
             <div className="modal-footer" style={{ padding: '1rem 1.5rem', borderTop: '1px solid #27272a', display: 'flex', justifyContent: 'flex-end' }}>
@@ -3654,7 +3676,7 @@ function App() {
           </div>
         </div>
       )}
-      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} lang={lang} toggleLanguage={toggleLanguage} />}
       
       <FilePicker 
         isOpen={pickerOpen} 

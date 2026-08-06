@@ -5,14 +5,21 @@ from xml.dom import minidom
 from cli.ingest import get_tc_fps, tc_to_frames, frames_to_tc
 
 def resolve_still(p):
-    """Helper to find .jpg if .png is missing, or vice versa."""
+    """Helper to prioritize .png if it exists, otherwise fallback to .jpg/.jpeg"""
     if not p: return None
-    if os.path.exists(p): return p
     b, e = os.path.splitext(p)
-    alts = ['.jpg', '.jpeg'] if e.lower() == '.png' else ['.png']
-    for a in alts:
-        if os.path.exists(b + a): return b + a
-        if os.path.exists(b + a.upper()): return b + a.upper()
+    
+    # Prioritize .png
+    if os.path.exists(b + '.png'): return b + '.png'
+    if os.path.exists(b + '.PNG'): return b + '.PNG'
+    
+    # Fallback to .jpg / .jpeg
+    if os.path.exists(b + '.jpg'): return b + '.jpg'
+    if os.path.exists(b + '.JPG'): return b + '.JPG'
+    if os.path.exists(b + '.jpeg'): return b + '.jpeg'
+    if os.path.exists(b + '.JPEG'): return b + '.JPEG'
+    
+    # If none exists on disk, return the original string in case it's a relative path or broken link
     return p
 
 def export_json(clips_data, output_path, project_metadata=None, preserve_backend_paths=True):
@@ -464,8 +471,8 @@ def export_html_report(clips_data, output_path, project_metadata=None):
                         <span class="rating-badge {badge_class}">{clip.get('rating') or 'UNRATED'}</span>
                     </div>
                     <div class="meta-field">
-                        <span>Scene / Take</span>
-                        SCENE: <strong>{clip.get('scene') or '-'}</strong> | TAKE: <strong>{clip.get('take') or '-'}</strong>
+                        <span>Scene / Shot / Take</span>
+                        SCENE: <strong>{clip.get('scene') or '-'}</strong> | SHOT: <strong>{clip.get('shot') or '-'}</strong> | TAKE: <strong>{clip.get('take') or '-'}</strong>
                     </div>
                     <div class="meta-field">
                         <span>Location</span>
@@ -648,9 +655,10 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
             pdf.set_font("helvetica", "", 9)
             pdf.cell(45, 5, str(clip.get('scene', '-')))
             pdf.set_font("helvetica", "B", 9)
-            pdf.cell(15, 5, "Take:")
+            pdf.cell(18, 5, "Shot/Take:")
             pdf.set_font("helvetica", "", 9)
-            pdf.cell(45, 5, str(clip.get('take', '-')), ln=True)
+            shot_take_val = f"{clip.get('shot', '-')}/{clip.get('take', '-')}"
+            pdf.cell(37, 5, shot_take_val, ln=True)
             
             pdf.set_x(75)
             pdf.set_font("helvetica", "B", 9)
@@ -813,12 +821,13 @@ def _pdf_clip_row(pdf, clip, show_path=False):
     pdf.cell(0, 6, clip_title, ln=True)
     pdf.set_text_color(0, 0, 0)
 
-    # Row 1: Scene / Take
+    # Row 1: Scene / Shot/Take
     pdf.set_x(75)
     pdf.set_font("helvetica", "B", 9); pdf.cell(18, 5, "Scene:")
     pdf.set_font("helvetica", "",  9); pdf.cell(42, 5, str(clip.get('scene', '-')))
-    pdf.set_font("helvetica", "B", 9); pdf.cell(18, 5, "Take:")
-    pdf.set_font("helvetica", "",  9); pdf.cell(30, 5, str(clip.get('take', '-')), ln=True)
+    pdf.set_font("helvetica", "B", 9); pdf.cell(20, 5, "Shot/Take:")
+    shot_take_val = f"{clip.get('shot', '-')}/{clip.get('take', '-')}"
+    pdf.set_font("helvetica", "",  9); pdf.cell(28, 5, shot_take_val, ln=True)
 
     # Row 2: INT/EXT / Loc
     pdf.set_x(75)
@@ -1659,6 +1668,48 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         </div>
     </div>
     
+    <style>
+      .input-field {
+         background: #09090b; color: #a8a8b3; border: 1px solid #3f3f46; 
+         padding: 0 8px; border-radius: 4px; appearance: none; -webkit-appearance: none; 
+         font-size: 12px; height: 36px; outline: none; width: 100%; box-sizing: border-box;
+      }
+      .card-pill {
+         padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: bold; cursor: pointer;
+         transition: all 0.15s ease; border: 1px solid #3f3f46; background: #27272a; color: #e4e4e7;
+      }
+      .card-pill.active {
+         background: #E86A25; color: #ffffff; border: 1px solid #E86A25;
+      }
+    </style>
+    <div class="gallery-filters" id="gallery-filters" style="background: #18181b; border-top: 1px solid #27272a; border-bottom: 1px solid #27272a; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; align-items: center;">
+            <select id="filter-date" class="input-field"><option value="ALL">All Dates...</option></select>
+            <select id="filter-location" class="input-field"><option value="ALL">All Locations...</option></select>
+            <input type="text" id="filter-scene" class="input-field" placeholder="Scene (Prefix)...">
+            <input type="text" id="filter-shot" class="input-field" placeholder="Shot...">
+            <input type="text" id="filter-take" class="input-field" placeholder="Take...">
+            <select id="filter-rating" class="input-field">
+                <option value="ALL">All Ratings...</option>
+                <option value="OK">⭐ OK (Good Take)</option>
+                <option value="NG">❌ NG (No Good)</option>
+                <option value="ALT">🔄 ALT (Alternative)</option>
+            </select>
+            <select id="filter-intext" class="input-field">
+                <option value="ALL">All INT/EXT...</option>
+                <option value="INT">INT</option>
+                <option value="EXT">EXT</option>
+                <option value="INT/EXT">INT/EXT</option>
+            </select>
+            <input type="text" id="filter-search" class="input-field" placeholder="🔍 Global Search (Name, Notes...)">
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; border-top: 1px solid #27272a; padding-top: 10px;">
+            <span style="font-size: 12px; color: #a1a1aa; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-right: 4px;" id="card-count-label">CARDS (0):</span>
+            <button class="card-pill active" id="btn-all-cards" onclick="setCardFilter('ALL')">ALL CLIPS</button>
+            <div id="dynamic-card-pills" style="display: flex; gap: 8px; flex-wrap: wrap;"></div>
+        </div>
+    </div>
+    
     <div class="thumbnail-strip" id="thumb-strip">
     </div>
 
@@ -1674,6 +1725,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         
         if (isCleanMode) {
             document.querySelector('.header').style.display = 'none';
+            document.querySelector('.gallery-filters').style.display = 'none';
             document.querySelector('.thumbnail-strip').style.display = 'none';
             document.querySelector('.active-meta').style.display = 'none';
             viewControls.style.display = 'none';
@@ -1922,10 +1974,14 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         function setActiveClip(index) {
             currentClip = clips[index];
             
-            document.querySelectorAll('.thumbnail').forEach((el, i) => {
-                if(i === index) el.classList.add('active');
-                else el.classList.remove('active');
+            document.querySelectorAll('.thumbnail').forEach((el) => {
+                el.classList.remove('active');
             });
+            // We can't use index to match elements anymore since they are filtered.
+            // But we can re-render to update the active class, or simply find the active thumbnail by checking DOM.
+            // Alternatively, just call renderThumbnails() to re-apply the active class cleanly.
+            // But for performance, it's easier to just re-render thumbnails.
+            renderThumbnails();
             
             const metaCard = document.getElementById('meta-card');
             if(currentClip.card) {
@@ -1952,30 +2008,151 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             updateView();
         }
         
-        clips.forEach((clip, index) => {
-            const thumb = document.createElement('div');
-            thumb.className = 'thumbnail';
-            thumb.onclick = () => setActiveClip(index);
-            
-            let thumbPath = '';
-            if(clip.stills && clip.stills.lut1) thumbPath = clip.stills.lut1;
-            else if(clip.stills && clip.stills.log) thumbPath = clip.stills.log;
-            
-            if(thumbPath) {
-                const img = document.createElement('img');
-                img.src = thumbPath;
-                thumb.appendChild(img);
-            } else {
-                thumb.innerHTML = '<span style="color:#7c7c8a; font-size:10px;">No Image</span>';
-            }
-            
-            const label = document.createElement('div');
-            label.className = 'clip-label';
-            label.innerText = clip.name;
-            thumb.appendChild(label);
-            
-            thumbStrip.appendChild(thumb);
+        const filterDate = document.getElementById('filter-date');
+        const filterLocation = document.getElementById('filter-location');
+        const filterScene = document.getElementById('filter-scene');
+        const filterShot = document.getElementById('filter-shot');
+        const filterTake = document.getElementById('filter-take');
+        const filterRating = document.getElementById('filter-rating');
+        const filterIntExt = document.getElementById('filter-intext');
+        const filterSearch = document.getElementById('filter-search');
+        
+        const cardCountLabel = document.getElementById('card-count-label');
+        const btnAllCards = document.getElementById('btn-all-cards');
+        const dynamicCardPills = document.getElementById('dynamic-card-pills');
+        
+        let activeCardFilter = 'ALL';
+        
+        function getClipDate(c) {
+            return c.shoot_date || 'Unknown Date';
+        }
+
+        const allDates = [...new Set(clips.map(getClipDate))].sort();
+        allDates.forEach(d => {
+            const opt = document.createElement('option');
+            opt.value = d;
+            opt.innerText = d;
+            filterDate.appendChild(opt);
         });
+        
+        const allLocations = [...new Set(clips.map(c => c.location).filter(Boolean))].sort();
+        allLocations.forEach(l => {
+            const opt = document.createElement('option');
+            opt.value = l;
+            opt.innerText = l;
+            filterLocation.appendChild(opt);
+        });
+        
+        window.setCardFilter = function(cardName) {
+            activeCardFilter = cardName;
+            renderThumbnails();
+        }
+        
+        function updateCardsPills() {
+            const dVal = filterDate.value;
+            const filteredByDate = dVal === 'ALL' ? clips : clips.filter(c => getClipDate(c) === dVal);
+            
+            const allCards = [...new Set(filteredByDate.map(c => c.card || c.camera_brand || 'Unknown Card'))].sort();
+            
+            cardCountLabel.innerText = `CARDS (${allCards.length}):`;
+            btnAllCards.innerText = `ALL CLIPS (${filteredByDate.length})`;
+            btnAllCards.className = activeCardFilter === 'ALL' ? 'card-pill active' : 'card-pill';
+            
+            dynamicCardPills.innerHTML = '';
+            
+            let cardFound = false;
+            
+            allCards.forEach(c => {
+                if (c === activeCardFilter) cardFound = true;
+                const count = clips.filter(clip => (clip.card || clip.camera_brand || 'Unknown Card') === c).length;
+                const btn = document.createElement('button');
+                btn.className = activeCardFilter === c ? 'card-pill active' : 'card-pill';
+                btn.innerText = `📂 ${c} (${count} Clips)`;
+                btn.onclick = () => window.setCardFilter(c);
+                dynamicCardPills.appendChild(btn);
+            });
+            
+            if (!cardFound && activeCardFilter !== 'ALL') {
+                activeCardFilter = 'ALL';
+                btnAllCards.className = 'card-pill active';
+            }
+        }
+
+        function renderThumbnails() {
+            thumbStrip.innerHTML = '';
+            
+            const dVal = filterDate.value;
+            const lVal = filterLocation.value;
+            const scVal = filterScene.value.toLowerCase().trim();
+            const shVal = filterShot.value.toLowerCase().trim();
+            const tkVal = filterTake.value.toLowerCase().trim();
+            const rVal = filterRating.value;
+            const iVal = filterIntExt.value;
+            const sVal = filterSearch.value.toLowerCase().trim();
+            
+            updateCardsPills();
+            
+            clips.forEach((clip, index) => {
+                if (dVal !== 'ALL' && getClipDate(clip) !== dVal) return;
+                
+                const cardName = clip.card || clip.camera_brand || 'Unknown Card';
+                if (activeCardFilter !== 'ALL' && cardName !== activeCardFilter) return;
+                
+                if (lVal !== 'ALL' && clip.location !== lVal) return;
+                if (rVal !== 'ALL' && clip.rating !== rVal) return;
+                if (iVal !== 'ALL' && clip.int_ext !== iVal) return;
+                
+                if (scVal && (!clip.scene || !String(clip.scene).toLowerCase().startsWith(scVal))) return;
+                if (shVal && (!clip.shot || !String(clip.shot).toLowerCase().includes(shVal))) return;
+                if (tkVal && (!clip.take || !String(clip.take).toLowerCase().includes(tkVal))) return;
+                
+                if (sVal) {
+                    const matchName = clip.name && clip.name.toLowerCase().includes(sVal);
+                    const matchNotes = clip.notes && clip.notes.toLowerCase().includes(sVal);
+                    const matchCard = cardName.toLowerCase().includes(sVal);
+                    const matchLoc = clip.location && clip.location.toLowerCase().includes(sVal);
+                    if (!matchName && !matchNotes && !matchCard && !matchLoc) return;
+                }
+                
+                const thumb = document.createElement('div');
+                thumb.className = 'thumbnail';
+                if (currentClip === clip) thumb.classList.add('active');
+                thumb.onclick = () => setActiveClip(index);
+                
+                let thumbPath = '';
+                if(clip.stills && clip.stills.lut1) thumbPath = clip.stills.lut1;
+                else if(clip.stills && clip.stills.log) thumbPath = clip.stills.log;
+                
+                if(thumbPath) {
+                    const img = document.createElement('img');
+                    img.src = thumbPath;
+                    thumb.appendChild(img);
+                } else {
+                    thumb.innerHTML = '<span style="color:#7c7c8a; font-size:10px;">No Image</span>';
+                }
+                
+                const label = document.createElement('div');
+                label.className = 'clip-label';
+                label.innerText = clip.name;
+                thumb.appendChild(label);
+                
+                thumbStrip.appendChild(thumb);
+            });
+        }
+        
+        filterDate.addEventListener('change', () => {
+            activeCardFilter = 'ALL';
+            renderThumbnails();
+        });
+        filterLocation.addEventListener('change', renderThumbnails);
+        filterScene.addEventListener('input', renderThumbnails);
+        filterShot.addEventListener('input', renderThumbnails);
+        filterTake.addEventListener('input', renderThumbnails);
+        filterRating.addEventListener('change', renderThumbnails);
+        filterIntExt.addEventListener('change', renderThumbnails);
+        filterSearch.addEventListener('input', renderThumbnails);
+        
+        renderThumbnails();
         
         // Split Slider Logic
         function onDrag(e) {

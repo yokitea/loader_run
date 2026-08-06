@@ -202,7 +202,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         take = str(clip_info.get("take", "")).replace("'", "").replace(":", "") or "-"
         rating = str(clip_info.get("rating", "")).upper() or "NO RATING"
         start_tc = clip_info.get("start_tc", "00:00:00:00")
-        fps = clip_info.get("fps", "25")
+        fps_str = clip_info.get("fps_str", str(clip_info.get("fps", "25")))
         
         rating_colors = {
             "OK": "green",
@@ -216,7 +216,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         
         drawtext_filters = [
             f"drawtext={font_prefix}text='{clip_name}':x=20:y=20:fontsize={fontsize}:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
-            f"drawtext={font_prefix}timecode='{start_tc_escaped}':rate={fps}:x=w-tw-20:y=20:fontsize={fontsize}:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
+            f"drawtext={font_prefix}timecode='{start_tc_escaped}':rate={fps_str}:x=w-tw-20:y=20:fontsize={fontsize}:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
             f"drawtext={font_prefix}text='SCENE\\: {scene} | TAKE\\: {take}':x=20:y=h-th-20:fontsize={fontsize}:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
             f"drawtext={font_prefix}text='RATING\\: {rating}':x=w-tw-20:y=h-th-20:fontsize={fontsize}:fontcolor={r_color}:box=1:boxcolor=black@0.6:boxborderw=4"
         ]
@@ -250,7 +250,9 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         cmd.extend(["-af", "asetpts=PTS-STARTPTS"])
 
     # Force CFR to prevent audio drift for variable frame rate sources (like drones/action cams)
-    if clip_info and clip_info.get("fps"):
+    if clip_info and clip_info.get("fps_str"):
+        cmd.extend(["-r", str(clip_info.get("fps_str"))])
+    elif clip_info and clip_info.get("fps"):
         cmd.extend(["-r", str(clip_info.get("fps"))])
         
 

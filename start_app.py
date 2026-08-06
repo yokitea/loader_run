@@ -310,8 +310,13 @@ def main():
             self.ext_window = None
             
         def quit_app(self):
-            import os
-            os._exit(0)
+            import webview
+            self.force_quit = True
+            try:
+                for w in webview.windows:
+                    w.destroy()
+            except Exception:
+                pass
             
         def confirm_dialog(self, title, message):
             import webview
@@ -415,36 +420,72 @@ def main():
         js_api=api
     )
     
-    def quit_app():
-        import os
-        os._exit(0)
+    def prevent_system_quit():
+        # Return True to CANCEL the window closing (disables X button).
+        if getattr(api, 'force_quit', False):
+            return False 
+        return True
 
-    # Bind window closing/closed events for instant cross-platform termination
-    try:
-        window.events.closing += quit_app
-        window.events.closed += quit_app
-    except Exception:
-        pass
+    window.events.closing += prevent_system_quit
 
-    # Hook macOS Cocoa NSApplication termination (Cmd+Q / Dock Quit) via NSNotificationCenter observer
-    # (Without overriding NSApp.setDelegate_ which destroys pywebview's internal Cocoa delegate)
-    if sys.platform.startswith("darwin"):
-        try:
-            from AppKit import NSNotificationCenter, NSObject
-            class TerminateObserver(NSObject):
-                def applicationWillTerminate_(self, notification):
-                    import os
-                    os._exit(0)
-            
-            _term_observer = TerminateObserver.alloc().init()
-            NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(
-                _term_observer,
-                "applicationWillTerminate:",
-                "NSApplicationWillTerminateNotification",
-                None
-            )
-        except Exception as e:
-            print(f"Cocoa notification observer note: {e}")
+    # Nuke the macOS Quit menu item (and Cmd+Q shortcut) entirely
+    def remove_quit_menu_loop():
+        import sys
+        if not sys.platform.startswith("darwin"): return
+        import time
+        from AppKit import NSApplication
+        
+        for _ in range(20):
+            time.sleep(0.5)
+            try:
+                app = NSApplication.sharedApplication()
+                main_menu = app.mainMenu()
+                if main_menu:
+                    # Remove Quit & About from App Menu (Index 0)
+                    app_menu = main_menu.itemAtIndex_(0).submenu()
+                    if app_menu:
+                        for i in range(app_menu.numberOfItems() - 1, -1, -1):
+                            item = app_menu.itemAtIndex_(i)
+                            if item:
+                                action_str = str(item.action())
+                                if item.keyEquivalent().lower() == 'q' or 'terminate:' in action_str or 'orderFrontStandardAboutPanel:' in action_str:
+                                    app_menu.removeItemAtIndex_(i)
+                                    
+                    # Remove "Show Tab Bar" from View Menu or any menu
+                    for m_idx in range(main_menu.numberOfItems()):
+                        submenu = main_menu.itemAtIndex_(m_idx).submenu()
+                        if submenu:
+                            for i in range(submenu.numberOfItems() - 1, -1, -1):
+                                item = submenu.itemAtIndex_(i)
+                                if item:
+                                    action_str = str(item.action())
+                                    title_str = str(item.title()).lower()
+                                    if 'toggletabbar' in action_str.lower() or 'tab bar' in title_str:
+                                        submenu.removeItemAtIndex_(i)
+                                        
+                # Disable native macOS Window Tabs
+                for win in app.windows():
+                    if hasattr(win, 'setTabbingMode_'):
+                        win.setTabbingMode_(2) # NSWindowTabbingModeDisallowed = 2
+                        
+                # We do not return immediately, we keep looping a few more times 
+                # to catch lazy-loaded menus injected by macOS WindowServer
+                # (but we can stop early if we did at least 5 iterations)
+                if _ > 5:
+                    return
+
+            except Exception:
+                pass
+
+    threading.Thread(target=remove_quit_menu_loop, daemon=True).start()
+
+    # Pywebview handles window closing natively. When all windows
+    # are closed, webview.start() returns and the finally block will safely call os._exit(0)
+
+    # Note: Cmd+Q and Dock quit are handled natively by pywebview's own Cocoa delegate.
+    # We do NOT hook NSApplicationWillTerminateNotification because interfering with
+    # the macOS termination sequence causes WKWebView to leak its WindowServer connection,
+    # which makes Finder freeze (requires Relaunch). Let macOS handle it cleanly.
 
     # Define native menu items
     import webview.menu as wm
@@ -458,15 +499,19 @@ def main():
         except Exception as e:
             print(f"open_about error: {e}")
         
+    def open_tutorial():
+        try:
+            window.evaluate_js("alert('Tutorial documentation is currently in progress. Stay tuned!')")
+        except Exception:
+            pass
+            
     menu_items = [
         wm.Menu(
-            'LoaderFlow',
+            'Help',
             [
-                wm.MenuAction('About LoaderFlow Pro...', open_about),
+                wm.MenuAction('About LoaderFlow...', open_about),
                 wm.MenuSeparator(),
-                wm.MenuAction('Preferences...', open_settings),
-                wm.MenuSeparator(),
-                wm.MenuAction('Quit LoaderFlow', quit_app),
+                wm.MenuAction('Tutorial...', open_tutorial),
             ]
         )
     ]

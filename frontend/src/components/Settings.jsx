@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 
-export default function Settings({ onClose }) {
+export default function Settings({ onClose, lang, toggleLanguage }) {
   const [engines, setEngines] = useState(null);
   const [installing, setInstalling] = useState(null);
   const [error, setError] = useState(null);
@@ -176,24 +176,15 @@ export default function Settings({ onClose }) {
                     <span style={{color: '#f87171'}}>Not Installed</span>}
                 </div>
               </div>
-              <div style={styles.engineAction} style={{display: 'flex', gap: '8px'}}>
+              <div style={styles.engineAction}>
                  {!engines?.braw?.installed ? (
-                  <>
                     <button 
                       style={installing === 'braw_auto' ? styles.btnDisabled : styles.btnInstall} 
                       onClick={() => handleAutoDetect('braw')}
-                      disabled={installing === 'braw_auto' || installing === 'braw'}
+                      disabled={installing === 'braw_auto'}
                     >
                       {installing === 'braw_auto' ? 'Detecting...' : 'Auto-Detect'}
                     </button>
-                    <button 
-                      style={installing === 'braw' ? styles.btnDisabled : styles.btnSecondary} 
-                      onClick={() => triggerFileUpload('braw')}
-                      disabled={installing === 'braw' || installing === 'braw_auto'}
-                    >
-                      Locate ZIP
-                    </button>
-                  </>
                 ) : (
                   <button style={styles.btnSuccess} disabled>Ready</button>
                 )}
@@ -213,25 +204,15 @@ export default function Settings({ onClose }) {
                     <span style={{color: '#f87171'}}>Not Installed</span>}
                 </div>
               </div>
-              <div style={styles.engineAction} style={{display: 'flex', gap: '8px'}}>
+              <div style={styles.engineAction}>
                 {!engines?.red?.installed ? (
-                  <>
-                    <button 
-                      style={installing === 'red_auto' ? styles.btnDisabled : styles.btnInstall} 
-                      onClick={() => handleAutoDetect('red')}
-                      disabled={installing === 'red_auto' || installing === 'red'}
-                      title="Try auto-detect if installed system-wide"
-                    >
-                      {installing === 'red_auto' ? 'Detecting...' : 'Auto-Detect'}
-                    </button>
                     <button 
                       style={installing === 'red' ? styles.btnDisabled : styles.btnSecondary} 
                       onClick={() => triggerFileUpload('red')}
-                      disabled={installing === 'red' || installing === 'red_auto'}
+                      disabled={installing === 'red'}
                     >
-                      Locate ZIP
+                      {installing === 'red' ? 'Installing...' : 'Locate SDK ZIP'}
                     </button>
-                  </>
                 ) : (
                   <button style={styles.btnSuccess} disabled>Ready</button>
                 )}
@@ -279,6 +260,20 @@ export default function Settings({ onClose }) {
                 onChange={handleOverrideLoaderChange}
                 style={{ padding: '8px', borderRadius: '4px', border: '1px solid #404040', background: '#1a1a1e', color: '#fff', width: '200px' }}
               />
+            </div>
+          </div>
+
+          <div style={{...styles.engineCard, marginTop: '16px'}}>
+            <div style={styles.engineInfo}>
+              <div style={styles.engineTitle}>Application Language (Tooltips)</div>
+              <div style={styles.engineDesc}>
+                Switch tooltip language between English (Default) and Bahasa Indonesia.
+              </div>
+            </div>
+            <div style={styles.engineAction}>
+              <button style={styles.btnSecondary} onClick={toggleLanguage}>
+                {lang === 'id' ? '🇮🇩 Bahasa Indonesia' : '🇺🇸 English'}
+              </button>
             </div>
           </div>
         </div>

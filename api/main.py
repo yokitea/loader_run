@@ -2654,15 +2654,6 @@ if os.path.exists(frontend_dist):
     
     app.add_middleware(NoCacheMiddleware)
     
-    @app.get("/api/download_logs")
-    def download_logs():
-        log_path = LOG_FILE
-        if not os.path.exists(log_path) or os.path.getsize(log_path) == 0:
-            # Create a fallback debug log with system info if empty
-            log_path = os.path.join(os.path.dirname(LOG_FILE), "loaderflow_debug.log")
-            with open(log_path, "w") as f:
-                f.write(f"=== LoaderFlow Debug Log ===\nTimestamp: {time.ctime()}\nOS: {sys.platform}\nPython: {sys.version}\n")
-        return FileResponse(log_path, media_type="application/octet-stream", filename=f"LoaderFlow_Debug_{int(time.time())}.log")
 
     @app.get("/")
     async def serve_index():

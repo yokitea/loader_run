@@ -149,12 +149,11 @@ def main():
             proxy_filename = "_".join(parts) if parts else f"{base_name}_Proxy"
         
         timeline_name = f"TL_{session_id}_{proxy_filename}"
-        timeline = media_pool.CreateEmptyTimeline(timeline_name)
+        timeline = media_pool.CreateTimelineFromClips(timeline_name, [clip_item])
         if not timeline:
             print(f"Warning: Failed to create timeline {timeline_name}")
             continue
             
-        media_pool.AppendToTimeline([clip_item])
         project.SetCurrentTimeline(timeline)
         
         if quality.startswith("dnxhr"):
