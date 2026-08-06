@@ -1480,8 +1480,8 @@ function App() {
       )}
 
       <div className="app-container">      <div className="sidebar">
-        <div className="sidebar-header" style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <img src="/logo_full.png" alt="LoaderFlow Data Protection Suite" style={{ maxWidth: '140px', height: 'auto', maxHeight: '42px' }} />
+        <div className="sidebar-header" style={{ padding: '2rem 1.5rem 1.5rem', borderBottom: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <img src="/logo_full.png" alt="LoaderFlow Data Protection Suite" style={{ width: '80px', height: 'auto' }} />
         </div>
         
         <div className="active-project-box" style={{ padding: '1rem', borderBottom: '1px solid var(--border-color)' }}>
@@ -1651,7 +1651,7 @@ function App() {
           <div style={{ textAlign: 'center', marginBottom: '10px', color: '#f97316', fontSize: '11px', fontWeight: '800', letterSpacing: '1px' }}>
             TRIAL: {trialStatus?.days_remaining || 0} DAYS LEFT
           </div>
-          <button id="btn-about" onClick={() => setShowAbout(true)} className="btn btn-secondary" style={{ width: '100%', marginBottom: '8px', background: '#27272a', color: '#d4d4d8', border: '1px solid #3f3f46', padding: '0.5rem', fontSize: '0.75rem', letterSpacing: '1px', fontWeight: 'bold' }}>
+          <button id="btn-about" onClick={() => setAboutOpen(true)} className="btn btn-secondary" style={{ width: '100%', marginBottom: '8px', background: '#27272a', color: '#d4d4d8', border: '1px solid #3f3f46', padding: '0.5rem', fontSize: '0.75rem', letterSpacing: '1px', fontWeight: 'bold' }}>
             ABOUT LOADERFLOW
           </button>
           <button onClick={handleQuit} className="btn btn-danger" style={{ width: '100%', marginBottom: '0', background: '#262626', color: '#9ca3af', border: '1px solid #374151', padding: '0.5rem', fontSize: '0.75rem', letterSpacing: '1px' }}>
