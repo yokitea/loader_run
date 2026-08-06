@@ -4,6 +4,17 @@ import xml.etree.ElementTree as ET
 from xml.dom import minidom
 from cli.ingest import get_tc_fps, tc_to_frames, frames_to_tc
 
+def resolve_still(p):
+    """Helper to find .jpg if .png is missing, or vice versa."""
+    if not p: return None
+    if os.path.exists(p): return p
+    b, e = os.path.splitext(p)
+    alts = ['.jpg', '.jpeg'] if e.lower() == '.png' else ['.png']
+    for a in alts:
+        if os.path.exists(b + a): return b + a
+        if os.path.exists(b + a.upper()): return b + a.upper()
+    return p
+
 def export_json(clips_data, output_path, project_metadata=None, preserve_backend_paths=True):
     """Saves the clips metadata list to a JSON file."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
@@ -425,9 +436,9 @@ def export_html_report(clips_data, output_path, project_metadata=None):
         html += f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card}{date_html}</h2></div>\n"
         
         for clip in card_clips:
-            best_still = clip.get("preview_still_path")
+            best_still = resolve_still(clip.get("preview_still_path"))
             if not best_still or not os.path.exists(best_still):
-                best_still = clip.get("still_path")
+                best_still = resolve_still(clip.get("still_path"))
                 
             still_rel_path = ""
             if best_still and os.path.exists(best_still):
@@ -606,8 +617,9 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
             
             # Thumbnail
             still_abs_path = ""
-            if clip.get("still_path") and os.path.exists(clip["still_path"]):
-                still_abs_path = os.path.abspath(clip["still_path"])
+            best_still = resolve_still(clip.get("still_path"))
+            if best_still and os.path.exists(best_still):
+                still_abs_path = os.path.abspath(best_still)
                 try:
                     pdf.image(still_abs_path, x=10, y=start_y, w=60)
                 except Exception:
@@ -779,6 +791,7 @@ def _pdf_clip_row(pdf, clip, show_path=False):
     still_abs = ""
     sp = clip.get("still_path") or (clip.get("still_paths") or {}).get("lut1") or \
          (clip.get("still_paths") or {}).get("log")
+    sp = resolve_still(sp)
     if sp and os.path.exists(sp):
         still_abs = os.path.abspath(sp)
         try:
@@ -1231,11 +1244,14 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             paths_to_use = c.get("preview_still_paths") or c.get("still_paths")
             for k, v in paths_to_use.items():
                 if v:
-                    rel_p = os.path.relpath(v, os.path.dirname(output_path)).replace("\\", "/")
-                    c['stills'][k] = f"{rel_p}?t={cache_buster}"
+                    v = resolve_still(v)
+                    if v:
+                        rel_p = os.path.relpath(v, os.path.dirname(output_path)).replace("\\", "/")
+                        c['stills'][k] = f"{rel_p}?t={cache_buster}"
         elif c.get("preview_still_path") or c.get("still_path"):
-             target_path = c.get("preview_still_path") or c.get("still_path")
-             rel_p = os.path.relpath(target_path, os.path.dirname(output_path)).replace("\\", "/")
+             target_path = resolve_still(c.get("preview_still_path") or c.get("still_path"))
+             if target_path:
+                 rel_p = os.path.relpath(target_path, os.path.dirname(output_path)).replace("\\", "/")
              c['stills']['lut1'] = f"{rel_p}?t={cache_buster}"
              
         if c.get("proxy_path") and os.path.exists(c["proxy_path"]):
