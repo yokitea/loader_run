@@ -1352,6 +1352,16 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         except Exception:
                             pass
                             
+                    # Clean up orphaned stills
+                    old_stills = c.get("still_paths", {})
+                    if isinstance(old_stills, dict):
+                        for k, v in old_stills.items():
+                            if v and os.path.exists(v):
+                                try:
+                                    os.remove(v)
+                                except Exception:
+                                    pass
+                            
                 # Check skip existing based on the NEW target path
                 if skip_existing and os.path.exists(proxy_path) and os.path.getsize(proxy_path) > 0:
                     c["proxy_path"] = proxy_path
