@@ -1331,8 +1331,32 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 
                 still_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                 
-                # Check skip existing
-                if skip_existing and c.get("proxy_path") and os.path.exists(c["proxy_path"]) and os.path.getsize(c["proxy_path"]) > 0:
+                # Clean up orphaned proxies if target path changed
+                old_proxy = c.get("proxy_path")
+                if old_proxy and old_proxy != proxy_path:
+                    if os.path.exists(old_proxy):
+                        try:
+                            os.remove(old_proxy)
+                        except Exception:
+                            pass
+                    old_web_proxy = os.path.splitext(old_proxy)[0] + '_web.mp4'
+                    if os.path.exists(old_web_proxy):
+                        try:
+                            os.remove(old_web_proxy)
+                        except Exception:
+                            pass
+                    old_symlink = c.get("proxy_path_symlink")
+                    if old_symlink and old_symlink != symlink_path and os.path.exists(old_symlink):
+                        try:
+                            os.remove(old_symlink)
+                        except Exception:
+                            pass
+                            
+                # Check skip existing based on the NEW target path
+                if skip_existing and os.path.exists(proxy_path) and os.path.getsize(proxy_path) > 0:
+                    c["proxy_path"] = proxy_path
+                    if symlink_path:
+                        c["proxy_path_symlink"] = symlink_path
                     base_prog = (idx / len(clips)) * 100
                     update_state("running", base_prog + (100/len(clips)), f"Skipping {clip_name} (Already exists)")
                     transcode_log.append({"clip": clip_name, "status": "skipped"})
