@@ -1331,20 +1331,26 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 
                 still_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                 
-                # Clean up orphaned proxies if target path changed
+                # Migrate or clean up orphaned proxies if target path changed
                 old_proxy = c.get("proxy_path")
                 if old_proxy and old_proxy != proxy_path:
+                    # Rename old proxy to new proxy_path to save transcoding time
                     if os.path.exists(old_proxy):
                         try:
-                            os.remove(old_proxy)
+                            import shutil
+                            shutil.move(old_proxy, proxy_path)
                         except Exception:
                             pass
+                            
                     old_web_proxy = os.path.splitext(old_proxy)[0] + '_web.mp4'
+                    new_web_proxy = os.path.splitext(proxy_path)[0] + '_web.mp4'
                     if os.path.exists(old_web_proxy):
                         try:
-                            os.remove(old_web_proxy)
+                            import shutil
+                            shutil.move(old_web_proxy, new_web_proxy)
                         except Exception:
                             pass
+                            
                     old_symlink = c.get("proxy_path_symlink")
                     if old_symlink and old_symlink != symlink_path and os.path.exists(old_symlink):
                         try:
@@ -1352,15 +1358,28 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         except Exception:
                             pass
                             
-                    # Clean up orphaned stills
+                    # Migrate orphaned stills
                     old_stills = c.get("still_paths", {})
+                    new_stills = {}
                     if isinstance(old_stills, dict):
                         for k, v in old_stills.items():
                             if v and os.path.exists(v):
-                                try:
-                                    os.remove(v)
-                                except Exception:
-                                    pass
+                                suffix = "_Log" if k == "log" else ("_LUT1" if k == "lut1" else ("_LUT2" if k == "lut2" else ""))
+                                if suffix:
+                                    new_v = os.path.join(still_base_path, f"{proxy_basename}_Still{suffix}.jpg")
+                                    try:
+                                        import shutil
+                                        shutil.move(v, new_v)
+                                        new_stills[k] = new_v
+                                    except Exception:
+                                        pass
+                                else:
+                                    try:
+                                        os.remove(v)
+                                    except Exception:
+                                        pass
+                        if new_stills:
+                            c["still_paths"] = new_stills
                             
                 # Check skip existing based on the NEW target path
                 if skip_existing and os.path.exists(proxy_path) and os.path.getsize(proxy_path) > 0:
