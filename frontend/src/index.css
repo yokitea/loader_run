@@ -39,6 +39,76 @@ input, textarea {
   -webkit-user-select: text;
 }
 
+/* --- Custom Checkbox & Radio Styles (Matching Mockups) --- */
+
+/* DEFAULT INPUT BLOCK (Base styles & when not in a label) */
+input[type="checkbox"], input[type="radio"] {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  width: 1.15rem;
+  height: 1.15rem;
+  background-color: white !important;
+  border-radius: 2px;
+  margin: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.2s ease;
+  outline: none !important;
+  border: none !important;
+  vertical-align: middle;
+}
+
+input[type="checkbox"]:checked, input[type="radio"]:checked {
+  background-color: var(--accent) !important;
+}
+
+/* WHEN INSIDE A LABEL */
+label:has(input[type="checkbox"]), label:has(input[type="radio"]) {
+  display: inline-flex !important;
+  align-items: stretch; /* Forces input to match label height */
+  border: 1px solid var(--border-color); /* No !important to allow inline styles */
+  border-radius: 4px;
+  overflow: hidden !important; /* Clips the inner input */
+  padding: 0 !important;
+  padding-right: 0.6rem !important; /* Space on the right of text */
+  gap: 0.5rem;
+  color: var(--text-muted); /* No !important */
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  background-color: transparent; /* No !important */
+  margin: 2px 0;
+}
+
+/* Vertically center text inside the label */
+label:has(input[type="checkbox"])::after, label:has(input[type="radio"])::after {
+  content: '';
+  display: inline-block;
+  vertical-align: middle;
+  height: 100%;
+}
+
+label:has(input[type="checkbox"]) > *, label:has(input[type="radio"]) > * {
+  display: flex;
+  align-items: center;
+}
+
+/* The block inside the label */
+label:has(input[type="checkbox"]) input, label:has(input[type="radio"]) input {
+  width: 1.6rem !important;
+  height: auto !important; /* Fill parent height */
+  min-height: 1.6rem;
+  border-radius: 0 !important;
+  box-shadow: 1px 0 0 0 var(--border-color); /* Vertical separator line */
+}
+
+/* Do NOT change border/text color when checked (unless overridden inline) */
+label:has(input[type="checkbox"]:checked), label:has(input[type="radio"]:checked) {
+  /* Retain original grey colors for the wrapper */
+}
+/* -------------------------------------------------------- */
+
 /* App Layout */
 @keyframes appFadeIn {
   from { opacity: 0; }

@@ -4,22 +4,30 @@ import xml.etree.ElementTree as ET
 from xml.dom import minidom
 from cli.ingest import get_tc_fps, tc_to_frames, frames_to_tc
 
-def resolve_still(p):
+def resolve_still(p, project_dir=None):
     """Helper to prioritize .png if it exists, otherwise fallback to .jpg/.jpeg"""
     if not p: return None
     b, e = os.path.splitext(p)
     
-    # Prioritize .png
-    if os.path.exists(b + '.png'): return b + '.png'
-    if os.path.exists(b + '.PNG'): return b + '.PNG'
+    def check_exts(base):
+        if os.path.exists(base + '.png'): return base + '.png'
+        if os.path.exists(base + '.PNG'): return base + '.PNG'
+        if os.path.exists(base + '.jpg'): return base + '.jpg'
+        if os.path.exists(base + '.JPG'): return base + '.JPG'
+        if os.path.exists(base + '.jpeg'): return base + '.jpeg'
+        if os.path.exists(base + '.JPEG'): return base + '.JPEG'
+        return None
+
+    # Try original path
+    res = check_exts(b)
+    if res: return res
     
-    # Fallback to .jpg / .jpeg
-    if os.path.exists(b + '.jpg'): return b + '.jpg'
-    if os.path.exists(b + '.JPG'): return b + '.JPG'
-    if os.path.exists(b + '.jpeg'): return b + '.jpeg'
-    if os.path.exists(b + '.JPEG'): return b + '.JPEG'
-    
-    # If none exists on disk, return the original string in case it's a relative path or broken link
+    # Fallback to project_dir/stills if original path is missing (e.g. on a backup drive)
+    if project_dir:
+        fallback_base = os.path.join(project_dir, "stills", os.path.basename(b))
+        res = check_exts(fallback_base)
+        if res: return res
+        
     return p
 
 def export_json(clips_data, output_path, project_metadata=None, preserve_backend_paths=True):
@@ -128,7 +136,7 @@ def export_edl(clips_data, output_path):
         # 001  REELID   V     C        10:14:05:00 10:14:08:00 01:00:00:00 01:00:03:00
         line_num = f"{idx + 1:03d}"
         lines.append(f"{line_num}  {reel_id:<8} V     C        {start_tc} {end_tc} {rec_start_tc} {rec_end_tc}")
-        lines.append(f"* FROM CLIP: {clip['name']}")
+        lines.append(f"* FROM CLIP NAME: {clip['name']}")
         if clip.get("scene") or clip.get("take"):
             lines.append(f"* SCENE: {clip.get('scene', '-')} TAKE: {clip.get('take', '-')}")
         lines.append("")
@@ -159,6 +167,164 @@ def get_overlapping_audio(video_clip, audio_clips_data, fps_base):
                 "dur_frames": a_dur
             })
     return overlaps
+
+
+def export_html_editor_report(clips_data, output_path, project_metadata=None):
+    if project_metadata is None: project_metadata = {}
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    
+    html = """<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>LoaderFlow - Editor Scene Report</title>
+    <style>
+        body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background-color: #121214; color: #e1e1e6; margin: 0; padding: 24px; }
+        ::-webkit-scrollbar { width: 10px; height: 10px; }
+        ::-webkit-scrollbar-track { background: #121214; }
+        ::-webkit-scrollbar-thumb { background: #323238; border-radius: 5px; }
+        ::-webkit-scrollbar-thumb:hover { background: #4a4a52; }
+        .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #29292e; padding-bottom: 16px; margin-bottom: 24px; }
+        h1 { margin: 0; font-size: 28px; color: #04d361; font-weight: 700; }
+        .meta-summary { font-size: 14px; color: #a8a8b3; margin-top: 4px; }
+        .project-details { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 32px; margin-top: 16px; font-size: 14px; color: #a8a8b3; }
+        .project-details strong { color: #e1e1e6; margin-left: 8px; }
+        .clip-card { background: #202024; border: 1px solid #29292e; border-radius: 8px; margin-bottom: 20px; padding: 16px; display: flex; gap: 20px; }
+        .clip-card.OK { border-left: 6px solid #04d361; }
+        .clip-card.ALT { border-left: 6px solid #fba84a; }
+        .clip-card.NG { border-left: 6px solid #f75a68; }
+        .thumbnail-container { width: 280px; height: 158px; background: #121214; border-radius: 6px; overflow: hidden; display: flex; align-items: center; justify-content: center; border: 1px solid #29292e; }
+        .thumbnail-container img { width: 100%; height: auto; object-fit: cover; }
+        .no-image { color: #7c7c8a; font-size: 12px; }
+        .clip-info { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+        .clip-info-header { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #29292e; padding-bottom: 8px; }
+        .clip-name { font-size: 18px; font-weight: 600; color: #ffffff; }
+        .rating-badge { padding: 4px 10px; border-radius: 4px; font-size: 12px; font-weight: 700; background: #323238; color: #a8a8b3; }
+        .rating-badge.ok { background: rgba(4, 211, 97, 0.2); color: #04d361; border: 1px solid #04d361; }
+        .rating-badge.alt { background: rgba(251, 168, 74, 0.2); color: #fba84a; border: 1px solid #fba84a; }
+        .rating-badge.ng { background: rgba(247, 90, 104, 0.2); color: #f75a68; border: 1px solid #f75a68; }
+        .meta-field { font-size: 13px; color: #e1e1e6; }
+        .meta-field span { display: block; color: #7c7c8a; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
+        .meta-notes { grid-column: 1 / -1; background: #121214; padding: 12px; border-radius: 6px; font-size: 14px; color: #e1e1e6; margin-top: 6px; }
+        .meta-notes span { display: inline-block; color: #7c7c8a; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin-right: 12px; min-width: 60px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <h1>LoaderFlow</h1>
+            <div class="meta-summary">Editor Scene Report</div>
+            {project_details_html}
+        </div>
+        <div class="meta-summary" style="text-align: right;">
+            <div>Total Clips: <strong>{total_clips}</strong></div>
+            <div>Generated: <strong>{gen_date}</strong></div>
+        </div>
+    </div>
+    
+    <div class="clips-container">
+"""
+    import datetime
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    
+    project_details_html = ""
+    if project_metadata and any(project_metadata.values()):
+        project_details_html = '<div class="project-details">'
+        if project_metadata.get("project_title"): project_details_html += f'<div>TITLE:<strong>{project_metadata["project_title"]}</strong></div>'
+        if project_metadata.get("director"): project_details_html += f'<div>DIR:<strong>{project_metadata["director"]}</strong></div>'
+        if project_metadata.get("dop"): project_details_html += f'<div>DOP:<strong>{project_metadata["dop"]}</strong></div>'
+        if project_metadata.get("ph_studio"): project_details_html += f'<div>PH / STUDIO:<strong>{project_metadata["ph_studio"]}</strong></div>'
+        if project_metadata.get("loader"): project_details_html += f'<div>LOADER:<strong>{project_metadata["loader"]}</strong></div>'
+        project_details_html += '</div>'
+        
+    html = html.replace("{total_clips}", str(len(clips_data))).replace("{gen_date}", now_str).replace("{project_details_html}", project_details_html)
+    
+    # Group clips by scene
+    grouped_clips = {}
+    for clip in clips_data:
+        scene = clip.get("scene") or "Unsorted"
+        if scene not in grouped_clips:
+            grouped_clips[scene] = []
+        grouped_clips[scene].append(clip)
+        
+    # Sort scenes naturally
+    import re
+    def natural_keys(text):
+        return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
+    
+    sorted_scenes = sorted(grouped_clips.keys(), key=natural_keys)
+    project_dir = os.path.dirname(os.path.dirname(output_path))
+        
+    for scene in sorted_scenes:
+        scene_clips = grouped_clips[scene]
+        # Sort by shot then take
+        scene_clips.sort(key=lambda x: (natural_keys(x.get('shot') or ''), natural_keys(x.get('take') or '')))
+        
+        html += f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Scene: {scene}</h2></div>\n"
+        
+        for clip in scene_clips:
+            best_still = resolve_still(clip.get("preview_still_path"), project_dir)
+            if not best_still or not os.path.exists(best_still):
+                best_still = resolve_still(clip.get("still_path"), project_dir)
+                
+            still_rel_path = ""
+            if best_still and os.path.exists(best_still):
+                still_rel_path = os.path.relpath(best_still, os.path.dirname(output_path)).replace("\\", "/")
+                
+            badge_class = clip.get("rating", "").lower() or "none"
+            card_class = clip.get("rating", "") or "NONE"
+            
+            still_html = f"<img src='{still_rel_path}' alt='Still'>" if still_rel_path else "<span class='no-image'>No Still Grab</span>"
+            
+            notes_html = f"<div class='meta-notes'><span>Notes</span>{clip['notes']}</div>" if clip.get("notes") else ""
+            ot_tag_html = "<span style='color: #ff4d4d; font-size: 12px; margin-left: 8px;'>[OVER TIME]</span>" if clip.get("is_ot") else ""
+            
+            html += f"""
+            <div class="clip-card {card_class}">
+                <div class="thumbnail-container">
+                    {still_html}
+                </div>
+                <div class="clip-info">
+                    <div class="clip-info-header">
+                        <div class="clip-name">{clip['name']}{ot_tag_html}</div>
+                        <span class="rating-badge {badge_class}">{clip.get('rating') or 'UNRATED'}</span>
+                    </div>
+                    <div class="meta-field">
+                        <span>Card</span>
+                        <strong>{clip.get('card') or '-'}</strong>
+                    </div>
+                    <div class="meta-field">
+                        <span>Scene / Shot / Take</span>
+                        SCENE: <strong>{clip.get('scene') or '-'}</strong> | SHOT: <strong>{clip.get('shot') or '-'}</strong> | TAKE: <strong>{clip.get('take') or '-'}</strong>
+                    </div>
+                    <div class="meta-field">
+                        <span>Location</span>
+                        <strong>{clip.get('int_ext') or '-'}</strong> | <strong>{clip.get('location') or '-'}</strong>
+                    </div>
+                    <div class="meta-field">
+                        <span>Timecode Range</span>
+                        {clip.get('start_tc')} &rarr; {clip.get('end_tc')}
+                    </div>
+                    <div class="meta-field">
+                        <span>Resolution</span>
+                        {clip.get('resolution')}
+                    </div>
+                    {notes_html}
+                </div>
+            </div>
+            """
+        
+    html += """
+    </div>
+</body>
+</html>
+"""
+    
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(html)
+        
+    return True
+
 
 def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None):
     """Generates an FCPXML v1.9 for Final Cut Pro and DaVinci Resolve."""
@@ -198,14 +364,16 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
             
         dur_sec = clip.get("duration_seconds", 0.0)
         # Using 30000/1001 base for safety across framerates
-        asset_node = ET.SubElement(resources, "asset", id=asset_id, name=clip["name"], src=file_url, hasVideo="1", hasAudio="1")
+        asset_node = ET.SubElement(resources, "asset", id=asset_id, name=clip["name"], hasVideo="1", hasAudio="1")
+        ET.SubElement(asset_node, "media-rep", kind="original-media", src=file_url)
 
     if audio_clips_data:
         for idx, a_clip in enumerate(audio_clips_data):
             asset_id = f"aud_r{idx+1}"
             a_file_path = a_clip.get("original_path") or a_clip.get("ingested_path")
             a_url = "file://localhost" + urllib.parse.quote(a_file_path) if a_file_path else ""
-            ET.SubElement(resources, "asset", id=asset_id, name=a_clip["name"], src=a_url, hasAudio="1")
+            a_asset_node = ET.SubElement(resources, "asset", id=asset_id, name=a_clip["name"], hasAudio="1")
+            ET.SubElement(a_asset_node, "media-rep", kind="original-media", src=a_url)
 
     library = ET.SubElement(root, "library")
     event = ET.SubElement(library, "event", name="LoaderFlow Ingest")
@@ -250,7 +418,7 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
     print(f"Exported FCPXML to: {output_path}")
 
 
-def export_html_report(clips_data, output_path, project_metadata=None):
+def export_html_report(clips_data, output_path, project_metadata=None, report_title="Shoot List Report", date_str=""): 
     """Generates a premium HTML Shoot List Report with still thumbnails and metadata."""
     if project_metadata is None: project_metadata = {}
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
@@ -402,7 +570,7 @@ def export_html_report(clips_data, output_path, project_metadata=None):
     <div class="header">
         <div>
             <h1>LoaderFlow</h1>
-            <div class="meta-summary">Shoot List Report</div>
+            <div class="meta-summary">{report_title} {date_str}</div>
             {project_details_html}
         </div>
         <div class="meta-summary" style="text-align: right;">
@@ -427,25 +595,61 @@ def export_html_report(clips_data, output_path, project_metadata=None):
         if project_metadata.get("shoot_date"): project_details_html += f'<div>DATE:<strong>{project_metadata["shoot_date"]}</strong></div>'
         project_details_html += '</div>'
         
-    html = html.replace("{total_clips}", str(len(clips_data))).replace("{gen_date}", now_str).replace("{project_details_html}", project_details_html)
+    html = html.replace("{total_clips}", str(len(clips_data))).replace("{gen_date}", now_str).replace("{project_details_html}", project_details_html).replace("{report_title}", report_title).replace("{date_str}", str(date_str))
     
-    # Group clips by card
+    from datetime import datetime, timedelta
+    import re
+    
+    def natural_keys(text):
+        return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
+
+    # Group clips by date and card
     grouped_clips = {}
     for clip in clips_data:
         card = clip.get("card") or "Unknown_Card"
-        if card not in grouped_clips:
-            grouped_clips[card] = []
-        grouped_clips[card].append(clip)
+        raw_path = clip.get("path")
         
-    for card, card_clips in grouped_clips.items():
-        card_shoot_date = next((c.get("shoot_date") for c in card_clips if c.get("shoot_date")), "")
-        date_html = f" <span style='color: #a8a8b3; font-size: 16px; margin-left: 12px; font-weight: normal;'>{card_shoot_date}</span>" if card_shoot_date else ""
-        html += f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card}{date_html}</h2></div>\n"
+        global_date = project_metadata.get('shoot_date', 'Unknown Date')
+        per_clip_date = clip.get('shoot_date', '')
+        
+        shooting_date = per_clip_date or global_date
+        shooting_date_sort = shooting_date # Default fallback for sorting
+        is_ot = clip.get("is_ot", False)
+        
+        if not per_clip_date and raw_path and os.path.exists(raw_path):
+            mtime = os.path.getmtime(raw_path)
+            dt = datetime.fromtimestamp(mtime)
+            
+            if is_ot:
+                shoot_dt = dt - timedelta(days=1)
+                shooting_date = shoot_dt.strftime("%d %B %Y")
+                shooting_date_sort = shoot_dt.strftime("%Y-%m-%d")
+            else:
+                shooting_date = dt.strftime("%d %B %Y")
+                shooting_date_sort = dt.strftime("%Y-%m-%d")
+                
+        group_key = f"{shooting_date_sort}____{card}____{shooting_date}"
+        
+        if group_key not in grouped_clips:
+            grouped_clips[group_key] = {"card": card, "date": shooting_date, "clips": []}
+        grouped_clips[group_key]["clips"].append(clip)
+        
+    project_dir = os.path.dirname(os.path.dirname(output_path))
+    sorted_group_keys = sorted(grouped_clips.keys())
+    for g_key in sorted_group_keys:
+        group_data = grouped_clips[g_key]
+        card = group_data["card"]
+        card_shoot_date = group_data["date"]
+        card_clips = group_data["clips"]
+        card_clips.sort(key=lambda x: natural_keys(x.get('name') or ''))
+        
+        date_html = f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card} <span style='color: #a8a8b3; font-size: 16px; margin-left: 12px; font-weight: normal;'>{card_shoot_date}</span></h2></div>\n" if card_shoot_date else f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card}</h2></div>\n"
+        html += date_html
         
         for clip in card_clips:
-            best_still = resolve_still(clip.get("preview_still_path"))
+            best_still = resolve_still(clip.get("preview_still_path"), project_dir)
             if not best_still or not os.path.exists(best_still):
-                best_still = resolve_still(clip.get("still_path"))
+                best_still = resolve_still(clip.get("still_path"), project_dir)
                 
             still_rel_path = ""
             if best_still and os.path.exists(best_still):
@@ -567,6 +771,10 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
         pdf.ln(5)
     
     from datetime import datetime, timedelta
+    import re
+    
+    def natural_keys(text):
+        return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
     
     grouped_clips = {}
     for clip in clips_data:
@@ -581,6 +789,7 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
         per_clip_date = clip.get('shoot_date', '')
         
         shooting_date = per_clip_date or global_date
+        shooting_date_sort = shooting_date # Default fallback for sorting
         is_ot = clip.get("is_ot", False)
         clip_time_str = ""
         
@@ -592,23 +801,28 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
             if is_ot:
                 shoot_dt = dt - timedelta(days=1)
                 shooting_date = shoot_dt.strftime("%d %B %Y")
+                shooting_date_sort = shoot_dt.strftime("%Y-%m-%d")
             else:
                 shooting_date = dt.strftime("%d %B %Y")
+                shooting_date_sort = dt.strftime("%Y-%m-%d")
                 
         clip["_shooting_date"] = shooting_date
         clip["_is_ot"] = is_ot
         clip["_time_str"] = clip_time_str
         
-        group_key = f"{card}____{shooting_date}"
+        group_key = f"{shooting_date_sort}____{card}____{shooting_date}"
         
         if group_key not in grouped_clips:
             grouped_clips[group_key] = {"card": card, "date": shooting_date, "clips": []}
         grouped_clips[group_key]["clips"].append(clip)
         
-    for g_key, group_data in grouped_clips.items():
+    sorted_group_keys = sorted(grouped_clips.keys())
+    for g_key in sorted_group_keys:
+        group_data = grouped_clips[g_key]
         card = group_data["card"]
         s_date = group_data["date"]
         card_clips = group_data["clips"]
+        card_clips.sort(key=lambda x: natural_keys(x.get('name') or ''))
         
         pdf.set_font("helvetica", "B", 14)
         pdf.set_text_color(4, 211, 97)
@@ -624,7 +838,8 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
             
             # Thumbnail
             still_abs_path = ""
-            best_still = resolve_still(clip.get("still_path"))
+            project_dir = os.path.dirname(os.path.dirname(output_path))
+            best_still = resolve_still(clip.get("still_path"), project_dir)
             if best_still and os.path.exists(best_still):
                 still_abs_path = os.path.abspath(best_still)
                 try:
@@ -788,7 +1003,7 @@ def _pdf_header_info(pdf, project_metadata, extra_title_line=None):
     pdf.ln(3)
 
 
-def _pdf_clip_row(pdf, clip, show_path=False):
+def _pdf_clip_row(pdf, clip, show_path=False, project_dir=None):
     """Renders one clip entry on the PDF. Re-used by both new report types."""
     if pdf.get_y() > 240:
         pdf.add_page()
@@ -799,7 +1014,7 @@ def _pdf_clip_row(pdf, clip, show_path=False):
     still_abs = ""
     sp = clip.get("still_path") or (clip.get("still_paths") or {}).get("lut1") or \
          (clip.get("still_paths") or {}).get("log")
-    sp = resolve_still(sp)
+    sp = resolve_still(sp, project_dir)
     if sp and os.path.exists(sp):
         still_abs = os.path.abspath(sp)
         try:
@@ -1001,8 +1216,9 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
             pdf.cell(0, 9, f"Card: {card} - Total {len(card_clips)} clip(s)", ln=True, border='B')
             pdf.set_text_color(0, 0, 0)
             pdf.ln(3)
+            project_dir = os.path.dirname(os.path.dirname(output_path))
             for clip in card_clips:
-                _pdf_clip_row(pdf, clip, show_path=False)
+                _pdf_clip_row(pdf, clip, show_path=False, project_dir=project_dir)
 
     try:
         pdf.output(output_path)
@@ -1077,8 +1293,9 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None):
         pdf.set_text_color(0, 0, 0)
         pdf.ln(3)
 
+        project_dir = os.path.dirname(os.path.dirname(output_path))
         for clip in scene_clips:
-            _pdf_clip_row(pdf, clip, show_path=True)
+            _pdf_clip_row(pdf, clip, show_path=True, project_dir=project_dir)
 
     try:
         pdf.output(output_path)

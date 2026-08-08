@@ -4,11 +4,10 @@ app_path = 'dist/LoaderFlow.app'
 format = 'UDBZ'
 size = '800M'
 
-# We place the PKG installer and README
+# We place the PKG installer
 symlinks = {}
 files = [
-    'dist/LoaderFlow.pkg',
-    'READ_ME_FIRST.txt'
+    'dist/LoaderFlow.pkg'
 ]
 
 icon = 'Icon/loaderflow_final.icns'
@@ -17,6 +16,5 @@ badge_icon = 'Icon/loaderflow_final.icns'
 window_rect = ((100, 100), (640, 360))
 
 icon_locations = {
-    'LoaderFlow.pkg': (320, 150),
-    'READ_ME_FIRST.txt': (320, 260)
+    'LoaderFlow.pkg': (320, 180)
 }

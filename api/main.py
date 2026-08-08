@@ -51,7 +51,7 @@ sys.path.append(get_base_path())
 from cli.utils import add_ffmpeg_to_path, generate_proxy_filename, clean_ffmpeg_lut
 from cli.ingest import scan_and_ingest
 from cli.transcoder import transcode_video, grab_still_from_proxy
-from cli.exporters import export_json, export_edl, export_html_report, export_fcpxml, export_pdf_report, export_ale, export_pdf_daily_report, export_pdf_editor_report
+from cli.exporters import export_json, export_edl, export_html_report, export_html_editor_report, export_fcpxml, export_pdf_report, export_ale, export_pdf_daily_report, export_pdf_editor_report
 import shutil
 
 app = FastAPI(title="LoaderFlow API")
@@ -142,6 +142,12 @@ def find_auto_cst_lut(camera_brand: str, log_profile: str) -> Optional[str]:
 class PathRequest(BaseModel):
     path: str
 
+class ScanRootRequest(BaseModel):
+    path: str
+
+class OptimizeStillsRequest(BaseModel):
+    dest_dir: str
+
 @app.post("/api/system/open_in_finder")
 def open_in_finder(req: PathRequest):
     if not os.path.exists(req.path):
@@ -178,7 +184,7 @@ class IngestRequest(BaseModel):
     card_name: Optional[str] = None
     quick_mode: bool = False
     force_overwrite: bool = False
-    backup_dir: Optional[str] = None
+    backup_dirs: Optional[List[str]] = None
 
 class TranscodeRequest(BaseModel):
     dest_dir: str
@@ -450,7 +456,7 @@ async def websocket_progress(websocket: WebSocket):
     except WebSocketDisconnect:
         pass
 
-def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_type: str = "camera", card_names: List[str] = None, project_metadata: dict = None, quick_mode: bool = False, backup_dir: str = None, force_overwrite: bool = False):
+def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, card_names: list, project_metadata: dict, quick_mode: bool, backup_dirs: list, force_overwrite: bool = False):
     progress_dict = {}
     for d in dest_dirs:
         progress_dict[d] = {"status": "running", "progress": 0, "description": "Starting ingest..."}
@@ -533,12 +539,9 @@ def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_ty
                     p = os.path.join(p, safe_c_name)
                 ingested_raw_dirs.append(p)
             
-            effective_backup_dir = backup_dir
-            if quick_mode and backup_dir:
-                project_folder_name = os.path.basename(os.path.normpath(dest_dirs[0]))
-                effective_backup_dir = os.path.join(backup_dir, project_folder_name)
-                if safe_c_name:
-                    effective_backup_dir = os.path.join(effective_backup_dir, safe_c_name)
+            # For Quick Ingest, backup dirs are already in ingested_raw_dirs (via dest_dirs).
+            # No separate raw clone needed — avoids double folder structure on backup drives.
+            effective_backup_dirs = []
 
             clips = scan_and_ingest(
                 src_dir, 
@@ -548,7 +551,7 @@ def run_ingest(job_id: str, src_dirs: List[str], dest_dirs: List[str], ingest_ty
                 ingest_type=ingest_type, 
                 card_name=safe_c_name,
                 quick_mode=quick_mode,
-                backup_dir=effective_backup_dir,
+                backup_dirs=effective_backup_dirs,
                 force_overwrite=force_overwrite
             )
             if clips:
@@ -662,6 +665,8 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
         for folder in ["ingested_raw", "ingested_audio", "proxies", "stills", "export_xml", "reports", "davinci_project"]:
             os.makedirs(os.path.join(project_dir, folder), exist_ok=True)
         project_dirs.append(project_dir)
+        
+
     
     job_id = str(uuid.uuid4())
 
@@ -678,7 +683,7 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
         "location": req.location or "",
         "project_dirs": project_dirs
     }
-    background_tasks.add_task(run_ingest, job_id, srcs, project_dirs, req.ingest_type, cards, pm, req.quick_mode, req.backup_dir, req.force_overwrite)
+    background_tasks.add_task(run_ingest, job_id, srcs, project_dirs, req.ingest_type, cards, pm, req.quick_mode, req.backup_dirs, req.force_overwrite)
     return {"job_id": job_id, "project_dir": project_dirs[0], "project_dirs": project_dirs}
 
 @app.get("/api/status/{job_id}")
@@ -1153,9 +1158,9 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
         if not still_path:
             if "ingested_raw" in src:
                 still_path = src.replace("ingested_raw", "stills")
-                still_path = os.path.splitext(still_path)[0] + "_RawThumb.png"
+                still_path = os.path.splitext(still_path)[0] + "_RawThumb.jpg"
             else:
-                still_path = os.path.join(req.dest_dir, f"{base_name}_RawThumb.png")
+                still_path = os.path.join(req.dest_dir, f"{base_name}_RawThumb.jpg")
                 
         os.makedirs(os.path.dirname(proxy_path), exist_ok=True)
         os.makedirs(os.path.dirname(still_path), exist_ok=True)
@@ -1201,9 +1206,10 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
                     reports_dir = os.path.join(req.dest_dir, "reports")
                     if os.path.exists(reports_dir) and meta.get("clips"):
                         try:
-                            from cli.exporters import export_html_report, export_pdf_report, export_gallery_report
+                            from cli.exporters import export_html_report, export_html_editor_report, export_pdf_report, export_gallery_report
                             pm = meta.get("project_metadata")
                             export_html_report(meta["clips"], os.path.join(reports_dir, "shoot_list_report.html"), pm)
+                            export_html_editor_report(meta["clips"], os.path.join(reports_dir, "shoot_list_report_editor.html"), pm)
                             export_pdf_report(meta["clips"], os.path.join(reports_dir, "DIT_Report.pdf"), pm)
                             export_gallery_report(meta["clips"], os.path.join(reports_dir, "gallery_report.html"), pm)
                             export_pdf_editor_report(meta["clips"], os.path.join(reports_dir, "Editor_Scene_Report.pdf"), pm)
@@ -1323,7 +1329,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     still_base_path = stills_dir
                 os.makedirs(still_base_path, exist_ok=True)
                 
-                still_path = os.path.join(still_base_path, f"{proxy_basename}_Still.png")
+                still_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                 
                 # Check skip existing
                 if skip_existing and c.get("proxy_path") and os.path.exists(c["proxy_path"]) and os.path.getsize(c["proxy_path"]) > 0:
@@ -1431,7 +1437,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     stills = {}
                     
                     # 1. Grab Log (No LUT)
-                    log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.png")
+                    log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                     res_log = grab_still_from_proxy(
                         proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                         start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
@@ -1593,7 +1599,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         
                         if lut_to_use:
                             # Proxy is already graded! A plain grab yields the LUT1 image.
-                            lut1_path = os.path.join(still_base_path, f"{proxy_basename}_Still.png")
+                            lut1_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                             res_lut1 = grab_still_from_proxy(
                                 proxy_path=proxy_path, still_path=lut1_path, duration_seconds=c["duration_seconds"],
                                 start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
@@ -1605,7 +1611,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             # We cannot get a Log still from a graded proxy, so we leave the ingest Log still intact.
                         else:
                             # Proxy is Log (no LUT baked). A plain grab yields the Log image.
-                            log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.png")
+                            log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                             res_log = grab_still_from_proxy(
                                 proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                                 start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
@@ -1653,8 +1659,9 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
         reports_dir = os.path.join(dest_dir, "reports")
         if os.path.exists(reports_dir):
             try:
-                from cli.exporters import export_html_report, export_pdf_report, export_gallery_report
+                from cli.exporters import export_html_report, export_html_editor_report, export_pdf_report, export_gallery_report
                 export_html_report(clips, os.path.join(reports_dir, "shoot_list_report.html"), data.get("project_metadata"))
+                export_html_editor_report(clips, os.path.join(reports_dir, "shoot_list_report_editor.html"), data.get("project_metadata"))
                 export_pdf_report(clips, os.path.join(reports_dir, "DIT_Report.pdf"), data.get("project_metadata"))
                 export_gallery_report(clips, os.path.join(reports_dir, "gallery_report.html"), data.get("project_metadata"))
                 export_pdf_editor_report(clips, os.path.join(reports_dir, "Editor_Scene_Report.pdf"), data.get("project_metadata"))
@@ -1785,7 +1792,7 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             os.makedirs(still_base_path, exist_ok=True)
             
             basename = os.path.splitext(clip_name)[0]
-            log_path = os.path.join(still_base_path, f"{basename}_Still.png")
+            log_path = os.path.join(still_base_path, f"{basename}_Still.jpg")
             
             input_path = c.get("ingested_path")
             if not input_path or not os.path.exists(input_path):
@@ -1809,28 +1816,28 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             except: pass
             
             is_image = False
-            temp_png = os.path.join(still_base_path, f"{basename}_temp.png")
+            temp_jpg = os.path.join(still_base_path, f"{basename}_temp.jpg")
             mid_frame = c.get("duration_frames", 0) // 2
             
             if is_arri:
                 from cli.transcoders.arri_wrapper import extract_arri_still
-                if extract_arri_still(input_path, mid_frame, temp_png):
-                    input_path = temp_png
+                if extract_arri_still(input_path, mid_frame, temp_jpg):
+                    input_path = temp_jpg
                     is_image = True
             elif is_braw:
                 from cli.transcoders.braw_wrapper import extract_single_frame
                 try:
-                    extract_single_frame(input_path, temp_png, mid_frame)
-                    if os.path.exists(temp_png):
-                        input_path = temp_png
+                    extract_single_frame(input_path, temp_jpg, mid_frame)
+                    if os.path.exists(temp_jpg):
+                        input_path = temp_jpg
                         is_image = True
                 except: pass
             elif is_r3d:
                 from cli.transcoders.red_wrapper import extract_single_frame
                 try:
-                    extract_single_frame(input_path, temp_png, mid_frame)
-                    if os.path.exists(temp_png):
-                        input_path = temp_png
+                    extract_single_frame(input_path, temp_jpg, mid_frame)
+                    if os.path.exists(temp_jpg):
+                        input_path = temp_jpg
                         is_image = True
                 except: pass
             
@@ -2069,6 +2076,7 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
         
         html_path = os.path.join(reports_dir, "shoot_list_report.html")
         export_html_report(clips, html_path, project_metadata)
+        export_html_editor_report(clips, os.path.join(reports_dir, "shoot_list_report_editor.html"), project_metadata)
         
         gallery_path = os.path.join(reports_dir, "gallery_report.html")
         from cli.exporters import export_gallery_report
@@ -2196,6 +2204,7 @@ class ReportActionRequest(BaseModel):
     dest_dir: str
     report_type: Optional[str] = None
     target_dir: Optional[str] = None
+    report_date: Optional[str] = None
 
 class SyncAutoRequest(BaseModel):
     dest_dir: str
@@ -2394,6 +2403,52 @@ def export_daily_report_endpoint(req: DailyReportRequest):
         "tanggal": tanggal_str
     }
 
+
+@app.post("/api/export_daily_html")
+def export_daily_html_endpoint(req: DailyReportRequest):
+    """Generate a Laporan Harian DIT HTML for the given date (used for iframe preview)."""
+    metadata_path = os.path.join(req.dest_dir, "metadata.json")
+    if not os.path.exists(metadata_path):
+        raise HTTPException(status_code=404, detail="metadata.json not found")
+
+    import json
+    with open(metadata_path, "r") as f:
+        data = json.load(f)
+
+    clips = data.get("clips", [])
+    project_metadata = data.get("project_metadata", {})
+
+    from datetime import datetime
+    try:
+        target_date = datetime.strptime(req.report_date[:10], "%Y-%m-%d").date()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid date format.")
+
+    # Filter clips for daily
+    daily_clips = []
+    for c in clips:
+        cd_str = c.get('shoot_date') or c.get('ingest_date') or ""
+        if cd_str.startswith(req.report_date[:10]):
+            daily_clips.append(c)
+
+    from cli.exporters import _format_tanggal_indonesia, export_html_report
+    tanggal_str = _format_tanggal_indonesia(target_date)
+    safe_date = target_date.strftime("%Y-%m-%d")
+    reports_dir = os.path.join(req.dest_dir, "reports")
+    os.makedirs(reports_dir, exist_ok=True)
+    output_path = os.path.join(reports_dir, f"DIT_Report_Harian_{safe_date}.html")
+
+    try:
+        export_html_report(daily_clips, output_path, project_metadata, report_title="Laporan Harian DIT", date_str=tanggal_str)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to generate daily HTML: {e}")
+
+    return {
+        "status": "success",
+        "file": f"DIT_Report_Harian_{safe_date}.html"
+    }
+
+
 @app.post("/api/reports/open")
 
 def open_report(req: ReportActionRequest):
@@ -2410,6 +2465,15 @@ def open_report(req: ReportActionRequest):
         file_path = daily_pdfs[0] if daily_pdfs else os.path.join(reports_dir, "DIT_Report.pdf")
     elif req.report_type == 'html_shoot':
         file_path = os.path.join(reports_dir, "shoot_list_report.html")
+    elif req.report_type == 'html_editor':
+        file_path = os.path.join(reports_dir, "shoot_list_report_editor.html")
+    elif req.report_type == 'html_daily':
+        if req.report_date:
+            file_path = os.path.join(reports_dir, f"DIT_Report_Harian_{req.report_date}.html")
+        else:
+            import glob
+            daily_htmls = sorted(glob.glob(os.path.join(reports_dir, "DIT_Report_Harian_*.html")), reverse=True)
+            file_path = daily_htmls[0] if daily_htmls else os.path.join(reports_dir, "DIT_Report_Harian_N_A.html")
     elif req.report_type == 'html_gallery':
         file_path = os.path.join(reports_dir, "gallery_report.html")
     elif req.report_type == 'root_folder':
@@ -2614,6 +2678,60 @@ def get_file(path: str):
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="File not found")
     return FileResponse(path)
+
+@app.post("/api/workspace/optimize-stills")
+def optimize_stills(req: OptimizeStillsRequest):
+    if not req.dest_dir or not os.path.exists(req.dest_dir):
+        raise HTTPException(status_code=400, detail="Invalid destination directory")
+    
+    import json
+    from PIL import Image
+
+    def convert_image(png_path):
+        jpg_path = png_path[:-4] + '.jpg'
+        try:
+            img = Image.open(png_path)
+            img = img.convert('RGB')
+            img.save(jpg_path, 'JPEG', quality=90)
+            os.remove(png_path)
+            return True
+        except Exception as e:
+            print(f"Failed to convert {png_path}: {e}")
+            return False
+
+    def update_json(json_path):
+        try:
+            with open(json_path, 'r') as f:
+                content = f.read()
+            
+            new_content = content.replace('_Still.png', '_Still.jpg')
+            new_content = new_content.replace('_RawThumb.png', '_RawThumb.jpg')
+            new_content = new_content.replace('_temp.png', '_temp.jpg')
+            new_content = new_content.replace('_Still_LUT1.png', '_Still_LUT1.jpg')
+            new_content = new_content.replace('_Still_LUT2.png', '_Still_LUT2.jpg')
+            new_content = new_content.replace('_Still_Log.png', '_Still_Log.jpg')
+            
+            if new_content != content:
+                with open(json_path, 'w') as f:
+                    f.write(new_content)
+        except Exception as e:
+            print(f"Failed to update {json_path}: {e}")
+
+    converted_count = 0
+    for root, dirs, files in os.walk(req.dest_dir):
+        for f in files:
+            if f.endswith('.png') and ('_Still' in f or '_RawThumb' in f or '_temp' in f):
+                png_path = os.path.join(root, f)
+                if convert_image(png_path):
+                    converted_count += 1
+                    
+    for root, dirs, files in os.walk(req.dest_dir):
+        for f in files:
+            if f.endswith('.json'):
+                json_path = os.path.join(root, f)
+                update_json(json_path)
+                
+    return {"status": "ok", "converted": converted_count}
 
 @app.get("/api/workspace/{b64_dest_dir}/{rest_of_path:path}")
 def serve_workspace_file(b64_dest_dir: str, rest_of_path: str):

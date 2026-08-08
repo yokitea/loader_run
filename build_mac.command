@@ -13,15 +13,12 @@ cd "$(dirname "$0")"
 echo "Copying RED SDK dylibs..."
 cp -v RED/R3DSDK/R3DSDKv9_2_1/Redistributable/mac/*.dylib cli/transcoders/red/
 
-export MACOSX_DEPLOYMENT_TARGET=10.13
+export MACOSX_DEPLOYMENT_TARGET=10.15
 
-echo "Temporarily hiding Homebrew OpenSSL to ensure Mojave compatibility..."
-mv /usr/local/lib/libcrypto.3.dylib /usr/local/lib/libcrypto.3.dylib.bak 2>/dev/null || true
-mv /usr/local/lib/libssl.3.dylib /usr/local/lib/libssl.3.dylib.bak 2>/dev/null || true
+echo "Cleaning previous build artifacts..."
+rm -rf /tmp/loaderflow_work /tmp/loaderflow_dist /tmp/loaderflow_staging
+
 python3 build.py
-echo "Restoring Homebrew OpenSSL..."
-mv /usr/local/lib/libcrypto.3.dylib.bak /usr/local/lib/libcrypto.3.dylib 2>/dev/null || true
-mv /usr/local/lib/libssl.3.dylib.bak /usr/local/lib/libssl.3.dylib 2>/dev/null || true
 
 echo ""
 echo "Packaging into PKG Installer..."
@@ -30,12 +27,43 @@ if [ -d "/tmp/loaderflow_dist/LoaderFlow.app" ]; then
     echo "Fixing permissions via /tmp staging for exFAT compatibility..."
     rm -rf /tmp/loaderflow_staging
     mkdir -p /tmp/loaderflow_staging
-    cp -r "/tmp/loaderflow_dist/LoaderFlow.app" "/tmp/loaderflow_staging/"
+    ditto "/tmp/loaderflow_dist/LoaderFlow.app" "/tmp/loaderflow_staging/LoaderFlow.app"
     chmod -R 755 "/tmp/loaderflow_staging/LoaderFlow.app"
 
     echo "Running pkgbuild in /tmp to prevent exFAT infinite loops..."
-    pkgbuild --component "/tmp/loaderflow_staging/LoaderFlow.app" --install-location "/Applications" --scripts build_scripts/pkg_scripts "/tmp/loaderflow_staging/LoaderFlow.pkg"
+    pkgbuild --component "/tmp/loaderflow_staging/LoaderFlow.app" --install-location "/Applications" --scripts build_scripts/pkg_scripts "/tmp/loaderflow_staging/LoaderFlow_component.pkg"
     
+    echo "Adding Custom Background to Installer..."
+    productbuild --synthesize --package "/tmp/loaderflow_staging/LoaderFlow_component.pkg" "/tmp/loaderflow_staging/Distribution.xml"
+    
+    mkdir -p "/tmp/loaderflow_staging/resources"
+    cp "/Users/rush/Downloads/backup/splash_concept_tactical_1785846783608.png" "/tmp/loaderflow_staging/resources/background_orig.png"
+    
+    # Use macOS built-in sips to crop the image to the standard installer sidebar aspect ratio (164x314)
+    orig_h=$(sips -g pixelHeight "/tmp/loaderflow_staging/resources/background_orig.png" | tail -n1 | awk '{print $2}')
+    target_w=$(echo "$orig_h * 164 / 314" | bc)
+    sips -c $orig_h $target_w "/tmp/loaderflow_staging/resources/background_orig.png" --out "/tmp/loaderflow_staging/resources/background.png"
+
+    
+    python3 -c "
+import xml.etree.ElementTree as ET
+tree = ET.parse('/tmp/loaderflow_staging/Distribution.xml')
+root = tree.getroot()
+title = ET.Element('title')
+title.text = 'LoaderFlow'
+bg = ET.Element('background', file='background.png', alignment='topleft', scaling='tofit')
+bg.set('mime-type', 'image/png')
+bg_dark = ET.Element('background-darkAqua', file='background.png', alignment='topleft', scaling='tofit')
+bg_dark.set('mime-type', 'image/png')
+root.insert(0, title)
+root.insert(1, bg)
+root.insert(2, bg_dark)
+tree.write('/tmp/loaderflow_staging/Distribution.xml')
+"
+    
+    echo "Building Final PKG..."
+    productbuild --distribution "/tmp/loaderflow_staging/Distribution.xml" --resources "/tmp/loaderflow_staging/resources" --package-path "/tmp/loaderflow_staging" "/tmp/loaderflow_staging/LoaderFlow.pkg"
+
     echo "Copying PKG to dist folder before DMG creation..."
     cp "/tmp/loaderflow_staging/LoaderFlow.pkg" dist/LoaderFlow.pkg
     

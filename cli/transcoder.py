@@ -520,9 +520,9 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     """Extracts a still frame from the middle of the proxy (or an image) and saves as lossless PNG with metadata overlays."""
     base, ext = os.path.splitext(still_path)
     if output_suffix:
-        still_path = f"{base}_{output_suffix}.png"
+        still_path = f"{base}_{output_suffix}.jpg"
     else:
-        still_path = f"{base}.png"
+        still_path = f"{base}.jpg"
 
     os.makedirs(os.path.dirname(still_path), exist_ok=True)
     
@@ -566,7 +566,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     if not is_image:
         base_cmd.extend(["-ss", str(middle_time)])
     base_cmd.extend(["-i", proxy_path, "-vframes", "1"])
-    quality_args = []
+    quality_args = ["-q:v", "2"]
     
     # --- Attempt 1: Full filter chain (LUT + drawtext overlays) ---
     all_filters = []

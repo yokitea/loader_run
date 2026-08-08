@@ -12,3 +12,4 @@ xxhash
 pyaaf2
 numpy
 scipy
+Pillow

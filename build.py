@@ -97,6 +97,73 @@ def download_ffmpeg():
         
     print("FFmpeg ready.")
 
+def build_appimage():
+    if not sys.platform.startswith("linux"):
+        return
+    print("\n--- Building AppImage ---")
+    tool_url = "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage"
+    tool_path = "/tmp/appimagetool.AppImage"
+    
+    if not os.path.exists(tool_path):
+        print("Downloading appimagetool...")
+        try:
+            import urllib.request
+            req = urllib.request.Request(tool_url, headers={'User-Agent': 'Mozilla/5.0'})
+            import ssl
+            context = ssl._create_unverified_context()
+            with urllib.request.urlopen(req, timeout=60, context=context) as response, open(tool_path, 'wb') as out_file:
+                shutil.copyfileobj(response, out_file)
+            os.chmod(tool_path, 0o755)
+        except Exception as e:
+            print(f"Failed to download appimagetool: {e}")
+            return
+            
+    appdir = "dist/LoaderFlow.AppDir"
+    if os.path.exists(appdir):
+        shutil.rmtree(appdir)
+        
+    os.makedirs(f"{appdir}/usr/bin", exist_ok=True)
+    
+    if not os.path.exists("dist/LoaderFlow"):
+        print("Error: PyInstaller output 'dist/LoaderFlow' not found.")
+        return
+        
+    shutil.copy("dist/LoaderFlow", f"{appdir}/usr/bin/LoaderFlow")
+    
+    apprun_content = """#!/bin/bash
+HERE="$(dirname "$(readlink -f "${0}")")"
+export PATH="${HERE}/usr/bin:${PATH}"
+exec "${HERE}/usr/bin/LoaderFlow" "$@"
+"""
+    with open(f"{appdir}/AppRun", "w") as f:
+        f.write(apprun_content)
+    os.chmod(f"{appdir}/AppRun", 0o755)
+    
+    desktop_content = """[Desktop Entry]
+Name=LoaderFlow
+Exec=LoaderFlow
+Icon=loaderflow
+Type=Application
+Categories=Utility;
+"""
+    with open(f"{appdir}/LoaderFlow.desktop", "w") as f:
+        f.write(desktop_content)
+        
+    if os.path.exists("Icon/ICON_LOADERFLOW_FINAL.png"):
+        shutil.copy("Icon/ICON_LOADERFLOW_FINAL.png", f"{appdir}/loaderflow.png")
+    
+    print("Running appimagetool...")
+    env = os.environ.copy()
+    env["ARCH"] = "x86_64"
+    env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
+    try:
+        subprocess.run([tool_path, appdir, "dist/LoaderFlow-Linux-x86_64.AppImage"], env=env, check=True)
+        print("AppImage created successfully in dist/")
+        shutil.rmtree(appdir)
+        os.remove("dist/LoaderFlow")
+    except Exception as e:
+        print(f"Failed to build AppImage: {e}")
+
 def main():
     root_dir = os.path.dirname(os.path.abspath(__file__))
     
@@ -307,6 +374,9 @@ def main():
                 print("Warning: LoaderFlow.iss not found.")
         else:
             print("Warning: Inno Setup compiler (ISCC.exe) not found. Skipping installer build.")
+
+    if sys.platform.startswith("linux"):
+        build_appimage()
 
 if __name__ == "__main__":
     main()

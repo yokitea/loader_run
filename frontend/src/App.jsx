@@ -332,8 +332,12 @@ function App() {
   }
 
   const [activeTab, setActiveTab] = useState(1)
+
+  const [reportPreviewType, setReportPreviewType] = useState('global') // global, editor, daily
+
   const [transcodeQuality, setTranscodeQuality] = useState('prores_proxy')
   const [transcodeResolution, setTranscodeResolution] = useState('1080p')
+  const [renameProxy, setRenameProxy] = useState(false)
   const [cardLutMap, setCardLutMap] = useState({})
   const [isShootListConfirmed, setIsShootListConfirmed] = useState(false)
   const [shootListCardFilter, setShootListCardFilter] = useState('ALL')
@@ -345,6 +349,9 @@ function App() {
   const [shootListFilterLocation, setShootListFilterLocation] = useState('')
   const [shootListFilterIntExt, setShootListFilterIntExt] = useState('')
   const [shootListFilterDate, setShootListFilterDate] = useState('')
+
+
+
   const isConfirmingRef = useRef(false)
   
   const handleCardLutChange = (card, field, value) => {
@@ -361,6 +368,16 @@ function App() {
   const [reportCacheBuster, setReportCacheBuster] = useState(Date.now())
   const [dailyReportDate, setDailyReportDate] = useState(() => new Date().toISOString().split('T')[0])
   const [dailyReportLoading, setDailyReportLoading] = useState(false)
+
+  useEffect(() => {
+    if (reportPreviewType === 'daily' && dailyReportDate && destDir) {
+      fetch('http://127.0.0.1:8000/api/export_daily_html', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dest_dir: destDir, report_date: dailyReportDate })
+      }).then(() => setReportCacheBuster(Date.now())).catch(console.error);
+    }
+  }, [reportPreviewType, dailyReportDate, destDir]);
   const [aboutOpen, setAboutOpen] = useState(false)
   const [trialStatus, setTrialStatus] = useState({ days_remaining: 30, expired: false })
 
@@ -412,7 +429,7 @@ function App() {
   const [searchRating, setSearchRating] = useState("")
   const [searchCard, setSearchCard] = useState("")
   const [scanningDb, setScanningDb] = useState(false)
-  const [thermalSafe, setThermalSafe] = useState(true)
+  const [thermalSafe, setThermalSafe] = useState(false)
   const [proxyStructure, setProxyStructure] = useState(localStorage.getItem("proxyStructure") || "by_card")
   const [playingClip, setPlayingClip] = useState(null)
   const [floatingPreviewClip, setFloatingPreviewClip] = useState(null) // macOS-style floating preview window
@@ -740,10 +757,14 @@ function App() {
   const handleOpenReport = async (reportType) => {
     if (!destDir) return;
     try {
+      const payload = { dest_dir: destDir, report_type: reportType };
+      if (reportType === 'html_daily' && dailyReportDate) {
+        payload.report_date = dailyReportDate;
+      }
       const res = await fetch('http://127.0.0.1:8000/api/reports/open', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dest_dir: destDir, report_type: reportType })
+        body: JSON.stringify(payload)
       });
       if (!res.ok) {
         const data = await res.json();
@@ -903,9 +924,8 @@ function App() {
       setJobId(null)
       
       const allDests = [destDir]
-      if (!isEmergency) {
-        allDests.push(...validAdditionalDirs)
-      }
+      // Push backup dirs to allDests so they show separate progress bars and are properly processed by the backend
+      allDests.push(...validAdditionalDirs)
       
       const res = await fetch('http://127.0.0.1:8000/api/ingest', {
         method: 'POST',
@@ -927,7 +947,7 @@ function App() {
           card_names: [cardName, cardName2].filter(Boolean),
           quick_mode: isEmergency === true,
           force_overwrite: forceOverwrite,
-          backup_dir: isEmergency ? validAdditionalDirs[0] : null
+          backup_dirs: isEmergency ? validAdditionalDirs : []
         })
       })
       const data = await res.json()
@@ -1070,7 +1090,9 @@ function App() {
           lut: standaloneLut === 'custom_file' ? null : (standaloneLut || null), 
           engine: engine,
           quality: transcodeQuality,
-          resolution: transcodeResolution
+          resolution: transcodeResolution,
+          rename_proxy: renameProxy,
+          rename_template: localStorage.getItem('loaderflow_rename_template') || "{basename}_SC{scene}_SH{shot}_TK{take}"
         })
       });
       const data = await res.json();
@@ -1136,6 +1158,8 @@ function App() {
         stills_structure: stillsStructure,
         quality: transcodeQuality,
         resolution: transcodeResolution,
+        rename_proxy: renameProxy,
+        rename_template: localStorage.getItem('loaderflow_rename_template') || "{basename}_SC{scene}_SH{shot}_TK{take}",
         skip_existing: skipExisting,
         selected_cards: selectedCards,
         card_lut_map: cardLutMap
@@ -2176,10 +2200,6 @@ function App() {
               <div style={{ background: 'rgba(0,0,0,0.2)', padding: '1.5rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                   <h3 style={{ color: 'var(--accent)', fontSize: '1.1rem', margin: 0 }}>⚙️ Render Transcode</h3>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                    <input type="checkbox" checked={isTranscodeStandalone} onChange={(e) => setIsTranscodeStandalone(e.target.checked)} />
-                    Standalone Mode (Single File)
-                  </label>
                 </div>
                 
               {isTranscodeStandalone ? (
@@ -2282,9 +2302,16 @@ function App() {
                     </label>
                   </div>
 
-                  <div style={{ display: 'flex', gap: '1rem', marginTop: '1rem' }}>
-                    <button className="btn" style={{ background: 'var(--warning)', color: 'black', fontWeight: 'bold' }} onClick={handleTranscodeSingle} disabled={progressState?.status === 'running' || !standaloneTranscodeSrc || !destDir}>
-                      <><Clapperboard size={16} /> Start Standalone Transcode</>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', alignItems: 'flex-end', marginTop: '1.5rem' }}>
+                    <button className="btn btn-primary" onClick={handleTranscodeSingle} disabled={progressState?.status === 'running' || !standaloneTranscodeSrc || !destDir} style={{ fontWeight: 'bold', minWidth: '220px' }}>
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <Clapperboard size={16} /> TRANSCODE
+                      </span>
+                    </button>
+                    <button className="btn" onClick={() => setIsTranscodeStandalone(false)} style={{ background: 'var(--warning)', color: 'black', fontWeight: 'bold', minWidth: '220px' }}>
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <Clapperboard size={16} /> SINGLE TRANSCODE
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -2348,6 +2375,10 @@ function App() {
                       <option value="by_scene_take">By Scene & Take</option>
                     </select>
                   </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', background: 'rgba(234, 88, 12, 0.1)', padding: '0.2rem 0.5rem', borderRadius: '4px', border: '1px solid rgba(234, 88, 12, 0.3)' }}>
+                    <input type="checkbox" checked={renameProxy} onChange={(e) => setRenameProxy(e.target.checked)} />
+                    <span style={{color: 'var(--accent)'}}>Auto-Rename (Template)</span>
+                  </label>
                   <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }} data-tooltip={t('tooltips').thermalSafe}>
                     <input type="checkbox" checked={thermalSafe} onChange={(e) => setThermalSafe(e.target.checked)} />
                     {t('thermalSafeLabel')}
@@ -2358,11 +2389,11 @@ function App() {
                   <label>Transcode Engine</label>
                   <div className="input-row" style={{ gap: '1.5rem', color: 'var(--text-muted)' }}>
                     <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                      <input type="radio" name="engine" value="ffmpeg" checked={engine === 'ffmpeg'} onChange={() => setEngine('ffmpeg')} />
+                      <input type="checkbox" name="engine" value="ffmpeg" checked={engine === 'ffmpeg'} onChange={() => setEngine('ffmpeg')} />
                       FFmpeg (Fast, Standard)
                     </label>
                     <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                      <input type="radio" name="engine" value="resolve" checked={engine === 'resolve'} onChange={() => setEngine('resolve')} />
+                      <input type="checkbox" name="engine" value="resolve" checked={engine === 'resolve'} onChange={() => setEngine('resolve')} />
                       DaVinci Resolve (All RAW Formats)
                     </label>
                   </div>
@@ -2475,9 +2506,21 @@ function App() {
                       </button>
                     </div>
                   </div>
-                  <button className="btn btn-primary" onClick={handleTranscode} disabled={progressState?.status === 'running' || clips.length === 0} style={{ fontWeight: 'bold', minWidth: '200px', alignSelf: 'flex-end' }}>
-                    <><Clapperboard size={16} /> Transcode Video</>
-                  </button>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', alignItems: 'flex-end', marginTop: '1.5rem' }}>
+                    <button className="btn btn-primary" onClick={handleTranscode} disabled={progressState?.status === 'running' || clips.length === 0} style={{ fontWeight: 'bold', minWidth: '220px' }}>
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <div style={{ display: 'flex' }}>
+                          <Clapperboard size={16} /><Clapperboard size={16} style={{ marginLeft: '-8px' }} />
+                        </div>
+                        BATCH TRANSCODE
+                      </span>
+                    </button>
+                    <button className="btn btn-secondary" onClick={() => setIsTranscodeStandalone(true)} style={{ fontWeight: 'bold', minWidth: '220px', background: 'transparent', borderColor: '#333' }}>
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <Clapperboard size={16} /> SINGLE TRANSCODE
+                      </span>
+                    </button>
+                  </div>
                 </div>
                 
                 {syncReport && (syncReport.unmatched_clips?.length > 0 || syncReport.error_clips?.length > 0 || syncReport.synced_clips?.length > 0) && (
@@ -2887,9 +2930,9 @@ function App() {
                           fontSize: '0.75rem',
                           fontWeight: 'bold',
                           cursor: 'pointer',
-                          background: shootListCardFilter === 'ALL' ? 'var(--accent-orange)' : '#27272a',
+                          background: shootListCardFilter === 'ALL' ? 'var(--accent)' : '#27272a',
                           color: shootListCardFilter === 'ALL' ? '#ffffff' : '#a1a1aa',
-                          border: shootListCardFilter === 'ALL' ? '1px solid var(--accent-orange)' : '1px solid #3f3f46',
+                          border: shootListCardFilter === 'ALL' ? '1px solid var(--accent)' : '1px solid #3f3f46',
                           transition: 'all 0.15s ease'
                         }}
                       >
@@ -2911,9 +2954,9 @@ function App() {
                               fontSize: '0.75rem',
                               fontWeight: 'bold',
                               cursor: 'pointer',
-                              background: isActive ? 'var(--accent-orange)' : '#27272a',
+                              background: isActive ? 'var(--accent)' : '#27272a',
                               color: isActive ? '#ffffff' : '#e4e4e7',
-                              border: isActive ? '1px solid var(--accent-orange)' : '1px solid #3f3f46',
+                              border: isActive ? '1px solid var(--accent)' : '1px solid #3f3f46',
                               transition: 'all 0.15s ease'
                             }}
                           >
@@ -3149,12 +3192,15 @@ function App() {
                               ></textarea>
                             </div>
                             <div className="input-row" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                              <input 
-                                type="checkbox" 
-                                checked={clip.is_ot || false} 
-                                onChange={(e) => handleTagUpdate(clip.id, 'is_ot', e.target.checked)}
-                                disabled={!!clip.moved_to}
-                              />
+                              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                                <input 
+                                  type="checkbox" 
+                                  checked={clip.is_ot || false} 
+                                  onChange={(e) => handleTagUpdate(clip.id, 'is_ot', e.target.checked)}
+                                  disabled={!!clip.moved_to}
+                                />
+                                <span>Over Time</span>
+                              </label>
                             </div>
                             </div>
                           </div>
@@ -3172,48 +3218,83 @@ function App() {
         <div style={{ display: activeTab === 6 ? 'block' : 'none', height: '100%' }}>
           {reportsAvailable ? (
             <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
-              {/* ── Baris 1: Aksi laporan utama ─────────────────────────── */}
-              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.5rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--accent)', textTransform: 'uppercase', letterSpacing: 1, whiteSpace: 'nowrap' }}><span style={{display: "flex", alignItems: "center", gap: "0.25rem"}}><FileText size={16} /> PDF GLOBAL:</span></span>
-                <button className="btn btn-secondary" onClick={() => handleOpenReport('pdf')} style={{ flex: 1 }}><><ClipboardList size={16} /> Open DIT Report (Global)</></button>
-                <button className="btn btn-secondary" onClick={() => handleOpenReport('pdf_editor')} style={{ flex: 1 }}><><Clapperboard size={16} /> Open Editor Report (Per Scene)</></button>
-                <button className="btn btn-secondary" onClick={() => handleOpenReport('html_shoot')} style={{ flex: 1 }}><><Globe size={16} /> Open External View (Browser)</></button>
-                <button className="btn btn-success" onClick={() => openPicker('export_reports_dest')} style={{ flex: 1 }}><><Save size={16} /> Copy to Flashdisk/Drive</></button>
-                <button className="btn btn-success" onClick={() => handleOpenReport('root_folder')} style={{ flex: 1 }}><><FolderOpen size={16} /> Buka Folder di Finder</></button>
-                <button className="btn btn-secondary" onClick={() => openPicker('fcp_export')} style={{ flex: 1, borderColor: '#E86A25', color: '#E86A25' }}><><Video size={16} /> Export to FCP (XML)</></button>
-                <button className="btn btn-success" onClick={handleResolve} disabled={clips.length === 0} style={{ flex: 1 }}><><Video size={16} /> Send to DaVinci Resolve</></button>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', padding: '0.75rem', background: 'var(--panel-bg)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                
+                {/* Left: Preview Selector */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: 1 }}>Preview Report:</span>
+                  <select 
+                    value={reportPreviewType} 
+                    onChange={(e) => setReportPreviewType(e.target.value)}
+                    style={{ padding: '0.5rem', borderRadius: '4px', background: '#1c1c1e', border: '1px solid var(--border-color)', color: 'var(--text-main)', minWidth: '220px' }}
+                  >
+                    <option value="global">Global Report (By Card)</option>
+                    <option value="editor">Editor Report (By Scene)</option>
+                    <option value="daily">Daily Report (By Date)</option>
+                  </select>
+
+                  {reportPreviewType === 'daily' && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <input
+                        type="date"
+                        value={dailyReportDate}
+                        onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
+                        onChange={e => setDailyReportDate(e.target.value)}
+                        style={{ background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.45rem' }}
+                      />
+                    </div>
+                  )}
+
+                  <button 
+                    className="btn btn-primary"
+                    onClick={() => {
+                      if (reportPreviewType === 'global') handleOpenReport('pdf');
+                      else if (reportPreviewType === 'editor') handleOpenReport('pdf_editor');
+                      else if (reportPreviewType === 'daily') handleGenerateDailyReport();
+                    }}
+                    disabled={reportPreviewType === 'daily' && (!dailyReportDate || dailyReportLoading)}
+                    style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600, padding: '0.5rem 1.5rem', background: 'var(--accent)', color: '#000', whiteSpace: 'nowrap' }}
+                  >
+                    <FileText size={18} />
+                    {reportPreviewType === 'daily' && dailyReportLoading ? 'Generating...' : 'CREATE PDF'}
+                  </button>
+                </div>
+
+                {/* Right: Actions */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                  <select 
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === 'html') {
+                        if (reportPreviewType === 'editor') handleOpenReport('html_editor');
+                        else if (reportPreviewType === 'daily') handleOpenReport('html_daily');
+                        else handleOpenReport('html_shoot');
+                      }
+                      else if (val === 'folder') handleOpenReport('root_folder');
+                      else if (val === 'flashdisk') openPicker('export_reports_dest');
+                      else if (val === 'fcp') openPicker('fcp_export');
+                      else if (val === 'davinci') handleResolve();
+                      e.target.value = '';
+                    }}
+                    style={{ padding: '0.5rem', borderRadius: '4px', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-main)' }}
+                  >
+                    <option value="">⚙️ Export Metadata...</option>
+                    <option value="html">Open External View (Browser)</option>
+                    <option value="folder">Buka Folder di Finder</option>
+                    <option value="flashdisk">Copy to Flashdisk/Drive</option>
+                    <option value="fcp">Export to FCP (XML)</option>
+                    <option value="davinci">Send to DaVinci Resolve</option>
+                  </select>
+                </div>
+
               </div>
-              {/* ── Baris 2: Laporan Harian ──────────────────────────────── */}
-              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem', padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.7rem', fontWeight: 600, color: '#F59E0B', textTransform: 'uppercase', letterSpacing: 1, whiteSpace: 'nowrap' }}>📅 LAPORAN HARIAN:</span>
-                <input
-                  type="date"
-                  id="daily-report-date"
-                  value={dailyReportDate}
-                  onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
-                  onChange={e => setDailyReportDate(e.target.value)}
-                  style={{
-                    background: 'var(--input-bg, #1a1a2e)', color: 'var(--text-main)', border: '1px solid var(--border)',
-                    borderRadius: '6px', padding: '0.35rem 0.6rem', fontSize: '0.85rem', cursor: 'pointer'
-                  }}
-                />
-                <button
-                  className="btn btn-warning"
-                  onClick={handleGenerateDailyReport}
-                  disabled={dailyReportLoading || !dailyReportDate}
-                  style={{ minWidth: 200, fontWeight: 700, background: '#F59E0B', color: '#000', border: 'none' }}
-                >
-                  {dailyReportLoading ? '⏳ Generating...' : '📅 Generate & Open Laporan Harian'}
-                </button>
-                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
-                  Hanya menampilkan card yang syuting di tanggal tersebut
-                </span>
-              </div>
+
               <iframe
-                src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/shoot_list_report.html?t=${reportCacheBuster}`}
+                src={'http://127.0.0.1:8000/api/workspace/' + btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_') + '/reports/' + (reportPreviewType === 'editor' ? 'shoot_list_report_editor.html' : reportPreviewType === 'daily' ? 'DIT_Report_Harian_' + dailyReportDate + '.html' : 'shoot_list_report.html') + '?t=' + reportCacheBuster}
                 className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }}
                 title="Shoot List"
               />
+
             </div>
           ) : (
             <div className="panel">
@@ -3244,7 +3325,7 @@ function App() {
                         window.pywebview.api.close_gallery_external();
                       }
                       btn.classList.remove('active-ext');
-                      btn.innerHTML = '🖥️ Buka External Monitor';
+                      btn.innerHTML = '🖥️ External Monitor';
                       btn.style.backgroundColor = '';
                       btn.style.color = '';
                     } else {
@@ -3255,11 +3336,11 @@ function App() {
                         handleOpenReport(galleryReportType);
                       }
                       btn.classList.add('active-ext');
-                      btn.innerHTML = '🖥️ Tutup External Monitor';
+                      btn.innerHTML = '🖥️ External Monitor';
                       btn.style.backgroundColor = '#fba84a';
                       btn.style.color = '#000000';
                     }
-                  }} style={{ fontSize: '11px', padding: '4px 8px' }}>🖥️ Buka External Monitor</button>
+                  }} style={{ fontSize: '11px', padding: '4px 8px' }}>🖥️ External Monitor</button>
                 </div>
               </div>
             )
@@ -3569,9 +3650,9 @@ function App() {
                     style={{
                       display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
                       padding: '10px 14px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px',
-                      background: newProjectType === 'movie' ? 'var(--accent-orange)' : '#262626',
+                      background: newProjectType === 'movie' ? 'var(--accent)' : '#262626',
                       color: newProjectType === 'movie' ? '#ffffff' : '#9ca3af',
-                      border: newProjectType === 'movie' ? '1px solid var(--accent-orange)' : '1px solid #374151',
+                      border: newProjectType === 'movie' ? '1px solid var(--accent)' : '1px solid #374151',
                       boxShadow: newProjectType === 'movie' ? '0 0 12px rgba(249, 115, 22, 0.4)' : 'none',
                       transition: 'all 0.15s ease'
                     }}
@@ -3584,9 +3665,9 @@ function App() {
                     style={{
                       display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
                       padding: '10px 14px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px',
-                      background: newProjectType === 'series' ? 'var(--accent-orange)' : '#262626',
+                      background: newProjectType === 'series' ? 'var(--accent)' : '#262626',
                       color: newProjectType === 'series' ? '#ffffff' : '#9ca3af',
-                      border: newProjectType === 'series' ? '1px solid var(--accent-orange)' : '1px solid #374151',
+                      border: newProjectType === 'series' ? '1px solid var(--accent)' : '1px solid #374151',
                       boxShadow: newProjectType === 'series' ? '0 0 12px rgba(249, 115, 22, 0.4)' : 'none',
                       transition: 'all 0.15s ease'
                     }}
@@ -3677,7 +3758,7 @@ function App() {
           </div>
         </div>
       )}
-      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} lang={lang} toggleLanguage={toggleLanguage} />}
+      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} lang={lang} toggleLanguage={toggleLanguage} destDir={destDir} />}
       
       <FilePicker 
         isOpen={pickerOpen} 

@@ -35,22 +35,39 @@ def add_ffmpeg_to_path():
                 os.environ["PATH"] = bin_dir + os.pathsep + os.environ["PATH"]
                 break
 
-def generate_proxy_filename(clip, rename=False, suffix="_Proxy"):
+def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{basename}_SC{scene}_SH{shot}_TK{take}"):
     """Generates the proxy filename based on metadata if rename is True."""
-    base_name, _ = os.path.splitext(clip["name"])
+    import re
+    
+    base_name, _ = os.path.splitext(clip.get("name", ""))
     if not rename:
         return f"{base_name}{suffix}"
     
-    parts = []
-    if clip.get("card"): parts.append(f"Card_{clip['card']}")
-    if clip.get("scene"): parts.append(f"Scene_{clip['scene']}")
-    if clip.get("shot"): parts.append(f"Shot_{clip['shot']}")
-    if clip.get("take"): parts.append(f"Take_{clip['take']}")
+    if not template:
+        template = "{basename}_SC{scene}_SH{shot}_TK{take}"
+        
+    result = template
+    # Replace available tags
+    result = result.replace("{basename}", base_name)
+    result = result.replace("{scene}", str(clip.get("scene") or ""))
+    result = result.replace("{shot}", str(clip.get("shot") or ""))
+    result = result.replace("{take}", str(clip.get("take") or ""))
+    result = result.replace("{card}", str(clip.get("card") or ""))
+    result = result.replace("{camera}", str(clip.get("camera") or ""))
     
-    if not parts:
+    # Cleanup empty tags that might leave dangling prefixes from default template
+    if not clip.get("scene"): result = re.sub(r'SC(?=_|$)', '', result)
+    if not clip.get("shot"): result = re.sub(r'SH(?=_|$)', '', result)
+    if not clip.get("take"): result = re.sub(r'TK(?=_|$)', '', result)
+    
+    # General cleanup for multiple or dangling underscores
+    result = re.sub(r'_+', '_', result)
+    result = result.strip('_')
+    
+    if not result:
         return f"{base_name}{suffix}"
     
-    return "_".join(parts)
+    return f"{result}{suffix}" 
 
 def clean_ffmpeg_lut(lut_path, dest_dir):
     if not lut_path or not os.path.exists(lut_path):

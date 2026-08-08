@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 
-export default function Settings({ onClose, lang, toggleLanguage }) {
+export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
   const [engines, setEngines] = useState(null);
   const [installing, setInstalling] = useState(null);
   const [error, setError] = useState(null);
@@ -10,6 +10,31 @@ export default function Settings({ onClose, lang, toggleLanguage }) {
   const [lutStatus, setLutStatus] = useState(null);
   
   const [overrideLoaderName, setOverrideLoaderName] = useState(localStorage.getItem("overrideLoaderName") || "");
+  const [renameTemplate, setRenameTemplate] = useState(localStorage.getItem("loaderflow_rename_template") || "{basename}_SC{scene}_SH{shot}_TK{take}");
+
+  const [optimizing, setOptimizing] = useState(false);
+  const [optimizeResult, setOptimizeResult] = useState(null);
+
+  const handleOptimizeStills = async () => {
+    if (!destDir) return;
+    setOptimizing(true);
+    setOptimizeResult(null);
+    try {
+      const res = await fetch("http://127.0.0.1:8000/api/workspace/optimize-stills", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dest_dir: destDir })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Optimization failed");
+      setOptimizeResult({ success: true, message: `Converted ${data.converted} PNGs to JPG.` });
+    } catch (err) {
+      console.error(err);
+      setOptimizeResult({ success: false, message: err.message });
+    } finally {
+      setOptimizing(false);
+    }
+  };
 
   const handleOverrideLoaderChange = (e) => {
     const val = e.target.value;
@@ -17,6 +42,12 @@ export default function Settings({ onClose, lang, toggleLanguage }) {
     localStorage.setItem("overrideLoaderName", val);
     // Dispatch event so App.jsx can listen to it if needed
     window.dispatchEvent(new Event('storage'));
+  };
+
+  const handleRenameTemplateChange = (e) => {
+    const val = e.target.value;
+    setRenameTemplate(val);
+    localStorage.setItem("loaderflow_rename_template", val);
   };
 
   const fetchEngines = async () => {
@@ -265,6 +296,24 @@ export default function Settings({ onClose, lang, toggleLanguage }) {
 
           <div style={{...styles.engineCard, marginTop: '16px'}}>
             <div style={styles.engineInfo}>
+              <div style={styles.engineTitle}>Proxy Naming Template</div>
+              <div style={styles.engineDesc}>
+                Customize the output filename for proxies. Available variables:<br/>
+                <span style={{color: '#a1a1aa', fontSize: '10px'}}>{'{basename}, {scene}, {shot}, {take}, {card}, {camera}'}</span>
+              </div>
+            </div>
+            <div style={styles.engineAction}>
+              <input autoComplete="off" spellCheck="false" 
+                type="text" 
+                value={renameTemplate}
+                onChange={handleRenameTemplateChange}
+                style={{ padding: '8px', borderRadius: '4px', border: '1px solid #404040', background: '#1a1a1e', color: '#fff', width: '200px', fontFamily: 'monospace', fontSize: '11px' }}
+              />
+            </div>
+          </div>
+
+          <div style={{...styles.engineCard, marginTop: '16px'}}>
+            <div style={styles.engineInfo}>
               <div style={styles.engineTitle}>Application Language (Tooltips)</div>
               <div style={styles.engineDesc}>
                 Switch tooltip language between English (Default) and Bahasa Indonesia.
@@ -273,6 +322,30 @@ export default function Settings({ onClose, lang, toggleLanguage }) {
             <div style={styles.engineAction}>
               <button style={styles.btnSecondary} onClick={toggleLanguage}>
                 {lang === 'id' ? '🇮🇩 Bahasa Indonesia' : '🇺🇸 English'}
+              </button>
+            </div>
+          </div>
+
+          <div style={{...styles.engineCard, marginTop: '16px'}}>
+            <div style={styles.engineInfo}>
+              <div style={styles.engineTitle}>Storage Optimization</div>
+              <div style={styles.engineDesc}>
+                Convert legacy PNG stills to JPG in the currently opened project to save disk space.<br/>
+                <span style={{color: '#a1a1aa', fontSize: '10px'}}>{destDir ? `Project: ${destDir}` : 'No project opened.'}</span>
+              </div>
+              {optimizeResult && (
+                <div style={{ fontSize: '12px', marginTop: '4px', color: optimizeResult.success ? '#10b981' : '#ef4444' }}>
+                  {optimizeResult.message}
+                </div>
+              )}
+            </div>
+            <div style={styles.engineAction}>
+              <button 
+                style={(!destDir || optimizing) ? styles.btnDisabled : styles.btnSecondary} 
+                onClick={handleOptimizeStills}
+                disabled={!destDir || optimizing}
+              >
+                {optimizing ? 'Converting...' : 'Convert PNG to JPG'}
               </button>
             </div>
           </div>

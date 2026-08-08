@@ -9,6 +9,7 @@ import json
 import subprocess
 import math
 import uuid
+from api.config_manager import get_ffmpeg_path
 
 # --- Timecode Helpers ---
 
@@ -448,8 +449,13 @@ def extract_quick_thumbnail(video_path, still_path, duration_seconds):
     """Uses ffmpeg or custom RAW transcoders to extract a quick thumbnail."""
     os.makedirs(os.path.dirname(still_path), exist_ok=True)
     
-    # Calculate middle frame index or time
-    middle_time = duration_seconds / 2.0
+    # Calculate middle frame index or time; ensure non-zero seek
+    if duration_seconds and duration_seconds > 2.0:
+        middle_time = duration_seconds / 2.0
+    elif duration_seconds and duration_seconds > 0.0:
+        middle_time = duration_seconds * 0.1
+    else:
+        middle_time = 0.0  # will try fallback seeks
     
     lower_path = video_path.lower()
     
@@ -483,18 +489,33 @@ def extract_quick_thumbnail(video_path, still_path, duration_seconds):
         else:
             # Standard video formats using native FFmpeg
             base, _ = os.path.splitext(still_path)
-            still_path = f"{base}.png"
-            cmd = [
-                get_ffmpeg_path(),
-                "-y",
-                "-ss", f"{middle_time:.3f}",
-                "-i", video_path,
-                "-vframes", "1",
-                "-vf", "scale=640:-1",
-                still_path
-            ]
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            return True
+            still_path = f"{base}.jpg"
+            
+            # Try multiple seek times as fallback
+            seek_times = [middle_time]
+            if middle_time != 0.0:
+                seek_times.append(0.0)  # try start if middle fails
+            seek_times += [1.0, 2.0]   # absolute fallbacks
+            
+            for seek_t in seek_times:
+                cmd = [
+                    get_ffmpeg_path(),
+                    "-y",
+                    "-ss", f"{seek_t:.3f}",
+                    "-i", video_path,
+                    "-vframes", "1",
+                    "-vf", "scale=640:-1",
+                    still_path
+                ]
+                result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                if result.returncode == 0 and os.path.exists(still_path) and os.path.getsize(still_path) > 0:
+                    return True
+                # Log ffmpeg error for debugging
+                err = result.stderr.decode('utf-8', errors='replace')[-300:] if result.stderr else ""
+                print(f"Warning: ffmpeg thumbnail attempt at {seek_t:.1f}s failed for {video_path}: {err}", file=sys.stderr)
+            
+            print(f"Warning: All thumbnail attempts failed for {video_path}", file=sys.stderr)
+            return False
             
     except Exception as e:
         print(f"Warning: Failed to extract thumbnail for {video_path}: {e}", file=sys.stderr)
@@ -537,7 +558,7 @@ def generate_mhl(dest_dir, hash_name, clips):
         f.write("\n".join(xml_lines))
 
 
-def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None, ingest_type="camera", card_name=None, quick_mode=False, backup_dir=None, force_overwrite=False):
+def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None, ingest_type="camera", card_name=None, quick_mode=False, backup_dirs=None, force_overwrite=False):
     """
     Recursively scans src_dir for video/audio clips, copies them to dest_dirs preserving folder structure relative to src_dir,
     and returns a list of clip metadata dictionaries.
@@ -568,12 +589,13 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
         src_dir = os.path.dirname(original_src_dir) # Adjust src_dir for relative path calculations below
     else:
         for root, dirs, files in os.walk(src_dir):
-            if quick_mode and backup_dir:
+            if quick_mode and backup_dirs:
                 if is_rdc_direct:
                     rel_root = os.path.join(os.path.basename(original_src_dir), os.path.relpath(root, original_src_dir))
                 else:
                     rel_root = os.path.relpath(root, original_src_dir)
-                os.makedirs(os.path.join(backup_dir, rel_root), exist_ok=True)
+                for b_dir in backup_dirs:
+                    os.makedirs(os.path.join(b_dir, rel_root), exist_ok=True)
             for file in files:
                 if file.startswith('.'):
                     continue
@@ -614,14 +636,15 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
             current_dest_files.extend([os.path.join(dest_dir, rel_path) for dest_dir in dest_dirs])
             current_dest_dirs.extend(dest_dirs)
             
-        if quick_mode and backup_dir:
+        if quick_mode and backup_dirs:
             # Backup keeps the exact relative path from original_src_dir to preserve DCIM/ etc.
             if is_rdc_direct:
                 backup_rel = os.path.join(os.path.basename(original_src_dir), os.path.relpath(src_file, original_src_dir))
             else:
                 backup_rel = os.path.relpath(src_file, original_src_dir)
-            current_dest_files.append(os.path.join(backup_dir, backup_rel))
-            current_dest_dirs.append(dest_dirs[0]) # Map backup progress to the first dest progress bar
+            for b_dir in backup_dirs:
+                current_dest_files.append(os.path.join(b_dir, backup_rel))
+                current_dest_dirs.append(b_dir)  # Map progress to each backup's own bar
             
         if not current_dest_files:
             continue
@@ -705,7 +728,7 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
                             meta["end_tc"] = calculate_end_tc(meta["start_tc"], meta["duration_seconds"], meta["fps"])
                     except Exception as e:
                         print(f"BRAW Metadata extraction failed: {e}", file=sys.stderr)
-        # Extract quick preview thumbnail (only for video, only for first destination)
+        # Extract quick preview thumbnail: prefer dest file, fallback to source if not yet available
         still_path = ""
         if ingest_type == "camera":
             base_name, _ = os.path.splitext(filename)
@@ -713,8 +736,14 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
             if card_name:
                 actual_stills_dir = os.path.join(actual_stills_dir, card_name)
             os.makedirs(actual_stills_dir, exist_ok=True)
-            still_path = os.path.join(actual_stills_dir, f"{base_name}_RawThumb.png")
-            extract_quick_thumbnail(dest_video_path, still_path, meta["duration_seconds"])
+            still_path = os.path.join(actual_stills_dir, f"{base_name}_RawThumb.jpg")
+            # Prefer source file for thumbnail in quick_mode (faster, avoids waiting for copy to finish)
+            thumb_src = src_file if quick_mode else dest_video_path
+            if not os.path.exists(thumb_src):
+                thumb_src = dest_video_path
+            if not os.path.exists(thumb_src):
+                thumb_src = src_file
+            extract_quick_thumbnail(thumb_src, still_path, meta["duration_seconds"])
 
         # Create clip data
         clip_data = {
