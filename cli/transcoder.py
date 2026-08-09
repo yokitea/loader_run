@@ -465,48 +465,70 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             if os.path.exists(web_proxy_path) and os.path.getsize(web_proxy_path) > 0:
                 print(f'Web proxy already exists, skipping: {web_proxy_path}', file=sys.stderr)
             else:
-                print(f'Generating web preview proxy for {output_path}...', file=sys.stderr)
-                is_mac = sys.platform.startswith("darwin")
-                if is_mac:
-                    web_cmd = [
-                        get_ffmpeg_path(), '-y', '-i', output_path,
-                        "-c:v", "h264_videotoolbox",
-                        "-allow_sw", "1",
-                        "-b:v", "2000k",
-                        "-vf", "scale=-2:540",
-                        "-pix_fmt", "yuv420p",
-                        "-color_primaries", "bt709",
-                        "-color_trc", "bt709",
-                        "-colorspace", "bt709",
-                        "-color_range", "tv",
-                        "-c:a", "aac", "-b:a", "128k",
-                        "-movflags", "+faststart",
-                        web_proxy_path
-                    ]
-                else:
-                    web_cmd = [
-                        get_ffmpeg_path(), '-y', '-i', output_path,
-                        "-c:v", "libx264",
-                        "-preset", "ultrafast",
-                        "-crf", "28",
-                        "-vf", "scale=-2:540",
-                        "-pix_fmt", "yuv420p",
-                        "-color_primaries", "bt709",
-                        "-color_trc", "bt709",
-                        "-colorspace", "bt709",
-                        "-color_range", "tv",
-                        "-c:a", "aac", "-b:a", "128k",
-                        "-movflags", "+faststart",
-                        web_proxy_path
-                    ]
-                try:
-                    subprocess.run(web_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-                    print(f'Web proxy generated: {web_proxy_path}', file=sys.stderr)
-                except Exception as e:
-                    print(f'Warning: Failed to generate web proxy for {output_path}: {e}', file=sys.stderr)
+                # Run web proxy generation in a background thread so it doesn't
+                # block the main transcode queue (next clip starts immediately).
+                def _generate_web_proxy(src, dst, _cancel_event=cancel_event):
+                    if _cancel_event and _cancel_event.is_set():
+                        return
+                    print(f'[BG] Generating web proxy: {dst}', file=sys.stderr)
+                    is_mac = sys.platform.startswith("darwin")
+                    if is_mac:
+                        web_cmd = [
+                            get_ffmpeg_path(), '-y', '-i', src,
+                            "-c:v", "h264_videotoolbox",
+                            "-allow_sw", "1",
+                            "-b:v", "2000k",
+                            "-vf", "scale=-2:540",
+                            "-pix_fmt", "yuv420p",
+                            "-color_primaries", "bt709",
+                            "-color_trc", "bt709",
+                            "-colorspace", "bt709",
+                            "-color_range", "tv",
+                            "-c:a", "aac", "-b:a", "128k",
+                            "-movflags", "+faststart",
+                            dst
+                        ]
+                    else:
+                        web_cmd = [
+                            get_ffmpeg_path(), '-y', '-i', src,
+                            "-c:v", "libx264",
+                            "-preset", "ultrafast",
+                            "-crf", "28",
+                            "-vf", "scale=-2:540",
+                            "-pix_fmt", "yuv420p",
+                            "-color_primaries", "bt709",
+                            "-color_trc", "bt709",
+                            "-colorspace", "bt709",
+                            "-color_range", "tv",
+                            "-c:a", "aac", "-b:a", "128k",
+                            "-movflags", "+faststart",
+                            dst
+                        ]
+                    try:
+                        proc = subprocess.Popen(web_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        # Poll cancel_event so we can kill FFmpeg if user cancels
+                        while proc.poll() is None:
+                            if _cancel_event and _cancel_event.is_set():
+                                proc.kill()
+                                proc.wait()
+                                if os.path.exists(dst):
+                                    try: os.remove(dst)
+                                    except: pass
+                                print(f'[BG] Web proxy cancelled: {dst}', file=sys.stderr)
+                                return
+                            time.sleep(0.5)
+                        if proc.returncode == 0:
+                            print(f'[BG] Web proxy done: {dst}', file=sys.stderr)
+                        else:
+                            print(f'[BG] Web proxy failed (code {proc.returncode}): {dst}', file=sys.stderr)
+                    except Exception as e:
+                        print(f'[BG] Web proxy error: {e}', file=sys.stderr)
 
+                t = threading.Thread(target=_generate_web_proxy, args=(output_path, web_proxy_path), daemon=True)
+                t.start()
 
         return True
+
     except (subprocess.CalledProcessError, FileNotFoundError, Exception) as e:
         print(f"Error transcoding {input_path}: {e}", file=sys.stderr)
         if 'output_path' in locals() and os.path.exists(output_path):
