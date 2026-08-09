@@ -176,10 +176,13 @@ Atau gunakan flag `APPIMAGE_EXTRACT_AND_RUN=1` (sudah di-set otomatis di `build.
 sudo dnf install -y glib2 gsettings-desktop-schemas
 ```
 
-### Transcode sangat lambat (encoding web proxy)
+### Error: Playback Video Proxy (ProRes/DNxHR) Blank/Hitam di Linux
 
-Ini normal untuk klip yang **belum punya** `_web.mp4`. Untuk klip yang sudah di-transcode sebelumnya, aktifkan **Skip Existing** di panel Transcode supaya LoaderFlow melewati re-encoding.
+Berbeda dengan Mac (AVFoundation), browser engine bawaan Linux (WebKitGTK) tidak bisa membaca ProRes secara native secara default. Agar proxy ProRes bisa di-play mulus tanpa perlu file ganda (_web.mp4), install GStreamer LibAV:
 
+```bash
+sudo dnf install -y gstreamer1-plugin-libav
+```
 ---
 
 ## Catatan Penting untuk Rocky Linux

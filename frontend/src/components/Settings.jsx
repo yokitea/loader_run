@@ -258,7 +258,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
           </p>
           <div style={styles.engineCard}>
             <div style={styles.engineInfo}>
-              <div style={styles.engineTitle}>LUT Library ({navigator.userAgent.indexOf('Win') > -1 ? '~/Videos/LoaderFlow_LUTs/' : '~/Movies/LoaderFlow_LUTs/'})</div>
+              <div style={styles.engineTitle}>LUT Library ({navigator.userAgent.indexOf('Mac') > -1 ? '~/Movies/LoaderFlow_LUTs/' : '~/Videos/LoaderFlow_LUTs/'})</div>
               <div style={styles.engineDesc}>
                 {lutStatus?.counts ? Object.entries(lutStatus.counts).map(([brand, count]) => (
                   <span key={brand} style={{marginRight: '12px'}}>{brand}: <strong style={{color: count > 0 ? '#4ade80' : '#f87171'}}>{count}</strong></span>

@@ -108,10 +108,10 @@ def get_base_path():
     return os.path.dirname(os.path.abspath(__file__))
 
 def setup_luts_folder():
-    if sys.platform.startswith("win"):
-        user_movies = os.path.expanduser("~/Videos")
-    else:
+    if sys.platform == "darwin":
         user_movies = os.path.expanduser("~/Movies")
+    else:
+        user_movies = os.path.expanduser("~/Videos")
     luts_base = os.path.join(user_movies, "LoaderFlow_LUTs")
     
     folders = {

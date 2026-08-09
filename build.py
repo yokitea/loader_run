@@ -33,8 +33,13 @@ def download_ffmpeg():
     
     ffmpeg_exe = "ffmpeg" if (is_mac or is_linux) else "ffmpeg.exe"
     if os.path.exists(final_path) and os.path.exists(os.path.join(final_path, "bin", ffmpeg_exe)):
-        print("FFmpeg already downloaded.")
-        return
+        try:
+            subprocess.run([os.path.join(final_path, "bin", ffmpeg_exe), "-version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            print("FFmpeg already downloaded and valid for this OS.")
+            return
+        except (OSError, subprocess.CalledProcessError):
+            print("Existing FFmpeg is invalid for this OS (likely copied from another system). Redownloading...")
+            shutil.rmtree(final_path)
         
     print("Downloading FFmpeg... (This might take a few minutes depending on your internet connection)")
     # For mac we might need a custom user agent to avoid 403
@@ -193,14 +198,21 @@ def main():
     if "--skip-frontend" in sys.argv:
         print("Skipping frontend build as requested.")
     elif shutil.which("npm"):
-                # Deteksi otomatis sistem operasi (Windows vs Linux/Mac)
+        # Deteksi otomatis sistem operasi (Windows vs Linux/Mac)
         import platform
-        if platform.system() == "Windows":
-            # Perintah khusus Windows: Tanpa bypass symlink (karena Windows pakai NTFS bawaan) & pakai format path Windows
-            subprocess.run("npm install && npm run build", cwd=os.path.join(root_dir, "frontend"), shell=True, check=True)
-        else:
-            # Perintah khusus Linux (Docker Rocky yang kemarin kita akali)
-            subprocess.run("PUPPETEER_SKIP_DOWNLOAD=1 npm install --no-bin-links && ./node_modules/vite/bin/vite.js build", cwd=os.path.join(root_dir, "frontend"), shell=True, check=True)
+        try:
+            if platform.system() == "Windows":
+                # Perintah khusus Windows: Tanpa bypass symlink (karena Windows pakai NTFS bawaan) & pakai format path Windows
+                subprocess.run("npm install && npm run build", cwd=os.path.join(root_dir, "frontend"), shell=True, check=True)
+            else:
+                # Perintah khusus Linux (Docker Rocky yang kemarin kita akali)
+                subprocess.run("PUPPETEER_SKIP_DOWNLOAD=1 npm install --no-bin-links && ./node_modules/vite/bin/vite.js build", cwd=os.path.join(root_dir, "frontend"), shell=True, check=True)
+        except subprocess.CalledProcessError as e:
+            print(f"Warning: Frontend build failed ({e}).")
+            if os.path.exists(os.path.join(root_dir, "frontend", "dist")):
+                print("Using existing 'frontend/dist' build.")
+            else:
+                raise RuntimeError("Error: Frontend build failed and 'frontend/dist' does not exist.")
     else:
         if os.path.exists(os.path.join(root_dir, "frontend", "dist")):
             print("Warning: 'npm' not found. Using existing 'frontend/dist' build.")
