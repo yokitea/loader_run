@@ -349,8 +349,30 @@ function App() {
   const [shootListFilterLocation, setShootListFilterLocation] = useState('')
   const [shootListFilterIntExt, setShootListFilterIntExt] = useState('')
   const [shootListFilterDate, setShootListFilterDate] = useState('')
+  const [metaClip, setMetaClip] = useState(null)          // clip yg META panel-nya terbuka
+  const [metaData, setMetaData] = useState(null)           // raw metadata dari /api/clip/raw_metadata
+  const [metaLoading, setMetaLoading] = useState(false)
 
-
+  const handleShowMeta = async (clip) => {
+    const filePath = clip.original_path || clip.ingested_path || ''
+    if (!filePath) return
+    setMetaClip(clip)
+    setMetaData(null)
+    setMetaLoading(true)
+    try {
+      const res = await fetch(`http://127.0.0.1:8000/api/clip/raw_metadata?path=${encodeURIComponent(filePath)}`)
+      if (res.ok) {
+        const d = await res.json()
+        setMetaData(d)
+      } else {
+        setMetaData({ error: `Error ${res.status}: ${await res.text()}` })
+      }
+    } catch (e) {
+      setMetaData({ error: String(e) })
+    } finally {
+      setMetaLoading(false)
+    }
+  }
 
   const isConfirmingRef = useRef(false)
   
@@ -554,6 +576,26 @@ function App() {
       .then(data => setAvailableLuts(data.luts || []))
       .catch(err => console.error("Failed to fetch LUTs", err))
   }, [])
+
+  // Auto-select LUT based on camera brand of selected card
+  useEffect(() => {
+    if (!lutDir && availableLuts.length > 0 && selectedPreviewCard) {
+      const cardClips = clips.filter(c => c.card === selectedPreviewCard || (!c.card && (c.ingested_path||"").includes(`/${selectedPreviewCard}/`)));
+      const brand = cardClips.length > 0 ? cardClips[0].camera_brand : null;
+      if (brand) {
+        const brandUpper = brand.toUpperCase();
+        const matchingLut = availableLuts.find(l => {
+          if (l.brand) {
+            return l.brand.toUpperCase() === brandUpper || brandUpper.includes(l.brand.toUpperCase());
+          }
+          return false;
+        });
+        if (matchingLut) {
+          setLutDir(matchingLut.path);
+        }
+      }
+    }
+  }, [selectedPreviewCard, availableLuts, clips, lutDir])
 
   // Check if SDKs are missing on startup and prompt user
   useEffect(() => {
@@ -3089,6 +3131,13 @@ function App() {
                                   setFloatingPreviewClip(clip);
                                 }}
                               >🪟 Float</button>
+                              {/* META: show built-in footage metadata */}
+                              <button
+                                className="btn btn-secondary"
+                                style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', background: 'linear-gradient(135deg,#0c1a2e,#0f2d4a)', color: '#38bdf8', border: '1px solid #1e4d7a', fontWeight: 600, letterSpacing: '0.03em' }}
+                                title="View built-in footage metadata (camera, codec, color space, tags)"
+                                onClick={() => handleShowMeta(clip)}
+                              >📋 META</button>
                               {/* Right: delete button */}
                               <button
                                 className="btn btn-danger"
@@ -3799,6 +3848,158 @@ function App() {
       )}
     </div>
     {appModal}
+
+    {/* ─── CLIP META MODAL ─── */}
+    {metaClip && (
+      <div
+        onClick={() => { setMetaClip(null); setMetaData(null); }}
+        style={{
+          position: 'fixed', inset: 0, zIndex: 9999,
+          background: 'rgba(0,0,0,0.72)', backdropFilter: 'blur(6px)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          padding: '1rem'
+        }}
+      >
+        <div
+          onClick={e => e.stopPropagation()}
+          style={{
+            background: 'linear-gradient(160deg, #0a0f1e 0%, #0d1829 60%, #0a1520 100%)',
+            border: '1px solid #1e3a5f',
+            borderRadius: '12px',
+            boxShadow: '0 24px 60px rgba(0,0,0,0.9), 0 0 0 1px rgba(56,189,248,0.08)',
+            width: '100%',
+            maxWidth: '640px',
+            maxHeight: '85vh',
+            overflow: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+          }}
+        >
+          {/* Header */}
+          <div style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            padding: '0.9rem 1.2rem 0.8rem',
+            borderBottom: '1px solid #1e3a5f',
+            background: 'rgba(56,189,248,0.04)',
+          }}>
+            <div>
+              <div style={{ fontSize: '0.65rem', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.2rem' }}>Built-in Footage Metadata</div>
+              <div style={{ fontSize: '0.9rem', fontWeight: 700, color: '#e2e8f0', fontFamily: 'monospace' }}>
+                {metaClip.name || metaClip.file_name || '—'}
+              </div>
+            </div>
+            <button
+              onClick={() => { setMetaClip(null); setMetaData(null); }}
+              style={{ background: 'none', border: '1px solid #334155', color: '#94a3b8', borderRadius: '6px', width: '28px', height: '28px', cursor: 'pointer', fontSize: '0.85rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+            >✕</button>
+          </div>
+
+          {/* Body */}
+          <div style={{ overflowY: 'auto', padding: '1rem 1.2rem', flex: 1 }}>
+            {metaLoading && (
+              <div style={{ textAlign: 'center', color: '#38bdf8', padding: '2rem 0', fontSize: '0.85rem' }}>
+                ⏳ Reading metadata…
+              </div>
+            )}
+            {!metaLoading && metaData && metaData.error && (
+              <div style={{ color: '#f87171', fontSize: '0.8rem', padding: '1rem 0' }}>
+                ⚠️ {metaData.error}
+              </div>
+            )}
+            {!metaLoading && metaData && !metaData.error && (() => {
+              const Section = ({ title, children }) => (
+                <div style={{ marginBottom: '1rem' }}>
+                  <div style={{ fontSize: '0.6rem', textTransform: 'uppercase', letterSpacing: '0.12em', color: '#38bdf8', borderBottom: '1px solid #1e3a5f', paddingBottom: '0.3rem', marginBottom: '0.5rem' }}>{title}</div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.2rem 0.5rem' }}>{children}</div>
+                </div>
+              );
+              const Row = ({ label, value }) => value ? (
+                <>
+                  <div style={{ fontSize: '0.7rem', color: '#64748b', alignSelf: 'center' }}>{label}</div>
+                  <div style={{ fontSize: '0.72rem', color: '#cbd5e1', fontFamily: 'monospace', wordBreak: 'break-all' }}>{value}</div>
+                </>
+              ) : null;
+
+              const durMin = Math.floor(metaData.duration_seconds / 60);
+              const durSec = (metaData.duration_seconds % 60).toFixed(2);
+              const durationFmt = `${String(durMin).padStart(2,'0')}:${String(durSec).padStart(5,'0')}`;
+
+              return (
+                <>
+                  <Section title="📷 Camera">
+                    <Row label="Brand" value={metaData.camera_brand} />
+                    <Row label="Model" value={metaData.camera_model} />
+                    <Row label="Company" value={metaData.camera_company} />
+                    <Row label="Log Profile" value={metaData.log_profile} />
+                    <Row label="Timecode" value={metaData.timecode} />
+                  </Section>
+
+                  <Section title="📦 Format">
+                    <Row label="Container" value={metaData.container} />
+                    <Row label="File Size" value={`${metaData.file_size_mb} MB`} />
+                    <Row label="Total Bitrate" value={`${metaData.bitrate_mbps} Mbps`} />
+                    <Row label="Duration" value={durationFmt} />
+                  </Section>
+
+                  {(metaData.video_codec || metaData.resolution) && (
+                    <Section title="🎬 Video Stream">
+                      <Row label="Codec" value={metaData.video_codec} />
+                      <Row label="Resolution" value={metaData.resolution} />
+                      <Row label="Frame Rate" value={metaData.fps ? `${metaData.fps} fps` : ''} />
+                      <Row label="Pixel Format" value={metaData.pixel_format} />
+                      <Row label="Color Space" value={metaData.color_space} />
+                      <Row label="Color Primaries" value={metaData.color_primaries} />
+                      <Row label="Transfer" value={metaData.color_transfer} />
+                      <Row label="Video Bitrate" value={metaData.video_bitrate} />
+                    </Section>
+                  )}
+
+                  {metaData.audio_codec && (
+                    <Section title="🔊 Audio Stream">
+                      <Row label="Codec" value={metaData.audio_codec} />
+                      <Row label="Sample Rate" value={metaData.sample_rate ? `${metaData.sample_rate} Hz` : ''} />
+                      <Row label="Channels" value={metaData.channels} />
+                    </Section>
+                  )}
+
+                  {metaData.raw_format_tags && Object.keys(metaData.raw_format_tags).length > 0 && (
+                    <div style={{ marginBottom: '0.5rem' }}>
+                      <div style={{ fontSize: '0.6rem', textTransform: 'uppercase', letterSpacing: '0.12em', color: '#38bdf8', borderBottom: '1px solid #1e3a5f', paddingBottom: '0.3rem', marginBottom: '0.5rem' }}>🏷️ Raw Container Tags</div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.2rem 0.5rem' }}>
+                        {Object.entries(metaData.raw_format_tags).map(([k, v]) => (
+                          <React.Fragment key={k}>
+                            <div style={{ fontSize: '0.65rem', color: '#475569', alignSelf: 'center' }}>{k}</div>
+                            <div style={{ fontSize: '0.68rem', color: '#94a3b8', fontFamily: 'monospace', wordBreak: 'break-all' }}>{v}</div>
+                          </React.Fragment>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+
+          {/* Footer */}
+          <div style={{ padding: '0.6rem 1.2rem', borderTop: '1px solid #1e3a5f', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', background: 'rgba(0,0,0,0.2)' }}>
+            <button
+              className="btn btn-secondary"
+              style={{ fontSize: '0.75rem', padding: '0.3rem 0.8rem' }}
+              onClick={() => {
+                if (!metaData) return;
+                const text = JSON.stringify(metaData, null, 2);
+                navigator.clipboard.writeText(text).then(() => alert('Metadata copied to clipboard!'));
+              }}
+            >📋 Copy JSON</button>
+            <button
+              className="btn btn-secondary"
+              style={{ fontSize: '0.75rem', padding: '0.3rem 0.8rem' }}
+              onClick={() => { setMetaClip(null); setMetaData(null); }}
+            >Close</button>
+          </div>
+        </div>
+      </div>
+    )}
     </>
   )
 }

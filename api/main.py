@@ -711,6 +711,134 @@ def get_job_status(job_id: str):
         raise HTTPException(status_code=404, detail="Job not found")
     return state
 
+@app.get("/api/clip/raw_metadata")
+def get_clip_raw_metadata(path: str):
+    """Returns raw ffprobe metadata for a given file path. Used by the META button in Shoot List."""
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="File not found")
+    
+    from cli.ingest import get_ffprobe_path
+    ffprobe = get_ffprobe_path()
+    
+    import subprocess, json as _json
+    cmd = [
+        ffprobe,
+        "-v", "error",
+        "-show_format",
+        "-show_streams",
+        "-of", "json",
+        path
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        raw = _json.loads(result.stdout)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"ffprobe failed: {e}")
+    
+    # Build a clean, structured response for the UI
+    fmt = raw.get("format", {})
+    fmt_tags = fmt.get("tags", {})
+    
+    video_stream = None
+    audio_stream = None
+    for s in raw.get("streams", []):
+        if s.get("codec_type") == "video" and video_stream is None:
+            video_stream = s
+        elif s.get("codec_type") == "audio" and audio_stream is None:
+            audio_stream = s
+    
+    def safe_float(v, fallback=0.0):
+        try: return float(v)
+        except: return fallback
+
+    file_size_bytes = safe_float(fmt.get("size", 0))
+    file_size_mb = round(file_size_bytes / 1024 / 1024, 1)
+    bitrate_mbps = round(safe_float(fmt.get("bit_rate", 0)) / 1_000_000, 2)
+    duration_sec = safe_float(fmt.get("duration", 0))
+    
+    # Camera info from tags
+    company = fmt_tags.get("company_name") or fmt_tags.get("com.apple.proapps.manufacturer", "")
+    product = fmt_tags.get("product_name") or fmt_tags.get("com.blackmagic-design.camera.cameraType", "")
+    
+    # Get camera brand from detect_camera_info for consistency
+    from cli.ingest import detect_camera_info
+    camera_brand, log_profile = detect_camera_info(path, raw)
+    
+    # Video stream info
+    v_codec = ""
+    v_resolution = ""
+    v_fps = ""
+    v_color_space = ""
+    v_color_primaries = ""
+    v_pix_fmt = ""
+    v_bitrate_mbps = ""
+    if video_stream:
+        v_codec = video_stream.get("codec_name", "") or video_stream.get("codec_tag_string", "")
+        w = video_stream.get("width", 0)
+        h = video_stream.get("height", 0)
+        v_resolution = f"{w}x{h}" if w and h else "Unknown"
+        rfr = video_stream.get("r_frame_rate", "0/0")
+        try:
+            num, den = rfr.split("/")
+            v_fps = str(round(int(num)/int(den), 3)) if int(den) > 0 else rfr
+        except:
+            v_fps = rfr
+        v_color_space = video_stream.get("color_space", "")
+        v_color_primaries = video_stream.get("color_primaries", "")
+        v_color_transfer = video_stream.get("color_transfer", "")
+        v_pix_fmt = video_stream.get("pix_fmt", "")
+        v_vbr = safe_float(video_stream.get("bit_rate", 0))
+        v_bitrate_mbps = str(round(v_vbr / 1_000_000, 2)) + " Mbps" if v_vbr > 0 else ""
+    
+    # Audio stream info
+    a_codec = ""
+    a_sample_rate = ""
+    a_channels = ""
+    if audio_stream:
+        a_codec = audio_stream.get("codec_name", "")
+        a_sample_rate = audio_stream.get("sample_rate", "")
+        a_channels = str(audio_stream.get("channels", ""))
+    
+    # Timecode
+    timecode = fmt_tags.get("timecode") or ""
+    if not timecode:
+        for s in raw.get("streams", []):
+            tc = s.get("tags", {}).get("timecode")
+            if tc:
+                timecode = tc
+                break
+    
+    response = {
+        "file_path": path,
+        "file_name": os.path.basename(path),
+        "file_size_mb": file_size_mb,
+        "duration_seconds": round(duration_sec, 3),
+        "container": fmt.get("format_name", ""),
+        "bitrate_mbps": bitrate_mbps,
+        # Camera
+        "camera_brand": camera_brand,
+        "log_profile": log_profile,
+        "camera_company": company,
+        "camera_model": product,
+        "timecode": timecode,
+        # Video
+        "video_codec": v_codec,
+        "resolution": v_resolution,
+        "fps": v_fps,
+        "color_space": v_color_space,
+        "color_primaries": v_color_primaries,
+        "color_transfer": v_color_transfer if video_stream else "",
+        "pixel_format": v_pix_fmt,
+        "video_bitrate": v_bitrate_mbps,
+        # Audio
+        "audio_codec": a_codec,
+        "sample_rate": a_sample_rate,
+        "channels": a_channels,
+        # Raw tags dump (semua tag mentah dari container)
+        "raw_format_tags": fmt_tags,
+    }
+    return response
+
 @app.get("/api/metadata")
 def get_metadata(dest_dir: str):
     metadata_path = os.path.join(dest_dir, "metadata.json")
