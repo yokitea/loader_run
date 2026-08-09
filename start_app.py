@@ -436,18 +436,39 @@ def main():
     )
     
     def prevent_system_quit():
-        # Return False to CANCEL the window closing
         if getattr(api, 'force_quit', False):
             return True 
         
-        # Tampilkan dialog konfirmasi saat user klik tombol X (Close)
-        result = window.create_confirmation_dialog('Keluar LoaderFlow', 'Apakah Anda yakin ingin menutup aplikasi?')
-        if result:
-            api.force_quit = True
+        # We removed the native confirmation dialog because calling NSAlert during 
+        # a macOS Dock Quit (applicationShouldTerminate) deadlocks the Cocoa runloop.
+        api.force_quit = True
+        
+        # Cancel all running jobs to stop FFmpeg subprocesses
+        try:
+            from api.main import job_cancel_events
+            for event in job_cancel_events.values():
+                event.set()
+        except Exception:
+            pass
             
-            # Cancel all running jobs to stop FFmpeg subprocesses
-            try:
-                from api.main import job_cancel_events
+        # Close any other windows (External Monitor/Gallery) so webview.start() can return
+        import webview
+        for w in webview.windows:
+            if w != window:
+                try:
+                    w.destroy()
+                except Exception:
+                    pass
+        
+        # Fallback hard-exit in case pywebview Cocoa runloop hangs after window destruction
+        def hard_exit():
+            import time, os
+            time.sleep(0.5)
+            os._exit(0)
+        import threading
+        threading.Thread(target=hard_exit, daemon=True).start()
+        
+        return True
                 for event in job_cancel_events.values():
                     event.set()
             except Exception:

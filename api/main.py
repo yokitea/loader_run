@@ -1339,12 +1339,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             os.remove(old_proxy)
                         except Exception:
                             pass
-                    old_web_proxy = os.path.splitext(old_proxy)[0] + '_web.mp4'
-                    if os.path.exists(old_web_proxy):
-                        try:
-                            os.remove(old_web_proxy)
-                        except Exception:
-                            pass
+
                     old_symlink = c.get("proxy_path_symlink")
                     if old_symlink and old_symlink != symlink_path and os.path.exists(old_symlink):
                         try:
