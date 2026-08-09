@@ -89,7 +89,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             fps = braw_info.get("framerate", 24)
             
             decode_cmd = get_braw_decode_command(input_path, auto_cst=auto_cst)
-            raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             
             cmd.extend([
                 "-f", "rawvideo",
@@ -136,7 +136,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             env["DYLD_LIBRARY_PATH"] = lib_path + ":" + env.get("DYLD_LIBRARY_PATH", "")
 
             
-            raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+            raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
             
             cmd.extend([
                 "-f", "rawvideo",
