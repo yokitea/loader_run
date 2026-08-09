@@ -49,9 +49,11 @@ def is_arri_file(file_path, manufacturer=None):
         # Fallback: check internal metadata tags if filename is ambiguous (e.g. Alexa 35 DW0001C029...mxf)
         try:
             import subprocess
+            from cli.ingest import get_ffprobe_path
+            ffprobe_bin = get_ffprobe_path()
             # Quick probe for ARRI tags
-            cmd = ["./ffmpeg/bin/ffprobe", "-v", "error", "-show_entries", "format_tags=company_name,com.apple.proapps.manufacturer", "-of", "default=nw=1:nk=1", file_path]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
+            cmd = [ffprobe_bin, "-v", "error", "-show_entries", "format_tags=company_name,com.apple.proapps.manufacturer", "-of", "default=nw=1:nk=1", file_path]
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
             if "ARRI" in result.stdout.upper():
                 return True
         except Exception:
@@ -279,9 +281,11 @@ def extract_single_frame(input_path, output_jpg_path, frame_index):
     if not os.path.exists(generated_mxf):
         raise FileNotFoundError("Failed to generate temporary MXF for ARRI thumbnail")
         
-    # 2. Convert to JPG using ffmpeg
+    # 2. Convert to JPG using ffmpeg — use bundled ffmpeg path
+    from cli.ingest import get_ffmpeg_path
+    ffmpeg_bin = get_ffmpeg_path()
     ff_cmd = [
-        "ffmpeg",
+        ffmpeg_bin,
         "-y",
         "-i", generated_mxf,
         "-vframes", "1",

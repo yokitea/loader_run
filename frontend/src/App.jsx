@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { FileEdit, ShieldCheck, RefreshCw, Film, Search, FileText, ClipboardList, Clapperboard, Globe, Save, FolderOpen, Video, Calendar, ListVideo, Image } from 'lucide-react'
 import FilePicker from './components/FilePicker'
 import Settings from './components/Settings'
@@ -3968,8 +3968,8 @@ function App() {
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.2rem 0.5rem' }}>
                         {Object.entries(metaData.raw_format_tags).map(([k, v]) => (
                           <React.Fragment key={k}>
-                            <div style={{ fontSize: '0.65rem', color: '#475569', alignSelf: 'center' }}>{k}</div>
-                            <div style={{ fontSize: '0.68rem', color: '#94a3b8', fontFamily: 'monospace', wordBreak: 'break-all' }}>{v}</div>
+                            <div style={{ fontSize: '0.65rem', color: '#475569', alignSelf: 'center', padding: '0.15rem 0' }}>{k}</div>
+                            <div style={{ fontSize: '0.68rem', color: '#94a3b8', fontFamily: 'monospace', wordBreak: 'break-all', padding: '0.15rem 0' }}>{String(v)}</div>
                           </React.Fragment>
                         ))}
                       </div>
