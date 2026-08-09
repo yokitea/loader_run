@@ -312,11 +312,26 @@ def main():
         def quit_app(self):
             import webview
             self.force_quit = True
+            
+            try:
+                from api.main import job_cancel_events
+                for event in job_cancel_events.values():
+                    event.set()
+            except Exception:
+                pass
+                
             try:
                 for w in webview.windows:
                     w.destroy()
             except Exception:
                 pass
+                
+            def hard_exit():
+                import time, os
+                time.sleep(1.0)
+                os._exit(0)
+            import threading
+            threading.Thread(target=hard_exit, daemon=True).start()
             
         def confirm_dialog(self, title, message):
             import webview
@@ -429,6 +444,31 @@ def main():
         result = window.create_confirmation_dialog('Keluar LoaderFlow', 'Apakah Anda yakin ingin menutup aplikasi?')
         if result:
             api.force_quit = True
+            
+            # Cancel all running jobs to stop FFmpeg subprocesses
+            try:
+                from api.main import job_cancel_events
+                for event in job_cancel_events.values():
+                    event.set()
+            except Exception:
+                pass
+                
+            # Close any other windows (External Monitor/Gallery) so webview.start() can return
+            import webview
+            for w in webview.windows:
+                if w != window:
+                    try:
+                        w.destroy()
+                    except Exception:
+                        pass
+            
+            # Fallback hard-exit in case pywebview Cocoa runloop hangs after window destruction
+            def hard_exit():
+                import time, os
+                time.sleep(1.0)
+                os._exit(0)
+            threading.Thread(target=hard_exit, daemon=True).start()
+            
             return True  # Izinkan window ditutup (Return True allows closing in Pywebview)
         return False  # Batalkan penutupan window (Return False prevents closing)
 
