@@ -45,6 +45,18 @@ def is_arri_file(file_path, manufacturer=None):
             return True
         if "ARRI" in os.path.basename(file_path).upper() or "ALEXA" in os.path.basename(file_path).upper():
             return True
+            
+        # Fallback: check internal metadata tags if filename is ambiguous (e.g. Alexa 35 DW0001C029...mxf)
+        try:
+            import subprocess
+            # Quick probe for ARRI tags
+            cmd = ["./ffmpeg/bin/ffprobe", "-v", "error", "-show_entries", "format_tags=company_name,com.apple.proapps.manufacturer", "-of", "default=nw=1:nk=1", file_path]
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
+            if "ARRI" in result.stdout.upper():
+                return True
+        except Exception:
+            pass
+            
     return False
 
 def get_arri_info(file_path):
