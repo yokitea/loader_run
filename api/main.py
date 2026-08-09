@@ -713,32 +713,114 @@ def get_job_status(job_id: str):
 
 @app.get("/api/clip/raw_metadata")
 def get_clip_raw_metadata(path: str):
-    """Returns raw ffprobe metadata for a given file path. Used by the META button in Shoot List."""
+    """Returns raw metadata for any footage file. Uses native SDK wrappers for BRAW/R3D, ffprobe for everything else."""
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="File not found")
-    
-    from cli.ingest import get_ffprobe_path
-    ffprobe = get_ffprobe_path()
-    
+
     import subprocess, json as _json
-    cmd = [
-        ffprobe,
-        "-v", "error",
-        "-show_format",
-        "-show_streams",
-        "-of", "json",
-        path
-    ]
+    from cli.ingest import get_ffprobe_path, detect_camera_info
+
+    def safe_float(v, fallback=0.0):
+        try: return float(v)
+        except: return fallback
+
+    ext = os.path.splitext(path)[1].lower()
+    file_size_bytes = os.path.getsize(path)
+    file_size_mb = round(file_size_bytes / 1024 / 1024, 1)
+    file_name = os.path.basename(path)
+
+    # ─── BRAW: use native BRAW SDK wrapper ───────────────────────────────────
+    if ext == '.braw':
+        try:
+            from cli.transcoders.braw_wrapper import get_braw_info
+            info = get_braw_info(path)
+            duration_sec = info['frame_count'] / info['framerate'] if info.get('framerate') else 0
+
+            # Also try ffprobe for MOV-style tags inside BRAW
+            ffprobe = get_ffprobe_path()
+            raw = {}
+            try:
+                r = subprocess.run([ffprobe, "-v", "error", "-show_format", "-of", "json", path], capture_output=True, text=True, timeout=5)
+                raw = _json.loads(r.stdout) if r.stdout else {}
+            except Exception:
+                pass
+            fmt_tags = raw.get("format", {}).get("tags", {})
+
+            return {
+                "file_path": path,
+                "file_name": file_name,
+                "file_size_mb": file_size_mb,
+                "duration_seconds": round(duration_sec, 3),
+                "container": "BRAW (Blackmagic RAW)",
+                "bitrate_mbps": 0,
+                "camera_brand": "BLACKMAGIC",
+                "log_profile": "BMDFILM",
+                "camera_company": "Blackmagic Design",
+                "camera_model": fmt_tags.get("com.blackmagic-design.camera.cameraType", ""),
+                "timecode": info.get("start_tc", ""),
+                "video_codec": "Blackmagic RAW",
+                "resolution": f"{info['width']}x{info['height']}",
+                "fps": str(round(info['framerate'], 3)),
+                "color_space": "Blackmagic Film",
+                "color_primaries": "",
+                "color_transfer": "",
+                "pixel_format": "",
+                "video_bitrate": "",
+                "audio_codec": "",
+                "sample_rate": "",
+                "channels": "",
+                "raw_format_tags": {k: v for k, v in fmt_tags.items() if v},
+            }
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"BRAW SDK error: {e}")
+
+    # ─── R3D: use native RED SDK wrapper ──────────────────────────────────────
+    if ext == '.r3d':
+        try:
+            from cli.transcoders.red_wrapper import get_r3d_info
+            info = get_r3d_info(path)
+            fps = info.get('framerate', 24)
+            duration_sec = info['frame_count'] / fps if fps else 0
+            return {
+                "file_path": path,
+                "file_name": file_name,
+                "file_size_mb": file_size_mb,
+                "duration_seconds": round(duration_sec, 3),
+                "container": "R3D (RED RAW)",
+                "bitrate_mbps": 0,
+                "camera_brand": "RED",
+                "log_profile": "LOG3G10",
+                "camera_company": "RED Digital Cinema",
+                "camera_model": info.get("camera_model", ""),
+                "timecode": info.get("start_tc", ""),
+                "video_codec": "REDCODE RAW",
+                "resolution": f"{info['width']}x{info['height']}",
+                "fps": str(round(fps, 3)),
+                "color_space": "REDWideGamutRGB",
+                "color_primaries": "",
+                "color_transfer": "Log3G10",
+                "pixel_format": "",
+                "video_bitrate": "",
+                "audio_codec": "",
+                "sample_rate": "",
+                "channels": "",
+                "raw_format_tags": {},
+            }
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"RED SDK error: {e}")
+
+    # ─── All other formats (MXF, MOV, MP4…): use ffprobe ─────────────────────
+    ffprobe = get_ffprobe_path()
+    cmd = [ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", path]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
         raw = _json.loads(result.stdout)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"ffprobe failed: {e}")
-    
-    # Build a clean, structured response for the UI
+
     fmt = raw.get("format", {})
     fmt_tags = fmt.get("tags", {})
-    
+
     video_stream = None
     audio_stream = None
     for s in raw.get("streams", []):
@@ -746,32 +828,17 @@ def get_clip_raw_metadata(path: str):
             video_stream = s
         elif s.get("codec_type") == "audio" and audio_stream is None:
             audio_stream = s
-    
-    def safe_float(v, fallback=0.0):
-        try: return float(v)
-        except: return fallback
 
-    file_size_bytes = safe_float(fmt.get("size", 0))
-    file_size_mb = round(file_size_bytes / 1024 / 1024, 1)
     bitrate_mbps = round(safe_float(fmt.get("bit_rate", 0)) / 1_000_000, 2)
     duration_sec = safe_float(fmt.get("duration", 0))
-    
-    # Camera info from tags
+
+    # Camera info — combine ffprobe tags with detect_camera_info
     company = fmt_tags.get("company_name") or fmt_tags.get("com.apple.proapps.manufacturer", "")
     product = fmt_tags.get("product_name") or fmt_tags.get("com.blackmagic-design.camera.cameraType", "")
-    
-    # Get camera brand from detect_camera_info for consistency
-    from cli.ingest import detect_camera_info
     camera_brand, log_profile = detect_camera_info(path, raw)
-    
+
     # Video stream info
-    v_codec = ""
-    v_resolution = ""
-    v_fps = ""
-    v_color_space = ""
-    v_color_primaries = ""
-    v_pix_fmt = ""
-    v_bitrate_mbps = ""
+    v_codec = v_resolution = v_fps = v_color_space = v_color_primaries = v_color_transfer = v_pix_fmt = v_bitrate = ""
     if video_stream:
         v_codec = video_stream.get("codec_name", "") or video_stream.get("codec_tag_string", "")
         w = video_stream.get("width", 0)
@@ -787,57 +854,53 @@ def get_clip_raw_metadata(path: str):
         v_color_primaries = video_stream.get("color_primaries", "")
         v_color_transfer = video_stream.get("color_transfer", "")
         v_pix_fmt = video_stream.get("pix_fmt", "")
-        v_vbr = safe_float(video_stream.get("bit_rate", 0))
-        v_bitrate_mbps = str(round(v_vbr / 1_000_000, 2)) + " Mbps" if v_vbr > 0 else ""
-    
+        vbr = safe_float(video_stream.get("bit_rate", 0))
+        v_bitrate = f"{round(vbr/1_000_000, 2)} Mbps" if vbr > 0 else ""
+
     # Audio stream info
-    a_codec = ""
-    a_sample_rate = ""
-    a_channels = ""
+    a_codec = a_sample_rate = a_channels = ""
     if audio_stream:
         a_codec = audio_stream.get("codec_name", "")
         a_sample_rate = audio_stream.get("sample_rate", "")
         a_channels = str(audio_stream.get("channels", ""))
-    
+
     # Timecode
-    timecode = fmt_tags.get("timecode") or ""
+    timecode = fmt_tags.get("timecode", "")
     if not timecode:
         for s in raw.get("streams", []):
             tc = s.get("tags", {}).get("timecode")
             if tc:
                 timecode = tc
                 break
-    
-    response = {
+
+    # Build enriched raw_format_tags — include Apple ProApps camera data
+    enriched_tags = {k: v for k, v in fmt_tags.items() if v}
+
+    return {
         "file_path": path,
-        "file_name": os.path.basename(path),
+        "file_name": file_name,
         "file_size_mb": file_size_mb,
         "duration_seconds": round(duration_sec, 3),
         "container": fmt.get("format_name", ""),
         "bitrate_mbps": bitrate_mbps,
-        # Camera
         "camera_brand": camera_brand,
         "log_profile": log_profile,
         "camera_company": company,
         "camera_model": product,
         "timecode": timecode,
-        # Video
         "video_codec": v_codec,
         "resolution": v_resolution,
         "fps": v_fps,
         "color_space": v_color_space,
         "color_primaries": v_color_primaries,
-        "color_transfer": v_color_transfer if video_stream else "",
+        "color_transfer": v_color_transfer,
         "pixel_format": v_pix_fmt,
-        "video_bitrate": v_bitrate_mbps,
-        # Audio
+        "video_bitrate": v_bitrate,
         "audio_codec": a_codec,
         "sample_rate": a_sample_rate,
         "channels": a_channels,
-        # Raw tags dump (semua tag mentah dari container)
-        "raw_format_tags": fmt_tags,
+        "raw_format_tags": enriched_tags,
     }
-    return response
 
 @app.get("/api/metadata")
 def get_metadata(dest_dir: str):
