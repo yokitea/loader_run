@@ -61,8 +61,22 @@ def detect_camera_info(file_path, ffprobe_data=None):
     # Try detecting from metadata first
     if ffprobe_data:
         format_tags = ffprobe_data.get("format", {}).get("tags", {})
-        if format_tags.get("company_name", "").upper() == "ARRI":
+        company_name = format_tags.get("company_name", "").upper()
+        if company_name == "ARRI":
             return "ARRI", "LOGC4"
+        
+        # Check Apple ProRes metadata for camera brand
+        proapps_mfg = format_tags.get("com.apple.proapps.manufacturer", "").upper()
+        if "BLACKMAGIC" in proapps_mfg:
+            return "BLACKMAGIC", "BMDFILM"
+        elif "SONY" in proapps_mfg:
+            return "SONY", "SLOG3"
+        elif "ARRI" in proapps_mfg:
+            return "ARRI", "LOGC"
+        elif "CANON" in proapps_mfg:
+            return "CANON", "CLOG2"
+        elif "PANASONIC" in proapps_mfg:
+            return "PANASONIC", "VLOG"
             
         for stream in ffprobe_data.get("streams", []):
             if stream.get("codec_type") == "video":
