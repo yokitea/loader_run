@@ -60,6 +60,10 @@ def detect_camera_info(file_path, ffprobe_data=None):
     
     # Try detecting from metadata first
     if ffprobe_data:
+        format_tags = ffprobe_data.get("format", {}).get("tags", {})
+        if format_tags.get("company_name", "").upper() == "ARRI":
+            return "ARRI", "LOGC4"
+            
         for stream in ffprobe_data.get("streams", []):
             if stream.get("codec_type") == "video":
                 codec = stream.get("codec_name", "").lower()
