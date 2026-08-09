@@ -53,65 +53,96 @@ def calculate_end_tc(start_tc, duration_seconds, fps):
 # --- Camera & ffprobe Metadata Extraction ---
 
 def detect_camera_info(file_path, ffprobe_data=None):
-    """Detects camera brand and likely log profile based on path and metadata."""
+    """Detects camera brand and likely log profile based on path and metadata tags."""
     brand = "UNKNOWN"
     log_profile = "UNKNOWN"
     file_path_upper = file_path.upper()
-    
-    # Try detecting from metadata first
+
+    # ─── Priority 1: Read from container metadata tags ───────────────────────
     if ffprobe_data:
         format_tags = ffprobe_data.get("format", {}).get("tags", {})
+
+        # MXF / ARRI internal tags
         company_name = format_tags.get("company_name", "").upper()
-        if company_name == "ARRI":
+        product_name = format_tags.get("product_name", "").upper()
+        if company_name == "ARRI" or "ALEXA" in product_name:
             return "ARRI", "LOGC4"
-        
-        # Check Apple ProRes metadata for camera brand
+
+        # Apple ProApps manufacturer tag (set by cameras that write MOV/ProRes)
         proapps_mfg = format_tags.get("com.apple.proapps.manufacturer", "").upper()
-        if "BLACKMAGIC" in proapps_mfg:
-            return "BLACKMAGIC", "BMDFILM"
-        elif "SONY" in proapps_mfg:
-            return "SONY", "SLOG3"
-        elif "ARRI" in proapps_mfg:
-            return "ARRI", "LOGC"
-        elif "CANON" in proapps_mfg:
-            return "CANON", "CLOG2"
-        elif "PANASONIC" in proapps_mfg:
-            return "PANASONIC", "VLOG"
-            
+        if proapps_mfg:
+            if "BLACKMAGIC" in proapps_mfg: return "BLACKMAGIC", "BMDFILM"
+            if "SONY"       in proapps_mfg: return "SONY", "SLOG3"
+            if "ARRI"       in proapps_mfg: return "ARRI", "LOGC"
+            if "CANON"      in proapps_mfg: return "CANON", "CLOG2"
+            if "PANASONIC"  in proapps_mfg: return "PANASONIC", "VLOG"
+            if "NIKON"      in proapps_mfg: return "NIKON", "NLOG"
+            if "FUJIFILM"   in proapps_mfg or "FUJI" in proapps_mfg: return "FUJIFILM", "FLOG2"
+
+        # QuickTime camera make/model tags (standard for MP4/MOV from most cameras & drones)
+        qt_make  = format_tags.get("com.apple.quicktime.make",  "").upper()
+        qt_model = format_tags.get("com.apple.quicktime.model", "").upper()
+        make_combined = (qt_make + " " + qt_model).strip()
+
+        if make_combined:
+            if "DJI"        in make_combined: return "DJI", "DLOG"
+            if "GOPRO"      in make_combined: return "GOPRO", "PROTUNE"
+            if "SONY"       in make_combined: return "SONY", "SLOG3"
+            if "PANASONIC"  in make_combined: return "PANASONIC", "VLOG"
+            if "NIKON"      in make_combined: return "NIKON", "NLOG"
+            if "CANON"      in make_combined: return "CANON", "CLOG2"
+            if "FUJIFILM"   in make_combined or "FUJI" in make_combined: return "FUJIFILM", "FLOG2"
+            if "BLACKMAGIC" in make_combined: return "BLACKMAGIC", "BMDFILM"
+            if "ARRI"       in make_combined: return "ARRI", "LOGC"
+            if "RED"        in make_combined: return "RED", "LOG3G10"
+
+        # Generic QuickTime 'make' / EXIF-style tags embedded in MP4
+        for tag_key in ["make", "Make", "MAKE", "manufacturer", "Producer"]:
+            make_val = format_tags.get(tag_key, "").upper()
+            if "DJI"       in make_val: return "DJI", "DLOG"
+            if "GOPRO"     in make_val: return "GOPRO", "PROTUNE"
+            if "SONY"      in make_val: return "SONY", "SLOG3"
+            if "PANASONIC" in make_val: return "PANASONIC", "VLOG"
+            if "NIKON"     in make_val: return "NIKON", "NLOG"
+            if "CANON"     in make_val: return "CANON", "CLOG2"
+            if "FUJI"      in make_val: return "FUJIFILM", "FLOG2"
+
+        # Codec-level detection from video stream
         for stream in ffprobe_data.get("streams", []):
             if stream.get("codec_type") == "video":
                 codec = stream.get("codec_name", "").lower()
-                if codec == "arriraw":
-                    return "ARRI", "LOGC4" # Defaulting to newer LOGC4 for Alexa 35
-                elif codec == "braw":
-                    return "BLACKMAGIC", "BMDFILM"
-    
-    if ".BRAW" in file_path_upper:
-        brand = "BLACKMAGIC"
-        log_profile = "BMDFILM"
-    elif ".R3D" in file_path_upper:
-        brand = "RED"
-        log_profile = "LOG3G10"
-    elif ".ARI" in file_path_upper or ".ARX" in file_path_upper or "ARRI" in file_path_upper:
-        brand = "ARRI"
-        log_profile = "LOGC"
-    elif ".CRM" in file_path_upper:
-        brand = "CANON"
-        log_profile = "CLOG2"
-    elif "DCIM" in file_path_upper and "PANASONIC" in file_path_upper:
-        brand = "PANASONIC"
-        log_profile = "VLOG"
-    else:
-        # Sony robust detection via path OR typical filename patterns
-        import re
-        base_name = os.path.basename(file_path_upper)
-        # Match standard Sony C0001.MP4 or Custom A001C001_230528.MP4 / MXF
-        is_sony_name = re.match(r"^C\d{4}\.MP4$", base_name) or re.match(r"^[A-Z]\d{3}C\d{3}_.*\.(MP4|MXF)$", base_name)
-        
-        if is_sony_name or "PRIVATE/M4ROOT/CLIP" in file_path_upper or "XDROOT/CLIP" in file_path_upper or "SONY" in file_path_upper or "FX3" in file_path_upper or "FX 3" in file_path_upper or "FX6" in file_path_upper or "FX 6" in file_path_upper or "A7S" in file_path_upper or "ILME" in file_path_upper:
-            brand = "SONY"
-            log_profile = "SLOG3"
-            
+                if codec == "arriraw":  return "ARRI", "LOGC4"
+                if codec == "braw":     return "BLACKMAGIC", "BMDFILM"
+
+    # ─── Priority 2: Extension / path pattern ────────────────────────────────
+    if ".BRAW" in file_path_upper: return "BLACKMAGIC", "BMDFILM"
+    if ".R3D"  in file_path_upper: return "RED", "LOG3G10"
+    if ".ARI"  in file_path_upper or ".ARX" in file_path_upper: return "ARRI", "LOGC"
+    if ".CRM"  in file_path_upper: return "CANON", "CLOG2"
+    if "ARRI"  in file_path_upper or "ALEXA" in file_path_upper: return "ARRI", "LOGC"
+
+    # Panasonic DCIM path (SD card structure)
+    if "DCIM" in file_path_upper and "PANASONIC" in file_path_upper: return "PANASONIC", "VLOG"
+
+    # DJI drone filename patterns (DJI_0001.MP4, MAVIC, PHANTOM, MINI, etc.)
+    import re
+    base_name = os.path.basename(file_path_upper)
+    if re.match(r"^DJI_\d+\.(MP4|MOV)$", base_name) or \
+       any(k in file_path_upper for k in ["MAVIC", "PHANTOM", "MINI", "FPV", "AIR2", "AVATA"]):
+        return "DJI", "DLOG"
+
+    # GoPro (GX010001.MP4, GOPR0001.MP4)
+    if re.match(r"^(GX|GH|GP|GOPR)\d+\.(MP4|MOV)$", base_name) or "GOPRO" in file_path_upper:
+        return "GOPRO", "PROTUNE"
+
+    # Sony robust detection via filename pattern + path keywords
+    is_sony_name = re.match(r"^C\d{4}\.MP4$", base_name) or \
+                   re.match(r"^[A-Z]\d{3}C\d{3}_.*\.(MP4|MXF)$", base_name)
+    if is_sony_name or any(k in file_path_upper for k in [
+        "PRIVATE/M4ROOT/CLIP", "XDROOT/CLIP", "SONY", "FX3", "FX6", "A7S", "ILME"
+    ]):
+        return "SONY", "SLOG3"
+
     return brand, log_profile
 
 def get_ffprobe_path():
