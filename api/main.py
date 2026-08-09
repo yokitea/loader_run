@@ -1,5 +1,9 @@
 import os
 import sys
+
+if sys.platform.startswith("linux"):
+    os.environ["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"
+
 import json
 import asyncio
 from fastapi import FastAPI, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect
@@ -81,7 +85,10 @@ app.add_middleware(
 add_ffmpeg_to_path()
 
 def init_lut_directories():
-    base_dir = os.path.expanduser("~/Videos/LoaderFlow_LUTs" if sys.platform.startswith("win") else "~/Movies/LoaderFlow_LUTs")
+    if sys.platform == "darwin":
+        base_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs")
+    else:
+        base_dir = os.path.expanduser("~/Videos/LoaderFlow_LUTs")
     brands = {
         "ARRI": "Expected filenames must contain 'logc' or 'logc3' or 'logc4'.\nExample: ARRI_LogC3_to_Rec709.cube",
         "BLACKMAGIC": "Expected filenames must contain 'film'.\nExample: Blackmagic_Film_to_Video.cube",
@@ -103,7 +110,10 @@ def init_lut_directories():
 init_lut_directories()
 
 def find_auto_cst_lut(camera_brand: str, log_profile: str) -> Optional[str]:
-    base_dir = os.path.expanduser("~/Videos/LoaderFlow_LUTs" if sys.platform.startswith("win") else "~/Movies/LoaderFlow_LUTs")
+    if sys.platform == "darwin":
+        base_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs")
+    else:
+        base_dir = os.path.expanduser("~/Videos/LoaderFlow_LUTs")
     if not camera_brand or not log_profile:
         return None
     
@@ -420,7 +430,10 @@ def get_lut_library_dir():
             return configured
     except Exception:
         pass
-    return os.path.expanduser("~/Videos/LoaderFlow_LUTs" if sys.platform.startswith("win") else "~/Movies/LoaderFlow_LUTs")
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Movies/LoaderFlow_LUTs")
+    else:
+        return os.path.expanduser("~/Videos/LoaderFlow_LUTs")
 
 @app.get("/api/luts")
 def list_luts():
@@ -432,9 +445,14 @@ def list_luts():
                 if file.lower().endswith(".cube"):
                     full_path = os.path.join(root, file)
                     rel_path = os.path.relpath(full_path, lut_dir)
+                    brand = "Custom"
+                    parts = rel_path.replace('\\', '/').split('/')
+                    if len(parts) > 1:
+                        brand = parts[0]
                     luts.append({
                         "name": rel_path,
-                        "path": full_path
+                        "path": full_path,
+                        "brand": brand
                     })
     return {"luts": sorted(luts, key=lambda x: x["name"])}
 
@@ -2453,11 +2471,20 @@ def export_daily_html_endpoint(req: DailyReportRequest):
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid date format.")
 
+    from cli.exporters import _resolve_shooting_date
+
     # Filter clips for daily
     daily_clips = []
     for c in clips:
-        cd_str = c.get('shoot_date') or c.get('ingest_date') or ""
-        if cd_str.startswith(req.report_date[:10]):
+        sd = _resolve_shooting_date(c, project_metadata)
+        clip_date = None
+        for fmt in ("%d %B %Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+            try:
+                clip_date = datetime.strptime(sd, fmt).date()
+                break
+            except Exception:
+                continue
+        if clip_date == target_date:
             daily_clips.append(c)
 
     from cli.exporters import _format_tanggal_indonesia, export_html_report
@@ -2695,17 +2722,47 @@ def pick_lut_file():
     return {"path": None}
 
 
+def stream_prores_on_the_fly(path: str):
+    import subprocess
+    from fastapi.responses import StreamingResponse
+    from cli.transcoder import get_ffmpeg_path
+    
+    def stream_generator():
+        cmd = [
+            get_ffmpeg_path(), "-i", path,
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "35",
+            "-vf", "scale=-2:540",
+            "-f", "mp4", "-movflags", "frag_keyframe+empty_moov",
+            "pipe:1"
+        ]
+        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            while True:
+                data = process.stdout.read(8192)
+                if not data:
+                    break
+                yield data
+        finally:
+            process.stdout.close()
+            try:
+                process.kill()
+                process.wait()
+            except:
+                pass
+                
+    return StreamingResponse(stream_generator(), media_type="video/mp4")
+
 @app.get("/api/file")
 def get_file(path: str):
     from fastapi.responses import FileResponse
     
-    if path.lower().endswith(('.mov', '.mxf')):
-        web_proxy = os.path.splitext(path)[0] + "_web.mp4"
-        if os.path.exists(web_proxy):
-            path = web_proxy
-            
+    # Removed _web.mp4 fallback logic per user request
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="File not found")
+        
+    if not sys.platform.startswith("darwin") and path.lower().endswith(('.mov', '.mxf')):
+        return stream_prores_on_the_fly(path)
+        
     return FileResponse(path)
 
 @app.post("/api/workspace/optimize-stills")
@@ -2776,13 +2833,13 @@ def serve_workspace_file(b64_dest_dir: str, rest_of_path: str):
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid workspace path: {str(e)}")
         
-    if file_path.lower().endswith(('.mov', '.mxf')):
-        web_proxy = os.path.splitext(file_path)[0] + "_web.mp4"
-        if os.path.exists(web_proxy):
-            file_path = web_proxy
-            
+    # Removed _web.mp4 fallback logic per user request
     if not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="File not found")
+        
+    if not sys.platform.startswith("darwin") and file_path.lower().endswith(('.mov', '.mxf')):
+        return stream_prores_on_the_fly(file_path)
+        
     return FileResponse(file_path)
 
 frontend_dist = os.path.join(get_base_path(), "frontend", "dist")
