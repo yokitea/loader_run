@@ -55,7 +55,7 @@ def download_ffmpeg():
             raise
     
     print("Extracting FFmpeg...")
-    if is_mac:
+    if is_mac or is_linux:
         os.makedirs(os.path.join(final_path, "bin"), exist_ok=True)
         dest_ffmpeg = os.path.join(final_path, "bin", "ffmpeg")
         with gzip.open(zip_path, 'rb') as f_in, open(dest_ffmpeg, 'wb') as f_out:
@@ -65,21 +65,37 @@ def download_ffmpeg():
         # Cleanup
         os.remove(zip_path)
         
-        # Download ffprobe for Mac
-        print("Downloading FFprobe for Mac...")
-        ffprobe_url = "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip"
-        ffprobe_zip = "ffprobe_mac.zip"
+        # Download ffprobe for Mac/Linux
+        print(f"Downloading FFprobe for {'Mac' if is_mac else 'Linux'}...")
+        if is_mac:
+            ffprobe_url = "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip"
+            ffprobe_zip = "ffprobe.zip"
+        else:
+            import platform
+            arch = platform.machine().lower()
+            if 'arm' in arch or 'aarch64' in arch:
+                ffprobe_url = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-linux-arm64.gz"
+            else:
+                ffprobe_url = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-linux-x64.gz"
+            ffprobe_zip = "ffprobe.gz"
+            
         req_ff = urllib.request.Request(ffprobe_url, headers={'User-Agent': 'Mozilla/5.0'})
         try:
             with urllib.request.urlopen(req_ff, timeout=60, context=context) as response, open(ffprobe_zip, 'wb') as out_file:
                 shutil.copyfileobj(response, out_file)
             
-            with zipfile.ZipFile(ffprobe_zip, 'r') as zip_ref:
-                zip_ref.extract("ffprobe", path=os.path.join(final_path, "bin"))
+            if is_mac:
+                with zipfile.ZipFile(ffprobe_zip, 'r') as zip_ref:
+                    zip_ref.extract("ffprobe", path=os.path.join(final_path, "bin"))
+            else:
+                dest_ffprobe = os.path.join(final_path, "bin", "ffprobe")
+                with gzip.open(ffprobe_zip, 'rb') as f_in, open(dest_ffprobe, 'wb') as f_out:
+                    shutil.copyfileobj(f_in, f_out)
+                    
             os.chmod(os.path.join(final_path, "bin", "ffprobe"), 0o755)
             os.remove(ffprobe_zip)
         except Exception as e:
-            print(f"Warning: Failed to download/extract ffprobe for mac: {e}")
+            print(f"Warning: Failed to download/extract ffprobe: {e}")
     else:
         with zipfile.ZipFile(zip_path, 'r') as zip_ref:
             zip_ref.extractall(extract_path)
@@ -118,7 +134,7 @@ def build_appimage():
             print(f"Failed to download appimagetool: {e}")
             return
             
-    appdir = "dist/LoaderFlow.AppDir"
+    appdir = "/tmp/LoaderFlow.AppDir"
     if os.path.exists(appdir):
         shutil.rmtree(appdir)
         
@@ -157,10 +173,12 @@ Categories=Utility;
     env["ARCH"] = "x86_64"
     env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
     try:
-        subprocess.run([tool_path, appdir, "dist/LoaderFlow-Linux-x86_64.AppImage"], env=env, check=True)
+        subprocess.run([tool_path, appdir, "/tmp/LoaderFlow-Linux-x86_64.AppImage"], env=env, check=True)
+        shutil.copy("/tmp/LoaderFlow-Linux-x86_64.AppImage", "dist/LoaderFlow-Linux-x86_64.AppImage")
         print("AppImage created successfully in dist/")
         shutil.rmtree(appdir)
         os.remove("dist/LoaderFlow")
+        os.remove("/tmp/LoaderFlow-Linux-x86_64.AppImage")
     except Exception as e:
         print(f"Failed to build AppImage: {e}")
 
@@ -175,7 +193,14 @@ def main():
     if "--skip-frontend" in sys.argv:
         print("Skipping frontend build as requested.")
     elif shutil.which("npm"):
-        subprocess.run("npm install && npm run build", cwd=os.path.join(root_dir, "frontend"), shell=True, check=True)
+                # Deteksi otomatis sistem operasi (Windows vs Linux/Mac)
+        import platform
+        if platform.system() == "Windows":
+            # Perintah khusus Windows: Tanpa bypass symlink (karena Windows pakai NTFS bawaan) & pakai format path Windows
+            subprocess.run("npm install && npm run build", cwd=os.path.join(root_dir, "frontend"), shell=True, check=True)
+        else:
+            # Perintah khusus Linux (Docker Rocky yang kemarin kita akali)
+            subprocess.run("PUPPETEER_SKIP_DOWNLOAD=1 npm install --no-bin-links && ./node_modules/vite/bin/vite.js build", cwd=os.path.join(root_dir, "frontend"), shell=True, check=True)
     else:
         if os.path.exists(os.path.join(root_dir, "frontend", "dist")):
             print("Warning: 'npm' not found. Using existing 'frontend/dist' build.")
@@ -251,6 +276,16 @@ def main():
     
     if sys.platform.startswith("darwin"):
         cmd.extend(["--codesign-identity", "-", "--osx-entitlements-file", entitlements_path])
+        
+    if sys.platform.startswith("linux"):
+        cmd.extend([
+            "--hidden-import", "gi",
+            "--hidden-import", "gi.repository.Gtk",
+            "--hidden-import", "gi.repository.Gdk",
+            "--hidden-import", "gi.repository.Gio",
+            "--hidden-import", "gi.repository.GLib",
+            "--hidden-import", "gi.repository.WebKit2"
+        ])
         
     cmd.append("start_app.py")
     

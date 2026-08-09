@@ -24,6 +24,13 @@ def resolve_still(p, project_dir=None):
     
     # Fallback to project_dir/stills if original path is missing (e.g. on a backup drive)
     if project_dir:
+        p_fwd = p.replace("\\", "/")
+        if "/stills/" in p_fwd:
+            rel_path = p_fwd.split("/stills/")[-1]
+            fallback_base = os.path.join(project_dir, "stills", os.path.splitext(rel_path)[0])
+            res = check_exts(fallback_base)
+            if res: return res
+            
         fallback_base = os.path.join(project_dir, "stills", os.path.basename(b))
         res = check_exts(fallback_base)
         if res: return res
@@ -645,11 +652,10 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
         
         date_html = f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card} <span style='color: #a8a8b3; font-size: 16px; margin-left: 12px; font-weight: normal;'>{card_shoot_date}</span></h2></div>\n" if card_shoot_date else f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card}</h2></div>\n"
         html += date_html
-        
         for clip in card_clips:
-            best_still = resolve_still(clip.get("preview_still_path"), project_dir)
+            best_still = resolve_still(clip.get("still_path"), project_dir)
             if not best_still or not os.path.exists(best_still):
-                best_still = resolve_still(clip.get("still_path"), project_dir)
+                best_still = resolve_still(clip.get("preview_still_path"), project_dir)
                 
             still_rel_path = ""
             if best_still and os.path.exists(best_still):
@@ -840,6 +846,9 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
             still_abs_path = ""
             project_dir = os.path.dirname(os.path.dirname(output_path))
             best_still = resolve_still(clip.get("still_path"), project_dir)
+            if not best_still or not os.path.exists(best_still):
+                best_still = resolve_still(clip.get("preview_still_path"), project_dir)
+                
             if best_still and os.path.exists(best_still):
                 still_abs_path = os.path.abspath(best_still)
                 try:
@@ -1014,9 +1023,13 @@ def _pdf_clip_row(pdf, clip, show_path=False, project_dir=None):
     still_abs = ""
     sp = clip.get("still_path") or (clip.get("still_paths") or {}).get("lut1") or \
          (clip.get("still_paths") or {}).get("log")
-    sp = resolve_still(sp, project_dir)
-    if sp and os.path.exists(sp):
-        still_abs = os.path.abspath(sp)
+    
+    best_still = resolve_still(sp, project_dir)
+    if not best_still or not os.path.exists(best_still):
+        best_still = resolve_still(clip.get("preview_still_path"), project_dir)
+        
+    if best_still and os.path.exists(best_still):
+        still_abs = os.path.abspath(best_still)
         try:
             pdf.image(still_abs, x=10, y=start_y, w=60)
         except Exception:

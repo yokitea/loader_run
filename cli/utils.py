@@ -23,7 +23,7 @@ def add_ffmpeg_to_path():
         # Also check ffprobe
         subprocess.run(["ffprobe", "-version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return
-    except FileNotFoundError:
+    except (FileNotFoundError, OSError):
         pass
 
     # Look for WinGet Gyan.FFmpeg or other winget ffmpeg packages

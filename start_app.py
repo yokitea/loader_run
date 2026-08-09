@@ -421,10 +421,16 @@ def main():
     )
     
     def prevent_system_quit():
-        # Return True to CANCEL the window closing (disables X button).
+        # Return False to CANCEL the window closing
         if getattr(api, 'force_quit', False):
-            return False 
-        return True
+            return True 
+        
+        # Tampilkan dialog konfirmasi saat user klik tombol X (Close)
+        result = window.create_confirmation_dialog('Keluar LoaderFlow', 'Apakah Anda yakin ingin menutup aplikasi?')
+        if result:
+            api.force_quit = True
+            return True  # Izinkan window ditutup (Return True allows closing in Pywebview)
+        return False  # Batalkan penutupan window (Return False prevents closing)
 
     window.events.closing += prevent_system_quit
 
