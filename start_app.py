@@ -469,29 +469,8 @@ def main():
         threading.Thread(target=hard_exit, daemon=True).start()
         
         return True
-                for event in job_cancel_events.values():
-                    event.set()
-            except Exception:
-                pass
-                
-            # Close any other windows (External Monitor/Gallery) so webview.start() can return
-            import webview
-            for w in webview.windows:
-                if w != window:
-                    try:
-                        w.destroy()
-                    except Exception:
-                        pass
-            
-            # Fallback hard-exit in case pywebview Cocoa runloop hangs after window destruction
-            def hard_exit():
-                import time, os
-                time.sleep(1.0)
-                os._exit(0)
-            threading.Thread(target=hard_exit, daemon=True).start()
-            
-            return True  # Izinkan window ditutup (Return True allows closing in Pywebview)
-        return False  # Batalkan penutupan window (Return False prevents closing)
+
+
 
     window.events.closing += prevent_system_quit
 
