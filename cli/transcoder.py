@@ -161,8 +161,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         if input_path.lower().endswith('.mxf') and clip_info and clip_info.get("resolution") == "Unknown":
             print(f"Skipping MXF file {input_path} with unknown video resolution (likely Sony RAW/X-OCN). Use DaVinci Engine for X-OCN.", file=sys.stderr)
             return False
-        if sys.platform.startswith("darwin"):
-            cmd.extend(["-hwaccel", "videotoolbox"])
+        # Removed -hwaccel videotoolbox for decoding because it causes pink/green chroma corruption on 10-bit H.264 drone files on macOS
         if input_path.lower().endswith(('.mp4', '.mov', '.m4v')):
             cmd.extend(['-ignore_editlist', '1'])
         cmd.extend(["-i", input_path])
