@@ -1620,31 +1620,54 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 
                 still_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                 
-                # Clean up orphaned proxies if target path changed
+                import shutil
+                
+                # Migrate orphaned proxies instead of deleting them if target path changed
                 old_proxy = c.get("proxy_path")
                 if old_proxy and old_proxy != proxy_path:
                     if os.path.exists(old_proxy):
                         try:
-                            os.remove(old_proxy)
+                            os.makedirs(os.path.dirname(proxy_path), exist_ok=True)
+                            shutil.move(old_proxy, proxy_path)
                         except Exception:
                             pass
+                    c["proxy_path"] = proxy_path
 
-                    old_symlink = c.get("proxy_path_symlink")
-                    if old_symlink and old_symlink != symlink_path and os.path.exists(old_symlink):
-                        try:
-                            os.remove(old_symlink)
-                        except Exception:
-                            pass
-                            
-                    # Clean up orphaned stills
-                    old_stills = c.get("still_paths", {})
-                    if isinstance(old_stills, dict):
-                        for k, v in old_stills.items():
-                            if v and os.path.exists(v):
+                old_symlink = c.get("proxy_path_symlink")
+                if old_symlink and old_symlink != symlink_path and os.path.exists(old_symlink):
+                    try:
+                        os.remove(old_symlink)
+                    except Exception:
+                        pass
+                        
+                # Migrate orphaned stills instead of deleting them
+                for key in ["still_paths", "preview_still_paths"]:
+                    paths = c.get(key, {})
+                    if isinstance(paths, dict):
+                        for k, v in list(paths.items()):
+                            if v:
+                                new_v = os.path.join(still_base_path, os.path.basename(v))
+                                if v != new_v:
+                                    if os.path.exists(v):
+                                        try:
+                                            os.makedirs(os.path.dirname(new_v), exist_ok=True)
+                                            shutil.move(v, new_v)
+                                        except Exception:
+                                            pass
+                                    c[key][k] = new_v
+                                    
+                for key in ["ingest_still_path", "preview_still_path", "still_path"]:
+                    old_path = c.get(key)
+                    if old_path:
+                        new_path = os.path.join(still_base_path, os.path.basename(old_path))
+                        if old_path != new_path:
+                            if os.path.exists(old_path):
                                 try:
-                                    os.remove(v)
+                                    os.makedirs(os.path.dirname(new_path), exist_ok=True)
+                                    shutil.move(old_path, new_path)
                                 except Exception:
                                     pass
+                            c[key] = new_path
                             
                 # Check skip existing based on the NEW target path
                 if skip_existing and os.path.exists(proxy_path) and os.path.getsize(proxy_path) > 0:
@@ -2456,6 +2479,15 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                 # Update main still_path fallback
                 if c.get("still_path"):
                     c["still_path"] = c["still_paths"].get("lut1") or c["still_paths"].get("lut2") or c["still_paths"].get("log") or c["still_path"]
+
+            if c.get("preview_still_paths"):
+                for k, p in list(c["preview_still_paths"].items()):
+                    if p:
+                        c["preview_still_paths"][k] = move_file(p, os.path.join(req.dest_dir, "stills"), subfolder)
+                        
+            for key in ["preview_still_path", "ingest_still_path"]:
+                if c.get(key):
+                    c[key] = move_file(c[key], os.path.join(req.dest_dir, "stills"), subfolder)
 
         # Save metadata again since paths might have changed
         data["clips"] = clips
