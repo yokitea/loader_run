@@ -573,11 +573,19 @@ def main():
     
     try:
         # On macOS, pywebview must run in the main thread
-        # Set window icon dynamically for Windows/Linux
-        icon_path = os.path.join(base_path, 'Icon', 'ICON_LOADERFLOW_FINAL.png')
-        webview.start(menu=menu_items, debug=False, private_mode=False, icon=icon_path)
+        # Set window icon dynamically for Windows/Linux only, and only if it exists
+        start_kwargs = {'menu': menu_items, 'debug': False, 'private_mode': False}
+        if not sys.platform.startswith("darwin"):
+            icon_path = os.path.join(base_path, 'Icon', 'ICON_LOADERFLOW_FINAL.png')
+            if os.path.exists(icon_path):
+                start_kwargs['icon'] = icon_path
+                
+        webview.start(**start_kwargs)
     except KeyboardInterrupt:
         pass
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
     finally:
         print("Shutting down...")
         # Cleanup
