@@ -2199,6 +2199,16 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                 c["preview_still_paths"] = stills
                 c["preview_still_path"] = stills.get("lut1") or stills.get("lut2") or stills.get("log") or log_path
                 
+                # Also sync to permanent still_paths and ingest_still_path
+                existing_stills = c.get("still_paths", {})
+                if not isinstance(existing_stills, dict): existing_stills = {}
+                for k, v in stills.items():
+                    existing_stills[k] = v
+                c["still_paths"] = existing_stills
+                
+                if stills.get("log") and not c.get("ingest_still_path"):
+                    c["ingest_still_path"] = stills["log"]
+                
         export_json(clips, metadata_path, data.get("project_metadata"), preserve_backend_paths=False)
         
         # Regenerate gallery report if it exists to update gallery images
