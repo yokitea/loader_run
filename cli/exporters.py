@@ -64,7 +64,8 @@ def export_json(clips_data, output_path, project_metadata=None, preserve_backend
             # Preserve user tags and proxy paths
             preserved_keys = ["card", "scene", "shot", "take", "rating", "notes"]
             if preserve_backend_paths:
-                preserved_keys += ["proxy_path", "still_path", "still_paths", "ingested_path"]
+                # ingest_still_path is ALWAYS preserved — it's the permanent original RAW thumbnail
+                preserved_keys += ["proxy_path", "still_path", "still_paths", "ingested_path", "ingest_still_path"]
             
             if new_clip.get("moved_to"):
                 preserved_keys = ["card", "scene", "shot", "take", "rating", "notes"]
@@ -1497,7 +1498,14 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
              target_path = resolve_still(c.get("preview_still_path") or c.get("still_path"))
              if target_path:
                  rel_p = os.path.relpath(target_path, os.path.dirname(output_path)).replace("\\", "/")
-             c['stills']['lut1'] = f"{rel_p}?t={cache_buster}"
+                 c['stills']['lut1'] = f"{rel_p}?t={cache_buster}"
+        
+        # Guarantee: 'log' key always shows original RAW ingest thumbnail if available
+        if not c['stills'].get('log') and c.get('ingest_still_path'):
+            raw_thumb = resolve_still(c['ingest_still_path'])
+            if raw_thumb:
+                rel_p = os.path.relpath(raw_thumb, os.path.dirname(output_path)).replace("\\", "/")
+                c['stills']['log'] = f"{rel_p}?t={cache_buster}"
              
         if c.get("proxy_path") and os.path.exists(c["proxy_path"]):
              c['proxy_rel'] = os.path.relpath(c['proxy_path'], os.path.dirname(output_path)).replace("\\", "/")

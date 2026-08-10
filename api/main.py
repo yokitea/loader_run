@@ -1515,6 +1515,14 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 c["_episode"]       = _episode
                 c["_project_prefix"] = _proj_prefix
                 
+                # Backward compat: save ingest_still_path if not yet set
+                # ingest_still_path = the permanent original RAW thumbnail (never overwritten by transcode)
+                if not c.get("ingest_still_path") and c.get("still_path"):
+                    orig_still = c["still_path"]
+                    # Only trust it if it looks like a raw ingest thumb (RawThumb) or pre-transcode still
+                    if "_RawThumb" in orig_still or not c.get("proxy_path"):
+                        c["ingest_still_path"] = orig_still
+                
                 name_suffix = "_Proxy"
                 proxy_basename = generate_proxy_filename(c, rename_proxy, suffix=name_suffix, template=rename_template)
                 if rename_proxy:
@@ -1728,9 +1736,10 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         )
                         if res_lut1: stills["lut1"] = res_lut1
                         
-                        # We cannot get a Log still from a graded proxy, so we preserve the original ingest still.
-                        if c.get("still_path"):
-                            stills["log"] = c["still_path"]
+                        # Log still = ALWAYS the original RAW ingest thumbnail (never from graded proxy)
+                        raw_thumb = c.get("ingest_still_path") or ""
+                        if raw_thumb and os.path.exists(raw_thumb):
+                            stills["log"] = raw_thumb
                     else:
                         # 1. Grab Log (No LUT)
                         res_log = grab_still_from_proxy(
@@ -1906,9 +1915,10 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         )
                         if res_lut1: stills["lut1"] = res_lut1
                         
-                        # We cannot get a Log still from a graded proxy, so we preserve the original ingest still.
-                        if c.get("still_path"):
-                            stills["log"] = c["still_path"]
+                        # Log still = ALWAYS the original RAW ingest thumbnail (never from graded proxy)
+                        raw_thumb = c.get("ingest_still_path") or ""
+                        if raw_thumb and os.path.exists(raw_thumb):
+                            stills["log"] = raw_thumb
                     else:
                         # Proxy is Log (no LUT baked). A plain grab yields the Log image.
                         log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")

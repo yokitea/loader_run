@@ -802,6 +802,8 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
             "ingested_path": dest_video_path, # Frontend relies on primary ingested path
             "proxy_path": "",
             "still_path": still_path if os.path.exists(still_path) else "",
+            # ingest_still_path is the permanent original RAW thumbnail — NEVER overwritten by transcode
+            "ingest_still_path": still_path if os.path.exists(still_path) else "",
             "checksum": checksum,
             "duration_seconds": meta["duration_seconds"],
             "resolution": meta["resolution"],
