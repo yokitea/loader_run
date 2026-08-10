@@ -1634,11 +1634,13 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     c["proxy_path"] = proxy_path
 
                 old_symlink = c.get("proxy_path_symlink")
-                if old_symlink and old_symlink != symlink_path and os.path.exists(old_symlink):
-                    try:
-                        os.remove(old_symlink)
-                    except Exception:
-                        pass
+                if old_symlink and old_symlink != symlink_path:
+                    if os.path.exists(old_symlink):
+                        try:
+                            os.remove(old_symlink)
+                        except Exception:
+                            pass
+                    c["proxy_path_symlink"] = symlink_path
                         
                 # Migrate orphaned stills instead of deleting them
                 for key in ["still_paths", "preview_still_paths"]:
@@ -2470,6 +2472,7 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
             # Move Proxy
             if c.get("proxy_path"):
                 c["proxy_path"] = move_file(c["proxy_path"], os.path.join(req.dest_dir, "proxies"), subfolder)
+                c["proxy_path_symlink"] = None
                 
             # Move Stills
             if c.get("still_paths"):
