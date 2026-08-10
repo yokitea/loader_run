@@ -1553,8 +1553,10 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     # Still consider it "done" for progress math but skipped
                     continue
                         
-                scene = str(c.get("scene", "")).replace("/", "-").replace("\\", "-") or "No_Scene"
-                take = str(c.get("take", "")).replace("/", "-").replace("\\", "-") or "No_Take"
+                raw_scene = str(c.get("scene", "")).strip().replace("/", "-").replace("\\", "-")
+                raw_take  = str(c.get("take", "")).strip().replace("/", "-").replace("\\", "-")
+                scene_folder_name = f"Scene_{raw_scene}" if raw_scene else ""
+                take_folder_name  = f"Take_{raw_take}" if raw_take else ""
                 
                 # Fetch prefix
                 pm = data.get("project_metadata", {})
@@ -1563,26 +1565,47 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 card_folder = f"{clip_prefix}_{card}" if clip_prefix and not card.startswith(clip_prefix) else card
                 
                 if proxy_structure == "by_card":
-                    clip_proxy_dir = os.path.join(proxy_dir, card_folder)
+                    if scene_folder_name:
+                        clip_proxy_dir = os.path.join(proxy_dir, card_folder, scene_folder_name)
+                    else:
+                        clip_proxy_dir = os.path.join(proxy_dir, card_folder)
                     os.makedirs(clip_proxy_dir, exist_ok=True)
                     proxy_path = os.path.join(clip_proxy_dir, f"{proxy_basename}.mov")
                     symlink_path = None
                 elif proxy_structure == "by_scene_take":
-                    clip_proxy_dir_actual = os.path.join(proxy_dir, card_folder)
-                    clip_proxy_dir_scene = os.path.join(proxy_dir, f"Scene_{scene}", f"Take_{take}")
-                    os.makedirs(clip_proxy_dir_actual, exist_ok=True)
+                    if scene_folder_name:
+                        if take_folder_name:
+                            scene_rel_dir = os.path.join(scene_folder_name, take_folder_name)
+                        else:
+                            scene_rel_dir = scene_folder_name
+                    else:
+                        scene_rel_dir = "No_Scene"
+                    
+                    clip_proxy_dir_scene = os.path.join(proxy_dir, scene_rel_dir)
                     os.makedirs(clip_proxy_dir_scene, exist_ok=True)
-                    proxy_path = os.path.join(clip_proxy_dir_actual, f"{proxy_basename}.mov")
-                    symlink_path = os.path.join(clip_proxy_dir_scene, f"{proxy_basename}.mov")
+                    proxy_path = os.path.join(clip_proxy_dir_scene, f"{proxy_basename}.mov")
+                    
+                    clip_proxy_dir_card = os.path.join(proxy_dir, card_folder)
+                    os.makedirs(clip_proxy_dir_card, exist_ok=True)
+                    symlink_path = os.path.join(clip_proxy_dir_card, f"{proxy_basename}.mov")
                 else:
                     clip_proxy_dir = proxy_dir
                     proxy_path = os.path.join(clip_proxy_dir, f"{proxy_basename}.mov")
                     symlink_path = None
                     
                 if stills_structure == "by_card":
-                    still_base_path = os.path.join(stills_dir, card_folder)
+                    if scene_folder_name:
+                        still_base_path = os.path.join(stills_dir, card_folder, scene_folder_name)
+                    else:
+                        still_base_path = os.path.join(stills_dir, card_folder)
                 elif stills_structure == "by_scene_take":
-                    still_base_path = os.path.join(stills_dir, f"Scene_{scene}", f"Take_{take}")
+                    if scene_folder_name:
+                        if take_folder_name:
+                            still_base_path = os.path.join(stills_dir, scene_folder_name, take_folder_name)
+                        else:
+                            still_base_path = os.path.join(stills_dir, scene_folder_name)
+                    else:
+                        still_base_path = os.path.join(stills_dir, "No_Scene")
                 else:
                     still_base_path = stills_dir
                 os.makedirs(still_base_path, exist_ok=True)
@@ -1855,23 +1878,42 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     else:
                         card = "Unknown_Card"
                         
-                scene = str(c.get("scene", "")).replace("/", "-").replace("\\", "-") or "No_Scene"
-                take = str(c.get("take", "")).replace("/", "-").replace("\\", "-") or "No_Take"
+                raw_scene = str(c.get("scene", "")).strip().replace("/", "-").replace("\\", "-")
+                raw_take  = str(c.get("take", "")).strip().replace("/", "-").replace("\\", "-")
+                scene_folder_name = f"Scene_{raw_scene}" if raw_scene else ""
+                take_folder_name  = f"Take_{raw_take}" if raw_take else ""
+                
+                pm = data.get("project_metadata", {})
+                project_prefix = pm.get("project_prefix") or pm.get("project_code", "")
+                clip_prefix = c.get("original_prefix", project_prefix)
+                card_folder = f"{clip_prefix}_{card}" if clip_prefix and not card.startswith(clip_prefix) else card
                 
                 flat_proxy_path = os.path.join(proxy_dir, f"{proxy_basename}.mov")
                 
                 if proxy_structure == "by_card":
-                    clip_proxy_dir = os.path.join(proxy_dir, card)
+                    if scene_folder_name:
+                        clip_proxy_dir = os.path.join(proxy_dir, card_folder, scene_folder_name)
+                    else:
+                        clip_proxy_dir = os.path.join(proxy_dir, card_folder)
                     os.makedirs(clip_proxy_dir, exist_ok=True)
                     proxy_path = os.path.join(clip_proxy_dir, f"{proxy_basename}.mov")
                     symlink_path = None
                 elif proxy_structure == "by_scene_take":
-                    clip_proxy_dir_actual = os.path.join(proxy_dir, card)
-                    clip_proxy_dir_scene = os.path.join(proxy_dir, f"Scene_{scene}", f"Take_{take}")
-                    os.makedirs(clip_proxy_dir_actual, exist_ok=True)
+                    if scene_folder_name:
+                        if take_folder_name:
+                            scene_rel_dir = os.path.join(scene_folder_name, take_folder_name)
+                        else:
+                            scene_rel_dir = scene_folder_name
+                    else:
+                        scene_rel_dir = "No_Scene"
+                    
+                    clip_proxy_dir_scene = os.path.join(proxy_dir, scene_rel_dir)
                     os.makedirs(clip_proxy_dir_scene, exist_ok=True)
-                    proxy_path = os.path.join(clip_proxy_dir_actual, f"{proxy_basename}.mov")
-                    symlink_path = os.path.join(clip_proxy_dir_scene, f"{proxy_basename}.mov")
+                    proxy_path = os.path.join(clip_proxy_dir_scene, f"{proxy_basename}.mov")
+                    
+                    clip_proxy_dir_card = os.path.join(proxy_dir, card_folder)
+                    os.makedirs(clip_proxy_dir_card, exist_ok=True)
+                    symlink_path = os.path.join(clip_proxy_dir_card, f"{proxy_basename}.mov")
                 else:
                     clip_proxy_dir = proxy_dir
                     proxy_path = flat_proxy_path
@@ -1891,9 +1933,18 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         print(f"Warning: Failed to create symlink: {e}")
                         
                 if stills_structure == "by_card":
-                    still_base_path = os.path.join(stills_dir, card)
+                    if scene_folder_name:
+                        still_base_path = os.path.join(stills_dir, card_folder, scene_folder_name)
+                    else:
+                        still_base_path = os.path.join(stills_dir, card_folder)
                 elif stills_structure == "by_scene_take":
-                    still_base_path = os.path.join(stills_dir, f"Scene_{scene}", f"Take_{take}")
+                    if scene_folder_name:
+                        if take_folder_name:
+                            still_base_path = os.path.join(stills_dir, scene_folder_name, take_folder_name)
+                        else:
+                            still_base_path = os.path.join(stills_dir, scene_folder_name)
+                    else:
+                        still_base_path = os.path.join(stills_dir, "No_Scene")
                 else:
                     still_base_path = stills_dir
                 os.makedirs(still_base_path, exist_ok=True)
@@ -2098,8 +2149,24 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             clip_prefix = c.get("original_prefix", project_prefix)
             card_folder = f"{clip_prefix}_{card}" if clip_prefix and not card.startswith(clip_prefix) else card
             
+            raw_scene = str(c.get("scene", "")).strip().replace("/", "-").replace("\\", "-")
+            raw_take  = str(c.get("take", "")).strip().replace("/", "-").replace("\\", "-")
+            scene_folder_name = f"Scene_{raw_scene}" if raw_scene else ""
+            take_folder_name  = f"Take_{raw_take}" if raw_take else ""
+            
             if stills_structure == "by_card":
-                still_base_path = os.path.join(stills_dir, card_folder)
+                if scene_folder_name:
+                    still_base_path = os.path.join(stills_dir, card_folder, scene_folder_name)
+                else:
+                    still_base_path = os.path.join(stills_dir, card_folder)
+            elif stills_structure == "by_scene_take":
+                if scene_folder_name:
+                    if take_folder_name:
+                        still_base_path = os.path.join(stills_dir, scene_folder_name, take_folder_name)
+                    else:
+                        still_base_path = os.path.join(stills_dir, scene_folder_name)
+                else:
+                    still_base_path = os.path.join(stills_dir, "No_Scene")
             else:
                 still_base_path = stills_dir
             os.makedirs(still_base_path, exist_ok=True)
@@ -2321,10 +2388,10 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
             
             subfolder_parts = []
             if scene:
-                scene_name = f"{clip_prefix}_Scene_{scene}" if clip_prefix else f"Scene_{scene}"
+                scene_name = f"Scene_{scene}"
                 subfolder_parts.append(scene_name)
                 if shot and isolate:
-                    shot_name = f"{clip_prefix}_Shot_{shot}" if clip_prefix else f"Shot_{shot}"
+                    shot_name = f"Shot_{shot}"
                     subfolder_parts.append(shot_name)
                     
             subfolder = os.path.join(*subfolder_parts) if subfolder_parts else ""
