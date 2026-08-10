@@ -1554,8 +1554,16 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     continue
                         
                 raw_scene = str(c.get("scene", "")).strip().replace("/", "-").replace("\\", "-")
+                raw_shot  = str(c.get("shot", "")).strip().replace("/", "-").replace("\\", "-")
                 raw_take  = str(c.get("take", "")).strip().replace("/", "-").replace("\\", "-")
-                scene_folder_name = f"Scene_{raw_scene}" if raw_scene else ""
+                isolate   = c.get("isolate_shot", False)
+                
+                scene_folder_parts = []
+                if raw_scene:
+                    scene_folder_parts.append(f"Scene_{raw_scene}")
+                    if raw_shot and isolate:
+                        scene_folder_parts.append(f"Shot_{raw_shot}")
+                scene_folder_name = os.path.join(*scene_folder_parts) if scene_folder_parts else ""
                 take_folder_name  = f"Take_{raw_take}" if raw_take else ""
                 
                 # Fetch prefix
@@ -1879,8 +1887,16 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         card = "Unknown_Card"
                         
                 raw_scene = str(c.get("scene", "")).strip().replace("/", "-").replace("\\", "-")
+                raw_shot  = str(c.get("shot", "")).strip().replace("/", "-").replace("\\", "-")
                 raw_take  = str(c.get("take", "")).strip().replace("/", "-").replace("\\", "-")
-                scene_folder_name = f"Scene_{raw_scene}" if raw_scene else ""
+                isolate   = c.get("isolate_shot", False)
+                
+                scene_folder_parts = []
+                if raw_scene:
+                    scene_folder_parts.append(f"Scene_{raw_scene}")
+                    if raw_shot and isolate:
+                        scene_folder_parts.append(f"Shot_{raw_shot}")
+                scene_folder_name = os.path.join(*scene_folder_parts) if scene_folder_parts else ""
                 take_folder_name  = f"Take_{raw_take}" if raw_take else ""
                 
                 pm = data.get("project_metadata", {})
@@ -2150,8 +2166,16 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             card_folder = f"{clip_prefix}_{card}" if clip_prefix and not card.startswith(clip_prefix) else card
             
             raw_scene = str(c.get("scene", "")).strip().replace("/", "-").replace("\\", "-")
+            raw_shot  = str(c.get("shot", "")).strip().replace("/", "-").replace("\\", "-")
             raw_take  = str(c.get("take", "")).strip().replace("/", "-").replace("\\", "-")
-            scene_folder_name = f"Scene_{raw_scene}" if raw_scene else ""
+            isolate   = c.get("isolate_shot", False)
+            
+            scene_folder_parts = []
+            if raw_scene:
+                scene_folder_parts.append(f"Scene_{raw_scene}")
+                if raw_shot and isolate:
+                    scene_folder_parts.append(f"Shot_{raw_shot}")
+            scene_folder_name = os.path.join(*scene_folder_parts) if scene_folder_parts else ""
             take_folder_name  = f"Take_{raw_take}" if raw_take else ""
             
             if stills_structure == "by_card":
