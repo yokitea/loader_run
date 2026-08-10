@@ -229,6 +229,7 @@ class TranscodeRequest(BaseModel):
     engine: str = "ffmpeg"
     project_type: Optional[str] = "movie"
     project_title: Optional[str] = None
+    episode: Optional[str] = None
     director: Optional[str] = None
     dop: Optional[str] = None
     ph_studio: Optional[str] = None
@@ -236,7 +237,7 @@ class TranscodeRequest(BaseModel):
     shoot_date: Optional[str] = None
     location: Optional[str] = None
     rename_proxy: Optional[bool] = False
-    rename_template: Optional[str] = "{card}_{basename}_SC{scene}_SH{shot}_TK{take}"
+    rename_template: Optional[str] = "{prefix}_{basename}_SC{scene}_SH{shot}"
     quality: Optional[str] = "proxy"
     resolution: Optional[str] = "same"
     thermal_safe: Optional[bool] = True
@@ -1458,7 +1459,7 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
         job_progress[job_id] = {"status": "success", "progress": 100, "description": "Completed"}
     except Exception as e:
         job_progress[job_id] = {"status": "error", "progress": 0, "description": f"Failed: {str(e)}"}
-def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, rename_template: str = "{card}_{basename}_SC{scene}_SH{shot}_TK{take}", quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None, card_lut_map: dict = None):
+def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, rename_template: str = "{prefix}_{basename}_SC{scene}_SH{shot}", quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None, card_lut_map: dict = None, project_title: str = None, episode: str = None):
     try:
         cancel_event = threading.Event()
         job_cancel_events[job_id] = cancel_event
@@ -1504,6 +1505,15 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     break
 
                 clip_name = c["name"]
+                
+                # Inject project-level tags so generate_proxy_filename can use them
+                pm = data.get("project_metadata", {})
+                _proj_title = project_title or pm.get("project_title", "")
+                _episode    = episode or pm.get("episode", "")
+                _proj_prefix = pm.get("project_prefix") or pm.get("project_code", "")
+                c["_project_title"] = _proj_title
+                c["_episode"]       = _episode
+                c["_project_prefix"] = _proj_prefix
                 
                 name_suffix = "_Proxy"
                 proxy_basename = generate_proxy_filename(c, rename_proxy, suffix=name_suffix, template=rename_template)
@@ -2025,7 +2035,9 @@ async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTas
         req.stills_structure, 
         req.skip_existing, 
         req.selected_cards,
-        req.card_lut_map
+        req.card_lut_map,
+        req.project_title,
+        req.episode
     )
     return {"job_id": job_id}
 

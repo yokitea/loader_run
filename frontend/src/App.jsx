@@ -1148,7 +1148,7 @@ function App() {
           quality: transcodeQuality,
           resolution: transcodeResolution,
           rename_proxy: renameProxy,
-          rename_template: localStorage.getItem('loaderflow_rename_template') || "{basename}_SC{scene}_SH{shot}_TK{take}"
+        rename_template: localStorage.getItem('loaderflow_rename_template') || "{prefix}_{basename}_SC{scene}_SH{shot}"
         })
       });
       const data = await res.json();
@@ -1215,10 +1215,11 @@ function App() {
         quality: transcodeQuality,
         resolution: transcodeResolution,
         rename_proxy: renameProxy,
-        rename_template: localStorage.getItem('loaderflow_rename_template') || "{basename}_SC{scene}_SH{shot}_TK{take}",
+        rename_template: localStorage.getItem('loaderflow_rename_template') || "{prefix}_{basename}_SC{scene}_SH{shot}",
         skip_existing: skipExisting,
         selected_cards: selectedCards,
-        card_lut_map: cardLutMap
+        card_lut_map: cardLutMap,
+        episode: projectType === 'series' ? episode : ''
       })
     })
     let data;
@@ -2425,6 +2426,24 @@ function App() {
                     <input type="checkbox" checked={renameProxy} onChange={(e) => setRenameProxy(e.target.checked)} />
                     <span style={{color: 'var(--accent)'}}>Auto-Rename (Template)</span>
                   </label>
+                  {renameProxy && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', background: 'rgba(234, 88, 12, 0.06)', border: '1px solid rgba(234, 88, 12, 0.25)', borderRadius: '6px', padding: '0.6rem 0.8rem', marginTop: '0.2rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <span style={{ color: 'var(--text-muted)', fontSize: '0.78rem', whiteSpace: 'nowrap' }}>Template:</span>
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          spellCheck="false"
+                          defaultValue={localStorage.getItem('loaderflow_rename_template') || '{prefix}_{basename}_SC{scene}_SH{shot}'}
+                          onBlur={(e) => localStorage.setItem('loaderflow_rename_template', e.target.value)}
+                          style={{ flex: 1, padding: '0.25rem 0.5rem', fontSize: '0.82rem', background: 'rgba(15,23,42,0.7)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px', fontFamily: 'monospace' }}
+                        />
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', lineHeight: '1.6' }}>
+                        Tags: <code style={{color:'#fba84a'}}>{'{prefix}'}</code> · <code style={{color:'#fba84a'}}>{'{basename}'}</code> · <code style={{color:'#fba84a'}}>{'{scene}'}</code> · <code style={{color:'#fba84a'}}>{'{shot}'}</code> · <code style={{color:'#fba84a'}}>{'{take}'}</code>{projectType === 'series' ? <> · <code style={{color:'#04d361'}}>{'{episode}'}</code></> : null} · <code style={{color:'#fba84a'}}>{'{card}'}</code> · <code style={{color:'#fba84a'}}>{'{camera}'}</code>
+                      </div>
+                    </div>
+                  )}
                   <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }} data-tooltip={t('tooltips').thermalSafe}>
                     <input type="checkbox" checked={thermalSafe} onChange={(e) => setThermalSafe(e.target.checked)} />
                     {t('thermalSafeLabel')}
@@ -3168,26 +3187,13 @@ function App() {
                               />
                             </div>
                             <div className="input-row">
-                              <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: '0.25rem', background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-color)', borderRadius: '4px', paddingRight: '0.25rem' }}>
-                                <input autoComplete="off" spellCheck="false" 
-                                  type="text" 
-                                  placeholder="Shot" 
-                                  value={clip.shot || ''} 
-                                  onChange={(e) => handleTagUpdate(clip.id, 'shot', e.target.value)}
-                                  disabled={!!clip.moved_to}
-                                  style={{ flex: 1, border: 'none', background: 'transparent' }}
-                                />
-                                <label style={{ display: 'flex', alignItems: 'center', fontSize: '0.7rem', color: 'var(--text-muted)', cursor: 'pointer', whiteSpace: 'nowrap', padding: '0 0.25rem' }} title="Isolate this shot into its own subfolder">
-                                  <input 
-                                    type="checkbox" 
-                                    checked={clip.isolate_shot || false} 
-                                    onChange={(e) => handleTagUpdate(clip.id, 'isolate_shot', e.target.checked)}
-                                    disabled={!!clip.moved_to}
-                                    style={{ margin: 0, marginRight: '0.2rem' }}
-                                  />
-                                  Isolate
-                                </label>
-                              </div>
+                              <input autoComplete="off" spellCheck="false" 
+                                type="text" 
+                                placeholder="Shot" 
+                                value={clip.shot || ''} 
+                                onChange={(e) => handleTagUpdate(clip.id, 'shot', e.target.value)}
+                                disabled={!!clip.moved_to}
+                              />
                               <input autoComplete="off" spellCheck="false" 
                                 type="text" 
                                 placeholder="Take" 
@@ -3231,22 +3237,22 @@ function App() {
                               {/* META: show built-in footage metadata */}
                               <button
                                 className="btn btn-secondary"
-                                style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', background: 'linear-gradient(135deg,#0c1a2e,#0f2d4a)', color: '#38bdf8', border: '1px solid #1e4d7a', fontWeight: 600, letterSpacing: '0.03em', flexShrink: 0 }}
+                                style={{ flex: 1, padding: '0.2rem 0.5rem', fontSize: '0.75rem', background: 'linear-gradient(135deg,#0c1a2e,#0f2d4a)', color: '#38bdf8', border: '1px solid #1e4d7a', fontWeight: 600, letterSpacing: '0.03em' }}
                                 title="View built-in footage metadata (camera, codec, color space, tags)"
                                 onClick={() => handleShowMeta(clip)}
                               >📋 META</button>
                             </div>
-                            <div className="input-row" style={{ width: '100%' }}>
+                            <div className="input-row" style={{ width: '100%', display: 'flex' }}>
                               <textarea 
                                 placeholder="Director Notes..." 
                                 rows="2"
                                 value={clip.notes || ''}
                                 onChange={(e) => handleTagUpdate(clip.id, 'notes', e.target.value)}
                                 disabled={!!clip.moved_to}
-                                style={{ width: '100%', boxSizing: 'border-box' }}
+                                style={{ flex: 1, width: '100%', boxSizing: 'border-box' }}
                               ></textarea>
                             </div>
-                            <div className="input-row" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                            <div className="input-row" style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginTop: '0.25rem' }}>
                               <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
                                 <input 
                                   type="checkbox" 
@@ -3255,6 +3261,15 @@ function App() {
                                   disabled={!!clip.moved_to}
                                 />
                                 <span>Over Time</span>
+                              </label>
+                              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }} title="Isolate this shot into its own subfolder">
+                                <input 
+                                  type="checkbox" 
+                                  checked={clip.isolate_shot || false} 
+                                  onChange={(e) => handleTagUpdate(clip.id, 'isolate_shot', e.target.checked)}
+                                  disabled={!!clip.moved_to}
+                                />
+                                <span>Isolate</span>
                               </label>
                             </div>
                             </div>

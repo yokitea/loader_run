@@ -35,8 +35,20 @@ def add_ffmpeg_to_path():
                 os.environ["PATH"] = bin_dir + os.pathsep + os.environ["PATH"]
                 break
 
-def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{card}_{basename}_SC{scene}_SH{shot}_TK{take}"):
-    """Generates the proxy filename based on metadata if rename is True."""
+def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{prefix}_{basename}_SC{scene}_SH{shot}"):
+    """Generates the proxy filename based on metadata if rename is True.
+    
+    Supported tags:
+      {basename} - original filename without extension
+      {card}     - card name (e.g. TSTH_DRONE)
+      {scene}    - scene number
+      {shot}     - shot number
+      {take}     - take number
+      {camera}   - camera name
+      {title}    - project title (must be injected into clip dict as _project_title)
+      {episode}  - episode number, for series (must be injected as _episode)
+      {prefix}   - project prefix/code (must be injected as _project_prefix)
+    """
     import re
     
     base_name, _ = os.path.splitext(clip.get("name", ""))
@@ -44,21 +56,27 @@ def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{card
         return f"{base_name}{suffix}"
     
     if not template:
-        template = "{card}_{basename}_SC{scene}_SH{shot}_TK{take}"
+        template = "{prefix}_{basename}_SC{scene}_SH{shot}"
         
     result = template
-    # Replace available tags
+    # Replace core clip tags
     result = result.replace("{basename}", base_name)
     result = result.replace("{scene}", str(clip.get("scene") or ""))
     result = result.replace("{shot}", str(clip.get("shot") or ""))
     result = result.replace("{take}", str(clip.get("take") or ""))
     result = result.replace("{card}", str(clip.get("card") or ""))
     result = result.replace("{camera}", str(clip.get("camera") or ""))
+    # Replace project-level tags (injected by backend before calling this func)
+    result = result.replace("{title}", str(clip.get("_project_title") or ""))
+    result = result.replace("{episode}", str(clip.get("_episode") or ""))
+    result = result.replace("{prefix}", str(clip.get("_project_prefix") or ""))
     
-    # Cleanup empty tags that might leave dangling prefixes from default template
+    # Cleanup empty scene/shot/take labels that leave dangling text
     if not clip.get("scene"): result = re.sub(r'SC(?=_|$)', '', result)
-    if not clip.get("shot"): result = re.sub(r'SH(?=_|$)', '', result)
-    if not clip.get("take"): result = re.sub(r'TK(?=_|$)', '', result)
+    if not clip.get("shot"):  result = re.sub(r'SH(?=_|$)', '', result)
+    if not clip.get("take"):  result = re.sub(r'TK(?=_|$)', '', result)
+    # Cleanup empty episode label
+    if not clip.get("_episode"): result = re.sub(r'E(?=_|$)', '', result)
     
     # General cleanup for multiple or dangling underscores
     result = re.sub(r'_+', '_', result)
@@ -67,7 +85,8 @@ def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{card
     if not result:
         return f"{base_name}{suffix}"
     
-    return f"{result}{suffix}" 
+    return f"{result}{suffix}"
+
 
 def clean_ffmpeg_lut(lut_path, dest_dir):
     if not lut_path or not os.path.exists(lut_path):
