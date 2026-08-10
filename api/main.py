@@ -2947,9 +2947,10 @@ def stream_prores_on_the_fly(path: str):
     def stream_generator():
         cmd = [
             get_ffmpeg_path(), "-i", path,
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "35",
+            "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-crf", "35", "-b:v", "0",
             "-vf", "scale=-2:540",
-            "-f", "mp4", "-movflags", "frag_keyframe+empty_moov",
+            "-c:a", "libvorbis",
+            "-f", "webm",
             "pipe:1"
         ]
         process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -2967,7 +2968,7 @@ def stream_prores_on_the_fly(path: str):
             except:
                 pass
                 
-    return StreamingResponse(stream_generator(), media_type="video/mp4")
+    return StreamingResponse(stream_generator(), media_type="video/webm")
 
 @app.get("/api/file")
 def get_file(path: str):

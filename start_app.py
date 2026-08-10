@@ -573,11 +573,19 @@ def main():
     
     try:
         # On macOS, pywebview must run in the main thread
-        webview.start(menu=menu_items, debug=False, private_mode=False)
+        # Set window icon dynamically for Windows/Linux
+        icon_path = os.path.join(base_path, 'Icon', 'ICON_LOADERFLOW_FINAL.png')
+        webview.start(menu=menu_items, debug=False, private_mode=False, icon=icon_path)
     except KeyboardInterrupt:
         pass
     finally:
         print("Shutting down...")
+        # Cleanup
+        try:
+            uvicorn_proc.kill()
+            uvicorn_proc.wait(timeout=1)
+        except Exception:
+            pass
         os._exit(0)
 
 if __name__ == "__main__":
