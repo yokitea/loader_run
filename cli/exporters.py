@@ -295,7 +295,7 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
                 </div>
                 <div class="clip-info">
                     <div class="clip-info-header">
-                        <div class="clip-name">{clip['name']}{ot_tag_html}{isolate_tag_html}</div>
+                        <div class="clip-name">{clip.get('renamed_to') or clip['name']}{ot_tag_html}{isolate_tag_html}</div>
                         <span class="rating-badge {badge_class}">{clip.get('rating') or 'UNRATED'}</span>
                     </div>
                     <div class="meta-field">
@@ -373,7 +373,7 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
             
         dur_sec = clip.get("duration_seconds", 0.0)
         # Using 30000/1001 base for safety across framerates
-        asset_node = ET.SubElement(resources, "asset", id=asset_id, name=clip["name"], hasVideo="1", hasAudio="1")
+        asset_node = ET.SubElement(resources, "asset", id=asset_id, name=clip.get('renamed_to') or clip["name"], hasVideo="1", hasAudio="1")
         ET.SubElement(asset_node, "media-rep", kind="original-media", src=file_url)
 
     if audio_clips_data:
@@ -679,7 +679,7 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
                 </div>
                 <div class="clip-info">
                     <div class="clip-info-header">
-                        <div class="clip-name">{clip['name']}{ot_tag_html}</div>
+                        <div class="clip-name">{clip.get('renamed_to') or clip['name']}{ot_tag_html}</div>
                         <span class="rating-badge {badge_class}">{clip.get('rating') or 'UNRATED'}</span>
                     </div>
                     <div class="meta-field">
@@ -867,7 +867,7 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
             pdf.set_font("helvetica", "B", 10)
             
             time_str = f" ({clip.get('_time_str')})" if clip.get('_time_str') else ""
-            clip_title = f"{clip['name']}{time_str} (Rating: {clip.get('rating') or 'UNRATED'})"
+            clip_title = f"{clip.get('renamed_to') or clip['name']}{time_str} (Rating: {clip.get('rating') or 'UNRATED'})"
             if clip.get("_is_ot"):
                 clip_title += " [OVER TIME]"
                 pdf.set_text_color(211, 47, 47) # Red for OT
@@ -1049,7 +1049,7 @@ def _pdf_clip_row(pdf, clip, show_path=False, project_dir=None):
     pdf.set_xy(75, start_y)
     pdf.set_font("helvetica", "B", 10)
     ot_tag     = " [OT]" if clip.get("is_ot") else ""
-    clip_title = f"{clip.get('name','?')}{ot_tag}  (Rating: {clip.get('rating') or 'UNRATED'})"
+    clip_title = f"{clip.get('renamed_to') or clip.get('name','?')}{ot_tag}  (Rating: {clip.get('rating') or 'UNRATED'})"
     if clip.get("is_ot"):
         pdf.set_text_color(211, 47, 47)
     pdf.cell(0, 6, clip_title, ln=True)

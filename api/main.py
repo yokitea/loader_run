@@ -1506,6 +1506,10 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 
                 name_suffix = "_Proxy"
                 proxy_basename = generate_proxy_filename(c, rename_proxy, suffix=name_suffix)
+                if rename_proxy:
+                    c["renamed_to"] = generate_proxy_filename(c, True, suffix="")
+                else:
+                    c.pop("renamed_to", None)
                 
                 # Structure Logic
                 card = c.get("card", "")
@@ -1802,6 +1806,10 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
             for idx, c in enumerate(clips):
                 clip_name = c["name"]
                 proxy_basename = generate_proxy_filename(c, rename_proxy)
+                if rename_proxy:
+                    c["renamed_to"] = generate_proxy_filename(c, True, suffix="")
+                else:
+                    c.pop("renamed_to", None)
                 
                 card = c.get("card", "")
                 if not card:

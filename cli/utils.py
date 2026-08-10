@@ -35,7 +35,7 @@ def add_ffmpeg_to_path():
                 os.environ["PATH"] = bin_dir + os.pathsep + os.environ["PATH"]
                 break
 
-def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{basename}_SC{scene}_SH{shot}_TK{take}"):
+def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{card}_{basename}_SC{scene}_SH{shot}_TK{take}"):
     """Generates the proxy filename based on metadata if rename is True."""
     import re
     
@@ -44,7 +44,7 @@ def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{base
         return f"{base_name}{suffix}"
     
     if not template:
-        template = "{basename}_SC{scene}_SH{shot}_TK{take}"
+        template = "{card}_{basename}_SC{scene}_SH{shot}_TK{take}"
         
     result = template
     # Replace available tags
