@@ -866,12 +866,16 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
             pdf.set_xy(75, start_y)
             pdf.set_font("helvetica", "B", 10)
             
-            ot_tag = " [Over Time]" if clip.get("_is_ot") else ""
-            time_str = f" ({clip.get('_time_str')})" if clip.get("_time_str") else ""
-            clip_title = f"{clip['name']}{time_str}{ot_tag} (Rating: {clip.get('rating') or 'UNRATED'})"
-            
+            time_str = f" ({clip.get('_time_str')})" if clip.get('_time_str') else ""
+            clip_title = f"{clip['name']}{time_str} (Rating: {clip.get('rating') or 'UNRATED'})"
             if clip.get("_is_ot"):
+                clip_title += " [OVER TIME]"
                 pdf.set_text_color(211, 47, 47) # Red for OT
+            if clip.get("isolate_shot"):
+                clip_title += " [ISOLATED]"
+                if not clip.get("_is_ot"):
+                    pdf.set_text_color(56, 189, 248) # Blue for Isolated
+            
             pdf.cell(0, 6, clip_title, ln=True)
             pdf.set_text_color(0, 0, 0)
             
