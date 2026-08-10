@@ -156,6 +156,46 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
         </div>
         
         <div style={styles.content}>
+          <h3 style={{marginTop: 0, color: '#f3f4f6'}}>License & Registration</h3>
+          <div style={{...styles.engineCard, marginBottom: '2rem'}}>
+            <div style={styles.engineInfo}>
+              <div style={styles.engineTitle}>LoaderFlow Pro</div>
+              <div style={styles.engineDesc}>
+                Upload your .lic file to unlock full features permanently.
+              </div>
+            </div>
+            <div style={styles.engineAction}>
+              <input 
+                type="file" 
+                accept=".lic" 
+                id="license-upload-settings" 
+                style={{display: 'none'}} 
+                onChange={async (e) => {
+                  const file = e.target.files[0];
+                  if (!file) return;
+                  try {
+                    const res = await fetch("http://127.0.0.1:8000/api/license/activate", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ lic_path: file.path })
+                    });
+                    const result = await res.json();
+                    if (res.ok) {
+                      alert("License activated! Please restart LoaderFlow.");
+                    } else {
+                      alert(result.detail || "Invalid license");
+                    }
+                  } catch (err) {
+                    alert("Failed to activate license.");
+                  }
+                }}
+              />
+              <label htmlFor="license-upload-settings" style={styles.btnSecondary}>
+                Upload License
+              </label>
+            </div>
+          </div>
+
           <h3 style={{marginTop: 0, color: '#f3f4f6'}}>Engine Manager (SDKs)</h3>
           <p style={styles.desc}>
             Due to licensing restrictions, proprietary camera SDKs cannot be bundled with LoaderFlow. 

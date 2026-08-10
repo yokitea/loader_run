@@ -158,6 +158,32 @@ class ScanRootRequest(BaseModel):
 class OptimizeStillsRequest(BaseModel):
     dest_dir: str
 
+# ─────────────────────────────────────────────
+# License / DRM Endpoints
+# ─────────────────────────────────────────────
+from fastapi import Depends
+from cli.license_manager import get_license_status, install_license
+
+class LicenseActivateRequest(BaseModel):
+    lic_path: str
+
+def verify_license_access():
+    status = get_license_status()
+    if status["is_trial"] and status["trial_expired"]:
+        raise HTTPException(status_code=403, detail="TRIAL_EXPIRED")
+    return True
+
+@app.get("/api/license/status")
+def api_license_status():
+    return get_license_status()
+
+@app.post("/api/license/activate")
+def api_license_activate(req: LicenseActivateRequest):
+    success, msg = install_license(req.lic_path)
+    if not success:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"status": "ok", "message": msg}
+
 @app.post("/api/system/open_in_finder")
 def open_in_finder(req: PathRequest):
     if not os.path.exists(req.path):
@@ -1930,7 +1956,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
         except:
             pass
 
-@app.post("/api/transcode")
+@app.post("/api/transcode", dependencies=[Depends(verify_license_access)])
 async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTasks):
 
         

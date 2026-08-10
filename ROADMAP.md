@@ -47,6 +47,8 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [x] **AAF Export (Avid)**: Menggunakan `pyaaf2` untuk men-*generate* file biner AAF yang mendukung *AMA Link* ke file proksi bagi pengguna Avid Media Composer.
 - [~] **Cloud Distribution (Google Drive API)**: *Dibatalkan (Skipped)*. Pengguna lebih memilih menggunakan aplikasi desktop Google Drive/Dropbox bawaan untuk reliabilitas sinkronisasi *background*.
 - [x] **External Monitor Preview Routing**: Fitur preview antarmuka ke *secondary monitor* untuk kemudahan pengecekan visual di lapangan.
+- [ ] **SpeedFlow (SF) Integration**: Integrasi *seamless* dengan ekosistem SpeedFlow (hanya tersedia di versi **Studio**).
+  - **3 Frame Grab Still**: Mengekstrak 3 frame penting (Clapper, *In point*, *Out point*) secara otomatis **setelah** proses *transcode* (agar lebih ringan dan cepat). Tiga frame penanda ini akan dikirim ke SpeedFlow sehingga langsung menjadi *rough cut offline* yang akurat.
 - [ ] **Broadcast Monitor Output (DeckLink / Blackmagic Desktop Video API)**: Memungkinkan video *playback* diarahkan secara native ke DeckLink Card/SDI monitor untuk referensi akurasi warna bertaraf profesional.
 - [ ] **DaVinci Resolve API 2.0 (Low Priority / Not Urgent)**: Otomatisasi pembuatan *Timeline* dan me-link proxy secara otomatis. 
   - *Catatan: Perlu dipertimbangkan ulang apakah API Resolve akan mewajibkan user memiliki versi Studio (berbayar). Evaluasi batasan akses API gratisan DaVinci Resolve.*
@@ -107,17 +109,19 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 ## Phase 8: Commercial Release Strategy (Monetization Tiers)
 *Fokus: Membagi produk ke dalam beberapa varian untuk menjangkau target pasar yang berbeda.*
 
-- [ ] **Tier A: LoaderFlow Ninja Edition (Standalone)**
-  - Murni menggunakan *Engine* mandiri (FFmpeg & Custom SDK Wrappers).
-  - Target: Videografer *freelance*, *Indie Filmmaker*, kru dokumenter yang tidak memiliki lisensi DaVinci Resolve Studio.
-  - Keunggulan: Sangat ringan, cepat, dan independen.
-- [ ] **Tier B: LoaderFlow Studio Edition (DRS Focused)**
-  - Murni mengandalkan *pipeline* integrasi API DaVinci Resolve Studio.
-  - Target: DIT komersial, *Post-Production House*, kru iklan/TVC.
-  - Keunggulan: Sinkronisasi audio tingkat dewa, *Color grading/CST* bawaan DaVinci, dan serah terima *timeline* (`.drp`) otomatis.
+- [ ] **Tier A: LoaderFlow Pro**
+  - Versi *ultimate* untuk *ingest* dan manajemen *data wrangler* / DIT.
+  - Fitur pamungkas: **Full Metadata Inspection** (Mendeteksi ARRI, RED, BRAW, SONY, Panasonic, DJI, dll beserta atribut sensor, lensa, dan *color space*).
+  - Murni menggunakan *Engine* mandiri (FFmpeg & Custom SDK Wrappers). Sangat ringan, cepat, dan independen.
+  - Target: Videografer *freelance*, *Indie Filmmaker*, DIT profesional, kru dokumenter.
+- [ ] **Tier B: LoaderFlow Studio**
+  - Murni mengandalkan integrasi *seamless* dengan sistem eksternal (SpeedFlow & DaVinci Resolve Studio).
+  - Fitur unggulan: **3 Frame Grab Still (Clapper, In, Out)** untuk integrasi *rough cut offline* otomatis ke ekosistem SpeedFlow, sinkronisasi audio tingkat dewa, *Color grading/CST* bawaan DaVinci, dan serah terima *timeline* otomatis.
+  - Target: DIT komersial, *Post-Production House*, kru iklan/TVC, dan pengguna ekosistem SpeedFlow.
 - [ ] **Tier C: LoaderFlow Enterprise (The Ultimate Suite)**
-  - Menggabungkan kekuatan **Tier A** dan **Tier B**. Pengguna bebas memilih *Engine* (Native atau DRS) secara *on-the-fly* di setiap proyek.
-  - Target: Studio besar (Netflix, Amazon, Layar Lebar), agensi rental alat kelas atas, DIT profesional skala internasional.
+  - Menggabungkan kekuatan **Tier A** dan **Tier B**. Pengguna bebas memilih *Engine* secara *on-the-fly* di setiap proyek.
+  - Fitur eksklusif: Terintegrasi langsung dengan sistem perlindungan **DIT Vault**.
+  - Target: Studio besar (Netflix, Amazon, Layar Lebar), agensi rental alat kelas atas, *Production House* berskala masif.
 
 ---
 

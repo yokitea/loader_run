@@ -182,6 +182,7 @@ function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [splashState, setSplashState] = useState('showing')
+  const [licenseStatus, setLicenseStatus] = useState(null)
   const { modal: appModal, showAlert, showConfirm } = useAppModal()
   const [splashText, setSplashText] = useState('Initializing workspace...')
   const [srcDir, setSrcDir] = useState(localStorage.getItem("srcDir") || "")
@@ -575,6 +576,19 @@ function App() {
       .then(res => res.json())
       .then(data => setAvailableLuts(data.luts || []))
       .catch(err => console.error("Failed to fetch LUTs", err))
+
+    // Fetch license status
+    fetch("http://127.0.0.1:8000/api/license/status")
+      .then(res => res.json())
+      .then(data => {
+        setLicenseStatus(data)
+        if (!data.is_licensed) {
+          setTrialStatus({ days_remaining: data.days_left, expired: data.trial_expired })
+        } else {
+          setTrialStatus({ days_remaining: 0, expired: false })
+        }
+      })
+      .catch(err => console.error("Failed to fetch license status", err))
   }, [])
 
   // Auto-select LUT based on camera brand of selected card
@@ -1238,7 +1252,11 @@ function App() {
       }
       setTimeout(pollStatus, 500)
     } else {
-      await showAlert("Transcode Error: " + (data.detail || "Unknown error"))
+      if (res.status === 403 && data.detail === "TRIAL_EXPIRED") {
+        await showAlert("TRIAL EXPIRED: Masa uji coba 30 hari telah habis. Fitur Transcode dikunci. Silakan upload file .lic resmi di menu Settings.");
+      } else {
+        await showAlert("Transcode Error: " + (data.detail || "Unknown error"));
+      }
     }
   }
 
@@ -1529,21 +1547,7 @@ function App() {
         </div>
       )}
       
-      {trialStatus?.expired && (
-        <div className="trial-expired-overlay">
-          <div className="trial-expired-content">
-            <div style={{fontSize: '48px', marginBottom: '20px'}}>⚠️</div>
-            <h1 style={{color: '#ff4444', marginBottom: '10px'}}>Trial Expired</h1>
-            <p style={{color: '#ccc', marginBottom: '30px', fontSize: '16px', lineHeight: '1.5'}}>
-              Your 30-day trial for LoaderFlow has expired.<br/>
-              Please purchase a license to continue using the application.
-            </p>
-            <button onClick={handleQuit} className="btn btn-danger" style={{padding: '12px 30px', fontSize: '16px'}}>
-              ⏻ Quit App
-            </button>
-          </div>
-        </div>
-      )}
+
 
       <div className="app-container">      <div className="sidebar">
         <div className="sidebar-header" style={{ padding: '2rem 1.5rem 1.5rem', borderBottom: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -3131,13 +3135,6 @@ function App() {
                                   setFloatingPreviewClip(clip);
                                 }}
                               >🪟 Float</button>
-                              {/* META: show built-in footage metadata */}
-                              <button
-                                className="btn btn-secondary"
-                                style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', background: 'linear-gradient(135deg,#0c1a2e,#0f2d4a)', color: '#38bdf8', border: '1px solid #1e4d7a', fontWeight: 600, letterSpacing: '0.03em' }}
-                                title="View built-in footage metadata (camera, codec, color space, tags)"
-                                onClick={() => handleShowMeta(clip)}
-                              >📋 META</button>
                               {/* Right: delete button */}
                               <button
                                 className="btn btn-danger"
@@ -3219,25 +3216,34 @@ function App() {
                                 style={{ flex: 3 }}
                               />
                             </div>
-                            <div className="input-row">
+                            <div className="input-row" style={{ display: 'flex', gap: '0.5rem' }}>
                               <select 
                                 value={clip.rating || ''} 
                                 onChange={(e) => handleTagUpdate(clip.id, 'rating', e.target.value)}
                                 disabled={!!clip.moved_to}
+                                style={{ flex: 1 }}
                               >
-                                <option value="">Select Rating</option>
+                                <option value="">RATING</option>
                                 <option value="OK">OK (Good Take)</option>
                                 <option value="NG">NG (No Good)</option>
                                 <option value="ALT">ALT (Alternative)</option>
                               </select>
+                              {/* META: show built-in footage metadata */}
+                              <button
+                                className="btn btn-secondary"
+                                style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', background: 'linear-gradient(135deg,#0c1a2e,#0f2d4a)', color: '#38bdf8', border: '1px solid #1e4d7a', fontWeight: 600, letterSpacing: '0.03em', flexShrink: 0 }}
+                                title="View built-in footage metadata (camera, codec, color space, tags)"
+                                onClick={() => handleShowMeta(clip)}
+                              >📋 META</button>
                             </div>
-                            <div className="input-row">
+                            <div className="input-row" style={{ width: '100%' }}>
                               <textarea 
                                 placeholder="Director Notes..." 
                                 rows="2"
                                 value={clip.notes || ''}
                                 onChange={(e) => handleTagUpdate(clip.id, 'notes', e.target.value)}
                                 disabled={!!clip.moved_to}
+                                style={{ width: '100%', boxSizing: 'border-box' }}
                               ></textarea>
                             </div>
                             <div className="input-row" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
