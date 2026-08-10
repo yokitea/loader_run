@@ -179,8 +179,8 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
     elif auto_cst and not (is_r3d or is_braw or is_arri):
         brand = clip_info.get("camera_brand", "") if clip_info else ""
         print(f"WARNING: No official LUT found for {brand}. Using inaccurate generic curve fallback. Please add official LUTs to LoaderFlow_LUTs folder.", file=sys.stderr)
-        # Fallback pseudo-log to rec709 curve
-        vf_filters.append("curves=all='0/0.05 0.2/0.1 0.4/0.3 0.6/0.6 0.8/0.85 1/1'")
+        # Fallback pseudo-log to rec709 curve (use eq to avoid YUV chroma distortion that curves=all causes)
+        vf_filters.append("eq=contrast=1.3:saturation=1.2:brightness=0.02")
             
     if resolution != "same":
         scale_map = {
