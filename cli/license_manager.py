@@ -3,13 +3,16 @@ import json
 import time
 import base64
 from pathlib import Path
-from cryptography.hazmat.primitives.asymmetric import ed25519
-from cryptography.hazmat.primitives import serialization
-from cryptography.exceptions import InvalidSignature
+import rsa
 
-PUBLIC_KEY_PEM = b"""-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAinDkoRKvWopypvcv2jCRBcM7edCW/OcciwXpXcEcagw=
------END PUBLIC KEY-----"""
+PUBLIC_KEY_PEM = b"""-----BEGIN RSA PUBLIC KEY-----
+MIIBCgKCAQEAu6e7kVj0GgsNads4egMw6Iyec31wjM/Ayb9IjmzbjSqBA3e+89Ax
+KgjWi39c5PKwEmLkBXzwkLHK0dy/5czn/k6TCPlcWvF8/3zN3sYPfGf3/YPTkWei
+uac91NjEEn5p4LfvcQzcsWvkCaEAAJBblyD0zeZeAKmtQ0W1RC+KZj7wIz7ymh1b
+ItuBc7nA+fbbeCBvLQ5vCOThKM9DN4UFHbdBCOQfB8dQSZzY8+lvyLIq8JoT3bo3
+UybQPgwFhDKN+h+irNqf1nrFC5iGyIG4sdLBbSuLwtNzWvQkA5yk+c1iQB+0INfb
+n5V1Y3eNhxjwzqEIhy3AGLmjtOJDAcrd4wIDAQAB
+-----END RSA PUBLIC KEY-----"""
 
 REGISTRY_DIR = os.path.expanduser("~/.loaderflow")
 REGISTRY_FILE = os.path.join(REGISTRY_DIR, ".registry")
@@ -56,15 +59,15 @@ def verify_license_file(lic_path: str):
         payload_json = base64.b64decode(lic_data["payload"])
         signature = base64.b64decode(lic_data["signature"])
         
-        public_key = serialization.load_pem_public_key(PUBLIC_KEY_PEM)
+        public_key = rsa.PublicKey.load_pkcs1(PUBLIC_KEY_PEM)
         
-        # Verify
-        public_key.verify(signature, payload_json)
+        # Verify (will raise VerificationError if invalid)
+        rsa.verify(payload_json, signature, public_key)
         
         # If verify doesn't raise an exception, it's valid
         payload = json.loads(payload_json.decode('utf-8'))
         return payload
-    except InvalidSignature:
+    except rsa.VerificationError:
         print("License verification failed: Invalid Signature")
         return None
     except Exception as e:

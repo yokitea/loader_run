@@ -1,27 +1,17 @@
 import os
 import json
 import base64
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ed25519
-from cryptography.hazmat.primitives import serialization
+import rsa
 
 KEY_DIR = os.path.join(os.path.dirname(__file__), "keys")
 
 def generate_keys():
-    """Generates a new Ed25519 key pair."""
+    """Generates a new RSA 2048-bit key pair."""
     os.makedirs(KEY_DIR, exist_ok=True)
-    private_key = ed25519.Ed25519PrivateKey.generate()
-    public_key = private_key.public_key()
+    public_key, private_key = rsa.newkeys(2048)
 
-    priv_pem = private_key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption()
-    )
-    pub_pem = public_key.public_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo
-    )
+    priv_pem = private_key.save_pkcs1()
+    pub_pem = public_key.save_pkcs1()
 
     with open(os.path.join(KEY_DIR, "private_key.pem"), "wb") as f:
         f.write(priv_pem)
@@ -40,7 +30,7 @@ def generate_license(email: str, tier: str = "PRO"):
         return
 
     with open(priv_path, "rb") as f:
-        private_key = serialization.load_pem_private_key(f.read(), password=None)
+        private_key = rsa.PrivateKey.load_pkcs1(f.read())
 
     payload = {
         "email": email,
@@ -49,8 +39,8 @@ def generate_license(email: str, tier: str = "PRO"):
     }
     payload_json = json.dumps(payload, separators=(',', ':')).encode('utf-8')
     
-    # Sign the payload
-    signature = private_key.sign(payload_json)
+    # Sign the payload using SHA-256
+    signature = rsa.sign(payload_json, private_key, 'SHA-256')
     
     # Encode as Base64 so it can be easily copied/stored as text
     lic_data = {
