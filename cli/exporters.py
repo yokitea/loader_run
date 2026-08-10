@@ -285,6 +285,8 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
             
             notes_html = f"<div class='meta-notes'><span>Notes</span>{clip['notes']}</div>" if clip.get("notes") else ""
             ot_tag_html = "<span style='color: #ff4d4d; font-size: 12px; margin-left: 8px;'>[OVER TIME]</span>" if clip.get("is_ot") else ""
+            isolate_tag_html = "<span style='color: #38bdf8; font-size: 12px; margin-left: 8px;'>[ISOLATED]</span>" if clip.get("isolate_shot") else ""
+            isolate_tag_html = "<span style='color: #38bdf8; font-size: 12px; margin-left: 8px;'>[ISOLATED]</span>" if clip.get("isolate_shot") else ""
             
             html += f"""
             <div class="clip-card {card_class}">
@@ -293,7 +295,7 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
                 </div>
                 <div class="clip-info">
                     <div class="clip-info-header">
-                        <div class="clip-name">{clip['name']}{ot_tag_html}</div>
+                        <div class="clip-name">{clip['name']}{ot_tag_html}{isolate_tag_html}</div>
                         <span class="rating-badge {badge_class}">{clip.get('rating') or 'UNRATED'}</span>
                     </div>
                     <div class="meta-field">
