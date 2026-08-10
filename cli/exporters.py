@@ -372,8 +372,8 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
             file_url = "file://localhost" + urllib.parse.quote(file_path)
             
         dur_sec = clip.get("duration_seconds", 0.0)
-        # Using 30000/1001 base for safety across framerates
-        asset_node = ET.SubElement(resources, "asset", id=asset_id, name=clip.get('renamed_to') or clip["name"], hasVideo="1", hasAudio="1")
+        # CRITICAL: asset name MUST remain the original RAW name (clip["name"]) so that offline-to-online conforming in Resolve works perfectly!
+        asset_node = ET.SubElement(resources, "asset", id=asset_id, name=clip["name"], hasVideo="1", hasAudio="1")
         ET.SubElement(asset_node, "media-rep", kind="original-media", src=file_url)
 
     if audio_clips_data:
