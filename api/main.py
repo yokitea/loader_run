@@ -236,6 +236,7 @@ class TranscodeRequest(BaseModel):
     shoot_date: Optional[str] = None
     location: Optional[str] = None
     rename_proxy: Optional[bool] = False
+    rename_template: Optional[str] = "{card}_{basename}_SC{scene}_SH{shot}_TK{take}"
     quality: Optional[str] = "proxy"
     resolution: Optional[str] = "same"
     thermal_safe: Optional[bool] = True
@@ -1457,7 +1458,7 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
         job_progress[job_id] = {"status": "success", "progress": 100, "description": "Completed"}
     except Exception as e:
         job_progress[job_id] = {"status": "error", "progress": 0, "description": f"Failed: {str(e)}"}
-def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None, card_lut_map: dict = None):
+def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, rename_template: str = "{card}_{basename}_SC{scene}_SH{shot}_TK{take}", quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None, card_lut_map: dict = None):
     try:
         cancel_event = threading.Event()
         job_cancel_events[job_id] = cancel_event
@@ -1505,9 +1506,9 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 clip_name = c["name"]
                 
                 name_suffix = "_Proxy"
-                proxy_basename = generate_proxy_filename(c, rename_proxy, suffix=name_suffix)
+                proxy_basename = generate_proxy_filename(c, rename_proxy, suffix=name_suffix, template=rename_template)
                 if rename_proxy:
-                    c["renamed_to"] = generate_proxy_filename(c, True, suffix="")
+                    c["renamed_to"] = generate_proxy_filename(c, True, suffix="", template=rename_template)
                 else:
                     c.pop("renamed_to", None)
                 
@@ -1704,35 +1705,51 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     
                     stills = {}
                     
-                    # 1. Grab Log (No LUT)
                     log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
-                    res_log = grab_still_from_proxy(
-                        proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
-                        start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
-                        scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                        notes=c.get("notes", ""), lut_path=None, output_suffix="Log"
-                    )
-                    if res_log: stills["log"] = res_log
                     
-                    # 2. Grab LUT 1
-                    if clean_lut1 and not is_proxy_graded:
+                    if is_proxy_graded:
+                        # Proxy is already graded! A plain grab yields the LUT1 image.
+                        lut1_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                         res_lut1 = grab_still_from_proxy(
-                            proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
+                            proxy_path=proxy_path, still_path=lut1_path, duration_seconds=c["duration_seconds"],
                             start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
                             scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                            notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1"
+                            notes=c.get("notes", ""), lut_path=None, output_suffix="LUT1"
                         )
                         if res_lut1: stills["lut1"] = res_lut1
                         
-                    # 3. Grab LUT 2
-                    if clean_lut2 and not is_proxy_graded:
-                        res_lut2 = grab_still_from_proxy(
+                        # We cannot get a Log still from a graded proxy, so we preserve the original ingest still.
+                        if c.get("still_path"):
+                            stills["log"] = c["still_path"]
+                    else:
+                        # 1. Grab Log (No LUT)
+                        res_log = grab_still_from_proxy(
                             proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                             start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
                             scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                            notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
+                            notes=c.get("notes", ""), lut_path=None, output_suffix="Log"
                         )
-                        if res_lut2: stills["lut2"] = res_lut2
+                        if res_log: stills["log"] = res_log
+                        
+                        # 2. Grab LUT 1
+                        if clean_lut1:
+                            res_lut1 = grab_still_from_proxy(
+                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
+                                start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                                scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
+                                notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1"
+                            )
+                            if res_lut1: stills["lut1"] = res_lut1
+                            
+                        # 3. Grab LUT 2
+                        if clean_lut2:
+                            res_lut2 = grab_still_from_proxy(
+                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
+                                start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                                scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
+                                notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
+                            )
+                            if res_lut2: stills["lut2"] = res_lut2
                         
                     if stills:
                         existing_stills = c.get("still_paths", {})
@@ -1805,9 +1822,9 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
             # After render, grab stills using ffmpeg for the generated proxies
             for idx, c in enumerate(clips):
                 clip_name = c["name"]
-                proxy_basename = generate_proxy_filename(c, rename_proxy)
+                proxy_basename = generate_proxy_filename(c, rename_proxy, template=rename_template)
                 if rename_proxy:
-                    c["renamed_to"] = generate_proxy_filename(c, True, suffix="")
+                    c["renamed_to"] = generate_proxy_filename(c, True, suffix="", template=rename_template)
                 else:
                     c.pop("renamed_to", None)
                 
@@ -1865,51 +1882,52 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 if os.path.exists(proxy_path):
                     c["proxy_path"] = proxy_path
                     
-                    stills = c.get("still_paths", {})
-                    if not stills:
-                        update_state("running", 100, f"Grabbing stills for {clip_name}...")
+                    stills = {}
+                    update_state("running", 100, f"Grabbing stills for {clip_name}...")
+                    
+                    if is_proxy_graded:
+                        # Proxy is already graded! A plain grab yields the LUT1 image.
+                        lut1_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
+                        res_lut1 = grab_still_from_proxy(
+                            proxy_path=proxy_path, still_path=lut1_path, duration_seconds=c["duration_seconds"],
+                            start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                            scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
+                            notes=c.get("notes", ""), lut_path=None, output_suffix="LUT1"
+                        )
+                        if res_lut1: stills["lut1"] = res_lut1
                         
-                        if lut_to_use:
-                            # Proxy is already graded! A plain grab yields the LUT1 image.
-                            lut1_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
+                        # We cannot get a Log still from a graded proxy, so we preserve the original ingest still.
+                        if c.get("still_path"):
+                            stills["log"] = c["still_path"]
+                    else:
+                        # Proxy is Log (no LUT baked). A plain grab yields the Log image.
+                        log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
+                        res_log = grab_still_from_proxy(
+                            proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
+                            start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                            scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
+                            notes=c.get("notes", ""), lut_path=None, output_suffix="Log"
+                        )
+                        if res_log: stills["log"] = res_log
+                        
+                        # If we want to grab LUT1/LUT2 from the Log proxy, we apply the LUTs now
+                        if clean_lut1:
                             res_lut1 = grab_still_from_proxy(
-                                proxy_path=proxy_path, still_path=lut1_path, duration_seconds=c["duration_seconds"],
-                                start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
-                                scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                notes=c.get("notes", ""), lut_path=None, output_suffix="LUT1"
-                            )
-                            if res_lut1: stills["lut1"] = res_lut1
-                            
-                            # We cannot get a Log still from a graded proxy, so we leave the ingest Log still intact.
-                        else:
-                            # Proxy is Log (no LUT baked). A plain grab yields the Log image.
-                            log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
-                            res_log = grab_still_from_proxy(
                                 proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
                                 start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
                                 scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                notes=c.get("notes", ""), lut_path=None, output_suffix="Log"
+                                notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1"
                             )
-                            if res_log: stills["log"] = res_log
+                            if res_lut1: stills["lut1"] = res_lut1
                             
-                            # If we want to grab LUT1/LUT2 from the Log proxy, we apply the LUTs now
-                            if clean_lut1:
-                                res_lut1 = grab_still_from_proxy(
-                                    proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
-                                    start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
-                                    scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                    notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1"
-                                )
-                                if res_lut1: stills["lut1"] = res_lut1
-                                
-                            if clean_lut2:
-                                res_lut2 = grab_still_from_proxy(
-                                    proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
-                                    start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
-                                    scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                    notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
-                                )
-                                if res_lut2: stills["lut2"] = res_lut2
+                        if clean_lut2:
+                            res_lut2 = grab_still_from_proxy(
+                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
+                                start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                                scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
+                                notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
+                            )
+                            if res_lut2: stills["lut2"] = res_lut2
                             
                     if stills:
                         existing_stills = c.get("still_paths", {})
@@ -1999,6 +2017,7 @@ async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTas
         req.engine, 
         req.project_type, 
         req.rename_proxy, 
+        req.rename_template,
         req.quality, 
         req.resolution, 
         req.thermal_safe, 
