@@ -109,15 +109,20 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 ## Phase 8: Commercial Release Strategy (Monetization Tiers)
 *Fokus: Membagi produk ke dalam beberapa varian untuk menjangkau target pasar yang berbeda.*
 
-- [ ] **Tier A: LoaderFlow Pro**
-  - Versi *ultimate* untuk *ingest* dan manajemen *data wrangler* / DIT.
-  - Fitur pamungkas: **Full Metadata Inspection** (Mendeteksi ARRI, RED, BRAW, SONY, Panasonic, DJI, dll beserta atribut sensor, lensa, dan *color space*).
-  - Murni menggunakan *Engine* mandiri (FFmpeg & Custom SDK Wrappers). Sangat ringan, cepat, dan independen.
-  - Target: Videografer *freelance*, *Indie Filmmaker*, DIT profesional, kru dokumenter.
-- [ ] **Tier B: LoaderFlow Studio**
-  - Murni mengandalkan integrasi *seamless* dengan sistem eksternal (SpeedFlow & DaVinci Resolve Studio).
-  - Fitur unggulan: **3 Frame Grab Still (Clapper, In, Out)** untuk integrasi *rough cut offline* otomatis ke ekosistem SpeedFlow, sinkronisasi audio tingkat dewa, *Color grading/CST* bawaan DaVinci, dan serah terima *timeline* otomatis.
-  - Target: DIT komersial, *Post-Production House*, kru iklan/TVC, dan pengguna ekosistem SpeedFlow.
+- [x] **Tier A: LoaderFlow Pro (Version 1 - STANDARD)**
+  - Status: **FEATURE FREEZE & LOCKED (Siap Rilis)**.
+  - Limitasi / Pengurangan Fitur: **Source Ingest dibatasi maksimal 1 destinasi** (tidak bisa paralel multi-drive), dan **TIDAK ADA fitur External Monitor / Decklink**.
+  - Versi *ultimate* untuk *ingest* standar dan manajemen *data wrangler* / DIT.
+  - Fitur pamungkas: **Full Metadata Inspection** (Mendeteksi ARRI, RED, BRAW, SONY, Panasonic, DJI, dll), Transcoding FFmpeg super cepat, Auto CST, Audio Sync, dan ekspor Timeline/Gallery Report.
+  - Target: Videografer *freelance*, *Indie Filmmaker*, kru dokumenter.
+- [ ] **Tier B: LoaderFlow Studio (Version 1 - STUDIO)**
+  - Versi premium dengan fitur-fitur kelas atas untuk kolaborasi dan *broadcast*.
+  - Fitur unggulan:
+    - **Multi-Destination Offload**: Ingest simultan paralel tanpa batas destinasi (Primary, Backup, LTO).
+    - **Integrasi SpeedFlow (SF)**: Sinkronisasi metadata *seamless* ke ekosistem SpeedFlow.
+    - **3-Point Grab Stills (Clapper, In-Point, Out-Point)**: Mengekstrak 3 penanda frame kritis secara otomatis untuk membangun *auto rough cut* di SF.
+    - **Integrasi DeckLink / External Monitor**: Native *video monitoring* dan *playback* diarahkan langsung ke *client monitor* / SDI / HDMI via Blackmagic Desktop Video API.
+  - Target: DIT komersial kelas atas, *Post-Production House*, kru iklan/TVC.
 - [ ] **Tier C: LoaderFlow Enterprise (The Ultimate Suite)**
   - Menggabungkan kekuatan **Tier A** dan **Tier B**. Pengguna bebas memilih *Engine* secara *on-the-fly* di setiap proyek.
   - Fitur eksklusif: Terintegrasi langsung dengan sistem perlindungan **DIT Vault**.
