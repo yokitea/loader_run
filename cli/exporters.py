@@ -1200,8 +1200,13 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
     pdf.add_page()
 
     tanggal_str = _format_tanggal_indonesia(target_date)
+    report_episode = project_metadata.get("_report_episode", "")
+    if report_episode:
+        extra_line = f"HARI LAPORAN:  {tanggal_str}    |    EPISODE: {report_episode}"
+    else:
+        extra_line = f"HARI LAPORAN:  {tanggal_str}"
     _pdf_header_info(pdf, project_metadata,
-                     extra_title_line=f"HARI LAPORAN:  {tanggal_str}")
+                     extra_title_line=extra_line)
 
     # Filter clips for this date
     matched = []

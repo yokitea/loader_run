@@ -390,6 +390,7 @@ function App() {
   const [reportsAvailable, setReportsAvailable] = useState(false)
   const [reportCacheBuster, setReportCacheBuster] = useState(Date.now())
   const [dailyReportDate, setDailyReportDate] = useState(() => new Date().toISOString().split('T')[0])
+  const [dailyReportEpisode, setDailyReportEpisode] = useState('')
   const [dailyReportLoading, setDailyReportLoading] = useState(false)
 
   useEffect(() => {
@@ -839,7 +840,11 @@ function App() {
       const res = await fetch('http://127.0.0.1:8000/api/export_daily_report', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dest_dir: destDir, report_date: dailyReportDate })
+        body: JSON.stringify({
+          dest_dir: destDir,
+          report_date: dailyReportDate,
+          episode_filter: (projectType === 'series' && dailyReportEpisode) ? dailyReportEpisode : null
+        })
       });
       const data = await res.json();
       if (!res.ok) {
@@ -1775,12 +1780,7 @@ function App() {
                 <label>Project Title / Judul Film <span style={{ marginLeft: '0.5rem', color: 'var(--accent)', fontFamily: 'var(--font-mono)', fontSize: '0.875rem' }}>[{projectCode}]</span></label>
                 <input type="text" autoComplete="off" spellCheck="false" value={projectTitle} onChange={e => setProjectTitle(e.target.value)} placeholder="e.g. Misteri Bakul Nasi" />
               </div>
-              {projectType === 'series' && (
-                <div className="form-group">
-                  <label>Episode</label>
-                  <input type="text" autoComplete="off" spellCheck="false" value={episode} onChange={e => setEpisode(e.target.value)} placeholder="e.g. 01" />
-                </div>
-              )}
+              {/* Episode field REMOVED from Metadata tab — now managed per-clip in Shoot List for Series */}
               <div className="form-group">
                 <label>Director / Sutradara</label>
                 <input type="text" autoComplete="off" spellCheck="false" value={director} onChange={e => setDirector(e.target.value)} placeholder="Director Name" />
@@ -1926,25 +1926,14 @@ function App() {
                       const safeTitle = projectCode ? `${projectCode}_${projectTitle.replace(/ /g, '_')}` : projectTitle.replace(/ /g, '_')
                       let p = destDir
                       
-                      if (projectType === 'series' && episode) {
-                        const safeEpisode = episode.replace(/ /g, '_')
-                        const expectedEpisodeName = `${projectCode}_Eps${safeEpisode}`
-                        
+                      if (projectType === 'series') {
+                        // Series: all ingests go to _inbox staging folder
                         const parts = p.split('/')
                         const lastPart = parts[parts.length - 1]
-                        const secondToLast = parts.length > 1 ? parts[parts.length - 2] : ''
-                        
-                        if (secondToLast === safeTitle) {
-                          // Already inside an episode folder, just swap the last part
-                          parts[parts.length - 1] = expectedEpisodeName
-                          p = parts.join('/')
-                        } else if (lastPart === safeTitle) {
-                          // At the project root folder
-                          p += `/${expectedEpisodeName}`
-                        } else {
-                          // At some other parent directory
-                          p += `/${safeTitle}/${expectedEpisodeName}`
+                        if (lastPart !== safeTitle) {
+                          p += `/${safeTitle}`
                         }
+                        // Show staging notice instead of episode subfolder
                       } else {
                         const parts = p.split('/')
                         const lastPart = parts[parts.length - 1]
@@ -3286,6 +3275,20 @@ function App() {
                                 <span>Isolate</span>
                               </label>
                             </div>
+                            {/* ─── EPISODE TAG (Series Only) ─── */}
+                            {projectType === 'series' && (
+                              <div className="input-row" style={{ marginTop: '0.25rem' }}>
+                                <input
+                                  autoComplete="off" spellCheck="false"
+                                  type="text"
+                                  placeholder="📺 Episode (e.g. 001)"
+                                  value={clip.episode || ''}
+                                  onChange={(e) => handleTagUpdate(clip.id, 'episode', e.target.value.replace(/ /g, ''))}
+                                  disabled={!!clip.moved_to}
+                                  style={{ flex: 1, borderColor: clip.episode ? 'var(--accent)' : 'rgba(232,106,37,0.3)', color: clip.episode ? 'var(--accent)' : 'var(--text-muted)', fontWeight: clip.episode ? 700 : 400 }}
+                                />
+                              </div>
+                            )}
                             </div>
                           </div>
                         </div>
@@ -3326,6 +3329,21 @@ function App() {
                         onChange={e => setDailyReportDate(e.target.value)}
                         style={{ background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.45rem' }}
                       />
+                      {projectType === 'series' && (() => {
+                        const allEpisodes = Array.from(new Set(clips.map(c => c.episode).filter(Boolean))).sort();
+                        return (
+                          <select
+                            value={dailyReportEpisode}
+                            onChange={e => setDailyReportEpisode(e.target.value)}
+                            style={{ background: '#1c1c1e', color: dailyReportEpisode ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${dailyReportEpisode ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.45rem', fontWeight: dailyReportEpisode ? 700 : 400 }}
+                          >
+                            <option value="">All Episodes</option>
+                            {allEpisodes.map(ep => (
+                              <option key={ep} value={ep}>📺 Episode {ep}</option>
+                            ))}
+                          </select>
+                        );
+                      })()}
                     </div>
                   )}
 

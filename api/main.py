@@ -262,6 +262,7 @@ class FcpExportRequest(BaseModel):
     dest_dir: str
     project_prefix: Optional[str] = None
     project_title: Optional[str] = None
+    project_type: Optional[str] = "movie"
     director: Optional[str] = None
     dop: Optional[str] = None
     ph_studio: Optional[str] = None
@@ -295,6 +296,7 @@ class TagRequest(BaseModel):
     int_ext: Optional[str] = None
     location: Optional[str] = None
     shoot_date: Optional[str] = None
+    episode: Optional[str] = None
 
 class MoveClipRequest(BaseModel):
     source_dir: str
@@ -569,7 +571,13 @@ def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, c
                 return progress_cb
 
             stills_dir = os.path.join(dest_dirs[0], "stills")
-            base_folder = "ingested_audio" if ingest_type == "sound" else "ingested_raw"
+            project_type = project_metadata.get("project_type", "movie") if project_metadata else "movie"
+            if ingest_type == "sound":
+                base_folder = "ingested_audio"
+            elif project_type == "series":
+                base_folder = "_inbox"  # Series: staging area, organized later per-episode via Confirm Metadata
+            else:
+                base_folder = "ingested_raw"
             ingested_raw_dirs = []
             prefix = project_metadata.get("project_prefix") or project_metadata.get("project_code", "") if project_metadata else ""
             
@@ -695,30 +703,16 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
     project_dirs = []
     for dest_dir in req.dest_dirs:
         project_dir = dest_dir
-        if req.project_type == "series" and req.episode:
-            ep_code = req.project_code or "PROJ"
-            episode_folder_name = f"{ep_code}_Eps{req.episode.replace(' ', '_')}"
-            
-            if os.path.basename(os.path.dirname(dest_dir)) == safe_project_title:
-                # Already in an episode folder of this project, swap the episode folder
-                project_dir = os.path.join(os.path.dirname(dest_dir), episode_folder_name)
-            elif os.path.basename(dest_dir) == safe_project_title:
-                # At the project root folder
-                project_dir = os.path.join(dest_dir, episode_folder_name)
-            else:
-                # At some other parent directory
-                project_dir = os.path.join(dest_dir, safe_project_title, episode_folder_name)
+        if os.path.basename(dest_dir) != safe_project_title:
+            project_dir = os.path.join(dest_dir, safe_project_title)
+
+        if req.project_type == "series":
+            # Series: use _inbox as staging area (not ingested_raw at root)
+            for folder in ["_inbox", "proxies", "stills", "export_xml", "reports", "davinci_project"]:
+                os.makedirs(os.path.join(project_dir, folder), exist_ok=True)
         else:
-            if os.path.basename(dest_dir) == safe_project_title:
-                pass
-            elif os.path.basename(os.path.dirname(dest_dir)) == safe_project_title:
-                # Previously in an episode folder, but switched to movie mode
-                project_dir = os.path.dirname(dest_dir)
-            else:
-                project_dir = os.path.join(dest_dir, safe_project_title)
-                
-        for folder in ["ingested_raw", "ingested_audio", "proxies", "stills", "export_xml", "reports", "davinci_project"]:
-            os.makedirs(os.path.join(project_dir, folder), exist_ok=True)
+            for folder in ["ingested_raw", "ingested_audio", "proxies", "stills", "export_xml", "reports", "davinci_project"]:
+                os.makedirs(os.path.join(project_dir, folder), exist_ok=True)
         project_dirs.append(project_dir)
         
 
@@ -2408,6 +2402,7 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                     c["is_ot"] = ui_clip.get("is_ot", c.get("is_ot", False))
                     c["int_ext"] = ui_clip.get("int_ext", c.get("int_ext", ""))
                     c["location"] = ui_clip.get("location", c.get("location", ""))
+                    c["episode"] = ui_clip.get("episode", c.get("episode", ""))
         # Save back to file
         try:
             with open(metadata_path, "w") as f:
@@ -2440,22 +2435,40 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
             scene = str(c.get("scene", "")).strip().replace("/", "-").replace("\\", "-")
             shot = str(c.get("shot", "")).strip().replace("/", "-").replace("\\", "-")
             isolate = c.get("isolate_shot", False)
+            episode = str(c.get("episode", "")).strip().replace("/", "-").replace("\\", "-")
             
             # Use original prefix if this is a moved clip, otherwise use current project's prefix
             clip_prefix = c.get("original_prefix", prefix)
             
+            # Build Scene/Take subfolder parts with prefix
             subfolder_parts = []
             if scene:
-                scene_name = f"Scene_{scene}"
+                scene_name = f"{clip_prefix}_Scene_{scene}" if clip_prefix else f"Scene_{scene}"
                 subfolder_parts.append(scene_name)
                 if shot and isolate:
-                    shot_name = f"Shot_{shot}"
+                    shot_name = f"{clip_prefix}_Shot_{shot}" if clip_prefix else f"Shot_{shot}"
                     subfolder_parts.append(shot_name)
                     
             subfolder = os.path.join(*subfolder_parts) if subfolder_parts else ""
             
             card_folder = f"{clip_prefix}_{card}" if clip_prefix and not card.startswith(clip_prefix) else card
             
+            # Determine base destination dirs based on project type and episode tag
+            project_type_val = req.project_type or "movie"
+            ep_code = clip_prefix or prefix
+            if project_type_val == "series" and episode:
+                episode_folder = f"{ep_code}_Eps_{episode}" if ep_code else f"Eps_{episode}"
+                ep_base = os.path.join(req.dest_dir, episode_folder)
+                raw_base = os.path.join(ep_base, "ingested_raw")
+                proxy_base = os.path.join(ep_base, "proxies")
+                stills_base = os.path.join(ep_base, "stills")
+                # Mark episode assignment on clip
+                c["episode_folder"] = episode_folder
+            else:
+                raw_base = os.path.join(req.dest_dir, "ingested_raw")
+                proxy_base = os.path.join(req.dest_dir, "proxies")
+                stills_base = os.path.join(req.dest_dir, "stills")
+
             def move_file(current_path, base_dir, subfolder):
                 if not current_path or not os.path.exists(current_path):
                     return current_path
@@ -2474,20 +2487,20 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                         return current_path
                 return target_path
                 
-            # Move RAW
+            # Move RAW (from _inbox or ingested_raw to episode/ingested_raw)
             if c.get("ingested_path"):
-                c["ingested_path"] = move_file(c["ingested_path"], os.path.join(req.dest_dir, "ingested_raw"), subfolder)
+                c["ingested_path"] = move_file(c["ingested_path"], raw_base, subfolder)
                 
             # Move Proxy
             if c.get("proxy_path"):
-                c["proxy_path"] = move_file(c["proxy_path"], os.path.join(req.dest_dir, "proxies"), subfolder)
+                c["proxy_path"] = move_file(c["proxy_path"], proxy_base, subfolder)
                 c["proxy_path_symlink"] = None
                 
             # Move Stills
             if c.get("still_paths"):
                 for k, p in list(c["still_paths"].items()):
                     if p:
-                        c["still_paths"][k] = move_file(p, os.path.join(req.dest_dir, "stills"), subfolder)
+                        c["still_paths"][k] = move_file(p, stills_base, subfolder)
                 # Update main still_path fallback
                 if c.get("still_path"):
                     c["still_path"] = c["still_paths"].get("lut1") or c["still_paths"].get("lut2") or c["still_paths"].get("log") or c["still_path"]
@@ -2495,11 +2508,11 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
             if c.get("preview_still_paths"):
                 for k, p in list(c["preview_still_paths"].items()):
                     if p:
-                        c["preview_still_paths"][k] = move_file(p, os.path.join(req.dest_dir, "stills"), subfolder)
+                        c["preview_still_paths"][k] = move_file(p, stills_base, subfolder)
                         
             for key in ["preview_still_path", "ingest_still_path"]:
                 if c.get(key):
-                    c[key] = move_file(c[key], os.path.join(req.dest_dir, "stills"), subfolder)
+                    c[key] = move_file(c[key], stills_base, subfolder)
 
         # Save metadata again since paths might have changed
         data["clips"] = clips
@@ -2807,6 +2820,7 @@ def auto_sync_audio(req: SyncAutoRequest, background_tasks: BackgroundTasks):
 class DailyReportRequest(BaseModel):
     dest_dir: str
     report_date: str  # ISO format: YYYY-MM-DD
+    episode_filter: Optional[str] = None  # e.g. "001", or None for all episodes
 
 @app.post("/api/export_daily_report")
 def export_daily_report_endpoint(req: DailyReportRequest):
@@ -2821,6 +2835,10 @@ def export_daily_report_endpoint(req: DailyReportRequest):
     clips = data.get("clips", [])
     project_metadata = data.get("project_metadata", {})
 
+    # Apply episode filter if provided
+    if req.episode_filter:
+        clips = [c for c in clips if str(c.get("episode", "")).strip() == req.episode_filter.strip()]
+
     from datetime import datetime, date as date_cls
     try:
         target_date = datetime.strptime(req.report_date[:10], "%Y-%m-%d").date()
@@ -2829,11 +2847,17 @@ def export_daily_report_endpoint(req: DailyReportRequest):
 
     from cli.exporters import _format_tanggal_indonesia
     tanggal_str = _format_tanggal_indonesia(target_date)
-    # Safe filename: e.g. DIT_Report_Harian_2026-08-02.pdf
+    # Safe filename: e.g. DIT_Report_Harian_2026-08-02_Eps001.pdf
     safe_date = target_date.strftime("%Y-%m-%d")
+    ep_suffix = f"_Eps{req.episode_filter}" if req.episode_filter else ""
     reports_dir = os.path.join(req.dest_dir, "reports")
     os.makedirs(reports_dir, exist_ok=True)
-    output_path = os.path.join(reports_dir, f"DIT_Report_Harian_{safe_date}.pdf")
+    output_path = os.path.join(reports_dir, f"DIT_Report_Harian_{safe_date}{ep_suffix}.pdf")
+    
+    # Pass episode info to metadata for header display
+    if req.episode_filter:
+        project_metadata = dict(project_metadata)
+        project_metadata["_report_episode"] = req.episode_filter
 
     try:
         export_pdf_daily_report(clips, output_path, project_metadata, target_date)

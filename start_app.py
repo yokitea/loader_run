@@ -576,7 +576,7 @@ def main():
         # Set window icon dynamically for Windows/Linux only, and only if it exists
         start_kwargs = {'menu': menu_items, 'debug': False, 'private_mode': False}
         if not sys.platform.startswith("darwin"):
-            icon_path = os.path.join(base_path, 'Icon', 'ICON_LOADERFLOW_FINAL.png')
+            icon_path = os.path.join(get_base_path(), 'Icon', 'ICON_LOADERFLOW_FINAL.png')
             if os.path.exists(icon_path):
                 start_kwargs['icon'] = icon_path
                 
