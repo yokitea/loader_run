@@ -2817,127 +2817,133 @@ def auto_sync_audio(req: SyncAutoRequest, background_tasks: BackgroundTasks):
     background_tasks.add_task(run_auto_sync, job_id, req.dest_dir, req.pairs)
     return {"job_id": job_id}
 
-class DailyReportRequest(BaseModel):
+class GenerateReportRequest(BaseModel):
     dest_dir: str
-    report_date: str  # ISO format: YYYY-MM-DD
-    episode_filter: Optional[str] = None  # e.g. "001", or None for all episodes
+    report_type: str  # 'global', 'editor', 'daily'
+    report_date: Optional[str] = None
+    episode_filter: Optional[str] = None
 
-@app.post("/api/export_daily_report")
-def export_daily_report_endpoint(req: DailyReportRequest):
-    """Generate a Laporan Harian DIT PDF for the given date."""
+def _get_filtered_report_data(req: GenerateReportRequest):
     metadata_path = os.path.join(req.dest_dir, "metadata.json")
     if not os.path.exists(metadata_path):
         raise HTTPException(status_code=404, detail="metadata.json not found")
-
+        
     with open(metadata_path, "r") as f:
         data = json.load(f)
-
+        
     clips = data.get("clips", [])
     project_metadata = data.get("project_metadata", {})
 
-    # Apply episode filter if provided
     if req.episode_filter:
         clips = [c for c in clips if str(c.get("episode", "")).strip() == req.episode_filter.strip()]
-
-    from datetime import datetime, date as date_cls
-    try:
-        target_date = datetime.strptime(req.report_date[:10], "%Y-%m-%d").date()
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
-
-    from cli.exporters import _format_tanggal_indonesia
-    tanggal_str = _format_tanggal_indonesia(target_date)
-    # Safe filename: e.g. DIT_Report_Harian_2026-08-02_Eps001.pdf
-    safe_date = target_date.strftime("%Y-%m-%d")
-    ep_suffix = f"_Eps{req.episode_filter}" if req.episode_filter else ""
-    reports_dir = os.path.join(req.dest_dir, "reports")
-    os.makedirs(reports_dir, exist_ok=True)
-    output_path = os.path.join(reports_dir, f"DIT_Report_Harian_{safe_date}{ep_suffix}.pdf")
-    
-    # Pass episode info to metadata for header display
-    if req.episode_filter:
         project_metadata = dict(project_metadata)
         project_metadata["_report_episode"] = req.episode_filter
 
-    try:
-        export_pdf_daily_report(clips, output_path, project_metadata, target_date)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to generate daily PDF: {e}")
+    tanggal_str = None
+    target_date = None
 
-    # Open immediately in native PDF viewer
+    if req.report_type == 'daily':
+        if not req.report_date:
+            raise HTTPException(status_code=400, detail="report_date is required for daily report")
+        from datetime import datetime
+        try:
+            target_date = datetime.strptime(req.report_date[:10], "%Y-%m-%d").date()
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
+            
+        from cli.exporters import _format_tanggal_indonesia, _resolve_shooting_date
+        tanggal_str = _format_tanggal_indonesia(target_date)
+        
+        daily_clips = []
+        for c in clips:
+            sd = _resolve_shooting_date(c, project_metadata)
+            clip_date = None
+            for fmt in ("%d %B %Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+                try:
+                    clip_date = datetime.strptime(sd, fmt).date()
+                    break
+                except Exception:
+                    continue
+            if clip_date == target_date:
+                daily_clips.append(c)
+        clips = daily_clips
+
+    return clips, project_metadata, target_date, tanggal_str
+
+@app.post("/api/reports/generate_html")
+def generate_report_html_endpoint(req: GenerateReportRequest):
+    clips, project_metadata, target_date, tanggal_str = _get_filtered_report_data(req)
+    reports_dir = os.path.join(req.dest_dir, "reports")
+    os.makedirs(reports_dir, exist_ok=True)
+    
+    ep_suffix = f"_Eps{req.episode_filter}" if req.episode_filter else ""
+    
+    from cli.exporters import export_html_report, export_html_editor_report
+    
+    if req.report_type == 'global':
+        filename = f"preview_global{ep_suffix}.html"
+        output_path = os.path.join(reports_dir, filename)
+        export_html_report(clips, output_path, project_metadata)
+        
+    elif req.report_type == 'editor':
+        filename = f"preview_editor{ep_suffix}.html"
+        output_path = os.path.join(reports_dir, filename)
+        export_html_editor_report(clips, output_path, project_metadata)
+        
+    elif req.report_type == 'daily':
+        safe_date = target_date.strftime("%Y-%m-%d")
+        filename = f"preview_daily_{safe_date}{ep_suffix}.html"
+        output_path = os.path.join(reports_dir, filename)
+        export_html_report(clips, output_path, project_metadata, report_title="Laporan Harian DIT", date_str=tanggal_str)
+    else:
+        raise HTTPException(status_code=400, detail="Unknown report type")
+        
+    return {"status": "success", "file": filename}
+
+
+@app.post("/api/reports/generate_pdf")
+def generate_report_pdf_endpoint(req: GenerateReportRequest):
+    clips, project_metadata, target_date, tanggal_str = _get_filtered_report_data(req)
+    reports_dir = os.path.join(req.dest_dir, "reports")
+    os.makedirs(reports_dir, exist_ok=True)
+    
+    ep_suffix = f"_Eps{req.episode_filter}" if req.episode_filter else ""
+    
+    from cli.exporters import export_pdf_report, export_pdf_editor_report, export_pdf_daily_report
+    
+    if req.report_type == 'global':
+        filename = f"DIT_Report{ep_suffix}.pdf"
+        output_path = os.path.join(reports_dir, filename)
+        export_pdf_report(clips, output_path, project_metadata)
+        
+    elif req.report_type == 'editor':
+        filename = f"Editor_Scene_Report{ep_suffix}.pdf"
+        output_path = os.path.join(reports_dir, filename)
+        export_pdf_editor_report(clips, output_path, project_metadata)
+        
+    elif req.report_type == 'daily':
+        safe_date = target_date.strftime("%Y-%m-%d")
+        filename = f"DIT_Report_Harian_{safe_date}{ep_suffix}.pdf"
+        output_path = os.path.join(reports_dir, filename)
+        export_pdf_daily_report(clips, output_path, project_metadata, target_date)
+    else:
+        raise HTTPException(status_code=400, detail="Unknown report type")
+        
     import subprocess
     try:
-        env = os.environ.copy()
-        env.pop("DYLD_LIBRARY_PATH", None)
-        env.pop("LD_LIBRARY_PATH", None)
         if sys.platform.startswith("darwin"):
+            env = os.environ.copy()
+            env.pop("DYLD_LIBRARY_PATH", None)
+            env.pop("LD_LIBRARY_PATH", None)
             subprocess.run(["open", output_path], env=env)
         elif sys.platform.startswith("win"):
             os.startfile(output_path)
         else:
             subprocess.run(["xdg-open", output_path])
-    except Exception:
-        pass
-
-    return {
-        "status": "success",
-        "file": output_path,
-        "tanggal": tanggal_str
-    }
-
-
-@app.post("/api/export_daily_html")
-def export_daily_html_endpoint(req: DailyReportRequest):
-    """Generate a Laporan Harian DIT HTML for the given date (used for iframe preview)."""
-    metadata_path = os.path.join(req.dest_dir, "metadata.json")
-    if not os.path.exists(metadata_path):
-        raise HTTPException(status_code=404, detail="metadata.json not found")
-
-    import json
-    with open(metadata_path, "r") as f:
-        data = json.load(f)
-
-    clips = data.get("clips", [])
-    project_metadata = data.get("project_metadata", {})
-
-    from datetime import datetime
-    try:
-        target_date = datetime.strptime(req.report_date[:10], "%Y-%m-%d").date()
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid date format.")
-
-    from cli.exporters import _resolve_shooting_date
-
-    # Filter clips for daily
-    daily_clips = []
-    for c in clips:
-        sd = _resolve_shooting_date(c, project_metadata)
-        clip_date = None
-        for fmt in ("%d %B %Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
-            try:
-                clip_date = datetime.strptime(sd, fmt).date()
-                break
-            except Exception:
-                continue
-        if clip_date == target_date:
-            daily_clips.append(c)
-
-    from cli.exporters import _format_tanggal_indonesia, export_html_report
-    tanggal_str = _format_tanggal_indonesia(target_date)
-    safe_date = target_date.strftime("%Y-%m-%d")
-    reports_dir = os.path.join(req.dest_dir, "reports")
-    os.makedirs(reports_dir, exist_ok=True)
-    output_path = os.path.join(reports_dir, f"DIT_Report_Harian_{safe_date}.html")
-
-    try:
-        export_html_report(daily_clips, output_path, project_metadata, report_title="Laporan Harian DIT", date_str=tanggal_str)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to generate daily HTML: {e}")
-
-    return {
-        "status": "success",
-        "file": f"DIT_Report_Harian_{safe_date}.html"
-    }
+        print(f"Failed to open PDF: {e}")
+        
+    return {"status": "success", "file": filename}
 
 
 @app.post("/api/reports/open")

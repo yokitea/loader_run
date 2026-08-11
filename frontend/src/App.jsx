@@ -393,15 +393,30 @@ function App() {
   const [dailyReportEpisode, setDailyReportEpisode] = useState('')
   const [dailyReportLoading, setDailyReportLoading] = useState(false)
 
+  const [currentPreviewFile, setCurrentPreviewFile] = useState('shoot_list_report.html')
+
   useEffect(() => {
-    if (reportPreviewType === 'daily' && dailyReportDate && destDir) {
-      fetch('http://127.0.0.1:8000/api/export_daily_html', {
+    if (destDir) {
+      fetch('http://127.0.0.1:8000/api/reports/generate_html', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dest_dir: destDir, report_date: dailyReportDate })
-      }).then(() => setReportCacheBuster(Date.now())).catch(console.error);
+        body: JSON.stringify({ 
+          dest_dir: destDir, 
+          report_type: reportPreviewType,
+          episode_filter: (projectType === 'series' && dailyReportEpisode) ? dailyReportEpisode : null,
+          report_date: reportPreviewType === 'daily' ? dailyReportDate : null
+        })
+      })
+      .then(res => res.json())
+      .then(data => {
+        if (data.file) {
+          setCurrentPreviewFile(data.file);
+          setReportCacheBuster(Date.now());
+        }
+      })
+      .catch(console.error);
     }
-  }, [reportPreviewType, dailyReportDate, destDir]);
+  }, [reportPreviewType, dailyReportEpisode, dailyReportDate, destDir, projectType]);
   const [aboutOpen, setAboutOpen] = useState(false)
   const [trialStatus, setTrialStatus] = useState({ days_remaining: 30, expired: false })
 
@@ -833,27 +848,28 @@ function App() {
     }
   }
 
-  const handleGenerateDailyReport = async () => {
-    if (!destDir || !dailyReportDate) return;
+  const handleGenerateReportPDF = async () => {
+    if (!destDir) return;
     setDailyReportLoading(true);
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/export_daily_report', {
+      const res = await fetch('http://127.0.0.1:8000/api/reports/generate_pdf', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           dest_dir: destDir,
-          report_date: dailyReportDate,
+          report_type: reportPreviewType,
+          report_date: reportPreviewType === 'daily' ? dailyReportDate : null,
           episode_filter: (projectType === 'series' && dailyReportEpisode) ? dailyReportEpisode : null
         })
       });
       const data = await res.json();
       if (!res.ok) {
-        await showAlert('Gagal generate laporan harian: ' + (data.detail || 'Unknown error'));
+        await showAlert('Gagal generate laporan PDF: ' + (data.detail || 'Unknown error'));
       }
       // PDF opened automatically by backend
     } catch (e) {
       console.error(e);
-      await showAlert('Error generating daily report.');
+      await showAlert('Error generating report PDF.');
     } finally {
       setDailyReportLoading(false);
     }
@@ -3349,16 +3365,12 @@ function App() {
 
                   <button 
                     className="btn btn-primary"
-                    onClick={() => {
-                      if (reportPreviewType === 'global') handleOpenReport('pdf');
-                      else if (reportPreviewType === 'editor') handleOpenReport('pdf_editor');
-                      else if (reportPreviewType === 'daily') handleGenerateDailyReport();
-                    }}
-                    disabled={reportPreviewType === 'daily' && (!dailyReportDate || dailyReportLoading)}
+                    onClick={handleGenerateReportPDF}
+                    disabled={dailyReportLoading || (reportPreviewType === 'daily' && !dailyReportDate)}
                     style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600, padding: '0.5rem 1.5rem', background: 'var(--accent)', color: '#000', whiteSpace: 'nowrap' }}
                   >
                     <FileText size={18} />
-                    {reportPreviewType === 'daily' && dailyReportLoading ? 'Generating...' : 'CREATE PDF'}
+                    {dailyReportLoading ? 'Generating...' : 'CREATE PDF'}
                   </button>
                 </div>
 
@@ -3368,9 +3380,8 @@ function App() {
                     onChange={(e) => {
                       const val = e.target.value;
                       if (val === 'html') {
-                        if (reportPreviewType === 'editor') handleOpenReport('html_editor');
-                        else if (reportPreviewType === 'daily') handleOpenReport('html_daily');
-                        else handleOpenReport('html_shoot');
+                        const iframeUrl = 'http://127.0.0.1:8000/api/workspace/' + btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_') + '/reports/' + currentPreviewFile;
+                        window.open(iframeUrl, '_blank');
                       }
                       else if (val === 'folder') handleOpenReport('root_folder');
                       else if (val === 'flashdisk') openPicker('export_reports_dest');
@@ -3392,7 +3403,7 @@ function App() {
               </div>
 
               <iframe
-                src={'http://127.0.0.1:8000/api/workspace/' + btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_') + '/reports/' + (reportPreviewType === 'editor' ? 'shoot_list_report_editor.html' : reportPreviewType === 'daily' ? 'DIT_Report_Harian_' + dailyReportDate + '.html' : 'shoot_list_report.html') + '?t=' + reportCacheBuster}
+                src={'http://127.0.0.1:8000/api/workspace/' + btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_') + '/reports/' + currentPreviewFile + '?t=' + reportCacheBuster}
                 className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }}
                 title="Shoot List"
               />
