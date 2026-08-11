@@ -1934,15 +1934,29 @@ function App() {
                         const lastPart = parts[parts.length - 1]
                         const secondToLast = parts.length > 1 ? parts[parts.length - 2] : ''
                         
-                        if (lastPart === expectedEpisodeName && secondToLast === safeTitle) {
-                          // Already correct
+                        if (secondToLast === safeTitle) {
+                          // Already inside an episode folder, just swap the last part
+                          parts[parts.length - 1] = expectedEpisodeName
+                          p = parts.join('/')
+                        } else if (lastPart === safeTitle) {
+                          // At the project root folder
+                          p += `/${expectedEpisodeName}`
                         } else {
+                          // At some other parent directory
                           p += `/${safeTitle}/${expectedEpisodeName}`
                         }
                       } else {
                         const parts = p.split('/')
                         const lastPart = parts[parts.length - 1]
-                        if (lastPart !== safeTitle) {
+                        const secondToLast = parts.length > 1 ? parts[parts.length - 2] : ''
+                        
+                        if (lastPart === safeTitle) {
+                          // Already at project root
+                        } else if (secondToLast === safeTitle) {
+                          // Previously in an episode folder, go back to project root
+                          parts.pop()
+                          p = parts.join('/')
+                        } else {
                           p += `/${safeTitle}`
                         }
                       }

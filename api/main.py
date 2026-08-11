@@ -698,13 +698,22 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
         if req.project_type == "series" and req.episode:
             ep_code = req.project_code or "PROJ"
             episode_folder_name = f"{ep_code}_Eps{req.episode.replace(' ', '_')}"
-            if os.path.basename(dest_dir) == episode_folder_name and os.path.basename(os.path.dirname(dest_dir)) == safe_project_title:
-                pass
+            
+            if os.path.basename(os.path.dirname(dest_dir)) == safe_project_title:
+                # Already in an episode folder of this project, swap the episode folder
+                project_dir = os.path.join(os.path.dirname(dest_dir), episode_folder_name)
+            elif os.path.basename(dest_dir) == safe_project_title:
+                # At the project root folder
+                project_dir = os.path.join(dest_dir, episode_folder_name)
             else:
+                # At some other parent directory
                 project_dir = os.path.join(dest_dir, safe_project_title, episode_folder_name)
         else:
             if os.path.basename(dest_dir) == safe_project_title:
                 pass
+            elif os.path.basename(os.path.dirname(dest_dir)) == safe_project_title:
+                # Previously in an episode folder, but switched to movie mode
+                project_dir = os.path.dirname(dest_dir)
             else:
                 project_dir = os.path.join(dest_dir, safe_project_title)
                 
