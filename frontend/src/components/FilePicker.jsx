@@ -31,7 +31,7 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
   if (!isOpen) return null;
 
   return (
-    <div className="modal-overlay" style={{ zIndex: 1100 }}>
+    <div className="modal-overlay" style={{ zIndex: 9999 }}>
       <div className="modal-content">
         <div className="modal-header">
           <h3>{pickFile ? 'Select File' : 'Select Folder'}</h3>

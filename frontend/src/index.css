@@ -683,7 +683,7 @@ input[type="radio"]:checked::before {
   width: 100%;
   height: calc(100vh - 4rem);
   min-height: 600px;
-  background: #fff;
+  background: transparent;
   border-radius: 2px;
   overflow: hidden;
   border: none;
@@ -710,7 +710,7 @@ input[type="radio"]:checked::before {
 }
 
 ::-webkit-scrollbar-corner {
-  background: var(--bg-color);
+  background: transparent;
 }
 
 /* Utilities */

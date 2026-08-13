@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { FileEdit, ShieldCheck, RefreshCw, Film, Search, FileText, ClipboardList, Clapperboard, Globe, Save, FolderOpen, Video, Calendar, ListVideo, Image } from 'lucide-react'
+import { FileEdit, ShieldCheck, RefreshCw, Film, Search, FileText, ClipboardList, Clapperboard, Globe, Save, FolderOpen, Video, Calendar, ListVideo, Image, Share2 } from 'lucide-react'
 import FilePicker from './components/FilePicker'
 import Settings from './components/Settings'
 import { useAppModal } from './components/AppModal'
@@ -196,6 +196,12 @@ function App() {
   const [projectSelectionOpen, setProjectSelectionOpen] = useState(false)
   const [scannedProjects, setScannedProjects] = useState([])
   const [cardName, setCardName] = useState("")
+  const [showDeliveryModal, setShowDeliveryModal] = useState(false)
+  const [deliveryDate, setDeliveryDate] = useState('')
+  const [deliveryTarget, setDeliveryTarget] = useState('')
+  const [deliveryCopyRaw, setDeliveryCopyRaw] = useState(true)
+  const [deliveryCopyProxy, setDeliveryCopyProxy] = useState(true)
+  const [deliveryProgress, setDeliveryProgress] = useState(null) // { progress, description }
   const [cardName2, setCardName2] = useState("")
   const [isSingleFileSrc1, setIsSingleFileSrc1] = useState(false)
   const [isSingleFileSrc2, setIsSingleFileSrc2] = useState(false)
@@ -205,33 +211,8 @@ function App() {
   const [standaloneTranscodeCard, setStandaloneTranscodeCard] = useState("")
   const [standaloneCardFiles, setStandaloneCardFiles] = useState([])
   const [standaloneLut, setStandaloneLut] = useState("")
+  const [isStandaloneFilesLoading, setIsStandaloneFilesLoading] = useState(false)
 
-  useEffect(() => {
-    if (standaloneTranscodeCard && destDir) {
-      const fetchFiles = async () => {
-        try {
-          const cardPath = `${destDir}/ingested_raw/${standaloneTranscodeCard}`
-          const res = await fetch(`http://127.0.0.1:8000/api/fs/list_videos?path=${encodeURIComponent(cardPath)}`)
-          const data = await res.json()
-          if (data && data.videos) {
-            setStandaloneCardFiles(data.videos)
-            setStandaloneTranscodeSrc("") // Reset selected file
-          } else {
-            setStandaloneCardFiles([])
-            setStandaloneTranscodeSrc("")
-          }
-        } catch (e) {
-          console.error(e)
-          setStandaloneCardFiles([])
-          setStandaloneTranscodeSrc("")
-        }
-      }
-      fetchFiles()
-    } else {
-      setStandaloneCardFiles([])
-      setStandaloneTranscodeSrc("")
-    }
-  }, [standaloneTranscodeCard, destDir])
 
   
   const [projectTitle, setProjectTitle] = useState(localStorage.getItem("projectTitle") || "")
@@ -333,6 +314,8 @@ function App() {
   }
 
   const [activeTab, setActiveTab] = useState(1)
+  const [galleryEpisode, setGalleryEpisode] = useState('')
+  const [postIngestCountdown, setPostIngestCountdown] = useState(null)
 
   const [reportPreviewType, setReportPreviewType] = useState('global') // global, editor, daily
 
@@ -353,6 +336,46 @@ function App() {
   const [metaClip, setMetaClip] = useState(null)          // clip yg META panel-nya terbuka
   const [metaData, setMetaData] = useState(null)           // raw metadata dari /api/clip/raw_metadata
   const [metaLoading, setMetaLoading] = useState(false)
+
+  useEffect(() => {
+    if (standaloneTranscodeCard && destDir) {
+      const fetchFiles = async () => {
+        setIsStandaloneFilesLoading(true)
+        try {
+          let cardPath = ""
+          const sampleClip = clips.find(c => c.card === standaloneTranscodeCard)
+          if (sampleClip && sampleClip.ingested_path) {
+            const normalizedPath = sampleClip.ingested_path.replace(/\\/g, '/')
+            cardPath = normalizedPath.substring(0, normalizedPath.lastIndexOf('/'))
+          } else {
+            const baseFolder = projectType === 'series' ? '_inbox' : 'ingested_raw'
+            cardPath = `${destDir}/${baseFolder}/${standaloneTranscodeCard}`
+          }
+          
+          const res = await fetch(`http://127.0.0.1:8000/api/fs/list_videos?path=${encodeURIComponent(cardPath)}`)
+          const data = await res.json()
+          if (data && data.videos) {
+            setStandaloneCardFiles(data.videos)
+            setStandaloneTranscodeSrc("") // Reset selected file
+          } else {
+            setStandaloneCardFiles([])
+            setStandaloneTranscodeSrc("")
+          }
+        } catch (e) {
+          console.error(e)
+          setStandaloneCardFiles([])
+          setStandaloneTranscodeSrc("")
+        } finally {
+          setIsStandaloneFilesLoading(false)
+        }
+      }
+      fetchFiles()
+    } else {
+      setStandaloneCardFiles([])
+      setStandaloneTranscodeSrc("")
+      setIsStandaloneFilesLoading(false)
+    }
+  }, [standaloneTranscodeCard, destDir, projectType, clips])
 
   const handleShowMeta = async (clip) => {
     const filePath = clip.original_path || clip.ingested_path || ''
@@ -457,6 +480,33 @@ function App() {
   }, [projectTitle, episode])
   
   // Project type changes handled in transcode validation
+
+  // Post-ingest countdown: auto-redirect to Shoot List after 2 seconds
+  // Only triggers when on Ingest tab (tab 2) to avoid firing on Transcode/Preview completions
+  useEffect(() => {
+    const isCompleted = progressState && (
+      progressState.overall_status === 'completed' || progressState.status === 'completed'
+    );
+    if (isCompleted && postIngestCountdown === null && activeTab === 2) {
+      // Start countdown when ingest just completed (only on Ingest tab)
+      setPostIngestCountdown(2);
+    }
+  }, [progressState]);
+
+  useEffect(() => {
+    if (postIngestCountdown === null) return;
+    if (postIngestCountdown <= 0) {
+      setPostIngestCountdown(null);
+      setActiveTab(3); // Go to Shoot List
+      return;
+    }
+    const timer = setTimeout(() => {
+      setPostIngestCountdown(prev => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [postIngestCountdown]);
+
+
   const [projectRoot, setProjectRoot] = useState(localStorage.getItem("projectRoot") || "")
   const [dbClips, setDbClips] = useState([])
   const [dbSearchQuery, setDbSearchQuery] = useState("")
@@ -797,6 +847,10 @@ function App() {
     }
     if (pickerTarget === 'root') setProjectRoot(path)
     if (pickerTarget === 'new_project_base') setNewProjectBaseDir(path)
+    if (pickerTarget === 'delivery') {
+      setDeliveryTarget(path)
+      setShowDeliveryModal(true)
+    }
     if (pickerTarget === 'fcp_export') {
       handleFcpExport(path);
     }
@@ -900,7 +954,7 @@ function App() {
 
   const handleFcpExport = async (targetPath) => {
     if (!destDir || !targetPath) return;
-    await showAlert("Exporting FCPXML to selected folder...");
+    await showAlert("Exporting Premiere & FCPXML to selected folder...");
     try {
       const res = await fetch('http://127.0.0.1:8000/api/export_fcp', {
         method: 'POST',
@@ -908,7 +962,7 @@ function App() {
         body: JSON.stringify({ dest_dir: destDir, target_dir: targetPath })
       });
       if (res.ok) {
-        await showAlert("FCPXML Exported Successfully to " + targetPath);
+        await showAlert("Premiere & FCPXML Exported Successfully to " + targetPath);
       } else {
         await showAlert("Export failed.");
       }
@@ -1105,6 +1159,9 @@ function App() {
       c.id === clipId ? { ...c, [field]: value } : c
     ))
     
+    // Episode field: skip API call here — handled via onBlur to avoid intermediate folder creation
+    if (field === 'episode') return;
+    
     // Save to backend
     await fetch('http://127.0.0.1:8000/api/tag', {
       method: 'POST',
@@ -1113,6 +1170,25 @@ function App() {
         dest_dir: destDir,
         clip_id: clipId,
         [field]: value
+      })
+    })
+  }
+
+  // Episode-specific update: only hits backend on blur/Enter to prevent ghost folders
+  const handleEpisodeCommit = async (clipId, value) => {
+    const cleanVal = value.trim().replace(/ /g, '');
+    // Update local state
+    setClips(prevClips => prevClips.map(c => 
+      c.id === clipId ? { ...c, episode: cleanVal } : c
+    ))
+    // Send to backend (triggers physical folder move)
+    await fetch('http://127.0.0.1:8000/api/tag', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dest_dir: destDir,
+        clip_id: clipId,
+        episode: cleanVal
       })
     })
   }
@@ -1355,6 +1431,7 @@ function App() {
         loader: getEffectiveLoaderName(),
         shoot_date: shootDate,
         location: location,
+        project_type: projectType,
         clips: clips
       })
     })
@@ -1408,6 +1485,7 @@ function App() {
         loader: getEffectiveLoaderName(),
         shoot_date: shootDate,
         location: location,
+        project_type: projectType,
         clips: clips
       })
     })
@@ -1438,6 +1516,57 @@ function App() {
       pollProgress()
     } else {
       await showAlert("Export failed to start: " + JSON.stringify(data))
+    }
+  }
+
+  const handleDeliveryExport = async () => {
+    if (!destDir) return
+    if (!deliveryTarget) {
+      await showAlert("Pilih folder tujuan (Shuttle Drive) dulu!")
+      return
+    }
+    setShowDeliveryModal(false)
+    const res = await fetch('http://127.0.0.1:8000/api/export_delivery', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ 
+        dest_dir: destDir,
+        target_dir: deliveryTarget,
+        report_type: reportPreviewType,
+        report_date: reportPreviewType === 'daily' ? dailyReportDate : null,
+        episode_filter: (projectType === 'series' && dailyReportEpisode) ? dailyReportEpisode : null,
+        copy_raw: deliveryCopyRaw,
+        copy_proxy: deliveryCopyProxy
+      })
+    })
+    const data = await res.json()
+    if (data.job_id) {
+      setJobId(data.job_id)
+      setDeliveryProgress({ progress: 0, description: 'Initializing Export...' })
+      
+      const pollProgress = async () => {
+        try {
+          const pRes = await fetch(`http://127.0.0.1:8000/api/status/${data.job_id}`)
+          const pState = await pRes.json()
+          if (pState.status === 'completed') {
+            setJobId(null)
+            setDeliveryProgress(null)
+            await showAlert("✅ Export selesai! File berhasil di-copy ke Shuttle Drive.")
+          } else if (pState.status === 'error') {
+            setJobId(null)
+            setDeliveryProgress(null)
+            await showAlert("Export Delivery gagal: " + pState.description)
+          } else {
+            setDeliveryProgress({ progress: pState.progress || 0, description: pState.description || 'Copying...' })
+            setTimeout(pollProgress, 800)
+          }
+        } catch (e) {
+          setTimeout(pollProgress, 1000)
+        }
+      }
+      pollProgress()
+    } else {
+      await showAlert("Delivery Export failed to start: " + JSON.stringify(data))
     }
   }
 
@@ -1668,7 +1797,7 @@ function App() {
             <span>{t('navProject')}</span>
           </button>
           
-          <button className={`tab-button ${activeTab === 2 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode))} onClick={() => setActiveTab(2)}>
+          <button className={`tab-button ${activeTab === 2 ? 'active' : ''}`} disabled={!projectTitle} onClick={() => setActiveTab(2)}>
             <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
               <path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" />
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1Z" />
@@ -1676,17 +1805,7 @@ function App() {
             <span>{t('navIngest')}</span>
           </button>
           
-          <button className={`tab-button ${activeTab === 3 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(3)}>
-            <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
-              <path d="m17 2 4 4-4 4" />
-              <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
-              <path d="m7 22-4-4 4-4" />
-              <path d="M21 13v1a4 4 0 0 1-4 4H3" />
-            </svg>
-            <span>{t('navTranscode')}</span>
-          </button>
-          
-          <button className={`tab-button ${activeTab === 4 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(4)}>
+          <button className={`tab-button ${activeTab === 3 ? 'active' : ''}`} disabled={!projectTitle || clips.length === 0} onClick={() => setActiveTab(3)}>
             <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
               <path d="M23 7l-7 5 7 5V7z" />
               <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
@@ -1697,7 +1816,17 @@ function App() {
             <span>{t('navShootList')}</span>
           </button>
           
-          <button className={`tab-button ${activeTab === 5 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(5)}>
+          <button className={`tab-button ${activeTab === 4 ? 'active' : ''}`} disabled={!projectTitle || clips.length === 0} onClick={() => setActiveTab(4)}>
+            <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m17 2 4 4-4 4" />
+              <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+              <path d="m7 22-4-4 4-4" />
+              <path d="M21 13v1a4 4 0 0 1-4 4H3" />
+            </svg>
+            <span>{t('navTranscode')}</span>
+          </button>
+          
+          <button className={`tab-button ${activeTab === 5 ? 'active' : ''}`} disabled={!projectTitle || clips.length === 0} onClick={() => setActiveTab(5)}>
             <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
               <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
               <circle cx="8.5" cy="8.5" r="1.5" />
@@ -1706,7 +1835,7 @@ function App() {
             <span>{t('navGallery')}</span>
           </button>
           
-          <button className={`tab-button ${activeTab === 6 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode)) || clips.length === 0} onClick={() => setActiveTab(6)}>
+          <button className={`tab-button ${activeTab === 6 ? 'active' : ''}`} disabled={!projectTitle || clips.length === 0} onClick={() => setActiveTab(6)}>
             <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
               <path d="M3 3v18h18" />
               <path d="m19 9-5 5-4-4-3 3" />
@@ -1714,7 +1843,7 @@ function App() {
             <span>{t('navReport')}</span>
           </button>
           
-          <button className={`tab-button ${activeTab === 7 ? 'active' : ''}`} disabled={!(projectTitle && (projectType !== 'series' || episode))} onClick={() => setActiveTab(7)}>
+          <button className={`tab-button ${activeTab === 7 ? 'active' : ''}`} disabled={!projectTitle} onClick={() => setActiveTab(7)}>
             <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="11" cy="11" r="8" />
               <line x1="21" y1="21" x2="16.65" y2="16.65" />
@@ -1740,8 +1869,8 @@ function App() {
         </div>
         
         <div className="sidebar-footer" style={{ padding: '1rem', borderTop: '1px solid var(--border-color)', background: '#111' }}>
-          <div style={{ textAlign: 'center', marginBottom: '10px', color: '#f97316', fontSize: '11px', fontWeight: '800', letterSpacing: '1px' }}>
-            TRIAL: {trialStatus?.days_remaining || 0} DAYS LEFT
+          <div style={{ textAlign: 'center', marginBottom: '10px', color: licenseStatus?.is_licensed ? '#10b981' : '#f97316', fontSize: '11px', fontWeight: '800', letterSpacing: '1px' }}>
+            {licenseStatus?.is_licensed ? "LOADERFLOW PRO" : `TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`}
           </div>
           <button id="btn-about" onClick={() => setAboutOpen(true)} className="btn btn-secondary" style={{ width: '100%', marginBottom: '8px', background: '#27272a', color: '#d4d4d8', border: '1px solid #3f3f46', padding: '0.5rem', fontSize: '0.75rem', letterSpacing: '1px', fontWeight: 'bold' }}>
             ABOUT LOADERFLOW
@@ -1809,22 +1938,22 @@ function App() {
                 <label>PH / Studio / Produser</label>
                 <input type="text" autoComplete="off" spellCheck="false" value={phStudio} onChange={e => setPhStudio(e.target.value)} placeholder="Production House or Studio Name" />
               </div>
-              <div className="form-group">
-                <label>Loader / Operator <span style={{ marginLeft: '0.5rem', color: 'var(--text-muted)', fontSize: '0.8rem', fontWeight: 'normal' }}>(Auto-detected from OS)</span></label>
-                <div style={{ padding: '0.75rem', background: 'var(--panel-bg)', borderRadius: '4px', border: '1px solid var(--border-color)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  👤 {getEffectiveLoaderName()} {overrideLoaderName ? <span style={{fontSize: '0.7rem', color: 'var(--accent-gold)'}}>(Overridden)</span> : ""}
+              <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1.5rem' }}>
+                <div className="form-group" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', marginBottom: 0 }}>
+                  <label>Loader / Operator <span style={{ marginLeft: '0.5rem', color: 'var(--text-muted)', fontSize: '0.8rem', fontWeight: 'normal' }}>(Auto-detected from OS)</span></label>
+                  <div style={{ padding: '0.75rem', background: 'var(--panel-bg)', borderRadius: '4px', border: '1px solid var(--border-color)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    👤 {getEffectiveLoaderName()} {overrideLoaderName ? <span style={{fontSize: '0.7rem', color: 'var(--accent-gold)'}}>(Overridden)</span> : ""}
+                  </div>
                 </div>
-              </div>
-              <div style={{ display: 'flex', gap: '1rem' }}>
-                <div className="form-group" style={{ flex: 1 }}>
+                <div className="form-group" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', marginBottom: 0 }}>
                   <label>Project Start Date</label>
-                  <div style={{ padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '4px', border: '1px solid var(--border-color)', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', height: '100%', minHeight: '38px', fontSize: '0.9rem' }}>
+                  <div style={{ padding: '0.75rem', background: 'var(--panel-bg)', borderRadius: '4px', border: '1px solid var(--border-color)', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', minHeight: '38px', fontSize: '0.9rem' }}>
                     📅 {formatNiceDate(shootDate)}
                   </div>
                 </div>
-                <div className="form-group" style={{ flex: 1 }}>
+                <div className="form-group" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', marginBottom: 0 }}>
                   <label>Project Last Modified</label>
-                  <div style={{ padding: '0.5rem', background: 'var(--panel-bg)', borderRadius: '4px', border: '1px solid var(--border-color)', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', height: '100%', minHeight: '38px', fontSize: '0.9rem' }}>
+                  <div style={{ padding: '0.75rem', background: 'var(--panel-bg)', borderRadius: '4px', border: '1px solid var(--border-color)', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', minHeight: '38px', fontSize: '0.9rem' }}>
                     🕒 {lastModifiedDate ? formatNiceDate(lastModifiedDate) : "New Project"}
                   </div>
                 </div>
@@ -1873,7 +2002,7 @@ function App() {
               </div>
             </div>
             <div className="form-group" style={{ display: 'grid', gridTemplateColumns: '1fr 300px', gap: '1rem' }}>
-              <div>
+              <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
                   <label style={{ margin: 0 }}>{ingestType === 'camera' ? 'Source Camera Card 1 (src 1)' : 'Source Sound Card 1 (src 1)'}</label>
                   <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
@@ -1889,19 +2018,19 @@ function App() {
                   <button className="btn btn-secondary" onClick={() => openPicker('src')}>Browse</button>
                 </div>
               </div>
-              <div>
-                <label>Card 1 Name <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>(Mandatory)</span></label>
-                <div className="input-row" style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '0' }}>
-                  <div style={{ padding: '0.75rem', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRight: 'none', borderRadius: '4px 0 0 4px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', fontFamily: 'var(--font-mono)' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
+                <label style={{ marginBottom: '0.5rem', display: 'block' }}>Card 1 Name <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>(Mandatory)</span></label>
+                <div style={{ display: 'flex', alignItems: 'stretch' }}>
+                  <div style={{ padding: '0 0.75rem', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRight: 'none', borderRadius: '4px 0 0 4px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', fontFamily: 'var(--font-mono)' }}>
                     {projectCode}_
                   </div>
-                  <input type="text" autoComplete="off" spellCheck="false" style={{ borderRadius: '0 4px 4px 0' }} value={cardName} onChange={e => setCardName(e.target.value.replace(/ /g, '_'))} placeholder="e.g. A001" />
+                  <input type="text" autoComplete="off" spellCheck="false" style={{ borderRadius: '0 4px 4px 0', flex: 1, minWidth: 0 }} value={cardName} onChange={e => setCardName(e.target.value.replace(/ /g, '_'))} placeholder="e.g. A001" />
                 </div>
               </div>
             </div>
 
             <div className="form-group" style={{ display: 'grid', gridTemplateColumns: '1fr 300px', gap: '1rem' }}>
-              <div>
+              <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
                   <label style={{ margin: 0 }}>{ingestType === 'camera' ? 'Source Camera Card 2 (src 2 - Optional)' : 'Source Sound Card 2 (src 2 - Optional)'}</label>
                   <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
@@ -1917,13 +2046,13 @@ function App() {
                   <button className="btn btn-secondary" onClick={() => openPicker('src2')}>Browse</button>
                 </div>
               </div>
-              <div>
-                <label>Card 2 Name <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>(If Src 2 used)</span></label>
-                <div className="input-row" style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '0' }}>
-                  <div style={{ padding: '0.75rem', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRight: 'none', borderRadius: '4px 0 0 4px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', fontFamily: 'var(--font-mono)' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
+                <label style={{ marginBottom: '0.5rem', display: 'block' }}>Card 2 Name <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>(If Src 2 used)</span></label>
+                <div style={{ display: 'flex', alignItems: 'stretch' }}>
+                  <div style={{ padding: '0 0.75rem', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRight: 'none', borderRadius: '4px 0 0 4px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', fontFamily: 'var(--font-mono)' }}>
                     {projectCode}_
                   </div>
-                  <input type="text" autoComplete="off" spellCheck="false" style={{ borderRadius: '0 4px 4px 0' }} value={cardName2} onChange={e => setCardName2(e.target.value.replace(/ /g, '_'))} placeholder="e.g. B001" />
+                  <input type="text" autoComplete="off" spellCheck="false" style={{ borderRadius: '0 4px 4px 0', flex: 1, minWidth: 0 }} value={cardName2} onChange={e => setCardName2(e.target.value.replace(/ /g, '_'))} placeholder="e.g. B001" />
                 </div>
               </div>
             </div>
@@ -2142,13 +2271,25 @@ function App() {
             {progressState && (progressState.overall_status === 'completed' || progressState.status === 'completed') && (
               <div style={{ marginTop: '2rem', padding: '1.5rem', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid var(--accent)', borderRadius: '8px', textAlign: 'center' }}>
                 <h3 style={{ color: 'var(--accent)', marginBottom: '1rem' }}>🎉 Ingest Completed Successfully!</h3>
-                <p style={{ color: 'var(--text-main)', marginBottom: '1.5rem' }}>Choose your next step based on your workflow:</p>
+                <p style={{ color: 'var(--text-main)', marginBottom: '0.5rem' }}>Footage berhasil di-ingest. Lanjut ke Shoot List untuk mengisi metadata sebelum Transcode.</p>
+                {postIngestCountdown !== null && (
+                  <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '1rem' }}>
+                    Menuju Shoot List dalam <strong style={{ color: 'var(--accent)' }}>{postIngestCountdown}</strong> detik...
+                  </p>
+                )}
                 <div style={{ display: 'flex', gap: '1rem', justifyContent: 'center' }}>
-                  <button className="btn btn-secondary" onClick={() => setActiveTab(4)}>
-                    Go to Shoot List (Fast Track)
+                  <button className="btn btn-secondary" onClick={() => {
+                    setPostIngestCountdown(null);
+                    setProgressState(null);
+                    setJobId(null);
+                  }}>
+                    + Ingest Another Card
                   </button>
-                  <button className="btn btn-primary" onClick={() => setActiveTab(3)}>
-                    Go to Transcode (Standard)
+                  <button className="btn btn-primary" onClick={() => {
+                    setPostIngestCountdown(null);
+                    setActiveTab(3);
+                  }}>
+                    Go to Shoot List →
                   </button>
                 </div>
               </div>
@@ -2159,7 +2300,7 @@ function App() {
 
 
             
-            {activeTab === 3 && (
+            {activeTab === 4 && (
 
             
               <div className="panel">
@@ -2293,7 +2434,7 @@ function App() {
                         disabled={!standaloneTranscodeCard}
                         style={{ width: '100%', padding: '0.75rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px' }}
                       >
-                        <option value="">{standaloneCardFiles.length > 0 ? "-- Select a single video file --" : (standaloneTranscodeCard ? "Loading..." : "Select card first")}</option>
+                        <option value="">{isStandaloneFilesLoading ? "Loading..." : (standaloneCardFiles.length > 0 ? "-- Select a single video file --" : (standaloneTranscodeCard ? "No video files found" : "Select card first"))}</option>
                         {standaloneCardFiles.map((file, i) => (
                           <option key={i} value={file.path} title={file.rel_path}>{file.name}</option>
                         ))}
@@ -2692,20 +2833,111 @@ function App() {
           </div>
         )}
 
-        {activeTab === 4 && clips.length === 0 && (
+        {activeTab === 3 && clips.length === 0 && (
           <div className="panel">
             <p className="text-muted font-mono">NO CLIPS AVAILABLE. GO TO WORKSPACE SETUP TO INGEST CARDS.</p>
           </div>
         )}
 
-        {activeTab === 4 && clips.length > 0 && (
-          <div className="panel">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
+        {activeTab === 3 && clips.length > 0 && (
+          <div className="panel" style={{ position: 'relative', paddingTop: 0, overflow: 'visible' }}>
+            {(() => {
+              // Extract all unique card names and locations for filtering
+              const getClipDate = (c) => c.shoot_date || shootDate || 'Unknown Date';
+              const allDates = Array.from(new Set(clips.map(c => getClipDate(c)))).sort();
+
+              const filteredClipsByDate = shootListFilterDate 
+                ? clips.filter(c => getClipDate(c) === shootListFilterDate)
+                : clips;
+
+              const allCardNames = Array.from(new Set(filteredClipsByDate.map(c => c.card || c.camera_brand || "Unknown Card")));
+              const allLocations = Array.from(new Set(filteredClipsByDate.map(c => c.location).filter(Boolean))).sort();
+
+              // Filter clips by structured discrete fields + card filter
+              const query = shootListSearchQuery.toLowerCase().trim();
+              const filteredClips = filteredClipsByDate.filter(clip => {
+                const cardName = clip.card || clip.camera_brand || "Unknown Card";
+                const matchesCard = shootListCardFilter === 'ALL' || cardName === shootListCardFilter;
+                if (!matchesCard) return false;
+
+                if (shootListFilterLocation && clip.location !== shootListFilterLocation) return false;
+                if (shootListFilterScene && (!clip.scene || !String(clip.scene).toLowerCase().startsWith(shootListFilterScene.toLowerCase().trim()))) return false;
+                if (shootListFilterShot && (!clip.shot || !String(clip.shot).toLowerCase().includes(shootListFilterShot.toLowerCase().trim()))) return false;
+                if (shootListFilterTake && (!clip.take || !String(clip.take).toLowerCase().includes(shootListFilterTake.toLowerCase().trim()))) return false;
+                if (shootListFilterRating && clip.rating !== shootListFilterRating) return false;
+                if (shootListFilterIntExt && clip.int_ext !== shootListFilterIntExt) return false;
+
+                if (query) {
+                  const matchName = clip.name && clip.name.toLowerCase().includes(query);
+                  const matchNotes = clip.notes && clip.notes.toLowerCase().includes(query);
+                  const matchCard = cardName.toLowerCase().includes(query);
+                  const matchLoc = clip.location && clip.location.toLowerCase().includes(query);
+                  if (!matchName && !matchNotes && !matchCard && !matchLoc) return false;
+                }
+
+                return true;
+              });
+
+              // Check if any filter is active for reset button
+              const isAnyFilterActive = shootListFilterDate || shootListCardFilter !== 'ALL' || shootListSearchQuery || shootListFilterScene || shootListFilterShot || shootListFilterTake || shootListFilterRating || shootListFilterLocation || shootListFilterIntExt;
+
+              const resetAllFilters = () => {
+                setShootListFilterDate('');
+                setShootListCardFilter('ALL');
+                setShootListSearchQuery('');
+                setShootListFilterScene('');
+                setShootListFilterShot('');
+                setShootListFilterTake('');
+                setShootListFilterRating('');
+                setShootListFilterLocation('');
+                setShootListFilterIntExt('');
+              };
+
+              // Group filtered clips by Card
+              const groupedClips = filteredClips.reduce((acc, clip) => {
+                const groupKey = clip.card || clip.camera_brand || "Unknown Card";
+                if (!acc[groupKey]) acc[groupKey] = [];
+                acc[groupKey].push(clip);
+                return acc;
+              }, {});
+
+              return (
+                <>
+                  <div style={{ position: 'sticky', top: '-2.5rem', zIndex: 40, background: 'var(--panel-bg)', padding: '2.5rem 0 1.5rem 0', margin: '0 0 1.5rem 0', borderBottom: '1px solid var(--border-color)' }}>
+<div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
               <div>
                 <div className="panel-header" style={{ marginBottom: '0.5rem' }}>
                   <ListVideo size={24} className="panel-header-icon" />
                   <h2>SHOOT LIST ({clips.length} Clips)</h2>
                 </div>
+                {/* ── MINI READINESS CHIPS ── */}
+                {clips.length > 0 && (() => {
+                  const n = clips.length;
+                  const wEp   = projectType === 'series' ? clips.filter(c => c.episode && c.episode.trim()).length : n;
+                  const wSc   = clips.filter(c => c.scene  && String(c.scene).trim()).length;
+                  const wSh   = clips.filter(c => c.shot   && String(c.shot).trim()).length;
+                  const wRat  = clips.filter(c => c.rating && ['OK','NG','ALT'].includes(c.rating)).length;
+                  const allOk = wSc === n && wRat === n && (projectType !== 'series' || wEp === n);
+                  const green = '#04d361';
+                  const amber = 'var(--accent)';
+                  const chip = (label, count) => {
+                    const ok = count === n;
+                    return (
+                      <span key={label} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '20px', background: ok ? 'rgba(4,211,97,0.1)' : 'rgba(251,168,74,0.1)', border: `1px solid ${ok ? 'rgba(4,211,97,0.3)' : 'rgba(251,168,74,0.35)'}`, color: ok ? green : amber }}>
+                        {ok ? '✅' : '⚠️'} {label} {count}/{n}
+                      </span>
+                    );
+                  };
+                  return (
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
+                      {projectType === 'series' && chip('Ep', wEp)}
+                      {chip('Scene', wSc)}
+                      {chip('Shot', wSh)}
+                      {chip('Rating', wRat)}
+                      {allOk && <span style={{ fontSize: '11px', fontWeight: 700, color: green, padding: '2px 0' }}>— Data lengkap ✅</span>}
+                    </div>
+                  );
+                })()}
               </div>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
                 {selectedClips.length > 0 && (
@@ -2795,76 +3027,13 @@ function App() {
                 </div>
               </div>
             )}
-            
-            {(() => {
-              // Extract all unique card names and locations for filtering
-              const getClipDate = (c) => c.shoot_date || shootDate || 'Unknown Date';
-              const allDates = Array.from(new Set(clips.map(c => getClipDate(c)))).sort();
 
-              const filteredClipsByDate = shootListFilterDate 
-                ? clips.filter(c => getClipDate(c) === shootListFilterDate)
-                : clips;
-
-              const allCardNames = Array.from(new Set(filteredClipsByDate.map(c => c.card || c.camera_brand || "Unknown Card")));
-              const allLocations = Array.from(new Set(filteredClipsByDate.map(c => c.location).filter(Boolean))).sort();
-
-              // Filter clips by structured discrete fields + card filter
-              const query = shootListSearchQuery.toLowerCase().trim();
-              const filteredClips = filteredClipsByDate.filter(clip => {
-                const cardName = clip.card || clip.camera_brand || "Unknown Card";
-                const matchesCard = shootListCardFilter === 'ALL' || cardName === shootListCardFilter;
-                if (!matchesCard) return false;
-
-                if (shootListFilterLocation && clip.location !== shootListFilterLocation) return false;
-                if (shootListFilterScene && (!clip.scene || !String(clip.scene).toLowerCase().startsWith(shootListFilterScene.toLowerCase().trim()))) return false;
-                if (shootListFilterShot && (!clip.shot || !String(clip.shot).toLowerCase().includes(shootListFilterShot.toLowerCase().trim()))) return false;
-                if (shootListFilterTake && (!clip.take || !String(clip.take).toLowerCase().includes(shootListFilterTake.toLowerCase().trim()))) return false;
-                if (shootListFilterRating && clip.rating !== shootListFilterRating) return false;
-                if (shootListFilterIntExt && clip.int_ext !== shootListFilterIntExt) return false;
-
-                if (query) {
-                  const matchName = clip.name && clip.name.toLowerCase().includes(query);
-                  const matchNotes = clip.notes && clip.notes.toLowerCase().includes(query);
-                  const matchCard = cardName.toLowerCase().includes(query);
-                  const matchLoc = clip.location && clip.location.toLowerCase().includes(query);
-                  if (!matchName && !matchNotes && !matchCard && !matchLoc) return false;
-                }
-
-                return true;
-              });
-
-              // Check if any filter is active for reset button
-              const isAnyFilterActive = shootListFilterDate || shootListCardFilter !== 'ALL' || shootListSearchQuery || shootListFilterScene || shootListFilterShot || shootListFilterTake || shootListFilterRating || shootListFilterLocation || shootListFilterIntExt;
-
-              const resetAllFilters = () => {
-                setShootListFilterDate('');
-                setShootListCardFilter('ALL');
-                setShootListSearchQuery('');
-                setShootListFilterScene('');
-                setShootListFilterShot('');
-                setShootListFilterTake('');
-                setShootListFilterRating('');
-                setShootListFilterLocation('');
-                setShootListFilterIntExt('');
-              };
-
-              // Group filtered clips by Card
-              const groupedClips = filteredClips.reduce((acc, clip) => {
-                const groupKey = clip.card || clip.camera_brand || "Unknown Card";
-                if (!acc[groupKey]) acc[groupKey] = [];
-                acc[groupKey].push(clip);
-                return acc;
-              }, {});
-
-              return (
-                <>
                   {/* ─── STRUCTURED DISCRETE TAG FILTER BAR ─── */}
                   <div style={{ 
                     background: '#18181b', 
                     border: '1px solid #27272a', 
                     borderRadius: '8px', 
                     padding: '14px 16px', 
-                    marginBottom: '1.5rem',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: '12px'
@@ -3050,6 +3219,7 @@ function App() {
                       })}
                     </div>
                   </div>
+                  </div>
 
                   {/* Empty Filtered State */}
                   {Object.keys(groupedClips).length === 0 && (
@@ -3110,9 +3280,9 @@ function App() {
                               style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(0,0,0,0.7)', border: 'none', color: 'white', borderRadius: '4px', padding: '2px 8px', cursor: 'pointer', fontSize: '0.75rem', lineHeight: 1.5 }}
                             >✕ Close</button>
                           </div>
-                        ) : (clip.preview_still_path || clip.still_path) ? (
+                        ) : (clip.preview_still_path || clip.ingest_still_path || clip.still_path) ? (
                           <div style={{ position: 'relative' }}>
-                            <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.preview_still_path || clip.still_path)}`} alt={clip.name} className="clip-img" />
+                            <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.preview_still_path || clip.ingest_still_path || clip.still_path)}`} alt={clip.name} className="clip-img" />
                           </div>
                         ) : clip.moved_to ? (
                           <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', color: '#64748b', background: '#0f172a', border: '1px dashed #334155' }}>
@@ -3298,8 +3468,17 @@ function App() {
                                   autoComplete="off" spellCheck="false"
                                   type="text"
                                   placeholder="📺 Episode (e.g. 001)"
-                                  value={clip.episode || ''}
-                                  onChange={(e) => handleTagUpdate(clip.id, 'episode', e.target.value.replace(/ /g, ''))}
+                                  defaultValue={clip.episode || ''}
+                                  key={clip.id + '_ep_' + (clip.episode || '')}
+                                  onChange={(e) => {
+                                    // Update local UI state only (no API call yet)
+                                    const val = e.target.value.replace(/ /g, '');
+                                    setClips(prevClips => prevClips.map(c => 
+                                      c.id === clip.id ? { ...c, episode: val } : c
+                                    ));
+                                  }}
+                                  onBlur={(e) => handleEpisodeCommit(clip.id, e.target.value)}
+                                  onKeyDown={(e) => { if (e.key === 'Enter') { e.target.blur(); } }}
                                   disabled={!!clip.moved_to}
                                   style={{ flex: 1, borderColor: clip.episode ? 'var(--accent)' : 'rgba(232,106,37,0.3)', color: clip.episode ? 'var(--accent)' : 'var(--text-muted)', fontWeight: clip.episode ? 700 : 400 }}
                                 />
@@ -3321,6 +3500,66 @@ function App() {
         <div style={{ display: activeTab === 6 ? 'block' : 'none', height: '100%' }}>
           {reportsAvailable ? (
             <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
+              {/* ── REPORT READINESS SCORECARD ── */}
+              {(() => {
+                const total = clips.length;
+                if (total === 0) return null;
+                
+                // Filter clips to match current report episode filter
+                const scopedClips = (projectType === 'series' && dailyReportEpisode)
+                  ? clips.filter(c => c.episode === dailyReportEpisode)
+                  : clips;
+                const n = scopedClips.length;
+                if (n === 0) return null;
+                
+                // Count completeness per field
+                const withEpisode   = projectType === 'series' ? scopedClips.filter(c => c.episode && c.episode.trim()).length : n;
+                const withScene     = scopedClips.filter(c => c.scene && String(c.scene).trim()).length;
+                const withShot      = scopedClips.filter(c => c.shot  && String(c.shot).trim()).length;
+                const withRating    = scopedClips.filter(c => c.rating && ['OK','NG','ALT'].includes(c.rating)).length;
+                const withThumb     = scopedClips.filter(c =>
+                  (c.still_paths && Object.keys(c.still_paths).length > 0) ||
+                  c.still_path || c.ingest_still_path || c.preview_still_path
+                ).length;
+                
+                const pct = (count) => Math.round(count / n * 100);
+                const allOk = (withScene === n && withShot === n && withRating === n &&
+                  (projectType !== 'series' || withEpisode === n));
+                
+                const accent = 'var(--accent)';
+                const green  = '#04d361';
+                const red    = '#ff4444';
+                const muted  = 'var(--text-muted)';
+                
+                const Chip = ({ label, count, total: t, required }) => {
+                  const ok = count === t;
+                  const color = ok ? green : required ? accent : muted;
+                  const bg = ok ? 'rgba(4,211,97,0.08)' : required ? 'rgba(251,168,74,0.1)' : 'rgba(168,168,179,0.05)';
+                  const border = ok ? 'rgba(4,211,97,0.3)' : required ? 'rgba(251,168,74,0.35)' : 'rgba(168,168,179,0.15)';
+                  return (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: bg, border: `1px solid ${border}`, borderRadius: '20px', padding: '3px 10px', fontSize: '11.5px', fontWeight: 600, color }}>
+                      <span>{ok ? '✅' : required ? '⚠️' : '○'}</span>
+                      <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>{label}</span>
+                      <span style={{ color }}>{count}/{t}</span>
+                      {!ok && required && <span style={{ color: muted, fontWeight: 400 }}>({t - count} missing)</span>}
+                    </div>
+                  );
+                };
+                
+                return (
+                  <div style={{ marginBottom: '0.75rem', padding: '0.6rem 1rem', background: allOk ? 'rgba(4,211,97,0.06)' : 'rgba(251,168,74,0.06)', border: `1px solid ${allOk ? 'rgba(4,211,97,0.25)' : 'rgba(251,168,74,0.3)'}`, borderRadius: '8px', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 700, color: allOk ? green : accent, textTransform: 'uppercase', letterSpacing: 1, marginRight: '4px', whiteSpace: 'nowrap' }}>
+                      {allOk ? '✅ Report Ready' : '⚠️ Cek Data'}
+                    </span>
+                    {projectType === 'series' && <Chip label="Episode" count={withEpisode} total={n} required={true} />}
+                    <Chip label="Scene"   count={withScene}  total={n} required={true}  />
+                    <Chip label="Shot"    count={withShot}   total={n} required={false} />
+                    <Chip label="Rating"  count={withRating} total={n} required={true}  />
+                    <Chip label="Thumbnail" count={withThumb} total={n} required={false} />
+                  </div>
+                );
+              })()}
+
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', padding: '0.75rem', background: 'var(--panel-bg)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
                 
                 {/* Left: Preview Selector */}
@@ -3345,23 +3584,24 @@ function App() {
                         onChange={e => setDailyReportDate(e.target.value)}
                         style={{ background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.45rem' }}
                       />
-                      {projectType === 'series' && (() => {
-                        const allEpisodes = Array.from(new Set(clips.map(c => c.episode).filter(Boolean))).sort();
-                        return (
-                          <select
-                            value={dailyReportEpisode}
-                            onChange={e => setDailyReportEpisode(e.target.value)}
-                            style={{ background: '#1c1c1e', color: dailyReportEpisode ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${dailyReportEpisode ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.45rem', fontWeight: dailyReportEpisode ? 700 : 400 }}
-                          >
-                            <option value="">All Episodes</option>
-                            {allEpisodes.map(ep => (
-                              <option key={ep} value={ep}>📺 Episode {ep}</option>
-                            ))}
-                          </select>
-                        );
-                      })()}
                     </div>
                   )}
+                  
+                  {projectType === 'series' && (() => {
+                    const allEpisodes = Array.from(new Set(clips.map(c => c.episode).filter(Boolean))).sort();
+                    return (
+                      <select
+                        value={dailyReportEpisode}
+                        onChange={e => setDailyReportEpisode(e.target.value)}
+                        style={{ background: '#1c1c1e', color: dailyReportEpisode ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${dailyReportEpisode ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.45rem', fontWeight: dailyReportEpisode ? 700 : 400 }}
+                      >
+                        <option value="">All Episodes</option>
+                        {allEpisodes.map(ep => (
+                          <option key={ep} value={ep}>📺 Episode {ep}</option>
+                        ))}
+                      </select>
+                    );
+                  })()}
 
                   <button 
                     className="btn btn-primary"
@@ -3380,30 +3620,48 @@ function App() {
                     onChange={(e) => {
                       const val = e.target.value;
                       if (val === 'html') {
-                        const iframeUrl = 'http://127.0.0.1:8000/api/workspace/' + btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_') + '/reports/' + currentPreviewFile;
+                        const relPath = currentPreviewFile.includes('/') ? currentPreviewFile : `reports/${currentPreviewFile}`;
+                        const iframeUrl = 'http://127.0.0.1:8000/api/workspace/' + btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_') + '/' + relPath;
                         window.open(iframeUrl, '_blank');
                       }
                       else if (val === 'folder') handleOpenReport('root_folder');
                       else if (val === 'flashdisk') openPicker('export_reports_dest');
                       else if (val === 'fcp') openPicker('fcp_export');
                       else if (val === 'davinci') handleResolve();
+                      else if (val === 'mnc_delivery') setShowDeliveryModal(true);
                       e.target.value = '';
                     }}
                     style={{ padding: '0.5rem', borderRadius: '4px', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-main)' }}
                   >
                     <option value="">⚙️ Export Metadata...</option>
+                    <option value="mnc_delivery">Export Files (Follow Active Report)</option>
                     <option value="html">Open External View (Browser)</option>
                     <option value="folder">Buka Folder di Finder</option>
                     <option value="flashdisk">Copy to Flashdisk/Drive</option>
-                    <option value="fcp">Export to FCP (XML)</option>
+                    <option value="fcp">Export to Premiere / FCP (XML)</option>
                     <option value="davinci">Send to DaVinci Resolve</option>
                   </select>
                 </div>
 
               </div>
 
+              {/* Delivery Export Progress Bar */}
+              {deliveryProgress && (
+                <div style={{ margin: '0.75rem 0', padding: '0.85rem 1rem', background: 'rgba(249,115,22,0.08)', border: '1px solid rgba(249,115,22,0.35)', borderRadius: '6px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                    <span style={{ fontSize: '0.8rem', color: '#f97316', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                      <Share2 size={14} /> {deliveryProgress.description}
+                    </span>
+                    <span style={{ fontSize: '0.8rem', color: '#f97316', fontWeight: 700 }}>{Math.round(deliveryProgress.progress)}%</span>
+                  </div>
+                  <div style={{ background: '#1e293b', borderRadius: '4px', height: '6px', overflow: 'hidden' }}>
+                    <div style={{ height: '100%', background: 'linear-gradient(90deg, #f97316, #ea580c)', borderRadius: '4px', width: `${deliveryProgress.progress}%`, transition: 'width 0.4s ease' }} />
+                  </div>
+                </div>
+              )}
+
               <iframe
-                src={'http://127.0.0.1:8000/api/workspace/' + btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_') + '/reports/' + currentPreviewFile + '?t=' + reportCacheBuster}
+                src={'http://127.0.0.1:8000/api/workspace/' + btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_') + '/' + (currentPreviewFile.includes('/') ? currentPreviewFile : 'reports/' + currentPreviewFile) + '?t=' + reportCacheBuster}
                 className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }}
                 title="Shoot List"
               />
@@ -3418,19 +3676,55 @@ function App() {
 
         <div style={{ display: activeTab === 5 ? 'block' : 'none', height: '100%' }}>
           {reportsAvailable ? (() => {
-            const galleryReport = 'gallery_report.html'
-            const galleryReportType = 'html_gallery'
+            const allEpisodes = projectType === 'series'
+              ? Array.from(new Set(clips.map(c => c.episode).filter(Boolean))).sort()
+              : [];
+
+            // Resolve gallery path: if episode selected → use that episode's gallery, else global
+            const getGalleryPath = (ep) => {
+              if (projectType === 'series') {
+                if (ep && clips.some(c => c.episode === ep && c.episode_folder)) {
+                  const epFolder = clips.find(c => c.episode === ep && c.episode_folder)?.episode_folder;
+                  if (epFolder) return `${epFolder}/reports/gallery_report.html`;
+                }
+                return '_inbox/reports/gallery_report.html';
+              }
+              return 'reports/gallery_report.html';
+            };
+            
+            const galleryRelPath = getGalleryPath(galleryEpisode);
+            const galleryReportType = 'html_gallery';
+            
+            // Missing stills warning
+            const clipsWithStills = clips.filter(c => 
+              (c.still_paths && Object.keys(c.still_paths).length > 0) || c.still_path || c.ingest_still_path || c.preview_still_path
+            ).length;
+            const stillsMissing = clips.length > 0 && clipsWithStills / clips.length < 0.5;
+            
             return (
               <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
-                <div style={{ display: 'none' }}>
-                  {/* We moved the external monitor button to the bottom */}
-                </div>
-                <iframe 
-                  src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/${galleryReport}?t=${reportCacheBuster}`} 
-                  className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }} 
-                  title="Gallery"
-                />
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '0.5rem' }}>
+                
+                {/* Toolbar: episode filter + controls */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', padding: '0.5rem 0', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                    {allEpisodes.length > 0 && (
+                      <select
+                        value={galleryEpisode}
+                        onChange={e => setGalleryEpisode(e.target.value)}
+                        style={{ background: '#1c1c1e', color: galleryEpisode ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${galleryEpisode ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.45rem', fontWeight: galleryEpisode ? 700 : 400, minWidth: '160px' }}
+                      >
+                        <option value="">🎬 All Episodes (Global)</option>
+                        {allEpisodes.map(ep => (
+                          <option key={ep} value={ep}>📺 Episode {ep}</option>
+                        ))}
+                      </select>
+                    )}
+                    {stillsMissing && (
+                      <div style={{ background: 'rgba(251,168,74,0.12)', border: '1px solid var(--accent)', borderRadius: '6px', padding: '4px 12px', color: 'var(--accent)', fontSize: '12px', fontWeight: 600 }}>
+                        ⚠️ {clips.length - clipsWithStills}/{clips.length} clip belum punya thumbnail — jalankan Transcode
+                      </div>
+                    )}
+                  </div>
                   <button id="btn-ext-monitor" className="btn btn-secondary" onClick={(e) => {
                     const btn = e.currentTarget;
                     if (btn.classList.contains('active-ext')) {
@@ -3442,7 +3736,7 @@ function App() {
                       btn.style.backgroundColor = '';
                       btn.style.color = '';
                     } else {
-                      const url = `http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/reports/gallery_report.html?t=${reportCacheBuster}`;
+                      const url = `http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}`;
                       if (window.pywebview && window.pywebview.api) {
                         window.pywebview.api.open_gallery_external(url);
                       } else {
@@ -3455,6 +3749,12 @@ function App() {
                     }
                   }} style={{ fontSize: '11px', padding: '4px 8px' }}>🖥️ External Monitor</button>
                 </div>
+
+                <iframe 
+                  src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}`} 
+                  className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }} 
+                  title="Gallery"
+                />
               </div>
             )
           })() : (
@@ -3600,9 +3900,9 @@ function App() {
                           style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(0,0,0,0.7)', border: 'none', color: 'white', borderRadius: '4px', padding: '2px 8px', cursor: 'pointer', fontSize: '0.75rem', lineHeight: 1.5 }}
                         >✕ Close</button>
                       </div>
-                    ) : (clip.preview_still_path || clip.still_path) ? (
+                    ) : (clip.preview_still_path || clip.ingest_still_path || clip.still_path) ? (
                       <div style={{ position: 'relative' }}>
-                        <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.preview_still_path || clip.still_path)}`} alt={clip.name} className="clip-img" />
+                        <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.preview_still_path || clip.ingest_still_path || clip.still_path)}`} alt={clip.name} className="clip-img" />
                       </div>
                     ) : (
                       <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#333' }}>No Still</div>
@@ -3795,13 +4095,6 @@ function App() {
                 <input type="text" autoComplete="off" spellCheck="false" value={newProjectTitle} onChange={e => setNewProjectTitle(e.target.value)} placeholder="e.g. Misteri Bakul Nasi" />
               </div>
               
-              {newProjectType === 'series' && (
-                <div className="form-group">
-                  <label>Episode</label>
-                  <input type="text" autoComplete="off" spellCheck="false" value={newProjectEpisode} onChange={e => setNewProjectEpisode(e.target.value)} placeholder="e.g. 02" />
-                </div>
-              )}
-              
               <div className="form-group">
                 <label>Base Directory (Where to create the project folder)</label>
                 <div className="input-row">
@@ -3812,18 +4105,10 @@ function App() {
             </div>
             <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
               <button className="btn btn-secondary" onClick={() => setShowNewProjectModal(false)}>Cancel</button>
-              <button className="btn btn-primary" disabled={!newProjectTitle || !newProjectBaseDir || (newProjectType === 'series' && !newProjectEpisode)} onClick={async () => {
+              <button className="btn btn-primary" disabled={!newProjectTitle || !newProjectBaseDir} onClick={async () => {
                 let newCode = getProjectCode(newProjectTitle);
                 let safeTitle = newCode ? `${newCode}_${newProjectTitle.replace(/ /g, '_')}` : newProjectTitle.replace(/ /g, '_');
-                let targetDir = newProjectBaseDir;
-                
-                if (newProjectType === 'series' && newProjectEpisode) {
-                  let safeEpisode = newProjectEpisode.replace(/ /g, '_');
-                  let expectedEpisodeName = `${newCode}_Eps${safeEpisode}`;
-                  targetDir = `${targetDir}/${safeTitle}/${expectedEpisodeName}`;
-                } else {
-                  targetDir = `${targetDir}/${safeTitle}`;
-                }
+                let targetDir = `${newProjectBaseDir}/${safeTitle}`;
                 targetDir = targetDir.replace(/\/+/g, '/');
                 
                 try {
@@ -3831,7 +4116,7 @@ function App() {
                     project_type: newProjectType,
                     project_title: newProjectTitle,
                     project_prefix: newCode,
-                    episode: newProjectType === 'series' ? newProjectEpisode : '',
+                    episode: '',
                     director: '', dop: '', loader: '', location: '', shoot_date: ''
                   };
                   
@@ -4060,6 +4345,110 @@ function App() {
               style={{ fontSize: '0.75rem', padding: '0.3rem 0.8rem' }}
               onClick={() => { setMetaClip(null); setMetaData(null); }}
             >Close</button>
+          </div>
+        </div>
+      </div>
+    )}
+
+    {showDeliveryModal && (
+      <div className="modal-overlay" style={{ zIndex: 1050 }}>
+        <div className="modal-content" style={{ maxWidth: '520px', padding: 0, overflow: 'hidden', border: '1px solid #1e3a5f' }}>
+          {/* Header */}
+          <div style={{ padding: '1.25rem 1.5rem', background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)', borderBottom: '1px solid #1e3a5f', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+            <Share2 size={22} style={{ color: '#f97316' }} />
+            <div>
+              <div style={{ fontWeight: 700, fontSize: '1.05rem', color: '#f8fafc' }}>Export Files</div>
+              <div style={{ fontSize: '0.72rem', color: '#64748b', letterSpacing: 1, textTransform: 'uppercase' }}>Follow Active Report</div>
+            </div>
+          </div>
+
+          <div style={{ padding: '1.25rem 1.5rem' }}>
+            {/* Active Filter info box */}
+            <div style={{ marginBottom: '1.25rem', padding: '0.85rem 1rem', background: 'rgba(249,115,22,0.08)', border: '1px solid rgba(249,115,22,0.3)', borderRadius: '6px', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+              <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#f97316', flexShrink: 0, boxShadow: '0 0 6px #f97316' }} />
+              <div>
+                <div style={{ fontSize: '0.68rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 1, marginBottom: '0.15rem' }}>Active Filter</div>
+                <div style={{ fontWeight: 700, color: '#f97316', fontSize: '0.95rem' }}>
+                  {reportPreviewType === 'daily' ? `Daily Report — ${dailyReportDate || 'No Date Selected'}` : 
+                   reportPreviewType === 'editor' ? 'Editor Scene Report' : 'Global Card Report'}
+                  {projectType === 'series' && dailyReportEpisode ? <span style={{ color: '#94a3b8', fontWeight: 400 }}> · Eps {dailyReportEpisode}</span> : ''}
+                </div>
+              </div>
+            </div>
+
+            {/* Destination */}
+            <div style={{ marginBottom: '1.25rem' }}>
+              <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: 1, marginBottom: '0.5rem' }}>Folder Tujuan (Shuttle Drive)</label>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <input 
+                  type="text" 
+                  readOnly
+                  value={deliveryTarget} 
+                  placeholder="Klik Browse untuk memilih folder..."
+                  style={{ flex: 1, padding: '0.6rem 0.85rem', background: '#0f172a', border: '1px solid #334155', color: deliveryTarget ? '#f8fafc' : '#475569', borderRadius: '6px', fontSize: '0.85rem' }}
+                />
+                <button 
+                  style={{ padding: '0.6rem 1rem', background: '#1e293b', border: '1px solid #334155', color: '#94a3b8', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, fontSize: '0.8rem', whiteSpace: 'nowrap' }}
+                  onClick={() => { setShowDeliveryModal(false); setPickerTarget('delivery'); setPickerOpen(true); }}
+                >📂 Browse</button>
+              </div>
+            </div>
+
+            {/* Copy options */}
+            <div style={{ marginBottom: '1.5rem', display: 'flex', gap: '1rem' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', padding: '0.5rem 0.85rem', background: deliveryCopyRaw ? 'rgba(249,115,22,0.12)' : '#1e293b', border: `1px solid ${deliveryCopyRaw ? 'rgba(249,115,22,0.4)' : '#334155'}`, borderRadius: '6px', fontSize: '0.82rem', color: deliveryCopyRaw ? '#f97316' : '#94a3b8', fontWeight: deliveryCopyRaw ? 700 : 400, transition: 'all 0.2s' }}>
+                <input type="checkbox" checked={deliveryCopyRaw} onChange={e => setDeliveryCopyRaw(e.target.checked)} style={{ accentColor: '#f97316' }} />
+                🎞️ Copy RAW
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', padding: '0.5rem 0.85rem', background: deliveryCopyProxy ? 'rgba(59,130,246,0.12)' : '#1e293b', border: `1px solid ${deliveryCopyProxy ? 'rgba(59,130,246,0.4)' : '#334155'}`, borderRadius: '6px', fontSize: '0.82rem', color: deliveryCopyProxy ? '#60a5fa' : '#94a3b8', fontWeight: deliveryCopyProxy ? 700 : 400, transition: 'all 0.2s' }}>
+                <input type="checkbox" checked={deliveryCopyProxy} onChange={e => setDeliveryCopyProxy(e.target.checked)} style={{ accentColor: '#3b82f6' }} />
+                🎬 Copy Proxy
+              </label>
+            </div>
+
+            {/* Folder structure preview */}
+            <div style={{ padding: '0.75rem 1rem', background: '#0f172a', border: '1px solid #1e293b', borderRadius: '6px', fontFamily: 'monospace', fontSize: '0.72rem', color: '#64748b', lineHeight: 1.8, marginBottom: '1.25rem' }}>
+              <div style={{ color: '#f97316', fontWeight: 700, marginBottom: '0.25rem' }}>📁 Preview Struktur Folder:</div>
+              {reportPreviewType === 'editor' ? (
+                <>
+                  <div>└─ 📁 Editor_Scene_Report/</div>
+                  <div>&nbsp;&nbsp;&nbsp;├─ 📁 {projectType === 'series' ? 'Eps_XX / ' : ''}Scene_XX / Shot_XX/</div>
+                  {deliveryCopyRaw && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;├─ 📁 <span style={{ color: '#f97316' }}>ingest_raw/</span> ← file .braw / .r3d</div>}
+                  {deliveryCopyProxy && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;└─ 📁 <span style={{ color: '#60a5fa' }}>proxy/</span> ← file _Proxy.mov</div>}
+                  <div style={{ marginTop: '0.25rem', color: '#475569' }}>&nbsp;&nbsp;&nbsp;└─ 📄 Editor_Scene_Report.pdf</div>
+                </>
+              ) : reportPreviewType === 'daily' ? (
+                <>
+                  <div>└─ 📁 DIT_Report_Harian_YYYY-MM-DD/</div>
+                  <div>&nbsp;&nbsp;&nbsp;├─ 📁 Card_Name/</div>
+                  <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;└─ 📁 {projectType === 'series' ? 'Eps_XX / ' : ''}Scene_XX / Shot_XX/</div>
+                  {deliveryCopyRaw && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ 📁 <span style={{ color: '#f97316' }}>ingest_raw/</span> ← file .braw / .r3d</div>}
+                  {deliveryCopyProxy && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└─ 📁 <span style={{ color: '#60a5fa' }}>proxy/</span> ← file _Proxy.mov</div>}
+                  <div style={{ marginTop: '0.25rem', color: '#475569' }}>&nbsp;&nbsp;&nbsp;└─ 📄 DIT_Report_Harian_YYYY-MM-DD.pdf</div>
+                </>
+              ) : (
+                <>
+                  <div>└─ 📁 DIT_Report_Global/</div>
+                  <div>&nbsp;&nbsp;&nbsp;├─ 📁 Card_Name/</div>
+                  <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;└─ 📁 {projectType === 'series' ? 'Eps_XX / ' : ''}Scene_XX / Shot_XX/</div>
+                  {deliveryCopyRaw && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ 📁 <span style={{ color: '#f97316' }}>ingest_raw/</span> ← file .braw / .r3d</div>}
+                  {deliveryCopyProxy && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└─ 📁 <span style={{ color: '#60a5fa' }}>proxy/</span> ← file _Proxy.mov</div>}
+                  <div style={{ marginTop: '0.25rem', color: '#475569' }}>&nbsp;&nbsp;&nbsp;└─ 📄 DIT_Report_Global.pdf</div>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Footer */}
+          <div style={{ padding: '1rem 1.5rem', background: '#0f172a', borderTop: '1px solid #1e293b', display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
+            <button style={{ padding: '0.6rem 1.25rem', background: 'transparent', border: '1px solid #334155', color: '#94a3b8', borderRadius: '6px', cursor: 'pointer', fontWeight: 600 }} onClick={() => setShowDeliveryModal(false)}>Cancel</button>
+            <button 
+              style={{ padding: '0.6rem 1.5rem', background: deliveryTarget ? 'linear-gradient(135deg, #f97316, #ea580c)' : '#374151', border: 'none', color: deliveryTarget ? '#fff' : '#9ca3af', borderRadius: '6px', cursor: deliveryTarget ? 'pointer' : 'not-allowed', fontWeight: 700, fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+              onClick={handleDeliveryExport}
+              disabled={!deliveryTarget}
+            >
+              <Share2 size={16} /> Export & Copy Data
+            </button>
           </div>
         </div>
       </div>

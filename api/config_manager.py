@@ -280,52 +280,7 @@ async def autodetect_engine(engine_name: str):
             
     raise HTTPException(status_code=404, detail="SDK not found on system. Please install it first.")
 
-@router.post("/api/engines/install")
-async def install_engine(engine_name: str, file: UploadFile = File(...)):
-    if engine_name not in ["arri", "red", "braw"]:
-        raise HTTPException(status_code=400, detail="Unknown engine")
-        
-    app_dir = get_app_dir()
-    engine_dir = os.path.join(app_dir, "engines", engine_name)
-    
-    # Wipe old installation
-    if os.path.exists(engine_dir):
-        shutil.rmtree(engine_dir)
-    os.makedirs(engine_dir, exist_ok=True)
-    
-    zip_path = os.path.join(engine_dir, "upload.zip")
-    with open(zip_path, "wb") as f:
-        shutil.copyfileobj(file.file, f)
-        
-    # Extract
-    try:
-        if sys.platform.startswith("win"):
-            with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-                zip_ref.extractall(engine_dir)
-        else:
-            subprocess.run(["unzip", "-q", "-o", zip_path, "-d", engine_dir], check=True)
-            
-            # Fix symlinks that might have been extracted as text files
-            for root_dir, _, files in os.walk(engine_dir):
-                for file in files:
-                    file_path = os.path.join(root_dir, file)
-                    if not os.path.islink(file_path) and os.path.getsize(file_path) < 200:
-                        try:
-                            with open(file_path, "r", encoding="utf-8") as f:
-                                content = f.read().strip()
-                            if "\n" not in content and "\0" not in content and len(content) > 0:
-                                target_path = os.path.join(root_dir, content)
-                                if os.path.exists(target_path):
-                                    os.remove(file_path)
-                                    os.symlink(content, file_path)
-                        except Exception:
-                            pass
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to extract zip: {str(e)}")
-    finally:
-        if os.path.exists(zip_path):
-            os.remove(zip_path)
-            
+def _process_extracted_engine(engine_name: str, engine_dir: str):
     # Find required files
     target_bin = None
     if engine_name == "arri":
@@ -337,10 +292,11 @@ async def install_engine(engine_name: str, file: UploadFile = File(...)):
                 
     elif engine_name == "red":
         found_lib_dir = None
+        target_ext = ".dll" if sys.platform.startswith("win") else ".dylib"
         for root, dirs, files in os.walk(engine_dir):
             for f in files:
                 f_lower = f.lower()
-                if (f_lower.startswith("libredr3d") or f_lower.startswith("redr3d")) and (f_lower.endswith(".dylib") or f_lower.endswith(".dll")):
+                if (f_lower.startswith("libredr3d") or f_lower.startswith("redr3d")) and f_lower.endswith(target_ext):
                     found_lib_dir = root
                     break
             if found_lib_dir:
@@ -357,7 +313,7 @@ async def install_engine(engine_name: str, file: UploadFile = File(...)):
                 
             # Copy dylibs/dlls from the uploaded SDK zip's lib dir to engine_dir
             for fname in os.listdir(found_lib_dir):
-                if (fname.endswith(".dylib") or fname.endswith(".dll")) and not fname.startswith("._"):
+                if fname.endswith(target_ext) and not fname.startswith("._"):
                     shutil.copy2(os.path.join(found_lib_dir, fname), os.path.join(engine_dir, fname))
 
     elif engine_name == "braw":
@@ -409,3 +365,109 @@ async def install_engine(engine_name: str, file: UploadFile = File(...)):
     save_config(config)
     
     return {"status": "success", "engine": engine_name, "path": target_bin}
+
+@router.post("/api/engines/pick_and_install")
+def pick_and_install_engine(engine_name: str):
+    import webview
+    if not webview.windows:
+        raise HTTPException(status_code=400, detail="No window available to open file picker")
+    window = webview.windows[0]
+    
+    if engine_name not in ["arri", "red", "braw"]:
+        raise HTTPException(status_code=400, detail="Unknown engine")
+        
+    result = window.create_file_dialog(
+        webview.OPEN_DIALOG,
+        file_types=("ZIP Files (*.zip)", "All Files (*.*)")
+    )
+    
+    if not result or len(result) == 0:
+        return {"status": "cancelled", "message": "No file selected"}
+        
+    zip_path = result[0]
+    
+    app_dir = get_app_dir()
+    engine_dir = os.path.join(app_dir, "engines", engine_name)
+    
+    # Wipe old installation
+    if os.path.exists(engine_dir):
+        shutil.rmtree(engine_dir)
+    os.makedirs(engine_dir, exist_ok=True)
+    
+    # Extract
+    try:
+        if sys.platform.startswith("win"):
+            with zipfile.ZipFile(zip_path, 'r') as zip_ref:
+                zip_ref.extractall(engine_dir)
+        else:
+            subprocess.run(["unzip", "-q", "-o", zip_path, "-d", engine_dir], check=True)
+            
+            # Fix symlinks that might have been extracted as text files
+            for root_dir, _, files in os.walk(engine_dir):
+                for file in files:
+                    file_path = os.path.join(root_dir, file)
+                    if not os.path.islink(file_path) and os.path.getsize(file_path) < 200:
+                        try:
+                            with open(file_path, "r", encoding="utf-8") as f:
+                                content = f.read().strip()
+                            if "\n" not in content and "\0" not in content and len(content) > 0:
+                                target_path = os.path.join(root_dir, content)
+                                if os.path.exists(target_path):
+                                    os.remove(file_path)
+                                    os.symlink(content, file_path)
+                        except Exception:
+                            pass
+        return _process_extracted_engine(engine_name, engine_dir)
+    except Exception as e:
+        if os.path.exists(engine_dir):
+            shutil.rmtree(engine_dir)
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/api/engines/install")
+async def install_engine(engine_name: str, file: UploadFile = File(...)):
+    if engine_name not in ["arri", "red", "braw"]:
+        raise HTTPException(status_code=400, detail="Unknown engine")
+        
+    app_dir = get_app_dir()
+    engine_dir = os.path.join(app_dir, "engines", engine_name)
+    
+    # Wipe old installation
+    if os.path.exists(engine_dir):
+        shutil.rmtree(engine_dir)
+    os.makedirs(engine_dir, exist_ok=True)
+    
+    zip_path = os.path.join(engine_dir, "upload.zip")
+    with open(zip_path, "wb") as f:
+        shutil.copyfileobj(file.file, f)
+        
+    # Extract
+    try:
+        if sys.platform.startswith("win"):
+            with zipfile.ZipFile(zip_path, 'r') as zip_ref:
+                zip_ref.extractall(engine_dir)
+        else:
+            subprocess.run(["unzip", "-q", "-o", zip_path, "-d", engine_dir], check=True)
+            
+            # Fix symlinks that might have been extracted as text files
+            for root_dir, _, files in os.walk(engine_dir):
+                for file in files:
+                    file_path = os.path.join(root_dir, file)
+                    if not os.path.islink(file_path) and os.path.getsize(file_path) < 200:
+                        try:
+                            with open(file_path, "r", encoding="utf-8") as f:
+                                content = f.read().strip()
+                            if "\n" not in content and "\0" not in content and len(content) > 0:
+                                target_path = os.path.join(root_dir, content)
+                                if os.path.exists(target_path):
+                                    os.remove(file_path)
+                                    os.symlink(content, file_path)
+                        except Exception:
+                            pass
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to extract zip: {str(e)}")
+    finally:
+        if os.path.exists(zip_path):
+            os.remove(zip_path)
+            
+            
+    return _process_extracted_engine(engine_name, engine_dir)

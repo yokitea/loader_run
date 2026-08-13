@@ -85,39 +85,28 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
     }
   };
 
-  const triggerFileUpload = (engineName) => {
+  const triggerFileUpload = async (engineName) => {
     setActiveUploadEngine(engineName);
-    if (fileInputRef.current) {
-      fileInputRef.current.click();
-    }
-  };
-
-  const handleFileUpload = async (event) => {
-    const file = event.target.files[0];
-    if (!file || !activeUploadEngine) return;
-
-    setInstalling(activeUploadEngine);
+    setInstalling(engineName);
     setError(null);
-
-    const formData = new FormData();
-    formData.append('file', file);
-
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/engines/install?engine_name=${activeUploadEngine}`, {
-        method: 'POST',
-        body: formData
+      const res = await fetch(`http://127.0.0.1:8000/api/engines/pick_and_install?engine_name=${engineName}`, {
+        method: 'POST'
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.detail || "Failed to install engine from zip");
       }
+      if (data.status === "cancelled") {
+        return;
+      }
       await fetchEngines();
     } catch (err) {
       setError(err.message);
+      alert(err.message);
     } finally {
       setInstalling(null);
       setActiveUploadEngine(null);
-      event.target.value = null; // reset input
     }
   };
 
@@ -142,13 +131,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
 
   return (
     <div style={styles.overlay}>
-      <input autoComplete="off" spellCheck="false" 
-        type="file" 
-        accept=".zip" 
-        ref={fileInputRef} 
-        style={{ display: 'none' }} 
-        onChange={handleFileUpload}
-      />
+
       <div style={styles.modal}>
         <div style={styles.header}>
           <h2 style={{margin: 0, color: '#f3f4f6'}}>Preferences</h2>
@@ -165,23 +148,18 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
               </div>
             </div>
             <div style={styles.engineAction}>
-              <input 
-                type="file" 
-                accept=".lic" 
-                id="license-upload-settings" 
-                style={{display: 'none'}} 
-                onChange={async (e) => {
-                  const file = e.target.files[0];
-                  if (!file) return;
+              <button 
+                style={styles.btnSecondary}
+                onClick={async () => {
                   try {
-                    const res = await fetch("http://127.0.0.1:8000/api/license/activate", {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ lic_path: file.path })
+                    const res = await fetch("http://127.0.0.1:8000/api/license/pick_and_activate", {
+                      method: "POST"
                     });
                     const result = await res.json();
                     if (res.ok) {
-                      alert("License activated! Please restart LoaderFlow.");
+                      if (result.status === "ok") {
+                        alert("License activated! Please restart LoaderFlow.");
+                      }
                     } else {
                       alert(result.detail || "Invalid license");
                     }
@@ -189,10 +167,9 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
                     alert("Failed to activate license.");
                   }
                 }}
-              />
-              <label htmlFor="license-upload-settings" style={styles.btnSecondary}>
+              >
                 Upload License
-              </label>
+              </button>
             </div>
           </div>
 

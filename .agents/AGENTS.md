@@ -20,3 +20,7 @@
 ### Domino Effect Awareness (Learn Rule)
 - **Core Value**: Setiap perubahan pada satu node/komponen (terutama saat melakukan *git checkout* atau *revert*) berpotensi menghapus kode fitur lain yang belum di-commit, menyebabkan efek domino (*regression error*).
 - **Actionable**: Sebelum menimpa (*overwrite*), mereset (*revert/checkout*), atau mengubah sebuah file secara masif, SELALU lakukan *check and recheck* terhadap status perubahan terakhir (*git status/log*) dan pastikan fitur-fitur yang baru saja ditambahkan tidak ikut terhapus (hilang).
+
+### No Cache Buster on Local HTML Reports (LoaderFlow Rule)
+- **Core Value**: Menjaga kestabilan fungsi export HTML (seperti `gallery_report.html`) yang berjalan secara lokal via protokol `file://`.
+- **Actionable**: JANGAN PERNAH menambahkan parameter *cache buster* seperti `?t={timestamp}` pada string URL/path lokal (misalnya atribut `c['stills']` di `export_gallery_report`). Browser memblokir query parameter pada local file dan menganggapnya sebagai bagian dari nama file, menyebabkan efek *Broken Image* massal. Jika tergoda menambahkan *cache buster* untuk HTML lokal, **TOLAK**.

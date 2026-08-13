@@ -563,10 +563,18 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
         except (subprocess.CalledProcessError, FileNotFoundError):
             pass
             
-    # --- Attempt 4: Plain grab ---
+    # --- Attempt 4: Plain grab with -ss ---
     cmd_plain = base_cmd + quality_args + [still_path]
     try:
         subprocess.run(cmd_plain, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        return still_path
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pass
+
+    # --- Attempt 5: Fallback to first frame without -ss (in case seeking failed) ---
+    cmd_first_frame = [get_ffmpeg_path(), "-y", "-i", proxy_path, "-vframes", "1"] + quality_args + [still_path]
+    try:
+        subprocess.run(cmd_first_frame, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         return still_path
     except (subprocess.CalledProcessError, FileNotFoundError):
         return None

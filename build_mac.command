@@ -10,8 +10,7 @@ echo ""
 
 cd "$(dirname "$0")"
 
-echo "Copying RED SDK dylibs..."
-cp -v RED/R3DSDK/R3DSDKv9_2_1/Redistributable/mac/*.dylib cli/transcoders/red/
+
 
 export MACOSX_DEPLOYMENT_TARGET=10.15
 

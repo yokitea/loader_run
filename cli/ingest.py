@@ -494,7 +494,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
         print(f"Warning: Failed to grab still from proxy {proxy_path}: {e}", file=sys.stderr)
         return False
 
-def extract_quick_thumbnail(video_path, still_path, duration_seconds):
+def extract_quick_thumbnail(video_path, still_path, duration_seconds, camera_brand=None):
     """Uses ffmpeg or custom RAW transcoders to extract a quick thumbnail."""
     os.makedirs(os.path.dirname(still_path), exist_ok=True)
     
@@ -540,6 +540,10 @@ def extract_quick_thumbnail(video_path, still_path, duration_seconds):
             base, _ = os.path.splitext(still_path)
             still_path = f"{base}.jpg"
             
+            vf_filter = "scale=640:-1"
+            if camera_brand == "DJI":
+                vf_filter += ",curves=m='0/0.05 0.2/0.1 0.4/0.3 0.6/0.6 0.8/0.85 1/1'"
+            
             # Try multiple seek times as fallback
             seek_times = [middle_time]
             if middle_time != 0.0:
@@ -553,7 +557,7 @@ def extract_quick_thumbnail(video_path, still_path, duration_seconds):
                     "-ss", f"{seek_t:.3f}",
                     "-i", video_path,
                     "-vframes", "1",
-                    "-vf", "scale=640:-1",
+                    "-vf", vf_filter,
                     still_path
                 ]
                 result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -687,7 +691,9 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
             
         if quick_mode and backup_dirs:
             # Backup keeps the exact relative path from original_src_dir to preserve DCIM/ etc.
-            if is_rdc_direct:
+            if is_single_file:
+                backup_rel = os.path.basename(original_src_dir)
+            elif is_rdc_direct:
                 backup_rel = os.path.join(os.path.basename(original_src_dir), os.path.relpath(src_file, original_src_dir))
             else:
                 backup_rel = os.path.relpath(src_file, original_src_dir)
@@ -792,7 +798,7 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
                 thumb_src = dest_video_path
             if not os.path.exists(thumb_src):
                 thumb_src = src_file
-            extract_quick_thumbnail(thumb_src, still_path, meta["duration_seconds"])
+            extract_quick_thumbnail(thumb_src, still_path, meta["duration_seconds"], meta.get("camera_brand"))
 
         # Create clip data
         clip_data = {
@@ -821,10 +827,21 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
         ingested_clips.append(clip_data)
 
     if not quick_mode:
-        # Generate MHL report in each project root
+        # Generate MHL report in project root
         for dest_dir in dest_dirs:
-            project_root = os.path.dirname(dest_dir)
-            # Create a modified clips list pointing to this specific destination's path for MHL size checking
+            project_root = dest_dir
+            curr = dest_dir
+            while curr and curr != "/" and curr != os.path.dirname(curr):
+                if os.path.basename(curr) in ["_inbox", "ingested_raw"]:
+                    project_root = os.path.dirname(curr)
+                    break
+                if os.path.exists(os.path.join(curr, "metadata.json")):
+                    project_root = curr
+                    break
+                curr = os.path.dirname(curr)
+            if not project_root:
+                project_root = os.path.dirname(dest_dir)
+
             local_clips = []
             for clip in ingested_clips:
                 local_clip = clip.copy()

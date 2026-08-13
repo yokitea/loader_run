@@ -416,7 +416,7 @@ def main():
                             const btn = document.getElementById('btn-ext-monitor');
                             if(btn) {
                                 btn.classList.remove('active-ext');
-                                btn.innerHTML = '🖥️ Buka External Monitor';
+                                btn.innerHTML = '🖥️ External Monitor';
                                 btn.style.backgroundColor = '';
                                 btn.style.color = '';
                             }

@@ -191,7 +191,22 @@ def main():
     root_dir = os.path.dirname(os.path.abspath(__file__))
     
     print("=== LoaderFlow Build Script ===")
-    print("1. Downloading FFmpeg...")
+    
+    print("0. Preparing RED SDK Redistributables...")
+    red_os = "mac" if sys.platform.startswith("darwin") else "linux" if sys.platform.startswith("linux") else "win"
+    red_src = os.path.join(root_dir, "RED", "R3DSDK", "R3DSDKv9_2_1", "Redistributable", red_os)
+    red_dest = os.path.join(root_dir, "cli", "transcoders", "red")
+    
+    if os.path.exists(red_src):
+        os.makedirs(red_dest, exist_ok=True)
+        for f in os.listdir(red_src):
+            if not f.startswith("._") and (f.endswith(".dylib") or f.endswith(".so") or f.endswith(".dll")):
+                shutil.copy2(os.path.join(red_src, f), os.path.join(red_dest, f))
+        print(f"Copied {red_os} RED SDK redistributables.")
+    else:
+        print(f"Warning: RED SDK redistributables for {red_os} not found.")
+
+    print("\n1. Downloading FFmpeg...")
     download_ffmpeg()
     
     print("\n2. Building Frontend (Vite)...")

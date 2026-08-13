@@ -61,6 +61,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("dest_dir")
     parser.add_argument("--rename", action="store_true")
+    parser.add_argument("--rename-template", default="{prefix}_{basename}_SC{scene}_SH{shot}")
     parser.add_argument("--quality", default="proxy")
     parser.add_argument("--resolution", default="same")
     parser.add_argument("--auto-cst", action="store_true")
@@ -68,6 +69,7 @@ def main():
     args, unknown = parser.parse_known_args()
     dest_dir = args.dest_dir
     rename = args.rename
+    rename_template = getattr(args, "rename_template", "{prefix}_{basename}_SC{scene}_SH{shot}")
     quality = args.quality
     resolution = args.resolution
     auto_cst = args.auto_cst
@@ -136,17 +138,20 @@ def main():
             continue
             
         clip_item = imported[0]
-        base_name, _ = os.path.splitext(c["name"])
         
-        if not rename:
-            proxy_filename = f"{base_name}_Proxy"
-        else:
-            parts = []
-            if c.get("card"): parts.append(f"Card_{c['card']}")
-            if c.get("scene"): parts.append(f"Scene_{c['scene']}")
-            if c.get("shot"): parts.append(f"Shot_{c['shot']}")
-            if c.get("take"): parts.append(f"Take_{c['take']}")
-            proxy_filename = "_".join(parts) if parts else f"{base_name}_Proxy"
+        # Inject project tags for generate_proxy_filename
+        pm = data.get("project_metadata", {})
+        c["_project_title"] = pm.get("project_title", "")
+        c["_episode"] = c.get("episode") or pm.get("episode", "")
+        c["_project_prefix"] = pm.get("project_prefix") or pm.get("project_code", "")
+        
+        try:
+            from cli.utils import generate_proxy_filename
+        except ImportError:
+            sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            from cli.utils import generate_proxy_filename
+            
+        proxy_filename = generate_proxy_filename(c, rename, suffix="", template=rename_template)
         
         timeline_name = f"TL_{session_id}_{proxy_filename}"
         timeline = media_pool.CreateTimelineFromClips(timeline_name, [clip_item])
