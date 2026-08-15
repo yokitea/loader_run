@@ -755,8 +755,8 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
         else:
             for folder in ["ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project"]:
                 os.makedirs(os.path.join(project_dir, folder), exist_ok=True)
-            os.makedirs(os.path.join(project_dir, "reports", "PDF"), exist_ok=True)
-            os.makedirs(os.path.join(project_dir, "reports", "NLE"), exist_ok=True)
+            for sub in ["PDF", "CSV", "NLE", "HTML"]:
+                os.makedirs(os.path.join(project_dir, "reports", sub), exist_ok=True)
             project_dirs.append(project_dir)
         
     job_id = str(uuid.uuid4())
@@ -1114,7 +1114,7 @@ def get_metadata(dest_dir: str):
             pass
     
     reports_dir = os.path.join(dest_dir, "reports")
-    if os.path.exists(os.path.join(reports_dir, "shoot_list_report.html")):
+    if os.path.exists(os.path.join(reports_dir, "HTML", "shoot_list_report.html")) or os.path.exists(os.path.join(reports_dir, "shoot_list_report.html")):
         data["has_reports"] = True
         
     # Inject file modification time for the frontend
@@ -1401,8 +1401,8 @@ def init_project(req: InitProjectRequest):
         os.makedirs(req.target_dir, exist_ok=True)
         for sub in ["ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project"]:
             os.makedirs(os.path.join(req.target_dir, sub), exist_ok=True)
-        os.makedirs(os.path.join(req.target_dir, "reports", "PDF"), exist_ok=True)
-        os.makedirs(os.path.join(req.target_dir, "reports", "NLE"), exist_ok=True)
+        for sub in ["PDF", "CSV", "NLE", "HTML"]:
+            os.makedirs(os.path.join(req.target_dir, "reports", sub), exist_ok=True)
             
         meta_path = os.path.join(req.target_dir, "metadata.json")
         if not os.path.exists(meta_path):
@@ -1629,24 +1629,27 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
                         try:
                             pdf_dir = os.path.join(reports_dir, "PDF")
                             csv_dir = os.path.join(reports_dir, "CSV")
+                            html_dir = os.path.join(reports_dir, "HTML")
                             os.makedirs(pdf_dir, exist_ok=True)
                             os.makedirs(csv_dir, exist_ok=True)
+                            os.makedirs(html_dir, exist_ok=True)
                             from cli.exporters import export_html_report, export_html_editor_report, export_pdf_report, export_gallery_report, export_pdf_editor_report, export_csv
                             pm = meta.get("project_metadata")
-                            export_html_report(meta["clips"], os.path.join(reports_dir, "shoot_list_report.html"), pm)
-                            export_html_editor_report(meta["clips"], os.path.join(reports_dir, "shoot_list_report_editor.html"), pm)
-                            export_gallery_report(meta["clips"], os.path.join(reports_dir, "gallery_report.html"), pm)
+                            export_html_report(meta["clips"], os.path.join(html_dir, "shoot_list_report.html"), pm)
+                            export_html_editor_report(meta["clips"], os.path.join(html_dir, "shoot_list_report_editor.html"), pm)
+                            export_gallery_report(meta["clips"], os.path.join(html_dir, "gallery_report.html"), pm)
                             export_pdf_report(meta["clips"], os.path.join(pdf_dir, "DIT_Report.pdf"), pm)
                             export_pdf_editor_report(meta["clips"], os.path.join(pdf_dir, "Editor_Scene_Report.pdf"), pm)
                             export_csv(meta["clips"], os.path.join(csv_dir, "DIT_Report.csv"), pm)
                             export_csv(meta["clips"], os.path.join(csv_dir, "Editor_Scene_Report.csv"), pm)
-                            for stray_f in ["DIT_Report.pdf", "Editor_Scene_Report.pdf"]:
-                                stray_p = os.path.join(reports_dir, stray_f)
-                                if os.path.exists(stray_p):
-                                    try:
-                                        os.remove(stray_p)
-                                    except Exception:
-                                        pass
+                            for stray_f in os.listdir(reports_dir):
+                                if stray_f.endswith((".pdf", ".html", ".csv", ".edl", ".xml", ".fcpxml")):
+                                    stray_p = os.path.join(reports_dir, stray_f)
+                                    if os.path.isfile(stray_p):
+                                        try:
+                                            os.remove(stray_p)
+                                        except Exception:
+                                            pass
                         except Exception as export_e:
                             print(f"Warning: Could not regenerate reports: {export_e}", file=sys.stderr)
         except Exception as meta_e:
@@ -2325,24 +2328,27 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
             try:
                 pdf_dir = os.path.join(reports_dir, "PDF")
                 csv_dir = os.path.join(reports_dir, "CSV")
+                html_dir = os.path.join(reports_dir, "HTML")
                 os.makedirs(pdf_dir, exist_ok=True)
                 os.makedirs(csv_dir, exist_ok=True)
+                os.makedirs(html_dir, exist_ok=True)
                 from cli.exporters import export_html_report, export_html_editor_report, export_pdf_report, export_gallery_report, export_pdf_editor_report, export_csv
                 pm = data.get("project_metadata")
-                export_html_report(clips, os.path.join(reports_dir, "shoot_list_report.html"), pm)
-                export_html_editor_report(clips, os.path.join(reports_dir, "shoot_list_report_editor.html"), pm)
-                export_gallery_report(clips, os.path.join(reports_dir, "gallery_report.html"), pm)
+                export_html_report(clips, os.path.join(html_dir, "shoot_list_report.html"), pm)
+                export_html_editor_report(clips, os.path.join(html_dir, "shoot_list_report_editor.html"), pm)
+                export_gallery_report(clips, os.path.join(html_dir, "gallery_report.html"), pm)
                 export_pdf_report(clips, os.path.join(pdf_dir, "DIT_Report.pdf"), pm)
                 export_pdf_editor_report(clips, os.path.join(pdf_dir, "Editor_Scene_Report.pdf"), pm)
                 export_csv(clips, os.path.join(csv_dir, "DIT_Report.csv"), pm)
                 export_csv(clips, os.path.join(csv_dir, "Editor_Scene_Report.csv"), pm)
-                for stray_f in ["DIT_Report.pdf", "Editor_Scene_Report.pdf"]:
-                    stray_p = os.path.join(reports_dir, stray_f)
-                    if os.path.exists(stray_p):
-                        try:
-                            os.remove(stray_p)
-                        except Exception:
-                            pass
+                for stray_f in os.listdir(reports_dir):
+                    if stray_f.endswith((".pdf", ".html", ".csv", ".edl", ".xml", ".fcpxml")):
+                        stray_p = os.path.join(reports_dir, stray_f)
+                        if os.path.isfile(stray_p):
+                            try:
+                                os.remove(stray_p)
+                            except Exception:
+                                pass
             except Exception as e:
                 print(f"Warning: Failed to regenerate reports after transcode: {e}")
         
@@ -2904,10 +2910,11 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
         pdf_reports_dir = os.path.join(root_reports_dir, "PDF")
         csv_reports_dir = os.path.join(root_reports_dir, "CSV")
         nle_exports_dir = os.path.join(root_reports_dir, "NLE")
+        html_reports_dir = os.path.join(root_reports_dir, "HTML")
         root_xml_dir = os.path.join(req.dest_dir, "export_xml")
         root_davinci_dir = os.path.join(req.dest_dir, "davinci_project")
         
-        for d in [root_reports_dir, pdf_reports_dir, csv_reports_dir, nle_exports_dir, root_xml_dir, root_davinci_dir]:
+        for d in [root_reports_dir, pdf_reports_dir, csv_reports_dir, nle_exports_dir, html_reports_dir, root_xml_dir, root_davinci_dir]:
             os.makedirs(d, exist_ok=True)
 
         # 1. Global NLE Timelines
@@ -2923,10 +2930,10 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
         export_premiere_xml(clips, os.path.join(root_xml_dir, "timeline_all.xml"), ok_only=False, audio_clips_data=audio_clips)
 
         # 2. Global Reports (HTML, PDF, CSV)
-        export_html_report(clips, os.path.join(root_reports_dir, "shoot_list_report.html"), project_metadata)
-        export_html_editor_report(clips, os.path.join(root_reports_dir, "shoot_list_report_editor.html"), project_metadata)
+        export_html_report(clips, os.path.join(html_reports_dir, "shoot_list_report.html"), project_metadata)
+        export_html_editor_report(clips, os.path.join(html_reports_dir, "shoot_list_report_editor.html"), project_metadata)
         from cli.exporters import export_gallery_report, export_csv
-        export_gallery_report(clips, os.path.join(root_reports_dir, "gallery_report.html"), project_metadata)
+        export_gallery_report(clips, os.path.join(html_reports_dir, "gallery_report.html"), project_metadata)
         export_csv(clips, os.path.join(csv_reports_dir, "DIT_Report.csv"), project_metadata)
         export_csv(clips, os.path.join(csv_reports_dir, "Editor_Scene_Report.csv"), project_metadata)
         try:
@@ -2938,13 +2945,14 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
         except Exception as e:
             print(f"Warning: Editor PDF export failed: {e}")
             
-        for stray_f in ["DIT_Report.pdf", "Editor_Scene_Report.pdf"]:
-            stray_p = os.path.join(root_reports_dir, stray_f)
-            if os.path.exists(stray_p):
-                try:
-                    os.remove(stray_p)
-                except Exception:
-                    pass
+        for stray_f in os.listdir(root_reports_dir):
+            if stray_f.endswith((".pdf", ".html", ".csv", ".edl", ".xml", ".fcpxml")):
+                stray_p = os.path.join(root_reports_dir, stray_f)
+                if os.path.isfile(stray_p):
+                    try:
+                        os.remove(stray_p)
+                    except Exception:
+                        pass
 
         # 3. Series Per-Episode Reports & Timelines (if Series)
         if req.project_type == "series":
@@ -2960,7 +2968,7 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
             for ep_folder, ep_clips in episodes.items():
                 export_fcpxml(ep_clips, os.path.join(nle_exports_dir, f"{ep_folder}_timeline_ok.fcpxml"), ok_only=True, audio_clips_data=audio_clips)
                 export_fcpxml(ep_clips, os.path.join(nle_exports_dir, f"{ep_folder}_timeline_all.fcpxml"), ok_only=False, audio_clips_data=audio_clips)
-                export_html_report(ep_clips, os.path.join(root_reports_dir, f"{ep_folder}_shoot_list_report.html"), project_metadata)
+                export_html_report(ep_clips, os.path.join(html_reports_dir, f"{ep_folder}_shoot_list_report.html"), project_metadata)
                 export_csv(ep_clips, os.path.join(csv_reports_dir, f"{ep_folder}_DIT_Report.csv"), project_metadata)
                 try:
                     export_pdf_report(ep_clips, os.path.join(pdf_reports_dir, f"{ep_folder}_DIT_Report.pdf"), project_metadata)
@@ -3501,6 +3509,8 @@ def _resolve_reports_dir(dest_dir: str, episode_filter: Optional[str] = None, pr
 def generate_report_html_endpoint(req: GenerateReportRequest):
     clips, project_metadata, target_date, tanggal_str = _get_filtered_report_data(req)
     reports_dir = _resolve_reports_dir(req.dest_dir, req.episode_filter, project_metadata.get("project_type"))
+    html_dir = os.path.join(reports_dir, "HTML")
+    os.makedirs(html_dir, exist_ok=True)
     
     ep_suffix = f"_Eps{req.episode_filter}" if req.episode_filter else ""
     
@@ -3508,24 +3518,24 @@ def generate_report_html_endpoint(req: GenerateReportRequest):
     
     if req.report_type == 'global':
         filename = f"preview_global{ep_suffix}.html"
-        output_path = os.path.join(reports_dir, filename)
+        output_path = os.path.join(html_dir, filename)
         export_html_report(clips, output_path, project_metadata)
         
     elif req.report_type == 'editor':
         filename = f"preview_editor{ep_suffix}.html"
-        output_path = os.path.join(reports_dir, filename)
+        output_path = os.path.join(html_dir, filename)
         export_html_editor_report(clips, output_path, project_metadata)
         
     elif req.report_type == 'daily':
         safe_date = target_date.strftime("%Y-%m-%d")
         filename = f"preview_daily_{safe_date}{ep_suffix}.html"
-        output_path = os.path.join(reports_dir, filename)
+        output_path = os.path.join(html_dir, filename)
         export_html_report(clips, output_path, project_metadata, report_title="Laporan Harian DIT", date_str=tanggal_str)
         
     elif req.report_type == 'gallery':
         from cli.exporters import export_gallery_report
         filename = f"gallery_report{ep_suffix}.html"
-        output_path = os.path.join(reports_dir, filename)
+        output_path = os.path.join(html_dir, filename)
         export_gallery_report(clips, output_path, project_metadata)
     else:
         raise HTTPException(status_code=400, detail="Unknown report type")
@@ -3581,32 +3591,38 @@ def generate_report_pdf_endpoint(req: GenerateReportRequest):
 
 
 @app.post("/api/reports/open")
-
 def open_report(req: ReportActionRequest):
     import subprocess
     reports_dir = os.path.join(req.dest_dir, "reports")
+    html_dir = os.path.join(reports_dir, "HTML")
+    
+    def _find_report_file(candidates):
+        for c in candidates:
+            if os.path.exists(c):
+                return c
+        return candidates[0] if candidates else ""
+
     if req.report_type == 'pdf':
-        file_path = os.path.join(reports_dir, "DIT_Report.pdf")
+        file_path = _find_report_file([os.path.join(reports_dir, "PDF", "DIT_Report.pdf"), os.path.join(reports_dir, "DIT_Report.pdf")])
     elif req.report_type == 'pdf_editor':
-        file_path = os.path.join(reports_dir, "Editor_Scene_Report.pdf")
+        file_path = _find_report_file([os.path.join(reports_dir, "PDF", "Editor_Scene_Report.pdf"), os.path.join(reports_dir, "Editor_Scene_Report.pdf")])
     elif req.report_type == 'pdf_daily':
-        # Open the most recent daily report if exists
         import glob
-        daily_pdfs = sorted(glob.glob(os.path.join(reports_dir, "DIT_Report_Harian_*.pdf")), reverse=True)
-        file_path = daily_pdfs[0] if daily_pdfs else os.path.join(reports_dir, "DIT_Report.pdf")
+        daily_pdfs = sorted(glob.glob(os.path.join(reports_dir, "PDF", "DIT_Report_Harian_*.pdf")) + glob.glob(os.path.join(reports_dir, "DIT_Report_Harian_*.pdf")), reverse=True)
+        file_path = daily_pdfs[0] if daily_pdfs else os.path.join(reports_dir, "PDF", "DIT_Report.pdf")
     elif req.report_type == 'html_shoot':
-        file_path = os.path.join(reports_dir, "shoot_list_report.html")
+        file_path = _find_report_file([os.path.join(html_dir, "shoot_list_report.html"), os.path.join(reports_dir, "shoot_list_report.html")])
     elif req.report_type == 'html_editor':
-        file_path = os.path.join(reports_dir, "shoot_list_report_editor.html")
+        file_path = _find_report_file([os.path.join(html_dir, "shoot_list_report_editor.html"), os.path.join(reports_dir, "shoot_list_report_editor.html")])
     elif req.report_type == 'html_daily':
         if req.report_date:
-            file_path = os.path.join(reports_dir, f"DIT_Report_Harian_{req.report_date}.html")
+            file_path = _find_report_file([os.path.join(html_dir, f"DIT_Report_Harian_{req.report_date}.html"), os.path.join(reports_dir, f"DIT_Report_Harian_{req.report_date}.html")])
         else:
             import glob
-            daily_htmls = sorted(glob.glob(os.path.join(reports_dir, "DIT_Report_Harian_*.html")), reverse=True)
-            file_path = daily_htmls[0] if daily_htmls else os.path.join(reports_dir, "DIT_Report_Harian_N_A.html")
+            daily_htmls = sorted(glob.glob(os.path.join(html_dir, "DIT_Report_Harian_*.html")) + glob.glob(os.path.join(reports_dir, "DIT_Report_Harian_*.html")), reverse=True)
+            file_path = daily_htmls[0] if daily_htmls else os.path.join(html_dir, "DIT_Report_Harian_N_A.html")
     elif req.report_type == 'html_gallery':
-        file_path = os.path.join(reports_dir, "gallery_report.html")
+        file_path = _find_report_file([os.path.join(html_dir, "gallery_report.html"), os.path.join(reports_dir, "gallery_report.html")])
     elif req.report_type == 'root_folder':
         file_path = req.dest_dir
     else:

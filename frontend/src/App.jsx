@@ -3975,7 +3975,7 @@ function App() {
               )}
 
               <iframe
-                src={'http://127.0.0.1:8000/api/workspace/' + btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_') + '/' + (currentPreviewFile.includes('/') ? currentPreviewFile : 'reports/' + currentPreviewFile) + '?t=' + reportCacheBuster}
+                src={'http://127.0.0.1:8000/api/workspace/' + btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_') + '/' + (currentPreviewFile.includes('/') ? currentPreviewFile : (currentPreviewFile.endsWith('.html') ? 'reports/HTML/' + currentPreviewFile : 'reports/' + currentPreviewFile)) + '?t=' + reportCacheBuster}
                 className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }}
                 title="Shoot List"
               />
@@ -3994,7 +3994,7 @@ function App() {
               ? Array.from(new Set(clips.map(c => c.episode).filter(Boolean))).sort()
               : [];
 
-            const galleryRelPath = 'reports/gallery_report.html';
+            const galleryRelPath = 'reports/HTML/gallery_report.html';
             const galleryReportType = 'html_gallery';
             
             // Missing stills warning
