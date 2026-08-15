@@ -1292,46 +1292,12 @@ function App() {
     }
   }
 
-  const handleTagUpdate = async (clipId, field, value) => {
+  const handleTagUpdate = (clipId, field, value) => {
     setClips(prevClips => prevClips.map(c => 
       c.id === clipId ? { ...c, [field]: value } : c
     ))
     setIsShootListConfirmed(false) // Mark dirty on any metadata change
     setHasUnconfirmedChanges(true)
-    
-    // Episode field: skip API call here — handled via onBlur to avoid intermediate folder creation
-    if (field === 'episode') return;
-    
-    // Save to backend
-    await fetch('http://127.0.0.1:8000/api/tag', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        dest_dir: destDir,
-        clip_id: clipId,
-        [field]: value
-      })
-    })
-  }
-
-  // Episode-specific update: only hits backend on blur/Enter to prevent ghost folders
-  const handleEpisodeCommit = async (clipId, value) => {
-    const cleanVal = value.trim().replace(/ /g, '');
-    // Update local state
-    setClips(prevClips => prevClips.map(c => 
-      c.id === clipId ? { ...c, episode: cleanVal } : c
-    ))
-    setHasUnconfirmedChanges(true)
-    // Send to backend (triggers physical folder move)
-    await fetch('http://127.0.0.1:8000/api/tag', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        dest_dir: destDir,
-        clip_id: clipId,
-        episode: cleanVal
-      })
-    })
   }
 
   const handleScanDatabase = async () => {
@@ -3809,17 +3775,11 @@ function App() {
                                   autoComplete="off" spellCheck="false"
                                   type="text"
                                   placeholder="📺 Episode (e.g. 001)"
-                                  defaultValue={clip.episode || ''}
-                                  key={clip.id + '_ep_' + (clip.episode || '')}
+                                  value={clip.episode || ''}
                                   onChange={(e) => {
-                                    // Update local UI state only (no API call yet)
                                     const val = e.target.value.replace(/ /g, '');
-                                    setClips(prevClips => prevClips.map(c => 
-                                      c.id === clip.id ? { ...c, episode: val } : c
-                                    ));
+                                    handleTagUpdate(clip.id, 'episode', val);
                                   }}
-                                  onBlur={(e) => handleEpisodeCommit(clip.id, e.target.value)}
-                                  onKeyDown={(e) => { if (e.key === 'Enter') { e.target.blur(); } }}
                                   disabled={!!clip.moved_to}
                                   style={{ flex: 1, borderColor: clip.episode ? 'var(--accent)' : 'rgba(232,106,37,0.3)', color: clip.episode ? 'var(--accent)' : 'var(--text-muted)', fontWeight: clip.episode ? 700 : 400 }}
                                 />
