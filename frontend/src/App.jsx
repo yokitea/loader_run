@@ -3774,7 +3774,7 @@ function App() {
                                 <input
                                   autoComplete="off" spellCheck="false"
                                   type="text"
-                                  placeholder="📺 Episode (e.g. 001)"
+                                  placeholder="Episode (e.g. 01)"
                                   value={clip.episode || ''}
                                   onChange={(e) => {
                                     const val = e.target.value.replace(/ /g, '');
