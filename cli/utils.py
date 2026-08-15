@@ -68,6 +68,35 @@ def set_finder_file_icon(target_file, image_path):
         pass
     return False
 
+def prune_empty_directories(base_dir: str, protected_names: set = None):
+    """
+    Recursively removes empty directories bottom-up.
+    Ignores and safely deletes stray .DS_Store files before checking emptiness.
+    Never removes base_dir itself or any name in protected_names.
+    """
+    if not base_dir or not os.path.exists(base_dir):
+        return
+    protected = protected_names or set()
+    for root, dirs, _ in os.walk(base_dir, topdown=False):
+        for d in dirs:
+            d_path = os.path.join(root, d)
+            if d in protected or d_path == base_dir:
+                continue
+            try:
+                if os.path.isdir(d_path):
+                    entries = [e for e in os.listdir(d_path) if e != '.DS_Store']
+                    if not entries:
+                        ds_store = os.path.join(d_path, '.DS_Store')
+                        if os.path.exists(ds_store):
+                            try:
+                                os.remove(ds_store)
+                            except Exception:
+                                pass
+                        os.rmdir(d_path)
+                        print(f"[Prune] Cleaned up empty orphan directory: {d_path}")
+            except Exception as e:
+                print(f"[Prune] Warning skipping {d_path}: {e}")
+
 def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{prefix}_{basename}_SC{scene}_SH{shot}"):
     """Generates the proxy filename based on metadata if rename is True.
     

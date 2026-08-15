@@ -2975,18 +2975,16 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                 except Exception as e:
                     print(f"Warning: Episode PDF export failed for {ep_folder}: {e}")
 
-        # Cleanup any empty legacy directories in project root
+        # Cleanup any empty legacy / orphan directories in ingested_raw, proxies, stills, ingested_audio, and root
         try:
-            for item in os.listdir(req.dest_dir):
-                item_path = os.path.join(req.dest_dir, item)
-                if os.path.isdir(item_path) and item not in ["ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project", "export_xml", "_inbox"]:
-                    # Check if it has any actual files inside
-                    has_files = any(len(files) > 0 for _, _, files in os.walk(item_path))
-                    if not has_files:
-                        shutil.rmtree(item_path, ignore_errors=True)
-                        print(f"Cleaned up empty orphan folder: {item_path}")
+            from cli.utils import prune_empty_directories
+            prune_empty_directories(os.path.join(req.dest_dir, "ingested_raw"))
+            prune_empty_directories(os.path.join(req.dest_dir, "proxies"))
+            prune_empty_directories(os.path.join(req.dest_dir, "stills"))
+            prune_empty_directories(os.path.join(req.dest_dir, "ingested_audio"))
+            prune_empty_directories(req.dest_dir, protected_names={"ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project", "export_xml", "_inbox"})
         except Exception as e:
-            print(f"Notice: Root orphan folder cleanup: {e}")
+            print(f"Notice: Orphan folder cleanup error: {e}")
 
         job_progress[job_id] = {"status": "completed", "progress": 100, "description": "Export completed!"}
         
