@@ -3342,14 +3342,6 @@ function App() {
                     )}
                   </div>
                 )}
-                <button 
-                  className="btn btn-secondary" 
-                  onClick={handleExport}
-                  disabled={!isShootListConfirmed}
-                  title={!isShootListConfirmed ? "Please confirm metadata first" : ""}
-                >
-                  <><FileText size={16} /> Create Report</>
-                </button>
               </div>
             </div>
 
@@ -4022,7 +4014,7 @@ function App() {
             </div>
           ) : (
             <div className="panel">
-              <p className="text-muted font-mono">NO REPORT AVAILABLE. GO TO SHOOT LIST TAB AND CLICK CREATE REPORT FIRST.</p>
+              <p className="text-muted font-mono">NO REPORT AVAILABLE. PLEASE CONFIRM METADATA IN SHOOT LIST FIRST.</p>
             </div>
           )}
         </div>
@@ -4108,7 +4100,7 @@ function App() {
             )
           })() : (
             <div className="panel">
-              <p className="text-muted font-mono">NO GALLERY AVAILABLE. GO TO SHOOT LIST TAB AND CLICK CREATE REPORT FIRST.</p>
+              <p className="text-muted font-mono">NO GALLERY AVAILABLE. PLEASE CONFIRM METADATA IN SHOOT LIST FIRST.</p>
             </div>
           )}
         </div>
