@@ -136,8 +136,8 @@ function FloatingPreview({ clip, onClose }) {
 
 const getClipThumbnailUrl = (clip) => {
   if (!clip) return '';
-  const p = clip.still_path ||
-    (clip.still_paths && (clip.still_paths.lut1 || clip.still_paths.log || clip.still_paths.lut2)) ||
+  const p = (clip.still_paths && (clip.still_paths.lut1 || clip.still_paths.log || clip.still_paths.lut2)) ||
+    clip.still_path ||
     (clip.preview_still_paths && (clip.preview_still_paths.lut1 || clip.preview_still_paths.log || clip.preview_still_paths.lut2)) ||
     clip.preview_still_path ||
     clip.ingest_still_path;
@@ -3614,7 +3614,16 @@ function App() {
                           </div>
                         ) : getClipThumbnailUrl(clip) ? (
                           <div style={{ position: 'relative' }}>
-                            <img src={getClipThumbnailUrl(clip)} alt={clip.name} className="clip-img" />
+                            <img 
+                              src={getClipThumbnailUrl(clip)} 
+                              alt={clip.name} 
+                              className="clip-img" 
+                              onError={(e) => {
+                                if (clip.ingest_still_path && !e.target.src.includes(encodeURIComponent(clip.ingest_still_path))) {
+                                  e.target.src = `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.ingest_still_path)}`;
+                                }
+                              }}
+                            />
                           </div>
                         ) : clip.moved_to ? (
                           <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', color: '#64748b', background: '#0f172a', border: '1px dashed #334155' }}>
@@ -4247,7 +4256,16 @@ function App() {
                       </div>
                     ) : getClipThumbnailUrl(clip) ? (
                       <div style={{ position: 'relative' }}>
-                        <img src={getClipThumbnailUrl(clip)} alt={clip.name} className="clip-img" />
+                        <img 
+                          src={getClipThumbnailUrl(clip)} 
+                          alt={clip.name} 
+                          className="clip-img" 
+                          onError={(e) => {
+                            if (clip.ingest_still_path && !e.target.src.includes(encodeURIComponent(clip.ingest_still_path))) {
+                              e.target.src = `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.ingest_still_path)}`;
+                            }
+                          }}
+                        />
                       </div>
                     ) : (
                       <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#333' }}>No Still</div>

@@ -3962,7 +3962,16 @@ def get_file(path: str):
     if not os.path.exists(path):
         # Automatic fallback for still images
         if path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp')):
-            resolved = resolve_still(path)
+            path_fwd = path.replace("\\", "/")
+            project_dir = None
+            if "/stills/" in path_fwd:
+                project_dir = path_fwd.split("/stills/")[0]
+            elif "/ingested_raw/" in path_fwd:
+                project_dir = path_fwd.split("/ingested_raw/")[0]
+            elif "/proxies/" in path_fwd:
+                project_dir = path_fwd.split("/proxies/")[0]
+                
+            resolved = resolve_still(path, project_dir=project_dir)
             if resolved and os.path.exists(resolved):
                 return FileResponse(resolved)
         raise HTTPException(status_code=404, detail="File not found")
