@@ -1213,159 +1213,20 @@ def update_tag(req: TagRequest):
                     "notes": c.get("notes", "")
                 }
                 
-                # Episode tag update: update metadata + physically move proxy/stills to new episode folder
+                # Episode tag update: update metadata
                 if req.episode is not None:
-                    old_episode = c.get("episode", "")
                     new_episode = req.episode.strip()
                     c["episode"] = new_episode
-                    
-                    # Derive new episode_folder from project prefix + new episode value
                     if new_episode:
-                        project_metadata = data.get("project_metadata", {})
-                        ep_code = project_metadata.get("project_prefix") or project_metadata.get("project_code", "")
                         ep_clean = new_episode
-                        # Sanitize to avoid double-prefix like TSTH_Eps_TSTH_Eps_001
-                        if ep_code and ep_clean.startswith(f"{ep_code}_"):
-                            ep_clean = ep_clean[len(f"{ep_code}_"):]
-                        if ep_clean.startswith("Eps_"):
-                            ep_clean = ep_clean[4:]
                         if ep_clean.startswith("Episode_"):
-                            ep_clean = ep_clean[8:]
-                        new_episode_folder = f"{ep_code}_Eps_{ep_clean}" if ep_code else f"Eps_{ep_clean}"
+                            c["episode_folder"] = ep_clean
+                        elif ep_clean.startswith("Eps_"):
+                            c["episode_folder"] = f"Episode_{ep_clean[4:]}"
+                        else:
+                            c["episode_folder"] = f"Episode_{ep_clean}"
                     else:
-                        new_episode_folder = ""
-                    
-                    old_episode_folder = c.get("episode_folder", "")
-                    
-                    # Physically move proxy and stills files if episode folder changed
-                    if new_episode_folder != old_episode_folder and old_episode != new_episode:
-                        def _move_clip_file(file_path, old_ep_folder, new_ep_folder, dest_dir):
-                            """Move a single clip file. 
-                            - old→new episode: substitute folder segment
-                            - old→empty (episode removed): move back to _inbox equivalent
-                            """
-                            if not file_path or not os.path.exists(file_path):
-                                return file_path
-                            try:
-                                fwd = file_path.replace("\\", "/")
-                                
-                                if new_ep_folder:
-                                    # Moving to a new episode folder
-                                    if old_ep_folder and f"/{old_ep_folder}/" in fwd:
-                                        # Substitute old episode folder segment with new one
-                                        new_path = file_path.replace(
-                                            f"{os.sep}{old_ep_folder}{os.sep}",
-                                            f"{os.sep}{new_ep_folder}{os.sep}"
-                                        )
-                                    else:
-                                        # File currently in root/inbox area — move into new episode folder
-                                        # Preserve subfolder structure (proxies/, stills/, etc.)
-                                        rel = os.path.relpath(file_path, dest_dir)
-                                        # Strip leading _inbox/ if present
-                                        rel_clean = rel.replace("_inbox" + os.sep, "").replace("_inbox/", "")
-                                        new_path = os.path.join(dest_dir, new_ep_folder, rel_clean)
-                                else:
-                                    # Episode removed → move back to _inbox
-                                    if old_ep_folder and f"/{old_ep_folder}/" in fwd:
-                                        # Substitute old episode folder segment with _inbox
-                                        new_path = file_path.replace(
-                                            f"{os.sep}{old_ep_folder}{os.sep}",
-                                            f"{os.sep}_inbox{os.sep}"
-                                        )
-                                    else:
-                                        # Already not in an episode folder, leave it
-                                        return file_path
-                                
-                                if os.path.abspath(file_path) != os.path.abspath(new_path):
-                                    os.makedirs(os.path.dirname(new_path), exist_ok=True)
-                                    shutil.move(file_path, new_path)
-                                    return new_path
-                            except Exception as move_err:
-                                print(f"Warning: Could not move file {file_path} → episode change: {move_err}")
-                            return file_path
-                        
-                        # Move proxy file
-                        if c.get("proxy_path"):
-                            c["proxy_path"] = _move_clip_file(c["proxy_path"], old_episode_folder, new_episode_folder, req.dest_dir)
-                        if c.get("proxy_path_symlink"):
-                            c["proxy_path_symlink"] = _move_clip_file(c["proxy_path_symlink"], old_episode_folder, new_episode_folder, req.dest_dir)
-                        
-                        # Move stills files
-                        still_paths = c.get("still_paths", {})
-                        if isinstance(still_paths, dict):
-                            for k, sp in still_paths.items():
-                                still_paths[k] = _move_clip_file(sp, old_episode_folder, new_episode_folder, req.dest_dir)
-                            c["still_paths"] = still_paths
-                        if c.get("still_path"):
-                            c["still_path"] = _move_clip_file(c["still_path"], old_episode_folder, new_episode_folder, req.dest_dir)
-                        if c.get("ingest_still_path"):
-                            c["ingest_still_path"] = _move_clip_file(c["ingest_still_path"], old_episode_folder, new_episode_folder, req.dest_dir)
-                        if c.get("preview_still_path"):
-                            c["preview_still_path"] = _move_clip_file(c["preview_still_path"], old_episode_folder, new_episode_folder, req.dest_dir)
-                            
-                        # Move RAW media files (ingested_path) and audio
-                        if c.get("ingested_path"):
-                            old_ingested_path = c["ingested_path"]
-                            new_ingested_path = _move_clip_file(old_ingested_path, old_episode_folder, new_episode_folder, req.dest_dir)
-                            c["ingested_path"] = new_ingested_path
-                            
-                            # If it's a standalone file (not a .RDC directory), try moving sidecars too (.xml, .xmp, .rmd)
-                            if os.path.isfile(old_ingested_path) and old_ingested_path != new_ingested_path:
-                                old_base, _ = os.path.splitext(old_ingested_path)
-                                new_base, _ = os.path.splitext(new_ingested_path)
-                                old_dir = os.path.dirname(old_ingested_path)
-                                if os.path.exists(old_dir):
-                                    basename = os.path.basename(old_base)
-                                    for f in os.listdir(old_dir):
-                                        if f.startswith(basename + ".") and f != os.path.basename(old_ingested_path):
-                                            try:
-                                                sidecar_old = os.path.join(old_dir, f)
-                                                sidecar_ext = os.path.splitext(f)[1]
-                                                sidecar_new = new_base + sidecar_ext
-                                                if os.path.exists(sidecar_old):
-                                                    shutil.move(sidecar_old, sidecar_new)
-                                            except Exception:
-                                                pass
-
-                        if c.get("audio_path"):
-                            c["audio_path"] = _move_clip_file(c["audio_path"], old_episode_folder, new_episode_folder, req.dest_dir)
-                        
-                        # Update episode_folder in clip metadata
-                        c["episode_folder"] = new_episode_folder
-                        
-                        # ── CLEANUP: Remove old episode folder if it's now empty ──
-                        # Only clean up if old episode folder existed and is now a standalone folder
-                        if old_episode_folder:
-                            old_ep_abs = os.path.join(req.dest_dir, old_episode_folder)
-                            if os.path.isdir(old_ep_abs):
-                                # Check if any OTHER clip still uses this episode folder
-                                other_clips_using = any(
-                                    cl.get("episode_folder") == old_episode_folder
-                                    for cl in clips
-                                    if cl.get("id") != req.clip_id and cl.get("name") != req.clip_id
-                                )
-                                if not other_clips_using:
-                                    # No other clips in this episode folder → safe to clean up
-                                    # Walk from deepest subdirs up, remove only if truly empty
-                                    for dirpath, dirnames, filenames in os.walk(old_ep_abs, topdown=False):
-                                        # Skip removing reports/ or davinci_project/ folders (user-generated)
-                                        base = os.path.basename(dirpath)
-                                        if base in ("reports", "davinci_project", "export_xml"):
-                                            continue
-                                        # Only remove if no actual media files remain
-                                        has_media = any(
-                                            f.lower().endswith(('.mov', '.mp4', '.r3d', '.braw', '.mxf', '.ari', '.jpg', '.png'))
-                                            for f in filenames
-                                        )
-                                        if not has_media and not any(
-                                            os.listdir(os.path.join(dirpath, d))
-                                            for d in dirnames
-                                        ):
-                                            try:
-                                                os.rmdir(dirpath)
-                                                print(f"Cleaned up empty episode subfolder: {dirpath}")
-                                            except OSError:
-                                                pass  # Not empty yet, skip
+                        c["episode_folder"] = None
 
                 
                 found = True
@@ -3105,6 +2966,19 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                     export_pdf_report(ep_clips, os.path.join(pdf_reports_dir, f"{ep_folder}_DIT_Report.pdf"), project_metadata)
                 except Exception as e:
                     print(f"Warning: Episode PDF export failed for {ep_folder}: {e}")
+
+        # Cleanup any empty legacy directories in project root
+        try:
+            for item in os.listdir(req.dest_dir):
+                item_path = os.path.join(req.dest_dir, item)
+                if os.path.isdir(item_path) and item not in ["ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project", "export_xml", "_inbox"]:
+                    # Check if it has any actual files inside
+                    has_files = any(len(files) > 0 for _, _, files in os.walk(item_path))
+                    if not has_files:
+                        shutil.rmtree(item_path, ignore_errors=True)
+                        print(f"Cleaned up empty orphan folder: {item_path}")
+        except Exception as e:
+            print(f"Notice: Root orphan folder cleanup: {e}")
 
         job_progress[job_id] = {"status": "completed", "progress": 100, "description": "Export completed!"}
         
