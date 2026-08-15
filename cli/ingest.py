@@ -796,6 +796,9 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
             if not os.path.exists(thumb_src):
                 thumb_src = src_file
             extract_quick_thumbnail(thumb_src, still_path, meta["duration_seconds"], meta.get("camera_brand"))
+            if os.path.exists(still_path) and os.path.exists(dest_video_path):
+                from cli.utils import set_finder_file_icon
+                set_finder_file_icon(dest_video_path, still_path)
 
         # Create clip data
         clip_data = {

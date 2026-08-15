@@ -557,11 +557,17 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     if has_drawtext():
         all_filters.extend(drawtext_filters)
     
+    def _finish_still(st_path):
+        if st_path and os.path.exists(st_path) and os.path.exists(proxy_path):
+            from cli.utils import set_finder_file_icon
+            set_finder_file_icon(proxy_path, st_path)
+        return st_path
+
     if all_filters:
         cmd_full = base_cmd + ["-vf", ",".join(all_filters)] + quality_args + [still_path]
         try:
             subprocess.run(cmd_full, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            return still_path
+            return _finish_still(still_path)
         except (subprocess.CalledProcessError, FileNotFoundError):
             pass
     
@@ -571,7 +577,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
         cmd_lut_only = base_cmd + ["-vf", lut_and_scale] + quality_args + [still_path]
         try:
             subprocess.run(cmd_lut_only, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            return still_path
+            return _finish_still(still_path)
         except (subprocess.CalledProcessError, FileNotFoundError):
             pass
             
@@ -580,7 +586,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
         cmd_text_only = base_cmd + ["-vf", ",".join(drawtext_filters)] + quality_args + [still_path]
         try:
             subprocess.run(cmd_text_only, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            return still_path
+            return _finish_still(still_path)
         except (subprocess.CalledProcessError, FileNotFoundError):
             pass
             
@@ -588,7 +594,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     cmd_plain = base_cmd + quality_args + [still_path]
     try:
         subprocess.run(cmd_plain, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-        return still_path
+        return _finish_still(still_path)
     except (subprocess.CalledProcessError, FileNotFoundError):
         pass
 
@@ -596,7 +602,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     cmd_first_frame = [get_ffmpeg_path(), "-y", "-i", proxy_path, "-vframes", "1"] + quality_args + [still_path]
     try:
         subprocess.run(cmd_first_frame, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-        return still_path
+        return _finish_still(still_path)
     except (subprocess.CalledProcessError, FileNotFoundError):
         return None
 

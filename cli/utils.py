@@ -48,6 +48,26 @@ def sanitize_filename(name, replacement="-"):
     clean = re.sub(f'{re.escape(replacement)}+', replacement, clean)
     return clean.strip()
 
+def set_finder_file_icon(target_file, image_path):
+    """On macOS, sets a custom Finder icon for target_file using image_path.
+    Overrides Apple AVFoundation / QuickLook 10-bit H.264 (e.g. DJI D-Log MOV) magenta/pink thumbnail bug.
+    """
+    if not sys.platform.startswith("darwin"):
+        return False
+    if not target_file or not image_path:
+        return False
+    if not os.path.exists(target_file) or not os.path.exists(image_path):
+        return False
+    try:
+        from AppKit import NSWorkspace, NSImage
+        img = NSImage.alloc().initWithContentsOfFile_(image_path)
+        if img:
+            ws = NSWorkspace.sharedWorkspace()
+            return bool(ws.setIcon_forFile_options_(img, target_file, 0))
+    except Exception:
+        pass
+    return False
+
 def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{prefix}_{basename}_SC{scene}_SH{shot}"):
     """Generates the proxy filename based on metadata if rename is True.
     
