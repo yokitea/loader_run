@@ -170,7 +170,9 @@ Categories=Utility;
     with open(f"{appdir}/LoaderFlow.desktop", "w") as f:
         f.write(desktop_content)
         
-    if os.path.exists("Icon/ICON_LOADERFLOW_FINAL.png"):
+    if os.path.exists("Icon/loaderflow_256.png"):
+        shutil.copy("Icon/loaderflow_256.png", f"{appdir}/loaderflow.png")
+    elif os.path.exists("Icon/ICON_LOADERFLOW_FINAL.png"):
         shutil.copy("Icon/ICON_LOADERFLOW_FINAL.png", f"{appdir}/loaderflow.png")
     
     print("Running appimagetool...")

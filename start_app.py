@@ -7,6 +7,13 @@ import multiprocessing
 import uvicorn
 import webview
 
+try:
+    import tkinter as tk
+    from PIL import Image, ImageTk
+    import PIL._tkinter_finder
+except ImportError:
+    pass
+
 # ─────────────────────────────────────────────
 # Splash Screen (tkinter + Pillow, cross-platform)
 # ─────────────────────────────────────────────
@@ -37,7 +44,10 @@ def show_splash():
 
         root = tk.Tk()
         root.overrideredirect(True)   # no window chrome
-        root.attributes("-topmost", True)
+        try:
+            root.attributes("-topmost", True)
+        except Exception:
+            pass
         root.configure(bg="black")
 
         # macOS transparency support
@@ -85,12 +95,21 @@ def show_splash():
         global _splash_start_time
         _splash_start_time = time.time()
 
-        root.attributes("-alpha", 1.0)
+        try:
+            root.attributes("-alpha", 1.0)
+        except Exception:
+            pass
         root.after(100, _poll_done)
         root.mainloop()  # blocks until root.destroy() is called in _do_fade_step
 
     except Exception as e:
-        print(f"Splash screen error (non-critical): {e}")
+        # Windowed apps can crash on print(), so write to a temp file instead
+        try:
+            with open(os.path.expanduser("~/.loaderflow_splash_error.log"), "w") as f:
+                import traceback
+                f.write(f"Splash screen error: {e}\n{traceback.format_exc()}")
+        except Exception:
+            pass
         _splash_done.set()  # don't block startup
 
 if sys.platform.startswith("win"):
@@ -574,8 +593,10 @@ def main():
     try:
         # On macOS, pywebview must run in the main thread
         # Set window icon dynamically for Windows/Linux only, and only if it exists
-        start_kwargs = {'menu': menu_items, 'debug': False, 'private_mode': False}
-        if not sys.platform.startswith("darwin"):
+        start_kwargs = {'debug': False, 'private_mode': False}
+        if sys.platform.startswith("darwin"):
+            start_kwargs['menu'] = menu_items
+        else:
             icon_path = os.path.join(get_base_path(), 'Icon', 'ICON_LOADERFLOW_FINAL.png')
             if os.path.exists(icon_path):
                 start_kwargs['icon'] = icon_path

@@ -134,6 +134,16 @@ function FloatingPreview({ clip, onClose }) {
   )
 }
 
+const getClipThumbnailUrl = (clip) => {
+  if (!clip) return '';
+  const p = clip.still_path ||
+    (clip.still_paths && (clip.still_paths.lut1 || clip.still_paths.log || clip.still_paths.lut2)) ||
+    (clip.preview_still_paths && (clip.preview_still_paths.lut1 || clip.preview_still_paths.log || clip.preview_still_paths.lut2)) ||
+    clip.preview_still_path ||
+    clip.ingest_still_path;
+  return p ? `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(p)}` : '';
+};
+
 function App() {
   const urlParams = new URLSearchParams(window.location.search)
   const isPlayer = urlParams.get('player') === 'true'
@@ -303,6 +313,13 @@ function App() {
       return []
     }
   })
+  const [cardBackupDirs, setCardBackupDirs] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem("cardBackupDirs") || "[]")
+    } catch {
+      return []
+    }
+  })
   
   const [lang, setLang] = useState(() => localStorage.getItem('loaderflow_lang') || 'en')
   const t = (key) => translations[lang]?.[key] || translations['id']?.[key] || key
@@ -314,8 +331,11 @@ function App() {
   }
 
   const [activeTab, setActiveTab] = useState(1)
+  const [workspaceSubTab, setWorkspaceSubTab] = useState('ingest') // 'ingest' | 'shoot_list' | 'transcode'
   const [galleryEpisode, setGalleryEpisode] = useState('')
   const [postIngestCountdown, setPostIngestCountdown] = useState(null)
+  const [deliveryRenameProxy, setDeliveryRenameProxy] = useState(false)
+  const [hasUnconfirmedChanges, setHasUnconfirmedChanges] = useState(false)
 
   const [reportPreviewType, setReportPreviewType] = useState('global') // global, editor, daily
 
@@ -348,7 +368,7 @@ function App() {
             const normalizedPath = sampleClip.ingested_path.replace(/\\/g, '/')
             cardPath = normalizedPath.substring(0, normalizedPath.lastIndexOf('/'))
           } else {
-            const baseFolder = projectType === 'series' ? '_inbox' : 'ingested_raw'
+            const baseFolder = 'ingested_raw'
             cardPath = `${destDir}/${baseFolder}/${standaloneTranscodeCard}`
           }
           
@@ -497,7 +517,7 @@ function App() {
     if (postIngestCountdown === null) return;
     if (postIngestCountdown <= 0) {
       setPostIngestCountdown(null);
-      setActiveTab(3); // Go to Shoot List
+      setActiveTab(2); setWorkspaceSubTab('shoot_list'); // Go to Shoot List
       return;
     }
     const timer = setTimeout(() => {
@@ -542,8 +562,121 @@ function App() {
   const [stillsGenerated, setStillsGenerated] = useState(false)
   const [syncReport, setSyncReport] = useState(null)
   const [selectedPreviewCard, setSelectedPreviewCard] = useState("")
+  const [selectedPreviewClip, setSelectedPreviewClip] = useState("")
+  const [previewStillModalClip, setPreviewStillModalClip] = useState(null)
+  const [previewStillActiveView, setPreviewStillActiveView] = useState('split')
+  const [previewStillSplitPos, setPreviewStillSplitPos] = useState(50)
+  const [previewStillFullscreen, setPreviewStillFullscreen] = useState(false)
   const [audioCards, setAudioCards] = useState([])  // Cards from ingested_audio/
   const [syncPairs, setSyncPairs] = useState([{ videoCard: '', audioCard: '' }])  // Card pairing config
+
+  // Tag-based Auto Rename Config
+  const [tagUsePrefix, setTagUsePrefix] = useState(localStorage.getItem('lf_tag_prefix') !== 'false')
+  const [tagUseCard, setTagUseCard] = useState(localStorage.getItem('lf_tag_card') === 'true')
+  const [tagUseEpisode, setTagUseEpisode] = useState(localStorage.getItem('lf_tag_ep') !== 'false')
+  const [tagEpLabel, setTagEpLabel] = useState(localStorage.getItem('lf_tag_ep_lbl') || 'Eps-')
+  const [tagUseScene, setTagUseScene] = useState(localStorage.getItem('lf_tag_sc') !== 'false')
+  const [tagScLabel, setTagScLabel] = useState(localStorage.getItem('lf_tag_sc_lbl') || 'Sc-')
+  const [tagUseShot, setTagUseShot] = useState(localStorage.getItem('lf_tag_sh') !== 'false')
+  const [tagShLabel, setTagShLabel] = useState(localStorage.getItem('lf_tag_sh_lbl') || 'Sh-')
+  const [tagUseTake, setTagUseTake] = useState(localStorage.getItem('lf_tag_tk') !== 'false')
+  const [tagTkLabel, setTagTkLabel] = useState(localStorage.getItem('lf_tag_tk_lbl') || 'Tk-')
+
+  const sanitizeFilename = (val, replacement = '-') => {
+    if (!val) return '';
+    return String(val)
+      .replace(/[\\/*?:"<>|\x00-\x1f]/g, replacement)
+      .replace(new RegExp(`\\${replacement}+`, 'g'), replacement)
+      .trim();
+  };
+
+  const getActiveReportClips = () => {
+    let list = clips || [];
+    if (activeTab === 3 || showDeliveryModal) {
+      if (reportPreviewType === 'daily' && dailyReportDate) {
+        const dFiltered = list.filter(c => {
+          const sDate = c.shoot_date || (c.created_at ? c.created_at.split('T')[0] : '');
+          const matchDate = sDate === dailyReportDate;
+          const matchEp = !dailyReportEpisode || String(c.episode) === String(dailyReportEpisode) || String(c.episode_folder) === `Episode_${dailyReportEpisode}`;
+          return matchDate && matchEp;
+        });
+        if (dFiltered.length > 0) return dFiltered;
+      } else if (projectType === 'series' && dailyReportEpisode) {
+        const epFiltered = list.filter(c => String(c.episode) === String(dailyReportEpisode) || String(c.episode_folder) === `Episode_${dailyReportEpisode}`);
+        if (epFiltered.length > 0) return epFiltered;
+      }
+    } else if (activeTab === 2) {
+      if (selectedPreviewCard && selectedPreviewCard !== 'All') {
+        const cFiltered = list.filter(c => c.card === selectedPreviewCard);
+        if (cFiltered.length > 0) return cFiltered;
+      } else if (selectedCards && selectedCards.length > 0) {
+        const cFiltered = list.filter(c => selectedCards.includes(c.card));
+        if (cFiltered.length > 0) return cFiltered;
+      }
+    }
+    if (selectedPreviewCard && selectedPreviewCard !== 'All') {
+      const cFiltered = list.filter(c => c.card === selectedPreviewCard);
+      if (cFiltered.length > 0) return cFiltered;
+    }
+    return list;
+  };
+
+  const getActiveCardName = () => {
+    const activeClips = getActiveReportClips();
+    if (activeClips && activeClips.length > 0) {
+      for (let i = 0; i < activeClips.length; i++) {
+        if (activeClips[i].card) return activeClips[i].card;
+      }
+    }
+    if (selectedPreviewCard && selectedPreviewCard !== 'All') return selectedPreviewCard;
+    if (availableCards && availableCards.length > 0) return availableCards[0];
+    return 'FX3-001';
+  };
+
+  useEffect(() => {
+    const parts = [];
+    if (tagUsePrefix) parts.push('{prefix}');
+    if (tagUseCard) parts.push('{card}');
+    if (tagUseEpisode && projectType === 'series') parts.push(`${sanitizeFilename(tagEpLabel)}{episode}`);
+    parts.push('{basename}');
+    if (tagUseScene) parts.push(`${sanitizeFilename(tagScLabel)}{scene}`);
+    if (tagUseShot) parts.push(`${sanitizeFilename(tagShLabel)}{shot}`);
+    if (tagUseTake) parts.push(`${sanitizeFilename(tagTkLabel)}{take}`);
+    const tmpl = parts.join('_') || '{basename}';
+    localStorage.setItem('loaderflow_rename_template', tmpl);
+    localStorage.setItem('lf_tag_prefix', tagUsePrefix);
+    localStorage.setItem('lf_tag_card', tagUseCard);
+    localStorage.setItem('lf_tag_ep', tagUseEpisode);
+    localStorage.setItem('lf_tag_ep_lbl', tagEpLabel);
+    localStorage.setItem('lf_tag_sc', tagUseScene);
+    localStorage.setItem('lf_tag_sc_lbl', tagScLabel);
+    localStorage.setItem('lf_tag_sh', tagUseShot);
+    localStorage.setItem('lf_tag_sh_lbl', tagShLabel);
+    localStorage.setItem('lf_tag_tk', tagUseTake);
+    localStorage.setItem('lf_tag_tk_lbl', tagTkLabel);
+  }, [tagUsePrefix, tagUseCard, tagUseEpisode, tagEpLabel, tagUseScene, tagScLabel, tagUseShot, tagShLabel, tagUseTake, tagTkLabel, projectType])
+
+  const getSampleProxyName = () => {
+    const activeClips = getActiveReportClips();
+    const sampleClip = (activeClips && activeClips[0]) || (clips && clips[0]) || null;
+
+    const cardVal = sampleClip?.card || getActiveCardName();
+    const rawName = sampleClip?.name ? sampleClip.name.replace(/\.[^/.]+$/, '') : 'A001_C001';
+    const epVal = sampleClip?.episode || (dailyReportEpisode ? String(dailyReportEpisode) : '01');
+    const scVal = sampleClip?.scene || '10';
+    const shVal = sampleClip?.shot || 'A';
+    const tkVal = sampleClip?.take || '1';
+
+    const parts = [];
+    if (tagUsePrefix && projectCode) parts.push(sanitizeFilename(projectCode));
+    if (tagUseCard) parts.push(sanitizeFilename(cardVal) || 'FX3-001');
+    if (tagUseEpisode && projectType === 'series') parts.push(`${sanitizeFilename(tagEpLabel) || 'Eps-'}${epVal}`);
+    parts.push(sanitizeFilename(rawName) || 'A001_C001');
+    if (tagUseScene) parts.push(`${sanitizeFilename(tagScLabel) || 'Sc-'}${scVal}`);
+    if (tagUseShot) parts.push(`${sanitizeFilename(tagShLabel) || 'Sh-'}${shVal}`);
+    if (tagUseTake) parts.push(`${sanitizeFilename(tagTkLabel) || 'Tk-'}${tkVal}`);
+    return `${parts.join('_')}_Proxy.mov`;
+  };
 
   useEffect(() => {
     const cards = new Set()
@@ -629,7 +762,8 @@ function App() {
     localStorage.setItem("proxyStructure", proxyStructure)
     localStorage.setItem("stillsStructure", stillsStructure)
     localStorage.setItem("additionalDestDirs", JSON.stringify(additionalDestDirs))
-  }, [srcDir, destDir, projectTitle, director, dop, phStudio, location, projectRoot, projectType, episode, projectCode, ingestType, additionalDestDirs])
+    localStorage.setItem("cardBackupDirs", JSON.stringify(cardBackupDirs))
+  }, [srcDir, destDir, projectTitle, director, dop, phStudio, location, projectRoot, projectType, episode, projectCode, ingestType, proxyStructure, stillsStructure, additionalDestDirs, cardBackupDirs])
 
   // Load initial metadata if destDir exists in localStorage on startup
   useEffect(() => {
@@ -730,7 +864,8 @@ function App() {
            const targetDir = dests.length > 0 ? dests[0] : destDirRef.current
            loadMetadata(targetDir)
            if (data.description === "Stills Preview Extracted!") {
-             setActiveTab(6)
+              setActiveTab(3) // Go to Report & Gallery tab
+              setReportPreviewType('gallery')
            }
            if (jobIdRef.current && jobIdRef.current.startsWith('sync_') && data.result) {
              setSyncReport(data.result)
@@ -834,10 +969,14 @@ function App() {
     if (pickerTarget.startsWith('add_dest_')) {
       const idx = parseInt(pickerTarget.split('_')[2], 10);
       setAdditionalDestDirs(prev => {
-        const next = [...prev];
-        next[idx] = path;
-        return next;
-      });
+        const arr = [...prev]; arr[idx] = path; return arr;
+      })
+    }
+    if (pickerTarget.startsWith('add_card_dest_')) {
+      const idx = parseInt(pickerTarget.split('_')[3], 10);
+      setCardBackupDirs(prev => {
+        const arr = [...prev]; arr[idx] = path; return arr;
+      })
     }
     if (pickerTarget === 'lut') setLutDir(path)
     if (pickerTarget === 'lut2') setLut2Dir(path)
@@ -1045,18 +1184,15 @@ function App() {
     }
     
     const validAdditionalDirs = additionalDestDirs.filter(d => d.trim() !== '')
-    if (isEmergency && validAdditionalDirs.length === 0) {
-      await showAlert("Please add at least one Backup Destination for the full SD card clone during Quick Ingest.")
-      return
-    }
+    const validCardDirs = cardBackupDirs.filter(d => d.trim() !== '')
     
     try {
       setProgressState({ overall_status: 'running', status: 'running', progress: 0, description: 'Initializing ingest...' })
       setJobId(null)
       
       const allDests = [destDir]
-      // Push backup dirs to allDests so they show separate progress bars and are properly processed by the backend
       allDests.push(...validAdditionalDirs)
+      allDests.push(...validCardDirs)
       
       const res = await fetch('http://127.0.0.1:8000/api/ingest', {
         method: 'POST',
@@ -1078,7 +1214,8 @@ function App() {
           card_names: [cardName, cardName2].filter(Boolean),
           quick_mode: isEmergency === true,
           force_overwrite: forceOverwrite,
-          backup_dirs: isEmergency ? validAdditionalDirs : []
+          backup_dirs: validCardDirs,
+          copy_card_structure: true // Signal the backend that backup_dirs should be 1:1 card structure
         })
       })
       const data = await res.json()
@@ -1149,6 +1286,7 @@ function App() {
         setSelectedClips(prev => prev.filter(id => id !== clipId));
       }
       setIsShootListConfirmed(false);
+      setHasUnconfirmedChanges(true);
     } catch (err) {
       alert("Error deleting clip: " + err.message);
     }
@@ -1158,6 +1296,8 @@ function App() {
     setClips(prevClips => prevClips.map(c => 
       c.id === clipId ? { ...c, [field]: value } : c
     ))
+    setIsShootListConfirmed(false) // Mark dirty on any metadata change
+    setHasUnconfirmedChanges(true)
     
     // Episode field: skip API call here — handled via onBlur to avoid intermediate folder creation
     if (field === 'episode') return;
@@ -1181,6 +1321,7 @@ function App() {
     setClips(prevClips => prevClips.map(c => 
       c.id === clipId ? { ...c, episode: cleanVal } : c
     ))
+    setHasUnconfirmedChanges(true)
     // Send to backend (triggers physical folder move)
     await fetch('http://127.0.0.1:8000/api/tag', {
       method: 'POST',
@@ -1377,7 +1518,8 @@ function App() {
         stills_structure: stillsStructure,
         selected_cards: [selectedPreviewCard],
         card_lut_map: cardLutMap,
-        skip_existing: skipExisting
+        skip_existing: skipExisting,
+        clip_name: selectedPreviewClip || null
       })
     })
     let data;
@@ -1399,7 +1541,35 @@ function App() {
             const state = await statusRes.json()
             setProgressState(state)
             if (state.overall_status === 'completed' || state.status === 'completed' || state.status === 'success') {
-              await loadMetadata(destDir)
+              const updatedMeta = await loadMetadata(destDir)
+              // If single clip was selected, immediately pop up the Preview Modal!
+              if (selectedPreviewClip) {
+                let targetClip = null;
+                if (state.single_clip) {
+                  targetClip = state.single_clip;
+                } else if (updatedMeta && updatedMeta.clips) {
+                  targetClip = updatedMeta.clips.find(c => c.name === selectedPreviewClip);
+                } else {
+                  targetClip = clips.find(c => c.name === selectedPreviewClip);
+                }
+                
+                if (targetClip) {
+                  const stills = targetClip.still_paths || targetClip.preview_still_paths || {};
+                  const hasLut1 = !!stills.lut1;
+                  const hasLut2 = !!stills.lut2;
+                  const hasLog = !!(stills.log || targetClip.ingest_still_path || targetClip.still_path);
+                  
+                  if (hasLut1 && (hasLut2 || hasLog)) {
+                    setPreviewStillActiveView('split');
+                  } else if (hasLut1) {
+                    setPreviewStillActiveView('lut1');
+                  } else if (hasLog) {
+                    setPreviewStillActiveView('log');
+                  }
+                  setPreviewStillSplitPos(50);
+                  setPreviewStillModalClip(targetClip);
+                }
+              }
               return
             } else if (state.overall_status === 'error' || state.status === 'error' || state.overall_status === 'cancelled' || state.status === 'cancelled') {
               return
@@ -1408,9 +1578,9 @@ function App() {
         } catch (e) {
           console.error('Polling error:', e)
         }
-        setTimeout(pollStatus, 600)
+        setTimeout(pollStatus, 500)
       }
-      setTimeout(pollStatus, 500)
+      setTimeout(pollStatus, 300)
     } else {
       await showAlert("Preview Stills Error: " + (data.detail || "Unknown error"))
     }
@@ -1450,6 +1620,22 @@ function App() {
             setJobId(null)
             // Call loadMetadata to get the new moved paths (stills, proxies)
             await loadMetadata(destDir)
+            setHasUnconfirmedChanges(false)
+            // Regenerate Gallery Report to immediately reflect confirmed metadata & moved stills
+            try {
+              await fetch('http://127.0.0.1:8000/api/reports/generate_html', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  dest_dir: destDir,
+                  report_type: 'gallery',
+                  episode_filter: null
+                })
+              });
+              setReportCacheBuster(Date.now());
+            } catch (e) {
+              console.error('Failed to regenerate gallery report after confirm:', e);
+            }
             // Restore normal behavior after state has updated
             setTimeout(() => { isConfirmingRef.current = false }, 100)
             return
@@ -1536,7 +1722,9 @@ function App() {
         report_date: reportPreviewType === 'daily' ? dailyReportDate : null,
         episode_filter: (projectType === 'series' && dailyReportEpisode) ? dailyReportEpisode : null,
         copy_raw: deliveryCopyRaw,
-        copy_proxy: deliveryCopyProxy
+        copy_proxy: deliveryCopyProxy,
+        rename_proxy: deliveryRenameProxy,
+        rename_template: localStorage.getItem('loaderflow_rename_template') || '{prefix}_{basename}_SC{scene}_SH{shot}'
       })
     })
     const data = await res.json()
@@ -1799,51 +1987,24 @@ function App() {
           
           <button className={`tab-button ${activeTab === 2 ? 'active' : ''}`} disabled={!projectTitle} onClick={() => setActiveTab(2)}>
             <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1Z" />
-            </svg>
-            <span>{t('navIngest')}</span>
-          </button>
-          
-          <button className={`tab-button ${activeTab === 3 ? 'active' : ''}`} disabled={!projectTitle || clips.length === 0} onClick={() => setActiveTab(3)}>
-            <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
               <path d="M23 7l-7 5 7 5V7z" />
               <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
               <line x1="4" y1="9" x2="12" y2="9" />
               <line x1="4" y1="12" x2="12" y2="12" />
               <line x1="4" y1="15" x2="8" y2="15" />
             </svg>
-            <span>{t('navShootList')}</span>
+            <span>WORKSPACE</span>
           </button>
           
-          <button className={`tab-button ${activeTab === 4 ? 'active' : ''}`} disabled={!projectTitle || clips.length === 0} onClick={() => setActiveTab(4)}>
-            <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
-              <path d="m17 2 4 4-4 4" />
-              <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
-              <path d="m7 22-4-4 4-4" />
-              <path d="M21 13v1a4 4 0 0 1-4 4H3" />
-            </svg>
-            <span>{t('navTranscode')}</span>
-          </button>
-          
-          <button className={`tab-button ${activeTab === 5 ? 'active' : ''}`} disabled={!projectTitle || clips.length === 0} onClick={() => setActiveTab(5)}>
-            <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-              <circle cx="8.5" cy="8.5" r="1.5" />
-              <polyline points="21 15 16 10 5 21" />
-            </svg>
-            <span>{t('navGallery')}</span>
-          </button>
-          
-          <button className={`tab-button ${activeTab === 6 ? 'active' : ''}`} disabled={!projectTitle || clips.length === 0} onClick={() => setActiveTab(6)}>
+          <button className={`tab-button ${activeTab === 3 ? 'active' : ''}`} disabled={!projectTitle || clips.length === 0} onClick={() => setActiveTab(3)}>
             <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
               <path d="M3 3v18h18" />
               <path d="m19 9-5 5-4-4-3 3" />
             </svg>
-            <span>{t('navReport')}</span>
+            <span>REPORT &amp; GALLERY</span>
           </button>
           
-          <button className={`tab-button ${activeTab === 7 ? 'active' : ''}`} disabled={!projectTitle} onClick={() => setActiveTab(7)}>
+          <button className={`tab-button ${activeTab === 4 ? 'active' : ''}`} disabled={!projectTitle} onClick={() => setActiveTab(4)}>
             <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="11" cy="11" r="8" />
               <line x1="21" y1="21" x2="16.65" y2="16.65" />
@@ -1963,11 +2124,33 @@ function App() {
         )}
 
         {activeTab === 2 && (
-          <div className="panel">
-            <div className="panel-header">
-              <ShieldCheck size={24} className="panel-header-icon" />
-              <h2>Workspace Setup</h2>
+          <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+            {/* Sticky Workspace Header */}
+            <div style={{ flexShrink: 0, background: 'var(--panel-bg)', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 2.5rem' }}>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <button onClick={() => setWorkspaceSubTab('ingest')} style={{ padding: '1rem 1.5rem', background: workspaceSubTab === 'ingest' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: workspaceSubTab === 'ingest' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: workspaceSubTab === 'ingest' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>≡ INGEST</button>
+                <button onClick={() => setWorkspaceSubTab('shoot_list')} style={{ padding: '1rem 1.5rem', background: workspaceSubTab === 'shoot_list' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: workspaceSubTab === 'shoot_list' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: workspaceSubTab === 'shoot_list' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>≡ SHOOT LIST</button>
+                <button onClick={() => setWorkspaceSubTab('transcode')} style={{ padding: '1rem 1.5rem', background: workspaceSubTab === 'transcode' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: workspaceSubTab === 'transcode' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: workspaceSubTab === 'transcode' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>TRANSCODE</button>
+              </div>
+              <button 
+                className={hasUnconfirmedChanges ? "btn" : (isShootListConfirmed ? "btn btn-success" : "btn btn-primary")}
+                style={hasUnconfirmedChanges ? { background: 'var(--accent)', color: '#000', fontWeight: 'bold' } : {}}
+                onClick={() => { handleMetadataUpdate(); setIsShootListConfirmed(true); setHasUnconfirmedChanges(false); }}
+              >
+                {isShootListConfirmed && !hasUnconfirmedChanges 
+                  ? <><ShieldCheck size={16} style={{marginRight:'0.5rem'}}/> METADATA CONFIRMED</>
+                  : <><Save size={16} style={{marginRight:'0.5rem'}}/> CONFIRM METADATA & REPORT</>
+                }
+              </button>
             </div>
+            
+            <div style={{ flex: 1, overflowY: 'auto' }}>
+              {workspaceSubTab === 'ingest' && (
+                <div className="panel" style={{ borderTop: 'none', borderRadius: 0, minHeight: '100%' }}>
+                  <div className="panel-header">
+                    <ShieldCheck size={24} className="panel-header-icon" />
+                    <h2>Workspace Setup</h2>
+                  </div>
             <div className="form-group">
               <label>Ingest Type</label>
               <div className="input-row" style={{ gap: '1rem' }}>
@@ -2071,28 +2254,10 @@ function App() {
                       const safeTitle = projectCode ? `${projectCode}_${projectTitle.replace(/ /g, '_')}` : projectTitle.replace(/ /g, '_')
                       let p = destDir
                       
-                      if (projectType === 'series') {
-                        // Series: all ingests go to _inbox staging folder
-                        const parts = p.split('/')
-                        const lastPart = parts[parts.length - 1]
-                        if (lastPart !== safeTitle) {
-                          p += `/${safeTitle}`
-                        }
-                        // Show staging notice instead of episode subfolder
-                      } else {
-                        const parts = p.split('/')
-                        const lastPart = parts[parts.length - 1]
-                        const secondToLast = parts.length > 1 ? parts[parts.length - 2] : ''
-                        
-                        if (lastPart === safeTitle) {
-                          // Already at project root
-                        } else if (secondToLast === safeTitle) {
-                          // Previously in an episode folder, go back to project root
-                          parts.pop()
-                          p = parts.join('/')
-                        } else {
-                          p += `/${safeTitle}`
-                        }
+                      const parts = p.split('/')
+                      const lastPart = parts[parts.length - 1]
+                      if (lastPart !== safeTitle) {
+                        p += `/${safeTitle}`
                       }
                       
                       const cards = [cardName, cardName2].filter(Boolean);
@@ -2116,25 +2281,50 @@ function App() {
             <div className="form-group">
               <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span>Backup Destinations (Paralel Ingest)</span>
-                <button 
-                  className="btn btn-secondary" 
-                  style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
-                  onClick={() => setAdditionalDestDirs(prev => [...prev, ""])}
-                >
-                  + Add Backup Drive
-                </button>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <button 
+                    className="btn btn-secondary" 
+                    style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
+                    onClick={() => setAdditionalDestDirs(prev => [...prev, ""])}
+                  >
+                    + Backup Project
+                  </button>
+                  <button 
+                    className="btn btn-secondary" 
+                    style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
+                    onClick={() => setCardBackupDirs(prev => [...prev, ""])}
+                  >
+                    + Backup Card
+                  </button>
+                </div>
               </label>
               
               {additionalDestDirs.map((dir, idx) => (
-                <div className="input-row" style={{ marginTop: '0.5rem' }} key={idx}>
-                  <input type="text" autoComplete="off" spellCheck="false" value={dir} readOnly placeholder={`Select backup destination ${idx + 2}...`} />
+                <div className="input-row" style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }} key={`proj_${idx}`}>
+                  <span style={{ fontSize: '0.65rem', padding: '4px 8px', background: 'rgba(59, 130, 246, 0.15)', color: '#93c5fd', borderRadius: '4px', fontWeight: 700, whiteSpace: 'nowrap', border: '1px solid rgba(59, 130, 246, 0.3)' }}>PROJECT BACKUP</span>
+                  <input type="text" autoComplete="off" spellCheck="false" value={dir} readOnly placeholder={`Select project backup destination ${idx + 2}...`} style={{ flex: 1 }} />
                   <button className="btn btn-secondary" onClick={() => openPicker(`add_dest_${idx}`)}>Browse</button>
                   <button 
                     className="btn btn-secondary" 
                     style={{ color: 'var(--danger)', borderColor: 'var(--danger)', padding: '0.5rem' }}
                     onClick={() => setAdditionalDestDirs(prev => prev.filter((_, i) => i !== idx))}
                   >
-                    X
+                    ✕
+                  </button>
+                </div>
+              ))}
+
+              {cardBackupDirs.map((dir, idx) => (
+                <div className="input-row" style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }} key={`card_${idx}`}>
+                  <span style={{ fontSize: '0.65rem', padding: '4px 8px', background: 'rgba(234, 179, 8, 0.15)', color: '#fde047', borderRadius: '4px', fontWeight: 700, whiteSpace: 'nowrap', border: '1px solid rgba(234, 179, 8, 0.3)' }}>1:1 CARD BACKUP</span>
+                  <input type="text" autoComplete="off" spellCheck="false" value={dir} readOnly placeholder={`Select card 1:1 backup destination ${idx + 1}...`} style={{ flex: 1 }} />
+                  <button className="btn btn-secondary" onClick={() => openPicker(`add_card_dest_${idx}`)}>Browse</button>
+                  <button 
+                    className="btn btn-secondary" 
+                    style={{ color: 'var(--danger)', borderColor: 'var(--danger)', padding: '0.5rem' }}
+                    onClick={() => setCardBackupDirs(prev => prev.filter((_, i) => i !== idx))}
+                  >
+                    ✕
                   </button>
                 </div>
               ))}
@@ -2287,28 +2477,19 @@ function App() {
                   </button>
                   <button className="btn btn-primary" onClick={() => {
                     setPostIngestCountdown(null);
-                    setActiveTab(3);
+                    setWorkspaceSubTab('shoot_list');
                   }}>
                     Go to Shoot List →
                   </button>
                 </div>
               </div>
             )}
+                </div>
+              )}
             
-          </div>
-        )}
-
-
-            
-            {activeTab === 4 && (
-
-            
-              <div className="panel">
-
-            
+            {workspaceSubTab === 'transcode' && (
+              <div className="panel" style={{ borderTop: 'none', borderRadius: 0, minHeight: '100%' }}>
                 <div style={{ paddingTop: '0' }}>
-
-            
                   <div className="panel-header" style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                       <RefreshCw size={24} className="panel-header-icon" />
@@ -2319,19 +2500,47 @@ function App() {
               <div style={{ background: 'rgba(0,0,0,0.2)', padding: '1.5rem', borderRadius: '8px', marginBottom: '2rem', border: '1px solid var(--border-color)' }}>
                 <h3 style={{ marginBottom: '1rem', color: 'var(--accent)', fontSize: '1.1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}><Image size={20} /> Preview on Gallery (Stills & LUT)</h3>
                 
-                <div style={{ marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                  <label style={{ fontWeight: 'bold' }}>Card Selector (Sample):</label>
-                  <select 
-                    value={selectedPreviewCard} 
-                    onChange={e => setSelectedPreviewCard(e.target.value)}
-                    style={{ padding: '0.5rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', minWidth: '200px' }}
-                  >
-                    {availableCards.map(card => (
-                      <option key={card} value={card}>{card}</option>
-                    ))}
-                    {availableCards.length === 0 && <option value="">No Cards Available</option>}
-                  </select>
-                  <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Pilih satu Card sebagai sampel agar sistem tidak terbebani.</span>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem', marginBottom: '1.5rem' }}>
+                  <div className="form-group" style={{ margin: 0 }}>
+                    <label style={{ fontWeight: 'bold' }}>Select Card:</label>
+                    <select 
+                      value={selectedPreviewCard} 
+                      onChange={e => {
+                        setSelectedPreviewCard(e.target.value);
+                        setSelectedPreviewClip("");
+                      }}
+                      style={{ width: '100%', padding: '0.75rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px' }}
+                    >
+                      <option value="">-- Select Card --</option>
+                      {availableCards.map(card => (
+                        <option key={card} value={card}>{card}</option>
+                      ))}
+                      {availableCards.length === 0 && <option value="">No Cards Available</option>}
+                    </select>
+                  </div>
+
+                  <div className="form-group" style={{ margin: 0 }}>
+                    <label style={{ fontWeight: 'bold' }}>Select File / Clip (Optional):</label>
+                    <select 
+                      value={selectedPreviewClip} 
+                      onChange={e => setSelectedPreviewClip(e.target.value)}
+                      disabled={!selectedPreviewCard}
+                      style={{ width: '100%', padding: '0.75rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px', opacity: !selectedPreviewCard ? 0.6 : 1 }}
+                    >
+                      <option value="">-- All Clips in Card --</option>
+                      {clips
+                        .filter(c => {
+                          const card = c.card || "";
+                          const cClean = card.replace(/ /g, '_');
+                          const targetClean = (selectedPreviewCard || "").replace(/ /g, '_');
+                          return cClean === targetClean || (projectCode && `${projectCode}_${cClean}` === targetClean) || (!c.card && (c.ingested_path || "").includes(`/${selectedPreviewCard}/`));
+                        })
+                        .map((c, i) => (
+                          <option key={i} value={c.name}>{c.name}</option>
+                        ))
+                      }
+                    </select>
+                  </div>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
@@ -2396,10 +2605,19 @@ function App() {
                 </div>
                 
                 <div className="form-group" style={{ marginTop: '1.5rem', display: 'flex', flexDirection: 'column', alignItems: 'flex-start' }}>
-                  <button className="btn btn-secondary" style={{ padding: '0.75rem 1.5rem', fontWeight: 'bold', display: 'inline-block' }} onClick={handlePreviewStills} disabled={progressState?.status === 'running' || isSyncing}>
-                    👁️ Create Preview Still
+                  <button 
+                    className="btn btn-secondary" 
+                    style={{ padding: '0.75rem 1.5rem', fontWeight: 'bold', display: 'inline-block' }} 
+                    onClick={handlePreviewStills} 
+                    disabled={progressState?.status === 'running' || isSyncing || !selectedPreviewCard}
+                  >
+                    👁️ {selectedPreviewClip ? `Preview Still (${selectedPreviewClip})` : 'Create Preview Still (All Clips)'}
                   </button>
-                  <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '8px' }}>Extracts stills with LUT applied immediately without transcoding the video.</p>
+                  <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '8px' }}>
+                    {selectedPreviewClip 
+                      ? 'Extracts still for this single clip and opens split-screen viewer instantly.' 
+                      : 'Extracts stills with LUT applied immediately without transcoding the video.'}
+                  </p>
                 </div>
               </div>
 
@@ -2582,32 +2800,164 @@ function App() {
                       <option value="by_scene_take">By Scene & Take</option>
                     </select>
                   </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', background: 'rgba(234, 88, 12, 0.1)', padding: '0.2rem 0.5rem', borderRadius: '4px', border: '1px solid rgba(234, 88, 12, 0.3)' }}>
-                    <input type="checkbox" checked={renameProxy} onChange={(e) => setRenameProxy(e.target.checked)} />
-                    <span style={{color: 'var(--accent)'}}>Auto-Rename (Template)</span>
-                  </label>
-                  {renameProxy && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', background: 'rgba(234, 88, 12, 0.06)', border: '1px solid rgba(234, 88, 12, 0.25)', borderRadius: '6px', padding: '0.6rem 0.8rem', marginTop: '0.2rem' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <span style={{ color: 'var(--text-muted)', fontSize: '0.78rem', whiteSpace: 'nowrap' }}>Template:</span>
-                        <input
-                          type="text"
-                          autoComplete="off"
-                          spellCheck="false"
-                          defaultValue={localStorage.getItem('loaderflow_rename_template') || '{prefix}_{basename}_SC{scene}_SH{shot}'}
-                          onBlur={(e) => localStorage.setItem('loaderflow_rename_template', e.target.value)}
-                          style={{ flex: 1, padding: '0.25rem 0.5rem', fontSize: '0.82rem', background: 'rgba(15,23,42,0.7)', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '4px', fontFamily: 'monospace' }}
-                        />
-                      </div>
-                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', lineHeight: '1.6' }}>
-                        Tags: <code style={{color:'#fba84a'}}>{'{prefix}'}</code> · <code style={{color:'#fba84a'}}>{'{basename}'}</code> · <code style={{color:'#fba84a'}}>{'{scene}'}</code> · <code style={{color:'#fba84a'}}>{'{shot}'}</code> · <code style={{color:'#fba84a'}}>{'{take}'}</code>{projectType === 'series' ? <> · <code style={{color:'#04d361'}}>{'{episode}'}</code></> : null} · <code style={{color:'#fba84a'}}>{'{card}'}</code> · <code style={{color:'#fba84a'}}>{'{camera}'}</code>
-                      </div>
-                    </div>
-                  )}
                   <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }} data-tooltip={t('tooltips').thermalSafe}>
                     <input type="checkbox" checked={thermalSafe} onChange={(e) => setThermalSafe(e.target.checked)} />
                     {t('thermalSafeLabel')}
                   </label>
+                </div>
+
+                {/* Dedicated Unified Auto-Rename Box with Visual Tag Builder */}
+                <div style={{
+                  background: renameProxy ? 'rgba(234, 88, 12, 0.08)' : 'rgba(255, 255, 255, 0.02)',
+                  border: renameProxy ? '1px solid rgba(234, 88, 12, 0.35)' : '1px solid var(--border-color)',
+                  borderRadius: '8px',
+                  padding: '0.9rem 1.1rem',
+                  marginBottom: '1.25rem',
+                  transition: 'all 0.2s ease'
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', cursor: 'pointer', margin: 0 }}>
+                      <input 
+                        type="checkbox" 
+                        checked={renameProxy} 
+                        onChange={(e) => setRenameProxy(e.target.checked)} 
+                        style={{ accentColor: 'var(--accent)', cursor: 'pointer', width: '16px', height: '16px' }}
+                      />
+                      <span style={{ fontWeight: 'bold', color: renameProxy ? 'var(--accent)' : 'var(--text-main)', fontSize: '0.9rem' }}>
+                        Auto-Rename Proxy (Tag Pattern)
+                      </span>
+                    </label>
+                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                      Urutan tags dari kiri ke kanan. Tags yang kosong di Shoot List otomatis di-skip.
+                    </span>
+                  </div>
+
+                  {renameProxy && (
+                    <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid rgba(234, 88, 12, 0.2)', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                      
+                      {/* Horizontal Tags Sequence (Left to Right) */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        
+                        {/* 1. Prefix Tag */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUsePrefix ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUsePrefix ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.3rem 0.55rem' }}>
+                          <input type="checkbox" checked={tagUsePrefix} onChange={e => setTagUsePrefix(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Prefix:</span>
+                          <span style={{ fontSize: '0.82rem', color: tagUsePrefix ? 'var(--accent)' : 'var(--text-muted)', fontWeight: 'bold', fontFamily: 'monospace' }}>{projectCode || 'PROJECT'}</span>
+                        </div>
+
+                        <span style={{ color: '#64748b', fontWeight: 'bold' }}>_</span>
+
+                        {/* 2. Card Tag (Deretan Awal) */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseCard ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseCard ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.3rem 0.55rem' }} title="Nama Card dari Ingest">
+                          <input type="checkbox" checked={tagUseCard} onChange={e => setTagUseCard(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Card:</span>
+                          <span style={{ fontSize: '0.82rem', color: tagUseCard ? 'var(--accent)' : 'var(--text-muted)', fontWeight: 'bold', fontFamily: 'monospace' }}>
+                            {getActiveCardName()}
+                          </span>
+                        </div>
+
+                        <span style={{ color: '#64748b', fontWeight: 'bold' }}>_</span>
+
+                        {/* 2. Episode Tag (Series only) */}
+                        {projectType === 'series' && (
+                          <>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseEpisode ? 'rgba(4,211,97,0.12)' : 'rgba(255,255,255,0.03)', border: tagUseEpisode ? '1px solid rgba(4,211,97,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.3rem 0.55rem' }}>
+                              <input type="checkbox" checked={tagUseEpisode} onChange={e => setTagUseEpisode(e.target.checked)} style={{ cursor: 'pointer', accentColor: '#04d361' }} />
+                              <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Episode:</span>
+                              <input
+                                type="text"
+                                value={tagEpLabel}
+                                onChange={e => setTagEpLabel(e.target.value)}
+                                placeholder="Eps-"
+                                style={{ width: '48px', padding: '0.15rem 0.35rem', fontSize: '0.8rem', background: '#09090b', border: '1px solid #3f3f46', color: '#04d361', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
+                              />
+                              <span style={{ fontSize: '0.75rem', color: '#64748b', fontFamily: 'monospace' }}>01</span>
+                            </div>
+                            <span style={{ color: '#64748b', fontWeight: 'bold' }}>_</span>
+                          </>
+                        )}
+
+                        {/* 3. Original Clip Name Tag (Always included) */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'rgba(56,189,248,0.12)', border: '1px solid rgba(56,189,248,0.35)', borderRadius: '6px', padding: '0.3rem 0.65rem' }}>
+                          <span style={{ fontSize: '0.78rem', color: '#38bdf8', fontWeight: 'bold', fontFamily: 'monospace' }}>[ Original Clip Name ]</span>
+                        </div>
+
+                        <span style={{ color: '#64748b', fontWeight: 'bold' }}>_</span>
+
+                        {/* 4. Scene Tag */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseScene ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseScene ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.3rem 0.55rem' }}>
+                          <input type="checkbox" checked={tagUseScene} onChange={e => setTagUseScene(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Scene:</span>
+                          <input
+                            type="text"
+                            value={tagScLabel}
+                            onChange={e => setTagScLabel(e.target.value)}
+                            placeholder="Sc-"
+                            style={{ width: '42px', padding: '0.15rem 0.35rem', fontSize: '0.8rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
+                          />
+                          <span style={{ fontSize: '0.75rem', color: '#64748b', fontFamily: 'monospace' }}>10</span>
+                        </div>
+
+                        <span style={{ color: '#64748b', fontWeight: 'bold' }}>_</span>
+
+                        {/* 5. Shot Tag */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseShot ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseShot ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.3rem 0.55rem' }}>
+                          <input type="checkbox" checked={tagUseShot} onChange={e => setTagUseShot(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Shot:</span>
+                          <input
+                            type="text"
+                            value={tagShLabel}
+                            onChange={e => setTagShLabel(e.target.value)}
+                            placeholder="Sh-"
+                            style={{ width: '42px', padding: '0.15rem 0.35rem', fontSize: '0.8rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
+                          />
+                          <span style={{ fontSize: '0.75rem', color: '#64748b', fontFamily: 'monospace' }}>A</span>
+                        </div>
+
+                        <span style={{ color: '#64748b', fontWeight: 'bold' }}>_</span>
+
+                        {/* 6. Take Tag */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseTake ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseTake ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.3rem 0.55rem' }}>
+                          <input type="checkbox" checked={tagUseTake} onChange={e => setTagUseTake(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Take:</span>
+                          <input
+                            type="text"
+                            value={tagTkLabel}
+                            onChange={e => setTagTkLabel(e.target.value)}
+                            placeholder="Tk-"
+                            style={{ width: '42px', padding: '0.15rem 0.35rem', fontSize: '0.8rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
+                          />
+                          <span style={{ fontSize: '0.75rem', color: '#64748b', fontFamily: 'monospace' }}>1</span>
+                        </div>
+
+                      </div>
+
+                      {/* Live Output Preview Bar */}
+                      <div style={{
+                        marginTop: '0.4rem',
+                        padding: '0.45rem 0.75rem',
+                        background: 'rgba(15, 23, 42, 0.75)',
+                        border: '1px solid rgba(255, 255, 255, 0.08)',
+                        borderRadius: '6px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: '0.5rem'
+                      }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>🏷️ Live Example:</span>
+                          <code style={{ fontSize: '0.82rem', color: '#38bdf8', fontFamily: 'monospace', fontWeight: 'bold', background: '#09090b', padding: '2px 8px', borderRadius: '4px', border: '1px solid #1e3a5f' }}>
+                            {getSampleProxyName()}
+                          </code>
+                        </div>
+                        <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                          *Otomatis rapi tanpa strip kosong
+                        </span>
+                      </div>
+
+                    </div>
+                  )}
                 </div>
 
                 <div className="form-group">
@@ -2829,18 +3179,17 @@ function App() {
                 )}
               </div>
             )}
-            </div>
-          </div>
-        )}
+              </div>
+              </div>
+            )}
+            {workspaceSubTab === 'shoot_list' && clips.length === 0 && (
+              <div className="panel" style={{ borderTop: 'none', borderRadius: 0, minHeight: '100%' }}>
+                <p className="text-muted font-mono">NO CLIPS AVAILABLE. GO TO WORKSPACE SETUP TO INGEST CARDS.</p>
+              </div>
+            )}
 
-        {activeTab === 3 && clips.length === 0 && (
-          <div className="panel">
-            <p className="text-muted font-mono">NO CLIPS AVAILABLE. GO TO WORKSPACE SETUP TO INGEST CARDS.</p>
-          </div>
-        )}
-
-        {activeTab === 3 && clips.length > 0 && (
-          <div className="panel" style={{ position: 'relative', paddingTop: 0, overflow: 'visible' }}>
+            {workspaceSubTab === 'shoot_list' && clips.length > 0 && (
+              <div className="panel" style={{ borderTop: 'none', borderRadius: 0, minHeight: '100%', position: 'relative', paddingTop: 0, overflow: 'visible' }}>
             {(() => {
               // Extract all unique card names and locations for filtering
               const getClipDate = (c) => c.shoot_date || shootDate || 'Unknown Date';
@@ -2993,15 +3342,6 @@ function App() {
                     )}
                   </div>
                 )}
-                <button 
-                  className={isShootListConfirmed ? "btn btn-success" : "btn btn-primary"} 
-                  onClick={() => {
-                    handleMetadataUpdate();
-                    setIsShootListConfirmed(true);
-                  }}
-                >
-                  {isShootListConfirmed ? <><ShieldCheck size={16} /> Metadata Confirmed</> : <><Save size={16} /> Confirm Metadata</>}
-                </button>
                 <button 
                   className="btn btn-secondary" 
                   onClick={handleExport}
@@ -3280,9 +3620,9 @@ function App() {
                               style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(0,0,0,0.7)', border: 'none', color: 'white', borderRadius: '4px', padding: '2px 8px', cursor: 'pointer', fontSize: '0.75rem', lineHeight: 1.5 }}
                             >✕ Close</button>
                           </div>
-                        ) : (clip.preview_still_path || clip.ingest_still_path || clip.still_path) ? (
+                        ) : getClipThumbnailUrl(clip) ? (
                           <div style={{ position: 'relative' }}>
-                            <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.preview_still_path || clip.ingest_still_path || clip.still_path)}`} alt={clip.name} className="clip-img" />
+                            <img src={getClipThumbnailUrl(clip)} alt={clip.name} className="clip-img" />
                           </div>
                         ) : clip.moved_to ? (
                           <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', color: '#64748b', background: '#0f172a', border: '1px dashed #334155' }}>
@@ -3496,8 +3836,21 @@ function App() {
         })()}
           </div>
         )}
+            </div>
+          </div>
+        )}
 
-        <div style={{ display: activeTab === 6 ? 'block' : 'none', height: '100%' }}>
+        {activeTab === 3 && (
+          <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
+            {/* Sub-tab selection for Report vs Gallery */}
+            <div style={{ flexShrink: 0, background: 'var(--panel-bg)', borderBottom: '1px solid var(--border-color)', display: 'flex', gap: '0.5rem', padding: '0 2.5rem' }}>
+              <button onClick={() => setReportPreviewType('global')} style={{ padding: '0.75rem 1.5rem', background: reportPreviewType !== 'gallery' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: reportPreviewType !== 'gallery' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: reportPreviewType !== 'gallery' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>REPORT TABLE</button>
+              <button onClick={() => setReportPreviewType('gallery')} style={{ padding: '0.75rem 1.5rem', background: reportPreviewType === 'gallery' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: reportPreviewType === 'gallery' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: reportPreviewType === 'gallery' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>GALLERY VIEW</button>
+            </div>
+            
+            <div style={{ flex: 1, minHeight: 0, overflow: reportPreviewType === 'gallery' ? 'hidden' : 'auto', display: 'flex', flexDirection: 'column' }}>
+            
+            <div style={{ display: reportPreviewType !== 'gallery' ? 'block' : 'none', height: '100%' }}>
           {reportsAvailable ? (
             <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
               {/* ── REPORT READINESS SCORECARD ── */}
@@ -3674,25 +4027,13 @@ function App() {
           )}
         </div>
 
-        <div style={{ display: activeTab === 5 ? 'block' : 'none', height: '100%' }}>
+        <div style={{ display: reportPreviewType === 'gallery' ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' }}>
           {reportsAvailable ? (() => {
             const allEpisodes = projectType === 'series'
               ? Array.from(new Set(clips.map(c => c.episode).filter(Boolean))).sort()
               : [];
 
-            // Resolve gallery path: if episode selected → use that episode's gallery, else global
-            const getGalleryPath = (ep) => {
-              if (projectType === 'series') {
-                if (ep && clips.some(c => c.episode === ep && c.episode_folder)) {
-                  const epFolder = clips.find(c => c.episode === ep && c.episode_folder)?.episode_folder;
-                  if (epFolder) return `${epFolder}/reports/gallery_report.html`;
-                }
-                return '_inbox/reports/gallery_report.html';
-              }
-              return 'reports/gallery_report.html';
-            };
-            
-            const galleryRelPath = getGalleryPath(galleryEpisode);
+            const galleryRelPath = 'reports/gallery_report.html';
             const galleryReportType = 'html_gallery';
             
             // Missing stills warning
@@ -3701,17 +4042,25 @@ function App() {
             ).length;
             const stillsMissing = clips.length > 0 && clipsWithStills / clips.length < 0.5;
             
+            const handleGalleryEpisodeChange = (newEp) => {
+              setGalleryEpisode(newEp);
+              const iframe = document.querySelector('iframe[title="Gallery"]');
+              if (iframe && iframe.contentWindow) {
+                iframe.contentWindow.postMessage({ type: 'SET_GALLERY_EPISODE', episode: newEp || 'ALL' }, '*');
+              }
+            };
+
             return (
-              <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
+              <div className="tab-pane active" style={{ flex: 1, minHeight: 0, height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: 0 }}>
                 
                 {/* Toolbar: episode filter + controls */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', padding: '0.5rem 0', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', padding: '0.35rem 1.5rem', flexShrink: 0, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                     {allEpisodes.length > 0 && (
                       <select
                         value={galleryEpisode}
-                        onChange={e => setGalleryEpisode(e.target.value)}
-                        style={{ background: '#1c1c1e', color: galleryEpisode ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${galleryEpisode ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.45rem', fontWeight: galleryEpisode ? 700 : 400, minWidth: '160px' }}
+                        onChange={e => handleGalleryEpisodeChange(e.target.value)}
+                        style={{ background: '#1c1c1e', color: galleryEpisode ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${galleryEpisode ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.35rem 0.6rem', fontWeight: galleryEpisode ? 700 : 400, minWidth: '160px', fontSize: '12px' }}
                       >
                         <option value="">🎬 All Episodes (Global)</option>
                         {allEpisodes.map(ep => (
@@ -3720,7 +4069,7 @@ function App() {
                       </select>
                     )}
                     {stillsMissing && (
-                      <div style={{ background: 'rgba(251,168,74,0.12)', border: '1px solid var(--accent)', borderRadius: '6px', padding: '4px 12px', color: 'var(--accent)', fontSize: '12px', fontWeight: 600 }}>
+                      <div style={{ background: 'rgba(251,168,74,0.12)', border: '1px solid var(--accent)', borderRadius: '6px', padding: '3px 10px', color: 'var(--accent)', fontSize: '11px', fontWeight: 600 }}>
                         ⚠️ {clips.length - clipsWithStills}/{clips.length} clip belum punya thumbnail — jalankan Transcode
                       </div>
                     )}
@@ -3736,7 +4085,7 @@ function App() {
                       btn.style.backgroundColor = '';
                       btn.style.color = '';
                     } else {
-                      const url = `http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}`;
+                      const url = `http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}${galleryEpisode ? '&ep=' + galleryEpisode : ''}`;
                       if (window.pywebview && window.pywebview.api) {
                         window.pywebview.api.open_gallery_external(url);
                       } else {
@@ -3747,12 +4096,12 @@ function App() {
                       btn.style.backgroundColor = '#fba84a';
                       btn.style.color = '#000000';
                     }
-                  }} style={{ fontSize: '11px', padding: '4px 8px' }}>🖥️ External Monitor</button>
+                  }} style={{ fontSize: '11px', padding: '3px 8px' }}>🖥️ External Monitor</button>
                 </div>
 
                 <iframe 
-                  src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}`} 
-                  className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }} 
+                  src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}${galleryEpisode ? '&ep=' + galleryEpisode : ''}`} 
+                  className="iframe-container" style={{ width: "100%", height: "100%", flex: 1, minHeight: 0, border: "none", display: "block" }} 
                   title="Gallery"
                 />
               </div>
@@ -3764,7 +4113,11 @@ function App() {
           )}
         </div>
 
-        <div style={{ display: activeTab === 7 ? 'block' : 'none' }}>
+            </div>
+          </div>
+        )}
+
+        <div style={{ display: activeTab === 4 ? 'block' : 'none' }}>
           <div className="panel">
             <div className="panel-header">
               <Search size={24} className="panel-header-icon" />
@@ -3900,9 +4253,9 @@ function App() {
                           style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(0,0,0,0.7)', border: 'none', color: 'white', borderRadius: '4px', padding: '2px 8px', cursor: 'pointer', fontSize: '0.75rem', lineHeight: 1.5 }}
                         >✕ Close</button>
                       </div>
-                    ) : (clip.preview_still_path || clip.ingest_still_path || clip.still_path) ? (
+                    ) : getClipThumbnailUrl(clip) ? (
                       <div style={{ position: 'relative' }}>
-                        <img src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.preview_still_path || clip.ingest_still_path || clip.still_path)}`} alt={clip.name} className="clip-img" />
+                        <img src={getClipThumbnailUrl(clip)} alt={clip.name} className="clip-img" />
                       </div>
                     ) : (
                       <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#333' }}>No Still</div>
@@ -4352,7 +4705,7 @@ function App() {
 
     {showDeliveryModal && (
       <div className="modal-overlay" style={{ zIndex: 1050 }}>
-        <div className="modal-content" style={{ maxWidth: '520px', padding: 0, overflow: 'hidden', border: '1px solid #1e3a5f' }}>
+        <div className="modal-content" style={{ maxWidth: '680px', width: '90vw', padding: 0, overflow: 'hidden', border: '1px solid #1e3a5f' }}>
           {/* Header */}
           <div style={{ padding: '1.25rem 1.5rem', background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)', borderBottom: '1px solid #1e3a5f', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
             <Share2 size={22} style={{ color: '#f97316' }} />
@@ -4395,15 +4748,150 @@ function App() {
             </div>
 
             {/* Copy options */}
-            <div style={{ marginBottom: '1.5rem', display: 'flex', gap: '1rem' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', padding: '0.5rem 0.85rem', background: deliveryCopyRaw ? 'rgba(249,115,22,0.12)' : '#1e293b', border: `1px solid ${deliveryCopyRaw ? 'rgba(249,115,22,0.4)' : '#334155'}`, borderRadius: '6px', fontSize: '0.82rem', color: deliveryCopyRaw ? '#f97316' : '#94a3b8', fontWeight: deliveryCopyRaw ? 700 : 400, transition: 'all 0.2s' }}>
-                <input type="checkbox" checked={deliveryCopyRaw} onChange={e => setDeliveryCopyRaw(e.target.checked)} style={{ accentColor: '#f97316' }} />
-                🎞️ Copy RAW
-              </label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', padding: '0.5rem 0.85rem', background: deliveryCopyProxy ? 'rgba(59,130,246,0.12)' : '#1e293b', border: `1px solid ${deliveryCopyProxy ? 'rgba(59,130,246,0.4)' : '#334155'}`, borderRadius: '6px', fontSize: '0.82rem', color: deliveryCopyProxy ? '#60a5fa' : '#94a3b8', fontWeight: deliveryCopyProxy ? 700 : 400, transition: 'all 0.2s' }}>
-                <input type="checkbox" checked={deliveryCopyProxy} onChange={e => setDeliveryCopyProxy(e.target.checked)} style={{ accentColor: '#3b82f6' }} />
-                🎬 Copy Proxy
-              </label>
+            <div style={{ marginBottom: '1.5rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              <div style={{ display: 'flex', gap: '1rem' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', padding: '0.5rem 0.85rem', background: deliveryCopyRaw ? 'rgba(249,115,22,0.12)' : '#1e293b', border: `1px solid ${deliveryCopyRaw ? 'rgba(249,115,22,0.4)' : '#334155'}`, borderRadius: '6px', fontSize: '0.82rem', color: deliveryCopyRaw ? '#f97316' : '#94a3b8', fontWeight: deliveryCopyRaw ? 700 : 400, transition: 'all 0.2s' }}>
+                  <input type="checkbox" checked={deliveryCopyRaw} onChange={e => setDeliveryCopyRaw(e.target.checked)} style={{ accentColor: '#f97316' }} />
+                  🎞️ Copy RAW
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', padding: '0.5rem 0.85rem', background: deliveryCopyProxy ? 'rgba(59,130,246,0.12)' : '#1e293b', border: `1px solid ${deliveryCopyProxy ? 'rgba(59,130,246,0.4)' : '#334155'}`, borderRadius: '6px', fontSize: '0.82rem', color: deliveryCopyProxy ? '#60a5fa' : '#94a3b8', fontWeight: deliveryCopyProxy ? 700 : 400, transition: 'all 0.2s' }}>
+                  <input type="checkbox" checked={deliveryCopyProxy} onChange={e => setDeliveryCopyProxy(e.target.checked)} style={{ accentColor: '#3b82f6' }} />
+                  🎬 Copy Proxy
+                </label>
+                {deliveryCopyProxy && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', padding: '0.5rem 0.85rem', background: deliveryRenameProxy ? 'rgba(234, 88, 12, 0.12)' : '#1e293b', border: `1px solid ${deliveryRenameProxy ? 'rgba(234, 88, 12, 0.4)' : '#334155'}`, borderRadius: '6px', fontSize: '0.82rem', color: deliveryRenameProxy ? '#ea580c' : '#94a3b8', fontWeight: deliveryRenameProxy ? 700 : 400, transition: 'all 0.2s' }}>
+                    <input type="checkbox" checked={deliveryRenameProxy} onChange={e => setDeliveryRenameProxy(e.target.checked)} style={{ accentColor: '#ea580c' }} />
+                    ✨ Auto-Rename Proxy
+                  </label>
+                )}
+              </div>
+              
+              {deliveryCopyProxy && deliveryRenameProxy && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', background: 'rgba(234, 88, 12, 0.05)', border: '1px solid rgba(234, 88, 12, 0.25)', borderRadius: '6px', padding: '0.85rem 1rem' }}>
+                  
+                  {/* Horizontal Tags Sequence (Left to Right) */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    
+                    {/* 1. Prefix Tag */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUsePrefix ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUsePrefix ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.25rem 0.5rem' }}>
+                      <input type="checkbox" checked={tagUsePrefix} onChange={e => setTagUsePrefix(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Prefix:</span>
+                      <span style={{ fontSize: '0.78rem', color: tagUsePrefix ? 'var(--accent)' : 'var(--text-muted)', fontWeight: 'bold', fontFamily: 'monospace' }}>{projectCode || 'PROJECT'}</span>
+                    </div>
+
+                    <span style={{ color: '#64748b', fontWeight: 'bold', fontSize: '0.8rem' }}>_</span>
+
+                    {/* 2. Card Tag (Deretan Awal) */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseCard ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseCard ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.25rem 0.5rem' }} title="Nama Card dari Ingest">
+                      <input type="checkbox" checked={tagUseCard} onChange={e => setTagUseCard(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Card:</span>
+                      <span style={{ fontSize: '0.78rem', color: tagUseCard ? 'var(--accent)' : 'var(--text-muted)', fontWeight: 'bold', fontFamily: 'monospace' }}>
+                        {getActiveCardName()}
+                      </span>
+                    </div>
+
+                    <span style={{ color: '#64748b', fontWeight: 'bold', fontSize: '0.8rem' }}>_</span>
+
+                    {/* 2. Episode Tag (Series only) */}
+                    {projectType === 'series' && (
+                      <>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseEpisode ? 'rgba(4,211,97,0.12)' : 'rgba(255,255,255,0.03)', border: tagUseEpisode ? '1px solid rgba(4,211,97,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.25rem 0.5rem' }}>
+                          <input type="checkbox" checked={tagUseEpisode} onChange={e => setTagUseEpisode(e.target.checked)} style={{ cursor: 'pointer', accentColor: '#04d361' }} />
+                          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Episode:</span>
+                          <input
+                            type="text"
+                            value={tagEpLabel}
+                            onChange={e => setTagEpLabel(e.target.value)}
+                            placeholder="Eps-"
+                            style={{ width: '44px', padding: '0.1rem 0.3rem', fontSize: '0.78rem', background: '#09090b', border: '1px solid #3f3f46', color: '#04d361', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
+                          />
+                          <span style={{ fontSize: '0.72rem', color: '#64748b', fontFamily: 'monospace' }}>01</span>
+                        </div>
+                        <span style={{ color: '#64748b', fontWeight: 'bold', fontSize: '0.8rem' }}>_</span>
+                      </>
+                    )}
+
+                    {/* 3. Original Clip Name Tag (Always included) */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'rgba(56,189,248,0.12)', border: '1px solid rgba(56,189,248,0.35)', borderRadius: '6px', padding: '0.25rem 0.55rem' }}>
+                      <span style={{ fontSize: '0.75rem', color: '#38bdf8', fontWeight: 'bold', fontFamily: 'monospace' }}>[ Original Clip Name ]</span>
+                    </div>
+
+                    <span style={{ color: '#64748b', fontWeight: 'bold', fontSize: '0.8rem' }}>_</span>
+
+                    {/* 4. Scene Tag */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseScene ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseScene ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.25rem 0.5rem' }}>
+                      <input type="checkbox" checked={tagUseScene} onChange={e => setTagUseScene(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Scene:</span>
+                      <input
+                        type="text"
+                        value={tagScLabel}
+                        onChange={e => setTagScLabel(e.target.value)}
+                        placeholder="Sc-"
+                        style={{ width: '38px', padding: '0.1rem 0.3rem', fontSize: '0.78rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
+                      />
+                      <span style={{ fontSize: '0.72rem', color: '#64748b', fontFamily: 'monospace' }}>10</span>
+                    </div>
+
+                    <span style={{ color: '#64748b', fontWeight: 'bold', fontSize: '0.8rem' }}>_</span>
+
+                    {/* 5. Shot Tag */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseShot ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseShot ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.25rem 0.5rem' }}>
+                      <input type="checkbox" checked={tagUseShot} onChange={e => setTagUseShot(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Shot:</span>
+                      <input
+                        type="text"
+                        value={tagShLabel}
+                        onChange={e => setTagShLabel(e.target.value)}
+                        placeholder="Sh-"
+                        style={{ width: '38px', padding: '0.1rem 0.3rem', fontSize: '0.78rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
+                      />
+                      <span style={{ fontSize: '0.72rem', color: '#64748b', fontFamily: 'monospace' }}>A</span>
+                    </div>
+
+                    <span style={{ color: '#64748b', fontWeight: 'bold', fontSize: '0.8rem' }}>_</span>
+
+                    {/* 6. Take Tag */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseTake ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseTake ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.25rem 0.5rem' }}>
+                      <input type="checkbox" checked={tagUseTake} onChange={e => setTagUseTake(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Take:</span>
+                      <input
+                        type="text"
+                        value={tagTkLabel}
+                        onChange={e => setTagTkLabel(e.target.value)}
+                        placeholder="Tk-"
+                        style={{ width: '38px', padding: '0.1rem 0.3rem', fontSize: '0.78rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
+                      />
+                      <span style={{ fontSize: '0.72rem', color: '#64748b', fontFamily: 'monospace' }}>1</span>
+                    </div>
+
+                  </div>
+
+                  {/* Live Output Preview Bar */}
+                  <div style={{
+                    marginTop: '0.2rem',
+                    padding: '0.4rem 0.65rem',
+                    background: 'rgba(15, 23, 42, 0.75)',
+                    border: '1px solid rgba(255, 255, 255, 0.08)',
+                    borderRadius: '6px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '0.4rem'
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600 }}>🏷️ Live Example:</span>
+                      <code style={{ fontSize: '0.78rem', color: '#38bdf8', fontFamily: 'monospace', fontWeight: 'bold', background: '#09090b', padding: '2px 6px', borderRadius: '4px', border: '1px solid #1e3a5f' }}>
+                        {getSampleProxyName()}
+                      </code>
+                    </div>
+                    <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                      *Otomatis rapi tanpa strip kosong
+                    </span>
+                  </div>
+
+                </div>
+              )}
             </div>
 
             {/* Folder structure preview */}
@@ -4450,6 +4938,386 @@ function App() {
               <Share2 size={16} /> Export & Copy Data
             </button>
           </div>
+        </div>
+      </div>
+    )}
+
+    {/* Single Clip Still Preview Modal with Split Screen */}
+    {previewStillModalClip && (
+      <div 
+        style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          zIndex: 99999,
+          background: 'rgba(5, 5, 8, 0.95)',
+          backdropFilter: 'blur(8px)',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'stretch',
+          justifyContent: 'space-between',
+          userSelect: 'none'
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setPreviewStillModalClip(null);
+        }}
+        tabIndex={0}
+      >
+        {/* Top Control Bar */}
+        <div style={{
+          padding: '0.75rem 1.5rem',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          background: 'rgba(18, 18, 20, 0.8)',
+          borderBottom: '1px solid rgba(255,255,255,0.08)',
+          zIndex: 10
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '0.9rem', fontWeight: 'bold', color: 'var(--text-muted)', marginRight: '0.5rem' }}>
+              STILL PREVIEW:
+            </span>
+
+            {/* View Selector Buttons */}
+            {(() => {
+              const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
+              const hasLog = !!(stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.still_path);
+              const hasLut1 = !!stills.lut1;
+              const hasLut2 = !!stills.lut2;
+              const numStills = [hasLog, hasLut1, hasLut2].filter(Boolean).length;
+
+              return (
+                <>
+                  {hasLut1 && (
+                    <button
+                      onClick={() => setPreviewStillActiveView('lut1')}
+                      style={{
+                        padding: '0.4rem 0.9rem',
+                        fontSize: '0.85rem',
+                        fontWeight: 'bold',
+                        borderRadius: '4px',
+                        border: previewStillActiveView === 'lut1' ? '1px solid #E86A25' : '1px solid #3f3f46',
+                        background: previewStillActiveView === 'lut1' ? '#E86A25' : '#202024',
+                        color: previewStillActiveView === 'lut1' ? '#ffffff' : 'var(--text-main)',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      LUT 1
+                    </button>
+                  )}
+
+                  {hasLog && (
+                    <button
+                      onClick={() => setPreviewStillActiveView('log')}
+                      style={{
+                        padding: '0.4rem 0.9rem',
+                        fontSize: '0.85rem',
+                        fontWeight: 'bold',
+                        borderRadius: '4px',
+                        border: previewStillActiveView === 'log' ? '1px solid #E86A25' : '1px solid #3f3f46',
+                        background: previewStillActiveView === 'log' ? '#E86A25' : '#202024',
+                        color: previewStillActiveView === 'log' ? '#ffffff' : 'var(--text-main)',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      Log
+                    </button>
+                  )}
+
+                  {hasLut2 && (
+                    <button
+                      onClick={() => setPreviewStillActiveView('lut2')}
+                      style={{
+                        padding: '0.4rem 0.9rem',
+                        fontSize: '0.85rem',
+                        fontWeight: 'bold',
+                        borderRadius: '4px',
+                        border: previewStillActiveView === 'lut2' ? '1px solid #E86A25' : '1px solid #3f3f46',
+                        background: previewStillActiveView === 'lut2' ? '#E86A25' : '#202024',
+                        color: previewStillActiveView === 'lut2' ? '#ffffff' : 'var(--text-main)',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      LUT 2
+                    </button>
+                  )}
+
+                  {numStills >= 2 && (
+                    <button
+                      onClick={() => setPreviewStillActiveView('split')}
+                      style={{
+                        padding: '0.4rem 0.9rem',
+                        fontSize: '0.85rem',
+                        fontWeight: 'bold',
+                        borderRadius: '4px',
+                        border: previewStillActiveView === 'split' ? '1px solid #E86A25' : '1px solid #3f3f46',
+                        background: previewStillActiveView === 'split' ? '#E86A25' : '#202024',
+                        color: previewStillActiveView === 'split' ? '#ffffff' : 'var(--text-main)',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease',
+                        marginLeft: '0.5rem'
+                      }}
+                    >
+                      Compare (Split)
+                    </button>
+                  )}
+                </>
+              );
+            })()}
+
+            <button
+              onClick={() => setPreviewStillFullscreen(!previewStillFullscreen)}
+              style={{
+                padding: '0.4rem 0.9rem',
+                fontSize: '0.85rem',
+                fontWeight: 'bold',
+                borderRadius: '4px',
+                border: '1px solid #3f3f46',
+                background: previewStillFullscreen ? '#3f3f46' : '#202024',
+                color: 'var(--text-main)',
+                cursor: 'pointer',
+                marginLeft: '0.5rem'
+              }}
+            >
+              ⛶ Fullscreen
+            </button>
+          </div>
+
+          <button
+            onClick={() => setPreviewStillModalClip(null)}
+            style={{
+              padding: '0.35rem 0.75rem',
+              fontSize: '1rem',
+              fontWeight: 'bold',
+              borderRadius: '6px',
+              border: '1px solid rgba(255,255,255,0.15)',
+              background: 'transparent',
+              color: '#94a3b8',
+              cursor: 'pointer'
+            }}
+            title="Close (Esc)"
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* Main Center Stage */}
+        <div 
+          style={{
+            flex: 1,
+            position: 'relative',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            overflow: 'hidden',
+            background: '#09090b',
+            padding: previewStillFullscreen ? 0 : '1rem'
+          }}
+        >
+          {(() => {
+            const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
+            const logSrc = stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.still_path;
+            const lut1Src = stills.lut1;
+            const lut2Src = stills.lut2;
+
+            const getImgUrl = (p) => p ? `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(p)}` : '';
+
+            const activeSingleSrc = 
+              previewStillActiveView === 'lut1' ? getImgUrl(lut1Src || logSrc) :
+              previewStillActiveView === 'lut2' ? getImgUrl(lut2Src || logSrc) :
+              getImgUrl(logSrc || lut1Src);
+
+            if (previewStillActiveView !== 'split') {
+              return (
+                <img
+                  src={activeSingleSrc}
+                  alt="Still Preview"
+                  style={{
+                    maxWidth: '100%',
+                    maxHeight: '100%',
+                    width: 'auto',
+                    height: 'auto',
+                    objectFit: 'contain'
+                  }}
+                />
+              );
+            }
+
+            // SPLIT VIEW
+            const leftSrc = getImgUrl(lut1Src || logSrc);
+            const rightSrc = getImgUrl(lut2Src || logSrc || lut1Src);
+            const leftLabel = lut1Src ? (previewStillModalClip.lut1_name || 'LUT 1') : 'LOG';
+            const rightLabel = lut2Src ? (previewStillModalClip.lut2_name || 'LUT 2') : 'LOG';
+
+            return (
+              <div
+                style={{
+                  position: 'relative',
+                  width: '100%',
+                  height: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'ew-resize'
+                }}
+                onMouseMove={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const x = e.clientX - rect.left;
+                  const pct = Math.max(5, Math.min(95, (x / rect.width) * 100));
+                  setPreviewStillSplitPos(pct);
+                }}
+                onTouchMove={(e) => {
+                  if (e.touches.length > 0) {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const x = e.touches[0].clientX - rect.left;
+                    const pct = Math.max(5, Math.min(95, (x / rect.width) * 100));
+                    setPreviewStillSplitPos(pct);
+                  }
+                }}
+              >
+                {/* Background Image (Right View) */}
+                <img
+                  src={rightSrc}
+                  alt="Right View"
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'contain',
+                    pointerEvents: 'none'
+                  }}
+                />
+
+                {/* Foreground Image (Left View clipped by percentage) */}
+                <img
+                  src={leftSrc}
+                  alt="Left View"
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'contain',
+                    clipPath: `inset(0 ${100 - previewStillSplitPos}% 0 0)`,
+                    pointerEvents: 'none'
+                  }}
+                />
+
+                {/* Vertical Slider Handle Line */}
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    bottom: 0,
+                    left: `${previewStillSplitPos}%`,
+                    width: '3px',
+                    background: '#E86A25',
+                    boxShadow: '0 0 8px rgba(232, 106, 37, 0.6)',
+                    transform: 'translateX(-50%)',
+                    zIndex: 20,
+                    pointerEvents: 'none'
+                  }}
+                >
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: '50%',
+                      left: '50%',
+                      transform: 'translate(-50%, -50%)',
+                      width: '30px',
+                      height: '30px',
+                      borderRadius: '50%',
+                      background: '#E86A25',
+                      color: '#09090b',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontWeight: 'bold',
+                      fontSize: '14px',
+                      boxShadow: '0 2px 8px rgba(0,0,0,0.6)'
+                    }}
+                  >
+                    ↔
+                  </div>
+                </div>
+
+                {/* Left Label */}
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: '20px',
+                    bottom: '20px',
+                    padding: '6px 14px',
+                    background: 'rgba(0,0,0,0.75)',
+                    border: '1px solid rgba(255,255,255,0.1)',
+                    color: '#ffffff',
+                    fontSize: '13px',
+                    fontWeight: 'bold',
+                    borderRadius: '4px',
+                    zIndex: 25,
+                    pointerEvents: 'none',
+                    letterSpacing: '0.05em'
+                  }}
+                >
+                  {leftLabel}
+                </div>
+
+                {/* Right Label */}
+                <div
+                  style={{
+                    position: 'absolute',
+                    right: '20px',
+                    bottom: '20px',
+                    padding: '6px 14px',
+                    background: 'rgba(0,0,0,0.75)',
+                    border: '1px solid rgba(255,255,255,0.1)',
+                    color: '#ffffff',
+                    fontSize: '13px',
+                    fontWeight: 'bold',
+                    borderRadius: '4px',
+                    zIndex: 25,
+                    pointerEvents: 'none',
+                    letterSpacing: '0.05em'
+                  }}
+                >
+                  {rightLabel}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* Bottom Info Bar */}
+        <div style={{
+          padding: '0.65rem 1.5rem',
+          background: 'rgba(18, 18, 20, 0.85)',
+          borderTop: '1px solid rgba(255,255,255,0.08)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: '1.5rem',
+          fontSize: '0.85rem',
+          color: 'var(--text-muted)',
+          flexWrap: 'wrap'
+        }}>
+          <span>Card: <strong style={{ color: 'var(--accent)' }}>{previewStillModalClip.card || '-'}</strong></span>
+          <span>Clip: <strong style={{ color: '#ffffff' }}>{previewStillModalClip.name || '-'}</strong></span>
+          <span>
+            SCENE: <strong style={{ color: 'var(--accent)' }}>{previewStillModalClip.scene || '-'}</strong> | 
+            SHOT: <strong style={{ color: 'var(--accent)' }}>{previewStillModalClip.shot || '-'}</strong> | 
+            TAKE: <strong style={{ color: 'var(--accent)' }}>{previewStillModalClip.take || '-'}</strong>
+          </span>
+          <span>
+            Source Res: <strong style={{ color: 'var(--accent)' }}>{previewStillModalClip.resolution || '3840x2160'} ({previewStillModalClip.fps || 25} fps)</strong>
+          </span>
         </div>
       </div>
     )}

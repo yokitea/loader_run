@@ -203,7 +203,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
                     onClick={() => triggerFileUpload('arri')}
                     disabled={installing === 'arri'}
                   >
-                    {installing === 'arri' ? 'Installing...' : 'Locate SDK ZIP'}
+                    {installing === 'arri' ? 'Installing...' : 'Locate SDK Archive'}
                   </button>
                 ) : (
                   <button style={styles.btnSuccess} disabled>Ready</button>
@@ -244,7 +244,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
               <div style={styles.engineInfo}>
                 <div style={styles.engineTitle}>RED R3D SDK</div>
                 <div className="engineDesc" style={styles.engineDesc}>
-                  <a href="https://www.red.com/downloads" target="_blank" rel="noreferrer" style={{color: '#60a5fa', textDecoration: 'none'}}>Download RED SDK ZIP</a> from RED.com (or install system-wide).
+                  <a href="https://www.red.com/downloads" target="_blank" rel="noreferrer" style={{color: '#60a5fa', textDecoration: 'none'}}>Download RED SDK Archive</a> from RED.com (or install system-wide).
                 </div>
                 <div style={styles.engineStatus}>
                   Status: {engines?.red?.installed ? 
@@ -363,6 +363,26 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
                 disabled={!destDir || optimizing}
               >
                 {optimizing ? 'Converting...' : 'Convert PNG to JPG'}
+              </button>
+            </div>
+          </div>
+          <h3 style={{marginTop: '32px', color: '#f3f4f6'}}>Help & Tutorial</h3>
+          <p style={styles.desc}>
+            Get help and learn how to use LoaderFlow.
+          </p>
+          <div style={{...styles.engineCard, marginTop: '16px'}}>
+            <div style={styles.engineInfo}>
+              <div style={styles.engineTitle}>Documentation</div>
+              <div style={styles.engineDesc}>
+                Access the official user guide and tutorial documentation.
+              </div>
+            </div>
+            <div style={styles.engineAction}>
+              <button 
+                style={styles.btnSecondary} 
+                onClick={() => alert('Tutorial documentation is currently in progress. Stay tuned!')}
+              >
+                View Tutorial
               </button>
             </div>
           </div>

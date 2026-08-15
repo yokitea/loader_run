@@ -239,6 +239,7 @@ class IngestRequest(BaseModel):
     quick_mode: bool = False
     force_overwrite: bool = False
     backup_dirs: Optional[List[str]] = None
+    copy_card_structure: bool = False
 
 class TranscodeRequest(BaseModel):
     dest_dir: str
@@ -248,6 +249,7 @@ class TranscodeRequest(BaseModel):
     project_type: Optional[str] = "movie"
     project_title: Optional[str] = None
     episode: Optional[str] = None
+    burn_in_metadata: bool = False
     director: Optional[str] = None
     dop: Optional[str] = None
     ph_studio: Optional[str] = None
@@ -305,6 +307,8 @@ class ExportDeliveryRequest(BaseModel):
     episode_filter: Optional[str] = None
     copy_raw: bool = True
     copy_proxy: bool = True
+    rename_proxy: bool = False
+    rename_template: Optional[str] = "{prefix}_{basename}_SC{scene}_SH{shot}"
 
 
 class DeleteClipRequest(BaseModel):
@@ -350,6 +354,7 @@ class PreviewStillsRequest(BaseModel):
     selected_cards: list[str] = []
     card_lut_map: Optional[dict] = None
     skip_existing: bool = False
+    clip_name: Optional[str] = None
 
 # Global state for progress
 job_progress = {}
@@ -534,10 +539,13 @@ async def websocket_progress(websocket: WebSocket):
     except WebSocketDisconnect:
         pass
 
-def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, card_names: list, project_metadata: dict, quick_mode: bool, backup_dirs: list, force_overwrite: bool = False):
+def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, card_names: list, project_metadata: dict, quick_mode: bool, backup_dirs: list, force_overwrite: bool = False, copy_card_structure: bool = False):
     progress_dict = {}
     for d in dest_dirs:
         progress_dict[d] = {"status": "running", "progress": 0, "description": "Starting ingest..."}
+    for d in backup_dirs:
+        if d not in progress_dict:
+            progress_dict[d] = {"status": "running", "progress": 0, "description": "Starting 1:1 card backup..."}
     job_progress[job_id] = {"overall_status": "running", "destinations": progress_dict}
 
     # Build a helper to resolve any subfolder path back to the registered root project dir.
@@ -601,16 +609,8 @@ def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, c
                 return progress_cb
 
             project_type = project_metadata.get("project_type", "movie") if project_metadata else "movie"
-            if project_type == "series":
-                stills_dir = os.path.join(dest_dirs[0], "_inbox", "stills")
-            else:
-                stills_dir = os.path.join(dest_dirs[0], "stills")
-            if ingest_type == "sound":
-                base_folder = "ingested_audio"
-            elif project_type == "series":
-                base_folder = "_inbox"  # Series: staging area, organized later per-episode via Confirm Metadata
-            else:
-                base_folder = "ingested_raw"
+            stills_dir = os.path.join(dest_dirs[0], "stills")
+            base_folder = "ingested_audio" if ingest_type == "sound" else "ingested_raw"
             ingested_raw_dirs = []
             prefix = project_metadata.get("project_prefix") or project_metadata.get("project_code", "") if project_metadata else ""
             
@@ -626,9 +626,9 @@ def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, c
                     p = os.path.join(p, safe_c_name)
                 ingested_raw_dirs.append(p)
             
-            # For Quick Ingest, backup dirs are already in ingested_raw_dirs (via dest_dirs).
-            # No separate raw clone needed — avoids double folder structure on backup drives.
-            effective_backup_dirs = []
+            # If copy_card_structure is True, we pass backup_dirs with the card subfolder to scan_and_ingest for 1:1 raw clone
+            card_folder_name = c_name.replace(" ", "_") if c_name else (os.path.basename(src_dir) or "CARD")
+            effective_backup_dirs = [os.path.join(b_dir, card_folder_name) for b_dir in backup_dirs] if (copy_card_structure and backup_dirs) else []
 
             clips = scan_and_ingest(
                 src_dir, 
@@ -639,7 +639,8 @@ def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, c
                 card_name=safe_c_name,
                 quick_mode=quick_mode,
                 backup_dirs=effective_backup_dirs,
-                force_overwrite=force_overwrite
+                force_overwrite=force_overwrite,
+                copy_card_structure=copy_card_structure
             )
             if clips:
                 all_clips.extend(clips)
@@ -740,21 +741,24 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
         raise HTTPException(status_code=400, detail="At least one Source Directory is required")
 
     project_dirs = []
+    backup_project_dirs = []
+    
     for dest_dir in req.dest_dirs:
         project_dir = dest_dir
         if os.path.basename(dest_dir) != safe_project_title:
             project_dir = os.path.join(dest_dir, safe_project_title)
 
-        if req.project_type == "series":
-            # Series: use _inbox as staging area (only _inbox at root)
-            os.makedirs(os.path.join(project_dir, "_inbox"), exist_ok=True)
+        if req.copy_card_structure and req.backup_dirs and dest_dir in req.backup_dirs:
+            # 1:1 Card Backup: Tetap masuk dalam Folder Project
+            os.makedirs(project_dir, exist_ok=True)
+            backup_project_dirs.append(project_dir)
         else:
-            for folder in ["ingested_raw", "ingested_audio", "proxies", "stills", "export_xml", "reports", "davinci_project"]:
+            for folder in ["ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project"]:
                 os.makedirs(os.path.join(project_dir, folder), exist_ok=True)
-        project_dirs.append(project_dir)
+            os.makedirs(os.path.join(project_dir, "reports", "PDF"), exist_ok=True)
+            os.makedirs(os.path.join(project_dir, "reports", "NLE"), exist_ok=True)
+            project_dirs.append(project_dir)
         
-
-    
     job_id = str(uuid.uuid4())
 
     pm = {
@@ -768,10 +772,13 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
         "loader": req.loader or "",
         "shoot_date": req.shoot_date or "",
         "location": req.location or "",
-        "project_dirs": project_dirs
+        "project_dirs": project_dirs + backup_project_dirs
     }
-    background_tasks.add_task(run_ingest, job_id, srcs, project_dirs, req.ingest_type, cards, pm, req.quick_mode, req.backup_dirs, req.force_overwrite)
-    return {"job_id": job_id, "project_dir": project_dirs[0], "project_dirs": project_dirs}
+    # Pass backup_project_dirs specifically as backup_dirs if copy_card_structure is True
+    passed_backup_dirs = backup_project_dirs if req.copy_card_structure else req.backup_dirs
+    
+    background_tasks.add_task(run_ingest, job_id, srcs, project_dirs, req.ingest_type, cards, pm, req.quick_mode, passed_backup_dirs, req.force_overwrite, req.copy_card_structure)
+    return {"job_id": job_id, "project_dir": project_dirs[0], "project_dirs": project_dirs + backup_project_dirs}
 
 @app.get("/api/status/{job_id}")
 def get_job_status(job_id: str):
@@ -1193,6 +1200,19 @@ def update_tag(req: TagRequest):
                 if req.location is not None: c["location"] = req.location
                 if req.shoot_date is not None: c["shoot_date"] = req.shoot_date
                 
+                c["clip_id"] = c.get("id") or f"{c.get('card', 'Unknown')}_{c.get('name', '')}"
+                c["original_clip_name"] = c.get("name", "")
+                if c.get("proxy_path"):
+                    c["proxy_clip_name"] = os.path.basename(c["proxy_path"])
+                c["metadata"] = {
+                    "scene": c.get("scene", ""),
+                    "shot": c.get("shot", ""),
+                    "take": c.get("take", ""),
+                    "episode": c.get("episode", ""),
+                    "rating": c.get("rating", ""),
+                    "notes": c.get("notes", "")
+                }
+                
                 # Episode tag update: update metadata + physically move proxy/stills to new episode folder
                 if req.episode is not None:
                     old_episode = c.get("episode", "")
@@ -1518,12 +1538,10 @@ def move_clips(req: MoveClipRequest):
 def init_project(req: InitProjectRequest):
     try:
         os.makedirs(req.target_dir, exist_ok=True)
-        project_type_val = req.project_metadata.get("project_type", "movie") if req.project_metadata else "movie"
-        if project_type_val == "series":
-            os.makedirs(os.path.join(req.target_dir, "_inbox"), exist_ok=True)
-        else:
-            for sub in ["ingested_raw", "ingested_audio", "proxies", "stills", "export_xml", "reports", "davinci_project"]:
-                os.makedirs(os.path.join(req.target_dir, sub), exist_ok=True)
+        for sub in ["ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project"]:
+            os.makedirs(os.path.join(req.target_dir, sub), exist_ok=True)
+        os.makedirs(os.path.join(req.target_dir, "reports", "PDF"), exist_ok=True)
+        os.makedirs(os.path.join(req.target_dir, "reports", "NLE"), exist_ok=True)
             
         meta_path = os.path.join(req.target_dir, "metadata.json")
         if not os.path.exists(meta_path):
@@ -1678,7 +1696,7 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
                 job_progress[job_id]["description"] = f"Transcoding {base_name}... {prog}%"
 
         job_progress[job_id]["description"] = f"Transcoding {base_name}..."
-        transcode_video(src, proxy_path, quality=req.quality, resolution=req.resolution, thermal_safe=True, lut_path=req.lut, auto_cst=True, clip_info=clip_info, progress_callback=progress_cb, cancel_event=cancel_event)
+        transcode_video(src, proxy_path, quality=req.quality, resolution=req.resolution, thermal_safe=True, lut_path=req.lut, auto_cst=True, clip_info=clip_info, progress_callback=progress_cb, cancel_event=cancel_event, burn_in_metadata=req.burn_in_metadata)
         
         if cancel_event.is_set():
             job_progress[job_id] = {"status": "error", "progress": 0, "description": "Cancelled"}
@@ -1709,6 +1727,17 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
 
                         if os.path.exists(proxy_path):
                             clip["proxy_path"] = proxy_path
+                            clip["proxy_clip_name"] = os.path.basename(proxy_path)
+                            clip["original_clip_name"] = clip.get("name", "")
+                            clip["clip_id"] = clip.get("id") or f"{clip.get('card', 'Unknown')}_{clip.get('name', '')}"
+                            clip["metadata"] = {
+                                "scene": clip.get("scene", ""),
+                                "shot": clip.get("shot", ""),
+                                "take": clip.get("take", ""),
+                                "episode": clip.get("episode", ""),
+                                "rating": clip.get("rating", ""),
+                                "notes": clip.get("notes", "")
+                            }
                             
                         # Migrate orphaned still
                         old_still = clip.get("still_path")
@@ -1736,15 +1765,27 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
                     else:
                         reports_dir = os.path.join(req.dest_dir, "reports")
                         
-                    if os.path.exists(reports_dir) and meta.get("clips"):
                         try:
-                            from cli.exporters import export_html_report, export_html_editor_report, export_pdf_report, export_gallery_report
+                            pdf_dir = os.path.join(reports_dir, "PDF")
+                            csv_dir = os.path.join(reports_dir, "CSV")
+                            os.makedirs(pdf_dir, exist_ok=True)
+                            os.makedirs(csv_dir, exist_ok=True)
+                            from cli.exporters import export_html_report, export_html_editor_report, export_pdf_report, export_gallery_report, export_pdf_editor_report, export_csv
                             pm = meta.get("project_metadata")
                             export_html_report(meta["clips"], os.path.join(reports_dir, "shoot_list_report.html"), pm)
                             export_html_editor_report(meta["clips"], os.path.join(reports_dir, "shoot_list_report_editor.html"), pm)
-                            export_pdf_report(meta["clips"], os.path.join(reports_dir, "DIT_Report.pdf"), pm)
                             export_gallery_report(meta["clips"], os.path.join(reports_dir, "gallery_report.html"), pm)
-                            export_pdf_editor_report(meta["clips"], os.path.join(reports_dir, "Editor_Scene_Report.pdf"), pm)
+                            export_pdf_report(meta["clips"], os.path.join(pdf_dir, "DIT_Report.pdf"), pm)
+                            export_pdf_editor_report(meta["clips"], os.path.join(pdf_dir, "Editor_Scene_Report.pdf"), pm)
+                            export_csv(meta["clips"], os.path.join(csv_dir, "DIT_Report.csv"), pm)
+                            export_csv(meta["clips"], os.path.join(csv_dir, "Editor_Scene_Report.csv"), pm)
+                            for stray_f in ["DIT_Report.pdf", "Editor_Scene_Report.pdf"]:
+                                stray_p = os.path.join(reports_dir, stray_f)
+                                if os.path.exists(stray_p):
+                                    try:
+                                        os.remove(stray_p)
+                                    except Exception:
+                                        pass
                         except Exception as export_e:
                             print(f"Warning: Could not regenerate reports: {export_e}", file=sys.stderr)
         except Exception as meta_e:
@@ -1819,6 +1860,18 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     c["renamed_to"] = generate_proxy_filename(c, True, suffix="", template=rename_template)
                 else:
                     c.pop("renamed_to", None)
+                
+                c["clip_id"] = c.get("id") or f"{c.get('card', 'Unknown')}_{c.get('name', '')}"
+                c["original_clip_name"] = c.get("name", "")
+                c["proxy_clip_name"] = f"{proxy_basename}.mov"
+                c["metadata"] = {
+                    "scene": c.get("scene", ""),
+                    "shot": c.get("shot", ""),
+                    "take": c.get("take", ""),
+                    "episode": c.get("episode", ""),
+                    "rating": c.get("rating", ""),
+                    "notes": c.get("notes", "")
+                }
                 
                 # Structure Logic
                 card = c.get("card", "")
@@ -1931,60 +1984,51 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 
                 import shutil
                 
-                # Migrate orphaned proxies instead of deleting them if target path changed
+                # ── CLEANUP OLD PROXIES & STILLS IF TAGS/FILENAME CHANGED ──
                 old_proxy = c.get("proxy_path")
-                if old_proxy and old_proxy != proxy_path:
-                    if os.path.exists(old_proxy):
-                        try:
-                            os.makedirs(os.path.dirname(proxy_path), exist_ok=True)
-                            shutil.move(old_proxy, proxy_path)
-                        except Exception:
-                            pass
-                    c["proxy_path"] = proxy_path
-
+                if old_proxy and old_proxy != proxy_path and os.path.exists(old_proxy):
+                    try:
+                        os.remove(old_proxy)
+                    except Exception as e:
+                        print(f"Warning: Failed to remove old proxy {old_proxy}: {e}")
+                
                 old_symlink = c.get("proxy_path_symlink")
-                if old_symlink and old_symlink != symlink_path:
-                    if os.path.exists(old_symlink):
-                        try:
-                            os.remove(old_symlink)
-                        except Exception:
-                            pass
-                    c["proxy_path_symlink"] = symlink_path
+                if old_symlink and old_symlink != symlink_path and os.path.exists(old_symlink):
+                    try:
+                        os.remove(old_symlink)
+                    except Exception as e:
+                        print(f"Warning: Failed to remove old symlink {old_symlink}: {e}")
                         
-                # Migrate orphaned stills instead of deleting them
-                for key in ["still_paths", "preview_still_paths"]:
-                    paths = c.get(key, {})
-                    if isinstance(paths, dict):
-                        for k, v in list(paths.items()):
-                            if v:
-                                new_v = os.path.join(still_base_path, os.path.basename(v))
-                                if v != new_v:
-                                    if os.path.exists(v):
-                                        try:
-                                            os.makedirs(os.path.dirname(new_v), exist_ok=True)
-                                            shutil.move(v, new_v)
-                                        except Exception:
-                                            pass
-                                    c[key][k] = new_v
-                                    
-                for key in ["ingest_still_path", "preview_still_path", "still_path"]:
-                    old_path = c.get(key)
-                    if old_path:
-                        new_path = os.path.join(still_base_path, os.path.basename(old_path))
-                        if old_path != new_path:
-                            if os.path.exists(old_path):
-                                try:
-                                    os.makedirs(os.path.dirname(new_path), exist_ok=True)
-                                    shutil.move(old_path, new_path)
-                                except Exception:
-                                    pass
-                            c[key] = new_path
+                # Clean up old stills with outdated names
+                old_stills = c.get("still_paths")
+                if isinstance(old_stills, dict):
+                    for k, v in list(old_stills.items()):
+                        if v and os.path.exists(v) and not os.path.basename(v).startswith(proxy_basename):
+                            try:
+                                os.remove(v)
+                            except Exception:
+                                pass
                             
                 # Check skip existing based on the NEW target path
                 if skip_existing and os.path.exists(proxy_path) and os.path.getsize(proxy_path) > 0:
                     c["proxy_path"] = proxy_path
+                    c["proxy_clip_name"] = os.path.basename(proxy_path)
+                    c["original_clip_name"] = c.get("name", "")
+                    c["clip_id"] = c.get("id") or f"{card}_{c.get('name', '')}"
+                    c["metadata"] = {
+                        "scene": c.get("scene", ""),
+                        "shot": c.get("shot", ""),
+                        "take": c.get("take", ""),
+                        "episode": c.get("episode", ""),
+                        "rating": c.get("rating", ""),
+                        "notes": c.get("notes", "")
+                    }
                     if symlink_path:
                         c["proxy_path_symlink"] = symlink_path
+                    
+                    # Atomic save per clip
+                    export_json(clips, metadata_path, data.get("project_metadata"), preserve_backend_paths=False)
+                    
                     base_prog = (idx / len(clips)) * 100
                     update_state("running", base_prog + (100/len(clips)), f"Skipping {clip_name} (Already exists)")
                     transcode_log.append({"clip": clip_name, "status": "skipped"})
@@ -2152,6 +2196,10 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         else:
                             c["still_paths"] = stills
                         c["still_path"] = c["still_paths"].get("lut1") or c["still_paths"].get("log") or log_path
+                        
+                    # ── ATOMIC PER-CLIP IMMEDIATE METADATA SAVE ──
+                    export_json(clips, metadata_path, data.get("project_metadata"), preserve_backend_paths=False)
+                    
                     transcode_log.append({"clip": clip_name, "status": "success"})
                 else:
                     failed_count += 1
@@ -2228,6 +2276,18 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     c["renamed_to"] = generate_proxy_filename(c, True, suffix="", template=rename_template)
                 else:
                     c.pop("renamed_to", None)
+                
+                c["clip_id"] = c.get("id") or f"{c.get('card', 'Unknown')}_{c.get('name', '')}"
+                c["original_clip_name"] = c.get("name", "")
+                c["proxy_clip_name"] = f"{proxy_basename}.mov"
+                c["metadata"] = {
+                    "scene": c.get("scene", ""),
+                    "shot": c.get("shot", ""),
+                    "take": c.get("take", ""),
+                    "episode": c.get("episode", ""),
+                    "rating": c.get("rating", ""),
+                    "notes": c.get("notes", "")
+                }
                 
                 card = c.get("card", "")
                 if not card:
@@ -2402,14 +2462,28 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
         reports_dir = os.path.join(dest_dir, "reports")
         if os.path.exists(reports_dir):
             try:
-                from cli.exporters import export_html_report, export_html_editor_report, export_pdf_report, export_gallery_report
-                export_html_report(clips, os.path.join(reports_dir, "shoot_list_report.html"), data.get("project_metadata"))
-                export_html_editor_report(clips, os.path.join(reports_dir, "shoot_list_report_editor.html"), data.get("project_metadata"))
-                export_pdf_report(clips, os.path.join(reports_dir, "DIT_Report.pdf"), data.get("project_metadata"))
-                export_gallery_report(clips, os.path.join(reports_dir, "gallery_report.html"), data.get("project_metadata"))
-                export_pdf_editor_report(clips, os.path.join(reports_dir, "Editor_Scene_Report.pdf"), data.get("project_metadata"))
+                pdf_dir = os.path.join(reports_dir, "PDF")
+                csv_dir = os.path.join(reports_dir, "CSV")
+                os.makedirs(pdf_dir, exist_ok=True)
+                os.makedirs(csv_dir, exist_ok=True)
+                from cli.exporters import export_html_report, export_html_editor_report, export_pdf_report, export_gallery_report, export_pdf_editor_report, export_csv
+                pm = data.get("project_metadata")
+                export_html_report(clips, os.path.join(reports_dir, "shoot_list_report.html"), pm)
+                export_html_editor_report(clips, os.path.join(reports_dir, "shoot_list_report_editor.html"), pm)
+                export_gallery_report(clips, os.path.join(reports_dir, "gallery_report.html"), pm)
+                export_pdf_report(clips, os.path.join(pdf_dir, "DIT_Report.pdf"), pm)
+                export_pdf_editor_report(clips, os.path.join(pdf_dir, "Editor_Scene_Report.pdf"), pm)
+                export_csv(clips, os.path.join(csv_dir, "DIT_Report.csv"), pm)
+                export_csv(clips, os.path.join(csv_dir, "Editor_Scene_Report.csv"), pm)
+                for stray_f in ["DIT_Report.pdf", "Editor_Scene_Report.pdf"]:
+                    stray_p = os.path.join(reports_dir, stray_f)
+                    if os.path.exists(stray_p):
+                        try:
+                            os.remove(stray_p)
+                        except Exception:
+                            pass
             except Exception as e:
-                print(f"Warning: Failed to regenerate reports after preview stills: {e}")
+                print(f"Warning: Failed to regenerate reports after transcode: {e}")
         
         final_msg = f"Completed ({len(clips) - failed_count}/{len(clips)} successful)"
         if failed_count > 0:
@@ -2491,7 +2565,7 @@ async def start_transcode_single(req: TranscodeSingleRequest, background_tasks: 
     background_tasks.add_task(run_transcode_single, job_id, req)
     return {"job_id": job_id}
 
-def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_type: str, stills_structure: str, selected_cards: list, card_lut_map: dict, skip_existing: bool):
+def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_type: str, stills_structure: str, selected_cards: list, card_lut_map: dict, skip_existing: bool, clip_name: Optional[str] = None):
     try:
         metadata_path = os.path.join(dest_dir, "metadata.json")
         with open(metadata_path, 'r') as f:
@@ -2499,9 +2573,7 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             
         clips = data.get("clips", [])
         
-        total = len([c for c in clips if c.get("card", "") in selected_cards])
-        count = 0
-        
+        target_clips = []
         for c in clips:
             card = c.get("card", "")
             if not card:
@@ -2519,16 +2591,29 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                     brand = c.get("camera_brand")
                     card = brand if brand else "Unknown_Card"
                     
-            if card not in selected_cards:
+            if selected_cards and card not in selected_cards:
+                prefix = data.get("project_metadata", {}).get("project_prefix") or data.get("project_metadata", {}).get("project_code", "")
+                if f"{prefix}_{card}" not in selected_cards and card.replace(f"{prefix}_", "") not in selected_cards:
+                    continue
+                    
+            if clip_name and c.get("name") != clip_name and os.path.basename(c.get("ingested_path", "")) != clip_name:
                 continue
                 
+            target_clips.append(c)
+        
+        total = len(target_clips)
+        count = 0
+        single_clip_res = None
+        
+        for c in target_clips:
             count += 1
-            clip_name = c["name"]
-            job_progress[job_id] = {"status": "running", "progress": (count/total)*100, "description": f"Grabbing stills for {clip_name}..."}
+            clip_name_str = c["name"]
+            job_progress[job_id] = {"status": "running", "progress": (count/total)*100 if total > 0 else 100, "description": f"Grabbing stills for {clip_name_str}..."}
             
             pm = data.get("project_metadata", {})
             project_prefix = pm.get("project_prefix") or pm.get("project_code", "")
             clip_prefix = c.get("original_prefix", project_prefix)
+            card = c.get("card", "")
             card_folder = f"{clip_prefix}_{card}" if clip_prefix and not card.startswith(clip_prefix) else card
             
             raw_scene = str(c.get("scene", "")).strip().replace("/", "-").replace("\\", "-")
@@ -2538,21 +2623,15 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             
             scene_folder_parts = []
             if raw_scene:
-                scene_name = f"{clip_prefix}_Scene_{raw_scene}" if clip_prefix else f"Scene_{raw_scene}"
+                scene_name = f"Scene_{raw_scene}"
                 scene_folder_parts.append(scene_name)
                 if raw_shot and isolate:
-                    shot_name = f"{clip_prefix}_Shot_{raw_shot}" if clip_prefix else f"Shot_{raw_shot}"
+                    shot_name = f"Shot_{raw_shot}"
                     scene_folder_parts.append(shot_name)
             scene_folder_name = os.path.join(*scene_folder_parts) if scene_folder_parts else ""
             take_folder_name  = f"Take_{raw_take}" if raw_take else ""
             
-            clip_ep = c.get("episode_folder")
-            if clip_ep:
-                curr_stills_dir = os.path.join(dest_dir, clip_ep, "stills")
-            elif project_type == "series":
-                curr_stills_dir = os.path.join(dest_dir, "_inbox", "stills")
-            else:
-                curr_stills_dir = os.path.join(dest_dir, "stills")
+            curr_stills_dir = os.path.join(dest_dir, "stills")
             
             if stills_structure == "by_card":
                 if scene_folder_name:
@@ -2723,6 +2802,8 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                 if stills.get("log") and not c.get("ingest_still_path"):
                     c["ingest_still_path"] = stills["log"]
                 
+                single_clip_res = c
+                
         export_json(clips, metadata_path, data.get("project_metadata"), preserve_backend_paths=False)
         
         # Regenerate gallery report if it exists to update gallery images
@@ -2734,7 +2815,12 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             except Exception as e:
                 print(f"Warning: Failed to regenerate reports after preview stills: {e}")
                 
-        job_progress[job_id] = {"status": "completed", "progress": 100, "description": "Preview Stills completed!"}
+        job_progress[job_id] = {
+            "status": "completed", 
+            "progress": 100, 
+            "description": "Preview Stills completed!",
+            "single_clip": single_clip_res if clip_name else None
+        }
     except Exception as e:
         job_progress[job_id] = {"status": "error", "progress": 0, "description": str(e)}
 
@@ -2752,7 +2838,8 @@ def start_preview_stills(req: PreviewStillsRequest, background_tasks: Background
         req.stills_structure,
         req.selected_cards,
         req.card_lut_map,
-        req.skip_existing
+        req.skip_existing,
+        req.clip_name
     )
     return {"job_id": job_id}
 
@@ -2837,66 +2924,48 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
             # Use original prefix if this is a moved clip, otherwise use current project's prefix
             clip_prefix = c.get("original_prefix", prefix)
             
-            # Build Scene/Take subfolder parts with prefix
+            # Build subfolder hierarchy inside the card folder
             subfolder_parts = []
+            project_type_val = req.project_type or "movie"
+            
+            if project_type_val == "series" and episode:
+                ep_clean = str(episode).strip()
+                if ep_clean.startswith("Episode_"):
+                    ep_folder = ep_clean
+                elif ep_clean.startswith("Eps_"):
+                    ep_folder = f"Episode_{ep_clean[4:]}"
+                else:
+                    ep_folder = f"Episode_{ep_clean}"
+                subfolder_parts.append(ep_folder)
+                c["episode_folder"] = ep_folder
+            else:
+                c["episode_folder"] = None
+                
             if scene:
-                scene_name = f"{clip_prefix}_Scene_{scene}" if clip_prefix else f"Scene_{scene}"
+                scene_name = f"Scene_{scene}"
                 subfolder_parts.append(scene_name)
                 if shot and isolate:
-                    shot_name = f"{clip_prefix}_Shot_{shot}" if clip_prefix else f"Shot_{shot}"
+                    shot_name = f"Shot_{shot}"
                     subfolder_parts.append(shot_name)
                     
             subfolder = os.path.join(*subfolder_parts) if subfolder_parts else ""
-            
             card_folder = f"{clip_prefix}_{card}" if clip_prefix and not card.startswith(clip_prefix) else card
             
-            # Determine base destination dirs based on project type and episode tag
-            project_type_val = req.project_type or "movie"
-            ep_code = clip_prefix or prefix
-            if project_type_val == "series" and episode:
-                # Sanitize episode string to avoid double prefixing like TSTH_Eps_TSTH_Eps_001
-                ep_clean = str(episode).strip()
-                if ep_code and ep_clean.startswith(f"{ep_code}_"):
-                    ep_clean = ep_clean[len(f"{ep_code}_"):]
-                if ep_clean.startswith("Eps_"):
-                    ep_clean = ep_clean[4:]
-                if ep_clean.startswith("Episode_"):
-                    ep_clean = ep_clean[8:]
-                
-                episode_folder = f"{ep_code}_Eps_{ep_clean}" if ep_code else f"Eps_{ep_clean}"
-                ep_base = os.path.join(req.dest_dir, episode_folder)
-                raw_base = os.path.join(ep_base, "ingested_raw")
-                proxy_base = os.path.join(ep_base, "proxies")
-                stills_base = os.path.join(ep_base, "stills")
-                # Mark episode assignment on clip
-                c["episode_folder"] = episode_folder
-            else:
-                c["episode_folder"] = None
-                if project_type_val == "series":
-                    raw_base = os.path.join(req.dest_dir, "_inbox")
-                    proxy_base = os.path.join(req.dest_dir, "_inbox", "proxies")
-                    stills_base = os.path.join(req.dest_dir, "_inbox", "stills")
-                else:
-                    raw_base = os.path.join(req.dest_dir, "ingested_raw")
-                    proxy_base = os.path.join(req.dest_dir, "proxies")
-                    stills_base = os.path.join(req.dest_dir, "stills")
+            raw_base = os.path.join(req.dest_dir, "ingested_raw")
+            proxy_base = os.path.join(req.dest_dir, "proxies")
+            stills_base = os.path.join(req.dest_dir, "stills")
 
             def move_file(current_path, base_dir, subfolder):
                 if not current_path:
                     return current_path
                 
-                # Self-healing: if file was aggressively salvaged to _inbox due to a previous bug
                 if not os.path.exists(current_path):
-                    if project_type_val == "series" and current_path.startswith(req.dest_dir):
-                        rel_path = current_path[len(req.dest_dir):].lstrip(os.sep).replace("\\", "/")
-                        if rel_path.startswith("ingested_raw/"):
-                            salvaged = os.path.join(req.dest_dir, "_inbox", rel_path[len("ingested_raw/"):])
-                            if os.path.exists(salvaged):
-                                current_path = salvaged
-                        elif rel_path.startswith("proxies/") or rel_path.startswith("stills/"):
-                            salvaged = os.path.join(req.dest_dir, "_inbox", rel_path)
-                            if os.path.exists(salvaged):
-                                current_path = salvaged
+                    # Check if file is already in the target or under base_dir
+                    filename_only = os.path.basename(current_path)
+                    for root_check, _, files_check in os.walk(base_dir):
+                        if filename_only in files_check:
+                            current_path = os.path.join(root_check, filename_only)
+                            break
 
                 if not os.path.exists(current_path):
                     return current_path
@@ -2921,7 +2990,7 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                         return current_path
                 return target_path
                 
-            # Move RAW (from _inbox or ingested_raw to episode/ingested_raw)
+            # Move RAW
             if c.get("ingested_path"):
                 c["ingested_path"] = move_file(c["ingested_path"], raw_base, subfolder)
                 
@@ -2930,19 +2999,18 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                 c["proxy_path"] = move_file(c["proxy_path"], proxy_base, subfolder)
                 c["proxy_path_symlink"] = None
                 
-            # Move Stills — handle both new-style still_paths dict and legacy single still_path
+            # Move Stills
             for dict_key in ["still_paths", "preview_still_paths"]:
                 if c.get(dict_key) and isinstance(c[dict_key], dict):
                     for k, p in list(c[dict_key].items()):
                         if p:
                             c[dict_key][k] = move_file(p, stills_base, subfolder)
 
-            # Always move still_path and ingest_still_path (even if still_paths dict is absent/empty)
             for key in ["still_path", "preview_still_path", "ingest_still_path"]:
                 if c.get(key):
                     c[key] = move_file(c[key], stills_base, subfolder)
 
-        # Save metadata again since paths might have changed
+        # Save metadata again since paths have changed
         data["clips"] = clips
         try:
             with open(metadata_path, "w") as f:
@@ -2952,52 +3020,6 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
             
         project_metadata = data.get("project_metadata", {})
         
-        # --- PHYSICAL FOLDER CLEANUP & SALVAGE ---
-        try:
-            active_episodes = {c.get("episode_folder") for c in clips if c.get("episode_folder")}
-            
-            def robust_merge_and_delete(src_base, dst_base):
-                if not os.path.exists(src_base):
-                    return
-                for root, _, files in os.walk(src_base):
-                    for file in files:
-                        src_file = os.path.join(root, file)
-                        rel_path = os.path.relpath(src_file, src_base)
-                        dst_file = os.path.join(dst_base, rel_path)
-                        os.makedirs(os.path.dirname(dst_file), exist_ok=True)
-                        if not os.path.exists(dst_file):
-                            try:
-                                shutil.move(src_file, dst_file)
-                            except Exception as e:
-                                print(f"Warning: Could not salvage {src_file}: {e}")
-            
-            inbox_dir = os.path.join(req.dest_dir, "_inbox")
-            
-            for item in os.listdir(req.dest_dir):
-                item_path = os.path.join(req.dest_dir, item)
-                # Check if it's an episode folder (contains 'Eps_') and is NOT active
-                if os.path.isdir(item_path) and "Eps_" in item and item not in active_episodes:
-                    print(f"Cleanup: Found orphaned episode folder {item}, salvaging contents...")
-                    
-                    # Salvage ingested_raw directly into _inbox
-                    raw_dir = os.path.join(item_path, "ingested_raw")
-                    robust_merge_and_delete(raw_dir, inbox_dir)
-                    
-                    # Salvage proxies and stills into _inbox/proxies and _inbox/stills
-                    for sub in ["proxies", "stills"]:
-                        src_sub = os.path.join(item_path, sub)
-                        dst_sub = os.path.join(inbox_dir, sub)
-                        robust_merge_and_delete(src_sub, dst_sub)
-                        
-                    # Delete the orphaned folder
-                    try:
-                        shutil.rmtree(item_path)
-                    except Exception as e:
-                        print(f"Warning: Could not remove orphaned dir {item_path}: {e}")
-        except Exception as e:
-            print(f"Warning: Physical folder cleanup failed: {e}")
-        # --- END FOLDER CLEANUP ---
-            
         audio_clips = []
         audio_metadata_path = os.path.join(req.dest_dir, "audio_metadata.json")
         if os.path.exists(audio_metadata_path):
@@ -3005,7 +3027,7 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                 audio_data = json.load(f)
                 audio_clips = audio_data.get("clips", [])
 
-        # Move any .mhl files sitting in _inbox or subfolders to root project
+        # Move any .mhl files sitting in subfolders to root project
         for root_path, dirs, files in os.walk(req.dest_dir):
             for file in files:
                 if file.endswith(".mhl") and root_path != req.dest_dir:
@@ -3015,8 +3037,55 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                         shutil.move(src_mhl, dst_mhl)
                     except Exception as e:
                         print(f"Notice: MHL move skipped: {e}")
+
+        # Setup standard output directories
+        root_reports_dir = os.path.join(req.dest_dir, "reports")
+        pdf_reports_dir = os.path.join(root_reports_dir, "PDF")
+        csv_reports_dir = os.path.join(root_reports_dir, "CSV")
+        nle_exports_dir = os.path.join(root_reports_dir, "NLE")
+        root_xml_dir = os.path.join(req.dest_dir, "export_xml")
+        root_davinci_dir = os.path.join(req.dest_dir, "davinci_project")
+        
+        for d in [root_reports_dir, pdf_reports_dir, csv_reports_dir, nle_exports_dir, root_xml_dir, root_davinci_dir]:
+            os.makedirs(d, exist_ok=True)
+
+        # 1. Global NLE Timelines
+        export_edl(clips, os.path.join(nle_exports_dir, "timeline.edl"))
+        export_edl(clips, os.path.join(root_xml_dir, "timeline.edl"))
+        export_fcpxml(clips, os.path.join(nle_exports_dir, "timeline_ok.fcpxml"), ok_only=True, audio_clips_data=audio_clips)
+        export_fcpxml(clips, os.path.join(root_xml_dir, "timeline_ok.fcpxml"), ok_only=True, audio_clips_data=audio_clips)
+        export_fcpxml(clips, os.path.join(nle_exports_dir, "timeline_all.fcpxml"), ok_only=False, audio_clips_data=audio_clips)
+        export_fcpxml(clips, os.path.join(root_xml_dir, "timeline_all.fcpxml"), ok_only=False, audio_clips_data=audio_clips)
+        export_premiere_xml(clips, os.path.join(nle_exports_dir, "timeline_ok.xml"), ok_only=True, audio_clips_data=audio_clips)
+        export_premiere_xml(clips, os.path.join(root_xml_dir, "timeline_ok.xml"), ok_only=True, audio_clips_data=audio_clips)
+        export_premiere_xml(clips, os.path.join(nle_exports_dir, "timeline_all.xml"), ok_only=False, audio_clips_data=audio_clips)
+        export_premiere_xml(clips, os.path.join(root_xml_dir, "timeline_all.xml"), ok_only=False, audio_clips_data=audio_clips)
+
+        # 2. Global Reports (HTML, PDF, CSV)
+        export_html_report(clips, os.path.join(root_reports_dir, "shoot_list_report.html"), project_metadata)
+        export_html_editor_report(clips, os.path.join(root_reports_dir, "shoot_list_report_editor.html"), project_metadata)
+        from cli.exporters import export_gallery_report, export_csv
+        export_gallery_report(clips, os.path.join(root_reports_dir, "gallery_report.html"), project_metadata)
+        export_csv(clips, os.path.join(csv_reports_dir, "DIT_Report.csv"), project_metadata)
+        export_csv(clips, os.path.join(csv_reports_dir, "Editor_Scene_Report.csv"), project_metadata)
+        try:
+            export_pdf_report(clips, os.path.join(pdf_reports_dir, "DIT_Report.pdf"), project_metadata)
+        except Exception as e:
+            print(f"Warning: PDF export failed: {e}")
+        try:
+            export_pdf_editor_report(clips, os.path.join(pdf_reports_dir, "Editor_Scene_Report.pdf"), project_metadata)
+        except Exception as e:
+            print(f"Warning: Editor PDF export failed: {e}")
             
-        # If Series, ONLY generate per-episode folders & reports
+        for stray_f in ["DIT_Report.pdf", "Editor_Scene_Report.pdf"]:
+            stray_p = os.path.join(root_reports_dir, stray_f)
+            if os.path.exists(stray_p):
+                try:
+                    os.remove(stray_p)
+                except Exception:
+                    pass
+
+        # 3. Series Per-Episode Reports & Timelines (if Series)
         if req.project_type == "series":
             episodes = {}
             for c in clips:
@@ -3028,85 +3097,14 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                 episodes[ep].append(c)
 
             for ep_folder, ep_clips in episodes.items():
-                ep_base = os.path.join(req.dest_dir, ep_folder)
-                ep_reports_dir = os.path.join(ep_base, "reports")
-                ep_xml_dir = os.path.join(ep_base, "export_xml")
-                ep_davinci_dir = os.path.join(ep_base, "davinci_project")
-                os.makedirs(ep_reports_dir, exist_ok=True)
-                os.makedirs(ep_xml_dir, exist_ok=True)
-                os.makedirs(ep_davinci_dir, exist_ok=True)
-
-                export_edl(ep_clips, os.path.join(ep_xml_dir, "timeline.edl"))
-                export_fcpxml(ep_clips, os.path.join(ep_xml_dir, "timeline_ok.fcpxml"), ok_only=True, audio_clips_data=audio_clips)
-                export_fcpxml(ep_clips, os.path.join(ep_xml_dir, "timeline_all.fcpxml"), ok_only=False, audio_clips_data=audio_clips)
-                export_premiere_xml(ep_clips, os.path.join(ep_xml_dir, "timeline_ok.xml"), ok_only=True, audio_clips_data=audio_clips)
-                export_premiere_xml(ep_clips, os.path.join(ep_xml_dir, "timeline_all.xml"), ok_only=False, audio_clips_data=audio_clips)
-
-                export_html_report(ep_clips, os.path.join(ep_reports_dir, "shoot_list_report.html"), project_metadata)
-                export_html_editor_report(ep_clips, os.path.join(ep_reports_dir, "shoot_list_report_editor.html"), project_metadata)
-                from cli.exporters import export_gallery_report
-                export_gallery_report(ep_clips, os.path.join(ep_reports_dir, "gallery_report.html"), project_metadata)
+                export_fcpxml(ep_clips, os.path.join(nle_exports_dir, f"{ep_folder}_timeline_ok.fcpxml"), ok_only=True, audio_clips_data=audio_clips)
+                export_fcpxml(ep_clips, os.path.join(nle_exports_dir, f"{ep_folder}_timeline_all.fcpxml"), ok_only=False, audio_clips_data=audio_clips)
+                export_html_report(ep_clips, os.path.join(root_reports_dir, f"{ep_folder}_shoot_list_report.html"), project_metadata)
+                export_csv(ep_clips, os.path.join(csv_reports_dir, f"{ep_folder}_DIT_Report.csv"), project_metadata)
                 try:
-                    export_pdf_report(ep_clips, os.path.join(ep_reports_dir, "DIT_Report.pdf"), project_metadata)
+                    export_pdf_report(ep_clips, os.path.join(pdf_reports_dir, f"{ep_folder}_DIT_Report.pdf"), project_metadata)
                 except Exception as e:
-                    print(f"Warning: PDF export failed for {ep_folder}: {e}")
-                try:
-                    export_pdf_editor_report(ep_clips, os.path.join(ep_reports_dir, "Editor_Scene_Report.pdf"), project_metadata)
-                except Exception as e:
-                    print(f"Warning: Editor PDF export failed for {ep_folder}: {e}")
-            
-            # Generate Global Gallery for Series (so the Gallery tab shows all clips)
-            root_reports_dir = os.path.join(req.dest_dir, "_inbox", "reports")
-            os.makedirs(root_reports_dir, exist_ok=True)
-            from cli.exporters import export_gallery_report
-            export_gallery_report(clips, os.path.join(root_reports_dir, "gallery_report.html"), project_metadata)
-            
-            # Root cleanup for Series projects: clean up legacy global folders
-            for folder in ["export_xml", "reports", "davinci_project"]:
-                folder_path = os.path.join(req.dest_dir, folder)
-                if os.path.exists(folder_path):
-                    shutil.rmtree(folder_path, ignore_errors=True)
-            
-            for folder in ["ingested_raw", "ingested_audio", "proxies", "stills"]:
-                folder_path = os.path.join(req.dest_dir, folder)
-                if os.path.exists(folder_path):
-                    try:
-                        # Map root "ingested_raw" to "_inbox" instead of "_inbox/ingested_raw"
-                        # to match the inbox structure where media is dumped.
-                        # Wait, earlier I salvaged orphaned `ingested_raw` to `_inbox` directly.
-                        # Actually, robust_merge_and_delete(folder_path, inbox_dir) is correct.
-                        dst_sub = os.path.join(req.dest_dir, "_inbox", folder) if folder != "ingested_raw" else os.path.join(req.dest_dir, "_inbox")
-                        robust_merge_and_delete(folder_path, dst_sub)
-                        shutil.rmtree(folder_path, ignore_errors=True)
-                    except Exception as e:
-                        print(f"Notice: Root salvage skipped for {folder}: {e}")
-        else:
-            # Movie: generate root reports & xmls
-            root_reports_dir = os.path.join(req.dest_dir, "reports")
-            root_xml_dir = os.path.join(req.dest_dir, "export_xml")
-            root_davinci_dir = os.path.join(req.dest_dir, "davinci_project")
-            os.makedirs(root_reports_dir, exist_ok=True)
-            os.makedirs(root_xml_dir, exist_ok=True)
-            os.makedirs(root_davinci_dir, exist_ok=True)
-
-            export_edl(clips, os.path.join(root_xml_dir, "timeline.edl"))
-            export_fcpxml(clips, os.path.join(root_xml_dir, "timeline_ok.fcpxml"), ok_only=True, audio_clips_data=audio_clips)
-            export_fcpxml(clips, os.path.join(root_xml_dir, "timeline_all.fcpxml"), ok_only=False, audio_clips_data=audio_clips)
-            export_premiere_xml(clips, os.path.join(root_xml_dir, "timeline_ok.xml"), ok_only=True, audio_clips_data=audio_clips)
-            export_premiere_xml(clips, os.path.join(root_xml_dir, "timeline_all.xml"), ok_only=False, audio_clips_data=audio_clips)
-
-            export_html_report(clips, os.path.join(root_reports_dir, "shoot_list_report.html"), project_metadata)
-            export_html_editor_report(clips, os.path.join(root_reports_dir, "shoot_list_report_editor.html"), project_metadata)
-            from cli.exporters import export_gallery_report
-            export_gallery_report(clips, os.path.join(root_reports_dir, "gallery_report.html"), project_metadata)
-            try:
-                export_pdf_report(clips, os.path.join(root_reports_dir, "DIT_Report.pdf"), project_metadata)
-            except Exception as e:
-                print(f"Warning: Root PDF export failed: {e}")
-            try:
-                export_pdf_editor_report(clips, os.path.join(root_reports_dir, "Editor_Scene_Report.pdf"), project_metadata)
-            except Exception as e:
-                print(f"Warning: Root Editor PDF export failed: {e}")
+                    print(f"Warning: Episode PDF export failed for {ep_folder}: {e}")
 
         job_progress[job_id] = {"status": "completed", "progress": 100, "description": "Export completed!"}
         
@@ -3178,51 +3176,118 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
             sc = c.get("scene", "")
             sh = c.get("shot", "")
             card = c.get("card", "Unknown_Card")
-            
+            project_title = pm.get("project_title") or pm.get("project_prefix", "")
+            # Ensure safe folder name without invalid characters
+            safe_title = "".join([c for c in project_title if c.isalnum() or c in (' ', '_', '-')]).strip()
+            card_with_title = f"{safe_title}_{card}" if safe_title else card
+
             subfolder = ""
             if req.report_type == 'editor':
-                # For editor report, group by Scene inside the Editor Folder
                 editor_folder_name = f"Editor_Scene_Report{ep_suffix}"
-                subfolder = os.path.join(editor_folder_name)
-                if ep: subfolder = os.path.join(subfolder, f"Eps_{ep}")
-                if sc: subfolder = os.path.join(subfolder, f"Scene_{sc}")
-                if sh: subfolder = os.path.join(subfolder, f"Shot_{sh}")
+                subfolder = os.path.join(editor_folder_name, card_with_title)
             elif req.report_type == 'daily':
-                # For daily, group by Card inside the Daily Folder
                 safe_date = target_date.strftime("%Y-%m-%d")
                 daily_folder_name = f"DIT_Report_Harian_{safe_date}{ep_suffix}"
-                subfolder = os.path.join(daily_folder_name, card)
-                if ep: subfolder = os.path.join(subfolder, f"Eps_{ep}")
-                if sc: subfolder = os.path.join(subfolder, f"Scene_{sc}")
-                if sh: subfolder = os.path.join(subfolder, f"Shot_{sh}")
+                subfolder = os.path.join(daily_folder_name, card_with_title)
             else:
-                # For global, group by Card inside the Global Folder
                 global_folder_name = f"DIT_Report_Global{ep_suffix}"
-                subfolder = os.path.join(global_folder_name, card)
-                if ep: subfolder = os.path.join(subfolder, f"Eps_{ep}")
-                if sc: subfolder = os.path.join(subfolder, f"Scene_{sc}")
-                if sh: subfolder = os.path.join(subfolder, f"Shot_{sh}")
+                subfolder = os.path.join(global_folder_name, card_with_title)
                 
             dest_folder = os.path.join(req.target_dir, subfolder)
             os.makedirs(dest_folder, exist_ok=True)
             
-            if req.copy_raw and c.get("original_path"):
-                src_raw = c["original_path"]
-                if os.path.exists(src_raw):
+            def _heal_path(p):
+                if not p or os.path.exists(p): return p
+                parts = p.replace('\\', '/').split('/')
+                for marker in ['_inbox', 'ingested_raw', 'proxies', 'stills']:
+                    if marker in parts:
+                        idx = parts.index(marker)
+                        full1 = os.path.join(req.dest_dir, '/'.join(parts[idx:]))
+                        if os.path.exists(full1): return full1
+                        if idx > 0:
+                            full2 = os.path.join(req.dest_dir, '/'.join(parts[idx-1:]))
+                            if os.path.exists(full2): return full2
+                return p
+            
+            if req.copy_raw:
+                raw_candidate = c.get("path") or c.get("ingested_path") or c.get("original_path")
+                src_raw = _heal_path(raw_candidate)
+                if src_raw and os.path.exists(src_raw):
                     try:
-                        raw_folder = os.path.join(dest_folder, "ingest_raw")
+                        raw_folder = os.path.join(dest_folder, "RAW")
+                        
+                        # Add scene folder for RAW to prevent clutter
+                        if sc:
+                            project_prefix = pm.get("project_prefix") or pm.get("project_code", "")
+                            clip_prefix = c.get("original_prefix", project_prefix)
+                            scene_name = f"{clip_prefix}_Scene_{sc}" if clip_prefix else f"Scene_{sc}"
+                            raw_folder = os.path.join(raw_folder, scene_name)
+                        else:
+                            raw_folder = os.path.join(raw_folder, "No_Scene")
+                            
                         os.makedirs(raw_folder, exist_ok=True)
-                        shutil.copy2(src_raw, os.path.join(raw_folder, os.path.basename(src_raw)))
+                        dest_raw = os.path.join(raw_folder, os.path.basename(src_raw))
+                        if os.path.isdir(src_raw):
+                            if os.path.exists(dest_raw): shutil.rmtree(dest_raw)
+                            shutil.copytree(src_raw, dest_raw)
+                        else:
+                            shutil.copy2(src_raw, dest_raw)
                     except Exception as e:
                         print(f"Failed to copy raw {src_raw}: {e}")
                         
             if req.copy_proxy and c.get("proxy_path"):
-                src_proxy = c["proxy_path"]
-                if os.path.exists(src_proxy):
+                src_proxy = _heal_path(c["proxy_path"])
+                if src_proxy and os.path.exists(src_proxy):
                     try:
-                        proxy_folder = os.path.join(dest_folder, "proxy")
-                        os.makedirs(proxy_folder, exist_ok=True)
-                        shutil.copy2(src_proxy, os.path.join(proxy_folder, os.path.basename(src_proxy)))
+                        proxy_folder = os.path.join(dest_folder, "PROXY")
+                        
+                        if req.rename_proxy:
+                            os.makedirs(proxy_folder, exist_ok=True)
+                            # Generate renamed proxy filename
+                            c["_project_title"] = pm.get("project_title") or ""
+                            c["_project_prefix"] = pm.get("project_prefix") or pm.get("project_code") or ""
+                            c["_episode"] = c.get("episode") or pm.get("episode") or ""
+                            template = req.rename_template or "{prefix}_{basename}_SC{scene}_SH{shot}"
+                            new_proxy_basename = generate_proxy_filename(c, True, suffix="", template=template)
+                            ext = os.path.splitext(src_proxy)[1]
+                            dest_proxy = os.path.join(proxy_folder, f"{new_proxy_basename}{ext}")
+                        else:
+                            # Not renaming: emulate RAW behavior (put in Scene subfolders)
+                            if sc:
+                                project_prefix = pm.get("project_prefix") or pm.get("project_code", "")
+                                clip_prefix = c.get("original_prefix", project_prefix)
+                                scene_name = f"{clip_prefix}_Scene_{sc}" if clip_prefix else f"Scene_{sc}"
+                                proxy_folder = os.path.join(proxy_folder, scene_name)
+                            else:
+                                proxy_folder = os.path.join(proxy_folder, "No_Scene")
+                            
+                            os.makedirs(proxy_folder, exist_ok=True)
+                            dest_proxy = os.path.join(proxy_folder, os.path.basename(src_proxy))
+                        
+                        
+                        # Clean up any previously exported proxy files for this clip in target destination
+                        raw_clip_base = os.path.splitext(c.get("name", ""))[0]
+                        if raw_clip_base and os.path.exists(dest_folder):
+                            target_proxy_base = os.path.join(dest_folder, "PROXY")
+                            if os.path.exists(target_proxy_base):
+                                for root_p, _, files_p in os.walk(target_proxy_base):
+                                    for f_p in files_p:
+                                        f_p_base, _ = os.path.splitext(f_p)
+                                        # Match if file basename contains original raw clip base (e.g. MOBILE1612 or C0005)
+                                        if raw_clip_base == f_p_base or f"_{raw_clip_base}_" in f"_{f_p_base}_" or f"_{raw_clip_base}" in f_p_base or f"{raw_clip_base}_" in f_p_base:
+                                            old_p_path = os.path.join(root_p, f_p)
+                                            if os.path.abspath(old_p_path) != os.path.abspath(dest_proxy):
+                                                try:
+                                                    os.remove(old_p_path)
+                                                    print(f"[Delivery Export] Cleaned up stale proxy: {old_p_path}")
+                                                except Exception as rm_err:
+                                                    print(f"Warning: could not remove stale proxy {old_p_path}: {rm_err}")
+                        
+                        if os.path.isdir(src_proxy):
+                            if os.path.exists(dest_proxy): shutil.rmtree(dest_proxy)
+                            shutil.copytree(src_proxy, dest_proxy)
+                        else:
+                            shutil.copy2(src_proxy, dest_proxy)
                     except Exception as e:
                         print(f"Failed to copy proxy {src_proxy}: {e}")
             
@@ -3554,29 +3619,6 @@ def _get_filtered_report_data(req: GenerateReportRequest):
     return clips, project_metadata, target_date, tanggal_str
 
 def _resolve_reports_dir(dest_dir: str, episode_filter: Optional[str] = None, project_type: Optional[str] = None):
-    try:
-        sub_dirs = [d for d in os.listdir(dest_dir) if os.path.isdir(os.path.join(dest_dir, d))]
-        ep_dirs = sorted([d for d in sub_dirs if "_Eps_" in d or "Episode_" in d or "Eps_" in d])
-        
-        inbox_dir = os.path.join(dest_dir, "_inbox")
-        has_inbox = os.path.exists(inbox_dir)
-        
-        if episode_filter:
-            for d in ep_dirs:
-                if f"_{episode_filter}" in d or f"_{int(episode_filter):03d}" in d:
-                    r_dir = os.path.join(dest_dir, d, "reports")
-                    os.makedirs(r_dir, exist_ok=True)
-                    return r_dir
-                    
-        # If it's a Series but no episode filter is provided (or not found), put it in _inbox
-        if ep_dirs or project_type == "series":
-            r_dir = os.path.join(inbox_dir if has_inbox else dest_dir, "_inbox" if not has_inbox else "", "reports")
-            os.makedirs(r_dir, exist_ok=True)
-            return r_dir
-            
-    except Exception as e:
-        print(f"Error resolving reports dir: {e}")
-        
     r_dir = os.path.join(dest_dir, "reports")
     os.makedirs(r_dir, exist_ok=True)
     return r_dir
@@ -3622,6 +3664,8 @@ def generate_report_html_endpoint(req: GenerateReportRequest):
 def generate_report_pdf_endpoint(req: GenerateReportRequest):
     clips, project_metadata, target_date, tanggal_str = _get_filtered_report_data(req)
     reports_dir = _resolve_reports_dir(req.dest_dir, req.episode_filter, project_metadata.get("project_type"))
+    pdf_dir = os.path.join(reports_dir, "PDF")
+    os.makedirs(pdf_dir, exist_ok=True)
     
     ep_suffix = f"_Eps{req.episode_filter}" if req.episode_filter else ""
     
@@ -3629,18 +3673,18 @@ def generate_report_pdf_endpoint(req: GenerateReportRequest):
     
     if req.report_type == 'global':
         filename = f"DIT_Report{ep_suffix}.pdf"
-        output_path = os.path.join(reports_dir, filename)
+        output_path = os.path.join(pdf_dir, filename)
         export_pdf_report(clips, output_path, project_metadata)
         
     elif req.report_type == 'editor':
         filename = f"Editor_Scene_Report{ep_suffix}.pdf"
-        output_path = os.path.join(reports_dir, filename)
+        output_path = os.path.join(pdf_dir, filename)
         export_pdf_editor_report(clips, output_path, project_metadata)
         
     elif req.report_type == 'daily':
         safe_date = target_date.strftime("%Y-%m-%d")
         filename = f"DIT_Report_Harian_{safe_date}{ep_suffix}.pdf"
-        output_path = os.path.join(reports_dir, filename)
+        output_path = os.path.join(pdf_dir, filename)
         export_pdf_daily_report(clips, output_path, project_metadata, target_date)
     else:
         raise HTTPException(status_code=400, detail="Unknown report type")
@@ -3659,7 +3703,7 @@ def generate_report_pdf_endpoint(req: GenerateReportRequest):
     except Exception as e:
         print(f"Failed to open PDF: {e}")
         
-    return {"status": "success", "file": filename}
+    return {"status": "success", "file": f"PDF/{filename}"}
 
 
 @app.post("/api/reports/open")
@@ -3913,9 +3957,14 @@ def stream_prores_on_the_fly(path: str):
 @app.get("/api/file")
 def get_file(path: str):
     from fastapi.responses import FileResponse
+    from cli.exporters import resolve_still
     
-    # Removed _web.mp4 fallback logic per user request
     if not os.path.exists(path):
+        # Automatic fallback for still images
+        if path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp')):
+            resolved = resolve_still(path)
+            if resolved and os.path.exists(resolved):
+                return FileResponse(resolved)
         raise HTTPException(status_code=404, detail="File not found")
         
     if not sys.platform.startswith("darwin") and path.lower().endswith(('.mov', '.mxf')):

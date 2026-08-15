@@ -35,6 +35,19 @@ def add_ffmpeg_to_path():
                 os.environ["PATH"] = bin_dir + os.pathsep + os.environ["PATH"]
                 break
 
+def sanitize_filename(name, replacement="-"):
+    """Sanitizes a string to be a safe filename across macOS, Windows, and Linux.
+    Replaces illegal characters: / \ : * ? " < > | and control chars with replacement (default '-').
+    """
+    if name is None:
+        return ""
+    import re
+    # Replace illegal filesystem chars with replacement
+    clean = re.sub(r'[\\/*?:"<>|\x00-\x1f]', replacement, str(name))
+    # Replace multiple consecutive replacement chars with a single one (e.g. '--' -> '-')
+    clean = re.sub(f'{re.escape(replacement)}+', replacement, clean)
+    return clean.strip()
+
 def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{prefix}_{basename}_SC{scene}_SH{shot}"):
     """Generates the proxy filename based on metadata if rename is True.
     
@@ -51,36 +64,75 @@ def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{pref
     """
     import re
     
-    base_name, _ = os.path.splitext(clip.get("name", ""))
+    raw_base, _ = os.path.splitext(clip.get("name", ""))
+    base_name = sanitize_filename(raw_base)
     if not rename:
         return f"{base_name}{suffix}"
     
     if not template:
         template = "{prefix}_{basename}_SC{scene}_SH{shot}"
         
-    result = template
-    # Replace core clip tags
-    result = result.replace("{basename}", base_name)
-    result = result.replace("{scene}", str(clip.get("scene") or ""))
-    result = result.replace("{shot}", str(clip.get("shot") or ""))
-    result = result.replace("{take}", str(clip.get("take") or ""))
-    result = result.replace("{card}", str(clip.get("card") or ""))
-    result = result.replace("{camera}", str(clip.get("camera") or ""))
-    # Replace project-level tags (injected by backend before calling this func)
-    result = result.replace("{title}", str(clip.get("_project_title") or ""))
-    result = result.replace("{episode}", str(clip.get("_episode") or ""))
-    result = result.replace("{prefix}", str(clip.get("_project_prefix") or ""))
+    val_scene  = sanitize_filename(clip.get("scene"))
+    val_shot   = sanitize_filename(clip.get("shot"))
+    val_take   = sanitize_filename(clip.get("take"))
+    val_card_raw = clip.get("card")
+    if not val_card_raw:
+        ing_path = (clip.get("ingested_path") or clip.get("path") or "").replace("\\", "/")
+        parts_p = [p for p in ing_path.split("/") if p]
+        for p in parts_p:
+            if p not in ("ingest_raw", "RAW", "proxy", "PROXY", "stills", "reports") and not os.path.splitext(p)[1]:
+                if any(k in p for k in ("CAM", "CARD", "FX", "A0", "B0", "C0", "D0", "TSTS")):
+                    val_card_raw = p
+                    break
+    val_card   = sanitize_filename(val_card_raw)
+    val_cam    = sanitize_filename(clip.get("camera"))
+    val_title  = sanitize_filename(clip.get("_project_title") or clip.get("project_title"))
+    val_ep     = sanitize_filename(clip.get("_episode") or clip.get("episode"))
+    val_prefix = sanitize_filename(clip.get("_project_prefix") or clip.get("original_prefix") or clip.get("project_prefix") or clip.get("project_code"))
     
-    # Cleanup empty scene/shot/take labels that leave dangling text
-    if not clip.get("scene"): result = re.sub(r'SC(?=_|$)', '', result)
-    if not clip.get("shot"):  result = re.sub(r'SH(?=_|$)', '', result)
-    if not clip.get("take"):  result = re.sub(r'TK(?=_|$)', '', result)
-    # Cleanup empty episode label
-    if not clip.get("_episode"): result = re.sub(r'E(?=_|$)', '', result)
+    # Process tokens separated by '_'
+    parts = template.split('_')
+    final_parts = []
     
-    # General cleanup for multiple or dangling underscores
-    result = re.sub(r'_+', '_', result)
-    result = result.strip('_')
+    for part in parts:
+        token = part
+        # If token contains a tag whose value is empty, discard this entire token segment!
+        if "{scene}" in token and not val_scene:
+            continue
+        if "{shot}" in token and not val_shot:
+            continue
+        if "{take}" in token and not val_take:
+            continue
+        if "{episode}" in token and not val_ep:
+            continue
+        if "{prefix}" in token and not val_prefix:
+            continue
+        if "{card}" in token and not val_card:
+            continue
+        if "{camera}" in token and not val_cam:
+            continue
+        if "{title}" in token and not val_title:
+            continue
+            
+        token = token.replace("{basename}", base_name)
+        token = token.replace("{scene}", val_scene)
+        token = token.replace("{shot}", val_shot)
+        token = token.replace("{take}", val_take)
+        token = token.replace("{episode}", val_ep)
+        token = token.replace("{prefix}", val_prefix)
+        token = token.replace("{card}", val_card)
+        token = token.replace("{camera}", val_cam)
+        token = token.replace("{title}", val_title)
+        
+        # Cleanup any dangling brackets or symbols
+        token = re.sub(r'\{[a-zA-Z0-9_]+\}', '', token).strip()
+        token = sanitize_filename(token)
+        if token:
+            final_parts.append(token)
+            
+    result = "_".join(final_parts)
+    result = re.sub(r'_+', '_', result).strip('_')
+    result = sanitize_filename(result)
     
     if not result:
         return f"{base_name}{suffix}"

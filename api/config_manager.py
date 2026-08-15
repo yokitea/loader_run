@@ -225,7 +225,31 @@ async def autodetect_engine(engine_name: str):
                 config["engines"]["braw"] = target_bin
                 save_config(config)
                 return {"status": "success", "engine": "braw", "path": target_bin}
-                
+
+        linux_paths = [
+            "/usr/lib64/blackmagic/BlackmagicRAWSDK/Linux/Libraries/libBlackmagicRawAPI.so",
+            "/usr/lib64/blackmagic/BlackmagicRAWPlayer/BlackmagicRawAPI/libBlackmagicRawAPI.so",
+            "/usr/lib/blackmagic/BlackmagicRAWSDK/Linux/Libraries/libBlackmagicRawAPI.so",
+            "/opt/blackmagic/BlackmagicRAWSDK/Linux/Libraries/libBlackmagicRawAPI.so",
+            "/usr/lib64/blackmagic/BlackmagicRAWSpeedTest/BlackmagicRawAPI/libBlackmagicRawAPI.so"
+        ]
+        found_linux_path = next((p for p in linux_paths if os.path.exists(p)), None)
+        
+        if sys.platform.startswith("linux") and found_linux_path:
+            target_bin = os.path.join(engine_dir, "braw_transcoder")
+            bundled_braw = get_bundled_transcoder("braw")
+            if bundled_braw:
+                shutil.copy2(bundled_braw, target_bin)
+                os.chmod(target_bin, 0o755)
+                # Copy the main .so and all its companion libraries (.so*) from its directory
+                src_dir = os.path.dirname(found_linux_path)
+                for fname in os.listdir(src_dir):
+                    if ".so" in fname:
+                        shutil.copy2(os.path.join(src_dir, fname), os.path.join(engine_dir, fname))
+                config["engines"]["braw"] = target_bin
+                save_config(config)
+                return {"status": "success", "engine": "braw", "path": target_bin}
+
     elif engine_name == "red":
         mac_paths = [
             "/usr/local/lib/libREDR3D.dylib",
@@ -378,7 +402,7 @@ def pick_and_install_engine(engine_name: str):
         
     result = window.create_file_dialog(
         webview.OPEN_DIALOG,
-        file_types=("ZIP Files (*.zip)", "All Files (*.*)")
+        file_types=("Archive Files (*.zip;*.tar.gz;*.tgz;*.tar)", "All Files (*.*)")
     )
     
     if not result or len(result) == 0:
@@ -397,10 +421,21 @@ def pick_and_install_engine(engine_name: str):
     # Extract
     try:
         if sys.platform.startswith("win"):
-            with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-                zip_ref.extractall(engine_dir)
+            # On Windows we assume zip for now (tar isn't natively guaranteed, though modern win10 has tar)
+            if zip_path.lower().endswith((".tar.gz", ".tgz", ".tar")):
+                import tarfile
+                with tarfile.open(zip_path, "r:*") as tar_ref:
+                    tar_ref.extractall(engine_dir)
+            else:
+                with zipfile.ZipFile(zip_path, 'r') as zip_ref:
+                    zip_ref.extractall(engine_dir)
         else:
-            subprocess.run(["unzip", "-q", "-o", zip_path, "-d", engine_dir], check=True)
+            if zip_path.lower().endswith((".tar.gz", ".tgz")):
+                subprocess.run(["tar", "-xzf", zip_path, "-C", engine_dir], check=True)
+            elif zip_path.lower().endswith(".tar"):
+                subprocess.run(["tar", "-xf", zip_path, "-C", engine_dir], check=True)
+            else:
+                subprocess.run(["unzip", "-q", "-o", zip_path, "-d", engine_dir], check=True)
             
             # Fix symlinks that might have been extracted as text files
             for root_dir, _, files in os.walk(engine_dir):
@@ -436,17 +471,38 @@ async def install_engine(engine_name: str, file: UploadFile = File(...)):
         shutil.rmtree(engine_dir)
     os.makedirs(engine_dir, exist_ok=True)
     
-    zip_path = os.path.join(engine_dir, "upload.zip")
+    original_ext = ".zip"
+    if file.filename:
+        if file.filename.lower().endswith(".tar.gz"):
+            original_ext = ".tar.gz"
+        elif file.filename.lower().endswith(".tgz"):
+            original_ext = ".tgz"
+        elif file.filename.lower().endswith(".tar"):
+            original_ext = ".tar"
+        else:
+            _, original_ext = os.path.splitext(file.filename)
+
+    zip_path = os.path.join(engine_dir, f"upload{original_ext}")
     with open(zip_path, "wb") as f:
         shutil.copyfileobj(file.file, f)
         
     # Extract
     try:
         if sys.platform.startswith("win"):
-            with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-                zip_ref.extractall(engine_dir)
+            if zip_path.lower().endswith((".tar.gz", ".tgz", ".tar")):
+                import tarfile
+                with tarfile.open(zip_path, "r:*") as tar_ref:
+                    tar_ref.extractall(engine_dir)
+            else:
+                with zipfile.ZipFile(zip_path, 'r') as zip_ref:
+                    zip_ref.extractall(engine_dir)
         else:
-            subprocess.run(["unzip", "-q", "-o", zip_path, "-d", engine_dir], check=True)
+            if zip_path.lower().endswith((".tar.gz", ".tgz")):
+                subprocess.run(["tar", "-xzf", zip_path, "-C", engine_dir], check=True)
+            elif zip_path.lower().endswith(".tar"):
+                subprocess.run(["tar", "-xf", zip_path, "-C", engine_dir], check=True)
+            else:
+                subprocess.run(["unzip", "-q", "-o", zip_path, "-d", engine_dir], check=True)
             
             # Fix symlinks that might have been extracted as text files
             for root_dir, _, files in os.walk(engine_dir):

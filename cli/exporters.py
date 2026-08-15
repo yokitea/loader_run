@@ -5,37 +5,42 @@ from xml.dom import minidom
 from cli.ingest import get_tc_fps, tc_to_frames, frames_to_tc
 
 def resolve_still(p, project_dir=None):
-    """Helper to prioritize .png if it exists, otherwise fallback to .jpg/.jpeg"""
+    """Helper to prioritize existing still files, otherwise fallback to other extensions and search project_dir/stills"""
     if not p: return None
+    if os.path.exists(p): return p
+    
     b, e = os.path.splitext(p)
     
     def check_exts(base):
-        if os.path.exists(base + '.png'): return base + '.png'
-        if os.path.exists(base + '.PNG'): return base + '.PNG'
-        if os.path.exists(base + '.jpg'): return base + '.jpg'
-        if os.path.exists(base + '.JPG'): return base + '.JPG'
-        if os.path.exists(base + '.jpeg'): return base + '.jpeg'
-        if os.path.exists(base + '.JPEG'): return base + '.JPEG'
+        for ext in ('.png', '.PNG', '.jpg', '.JPG', '.jpeg', '.JPEG'):
+            if os.path.exists(base + ext): return base + ext
         return None
 
-    # Try original path
+    # Try original path with different extensions
     res = check_exts(b)
     if res: return res
     
-    # Fallback to project_dir/stills if original path is missing (e.g. on a backup drive)
+    # Fallback to search in project_dir/stills if original path is missing (e.g. moved into episode folder)
     if project_dir:
-        p_fwd = p.replace("\\", "/")
-        if "/stills/" in p_fwd:
-            rel_path = p_fwd.split("/stills/")[-1]
-            fallback_base = os.path.join(project_dir, "stills", os.path.splitext(rel_path)[0])
-            res = check_exts(fallback_base)
-            if res: return res
-            
-        fallback_base = os.path.join(project_dir, "stills", os.path.basename(b))
-        res = check_exts(fallback_base)
-        if res: return res
-        
-    return p
+        stills_dir = os.path.join(project_dir, "stills")
+        if os.path.exists(stills_dir):
+            fn = os.path.basename(p)
+            for root, _, files in os.walk(stills_dir):
+                if fn in files:
+                    return os.path.join(root, fn)
+            # Try matching clip basename and variant (LUT1, LUT2, Log, RawThumb)
+            raw_base = fn.split('_Still_')[0].split('_RawThumb')[0].split('_Proxy_Still_')[0].split('_Proxy')[0]
+            if raw_base:
+                for root, _, files in os.walk(stills_dir):
+                    for f in files:
+                        if raw_base in f and f.lower().endswith(('.jpg', '.png', '.jpeg')):
+                            if 'LUT1' in fn and 'LUT1' in f:
+                                return os.path.join(root, f)
+                            elif 'LUT2' in fn and 'LUT2' in f:
+                                return os.path.join(root, f)
+                            elif 'Log' in fn and ('Log' in f or 'RawThumb' in f):
+                                return os.path.join(root, f)
+    return None
 
 def get_best_still(clip, project_dir=None):
     """Resolve the best available thumbnail for a clip, trying all sources in priority order.
@@ -82,13 +87,13 @@ def export_json(clips_data, output_path, project_metadata=None, preserve_backend
             old_clip = existing_clips[idx]
             
             # Preserve user tags and proxy paths
-            preserved_keys = ["card", "scene", "shot", "take", "rating", "notes"]
+            preserved_keys = ["card", "scene", "shot", "take", "rating", "notes", "clip_id", "original_clip_name", "proxy_clip_name", "metadata"]
             if preserve_backend_paths:
                 # ingest_still_path is ALWAYS preserved — it's the permanent original RAW thumbnail
                 preserved_keys += ["proxy_path", "still_path", "still_paths", "ingested_path", "ingest_still_path"]
             
             if new_clip.get("moved_to"):
-                preserved_keys = ["card", "scene", "shot", "take", "rating", "notes"]
+                preserved_keys = ["card", "scene", "shot", "take", "rating", "notes", "clip_id", "original_clip_name", "proxy_clip_name", "metadata"]
                 
             preserved_data = {k: old_clip[k] for k in preserved_keys if k in old_clip and old_clip[k]}
             
@@ -100,6 +105,24 @@ def export_json(clips_data, output_path, project_metadata=None, preserve_backend
                     old_clip[k] = v
         else:
             existing_clips.append(new_clip)
+            
+    # Ensure standard schema across all clips for NLE & SpeedFlow interoperability
+    for c in existing_clips:
+        if not c.get("clip_id"):
+            c["clip_id"] = c.get("id") or f"{c.get('card', 'Unknown')}_{c.get('name', '')}"
+        if not c.get("original_clip_name") and c.get("name"):
+            c["original_clip_name"] = c.get("name", "")
+        if c.get("proxy_path") and not c.get("proxy_clip_name"):
+            c["proxy_clip_name"] = os.path.basename(c["proxy_path"])
+        if "metadata" not in c or not isinstance(c["metadata"], dict):
+            c["metadata"] = {
+                "scene": c.get("scene", ""),
+                "shot": c.get("shot", ""),
+                "take": c.get("take", ""),
+                "episode": c.get("episode", ""),
+                "rating": c.get("rating", ""),
+                "notes": c.get("notes", "")
+            }
             
     # Sort clips alphabetically by filename to keep the JSON on disk clean and chronological
     existing_clips.sort(key=lambda c: c.get("name", "").lower())
@@ -272,35 +295,32 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
     is_series = project_metadata.get("project_type") == "series"
     for clip in clips_data:
         scene = clip.get("scene") or "Unsorted"
-        if is_series:
-            ep = clip.get("episode") or "Unknown"
-            group_key = f"Episode {ep} / Scene: {scene}"
-        else:
-            group_key = f"Scene: {scene}"
-            
+        ep = clip.get("episode") or ""
+        group_key = (ep, scene)
         if group_key not in grouped_clips:
             grouped_clips[group_key] = []
         grouped_clips[group_key].append(clip)
         
-    # Sort scenes naturally
+    # Sort scenes naturally: Episode -> Scene
     import re
     def natural_keys(text):
         return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
     
-    sorted_scenes = sorted(grouped_clips.keys(), key=natural_keys)
+    sorted_group_keys = sorted(grouped_clips.keys(), key=lambda k: (natural_keys(k[0]), natural_keys(k[1])))
     project_dir = os.path.dirname(os.path.dirname(output_path))
         
-    for scene in sorted_scenes:
-        scene_clips = grouped_clips[scene]
-        # Sort by card then scene then shot then take
+    for (ep, scene) in sorted_group_keys:
+        scene_clips = grouped_clips[(ep, scene)]
+        # Sort by Shot -> Take -> Clip Name -> Card
         scene_clips.sort(key=lambda x: (
-            natural_keys(x.get('scene') or ''),
             natural_keys(x.get('shot') or ''),
             natural_keys(x.get('take') or ''),
+            natural_keys(x.get('name') or ''),
             natural_keys(x.get('card') or x.get('camera_brand') or '')
         ))
         
-        html += f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>{scene}</h2></div>\n"
+        scene_title = f"Episode {ep} / SCENE: {scene}" if is_series and ep else f"SCENE: {scene}"
+        html += f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>{scene_title}</h2></div>\n"
         
         for clip in scene_clips:
             episode_tag = f"<span style='color: #04d361; font-size: 14px; margin-right: 8px;'>[Eps {clip.get('episode')}]</span>" if is_series and clip.get("episode") else ""
@@ -543,6 +563,51 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
     print(f"Exported Premiere XML to: {output_path}")
 
 
+def export_csv(clips_data, output_path, project_metadata=None):
+    """
+    Generates a standardized CSV report containing full clip and shooting metadata.
+    """
+    import csv
+    if project_metadata is None: project_metadata = {}
+    d = os.path.dirname(output_path)
+    if d: os.makedirs(d, exist_ok=True)
+    
+    headers = [
+        "Card", "Clip Name", "Proxy Name", "Rating", "Episode",
+        "Scene", "Shot", "Take", "Int/Ext", "Location",
+        "Start TC", "End TC", "Duration", "FPS", "Resolution",
+        "Audio Sync", "Camera", "Date", "Notes", "Source Path", "Proxy Path"
+    ]
+    
+    with open(output_path, "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.writer(f)
+        writer.writerow(headers)
+        for c in clips_data:
+            writer.writerow([
+                c.get("card") or c.get("camera_brand") or "",
+                c.get("name") or "",
+                c.get("renamed_to") or c.get("proxy_filename") or "",
+                c.get("rating") or "NONE",
+                c.get("episode") or "",
+                c.get("scene") or "",
+                c.get("shot") or "",
+                c.get("take") or "",
+                c.get("int_ext") or "",
+                c.get("location") or "",
+                c.get("start_tc") or "",
+                c.get("end_tc") or "",
+                f"{c.get('duration_seconds', 0):.2f}s" if c.get("duration_seconds") else "",
+                f"{c.get('fps', 0):.3f}" if c.get("fps") else "",
+                c.get("resolution") or "",
+                c.get("sync_audio_name") or ("Yes" if c.get("sync_audio_path") else "No"),
+                c.get("camera_brand") or "",
+                c.get("shoot_date") or project_metadata.get("shoot_date") or "",
+                c.get("notes") or "",
+                c.get("path") or "",
+                c.get("proxy_path") or ""
+            ])
+    print(f"Exported CSV Report to: {output_path}")
+
 
 def export_html_report(clips_data, output_path, project_metadata=None, report_title="Shoot List Report", date_str=""): 
     """Generates a premium HTML Shoot List Report with still thumbnails and metadata."""
@@ -730,7 +795,8 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
     def natural_keys(text):
         return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
 
-    # Group clips by date and card
+    # Group clips by card (or date+card for daily)
+    is_daily = "Harian" in report_title or "Daily" in report_title
     grouped_clips = {}
     for clip in clips_data:
         card = clip.get("card") or "Unknown_Card"
@@ -755,28 +821,40 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
                 shooting_date = dt.strftime("%d %B %Y")
                 shooting_date_sort = dt.strftime("%Y-%m-%d")
                 
-        group_key = f"{shooting_date_sort}____{card}____{shooting_date}"
+        if is_daily:
+            group_key = (shooting_date_sort, card, shooting_date)
+        else:
+            group_key = (card, shooting_date_sort, shooting_date)
         
         if group_key not in grouped_clips:
             grouped_clips[group_key] = {"card": card, "date": shooting_date, "clips": []}
         grouped_clips[group_key]["clips"].append(clip)
         
     project_dir = os.path.dirname(os.path.dirname(output_path))
-    sorted_group_keys = sorted(grouped_clips.keys())
+    sorted_group_keys = sorted(grouped_clips.keys(), key=lambda k: (natural_keys(k[0]), natural_keys(k[1])))
     for g_key in sorted_group_keys:
         group_data = grouped_clips[g_key]
         card = group_data["card"]
         card_shoot_date = group_data["date"]
         card_clips = group_data["clips"]
-        if "Harian" in report_title or "Daily" in report_title:
+        if is_daily:
+            # Report by Date: Nama Card (Date) -> Nama Clip -> Episode -> Sc -> Sh -> Tk
             card_clips.sort(key=lambda x: (
+                natural_keys(x.get('name') or ''),
                 natural_keys(x.get('episode') or ''),
                 natural_keys(x.get('scene') or ''),
                 natural_keys(x.get('shot') or ''),
                 natural_keys(x.get('take') or '')
             ))
         else:
-            card_clips.sort(key=lambda x: natural_keys(x.get('name') or ''))
+            # Report by Card: Nama Card (Date) -> Episode -> Nama Clip -> Sc -> Sh -> Tk
+            card_clips.sort(key=lambda x: (
+                natural_keys(x.get('episode') or ''),
+                natural_keys(x.get('name') or ''),
+                natural_keys(x.get('scene') or ''),
+                natural_keys(x.get('shot') or ''),
+                natural_keys(x.get('take') or '')
+            ))
         
         date_html = f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card} <span style='color: #a8a8b3; font-size: 16px; margin-left: 12px; font-weight: normal;'>{card_shoot_date}</span></h2></div>\n" if card_shoot_date else f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card}</h2></div>\n"
         html += date_html
@@ -947,19 +1025,26 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
         clip["_is_ot"] = is_ot
         clip["_time_str"] = clip_time_str
         
-        group_key = f"{shooting_date_sort}____{card}____{shooting_date}"
+        group_key = (card, shooting_date_sort, shooting_date)
         
         if group_key not in grouped_clips:
             grouped_clips[group_key] = {"card": card, "date": shooting_date, "clips": []}
         grouped_clips[group_key]["clips"].append(clip)
         
-    sorted_group_keys = sorted(grouped_clips.keys())
+    sorted_group_keys = sorted(grouped_clips.keys(), key=lambda k: (natural_keys(k[0]), natural_keys(k[1])))
     for g_key in sorted_group_keys:
         group_data = grouped_clips[g_key]
         card = group_data["card"]
         s_date = group_data["date"]
         card_clips = group_data["clips"]
-        card_clips.sort(key=lambda x: natural_keys(x.get('name') or ''))
+        # Report by Card: Nama Card (Date) -> Episode -> Nama Clip -> Sc -> Sh -> Tk
+        card_clips.sort(key=lambda x: (
+            natural_keys(x.get('episode') or ''),
+            natural_keys(x.get('name') or ''),
+            natural_keys(x.get('scene') or ''),
+            natural_keys(x.get('shot') or ''),
+            natural_keys(x.get('take') or '')
+        ))
         
         pdf.set_font("helvetica", "B", 14)
         pdf.set_text_color(4, 211, 97)
@@ -1388,6 +1473,7 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
                 return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
                 
             card_clips.sort(key=lambda x: (
+                natural_keys(x.get('name') or ''),
                 natural_keys(x.get('episode') or ''),
                 natural_keys(x.get('scene') or ''),
                 natural_keys(x.get('shot') or ''),
@@ -1458,19 +1544,11 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None):
         group_key = (episode, scene)
         grouped.setdefault(group_key, []).append(clip)
 
-    def group_sort_key(k):
-        episode, scene = k
-        try:
-            ep_val = (0, int(episode)) if episode else (1, "")
-        except (ValueError, TypeError):
-            ep_val = (1, str(episode).lower())
-        try:
-            sc_val = (0, int(scene))
-        except (ValueError, TypeError):
-            sc_val = (1, str(scene).lower())
-        return (ep_val, sc_val)
+    import re
+    def natural_keys(text):
+        return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
 
-    for (episode, scene), scene_clips in sorted(grouped.items(), key=lambda x: group_sort_key(x[0])):
+    for (episode, scene), scene_clips in sorted(grouped.items(), key=lambda x: (natural_keys(x[0][0]), natural_keys(x[0][1]))):
         if pdf.get_y() > 230:
             pdf.add_page()
 
@@ -1485,14 +1563,11 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None):
 
         project_dir = os.path.dirname(os.path.dirname(output_path))
         
-        import re
-        def natural_keys(text):
-            return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
-            
+        # Sort by Shot -> Take -> Clip Name -> Card
         scene_clips.sort(key=lambda x: (
-            natural_keys(x.get('scene') or ''),
             natural_keys(x.get('shot') or ''),
             natural_keys(x.get('take') or ''),
+            natural_keys(x.get('name') or ''),
             natural_keys(x.get('card') or x.get('camera_brand') or '')
         ))
 
@@ -1667,44 +1742,61 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
     import copy
     report_clips = copy.deepcopy(clips_data)
     
-    # Sort clips: shoot_date → card → scene → shot → take
-    # This prevents cross-card contamination in the global gallery view
+    # Sort clips: card → episode → name → scene → shot → take
+    import re
+    def natural_keys(text):
+        return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
+
     def sort_key(c):
-        date_str = c.get('shoot_date') or '9999-99-99'
         card = str(c.get('card') or 'z')
-        try:
-            scene = str(c.get('scene') or '').zfill(6)
-        except:
-            scene = str(c.get('scene') or '')
-        try:
-            shot = str(c.get('shot') or '').zfill(6)
-        except:
-            shot = str(c.get('shot') or '')
+        ep = str(c.get('episode') or '')
+        name = str(c.get('name') or '')
+        scene = str(c.get('scene') or '')
+        shot = str(c.get('shot') or '')
         take = str(c.get('take') or '')
-        return (date_str, card, scene, shot, take)
+        return (natural_keys(card), natural_keys(ep), natural_keys(name), natural_keys(scene), natural_keys(shot), natural_keys(take))
     report_clips.sort(key=sort_key)
+    
+    project_dir = os.path.dirname(os.path.dirname(os.path.abspath(output_path)))
     
     for c in report_clips:
         c['stills'] = {}
-        if c.get("preview_still_paths") or c.get("still_paths"):
-            paths_to_use = c.get("preview_still_paths") or c.get("still_paths")
-            for k, v in paths_to_use.items():
-                if v:
-                    v = resolve_still(v)
-                    if v:
-                        rel_p = os.path.relpath(v, os.path.dirname(output_path)).replace("\\", "/")
-                        c['stills'][k] = rel_p
-        elif c.get("preview_still_path") or c.get("still_path"):
-             target_path = resolve_still(c.get("preview_still_path") or c.get("still_path"))
-             if target_path:
-                 rel_p = os.path.relpath(target_path, os.path.dirname(output_path)).replace("\\", "/")
-                 c['stills']['lut1'] = rel_p
-        
-        # Guarantee: 'log' key always shows original RAW ingest thumbnail if available
+        stills_dict = {}
+        # 1. Base preview stills (if any)
+        if c.get("preview_still_paths") and isinstance(c["preview_still_paths"], dict):
+            stills_dict.update(c["preview_still_paths"])
+        # 2. Priority: Real post-transcode still_paths
+        if c.get("still_paths") and isinstance(c["still_paths"], dict):
+            stills_dict.update(c["still_paths"])
+            
+        for k in ['lut1', 'lut2', 'log']:
+            cand = stills_dict.get(k)
+            if not cand:
+                if k == 'lut1':
+                    cand = c.get("still_path") or c.get("preview_still_path")
+                elif k == 'log':
+                    cand = c.get("ingest_still_path")
+            if cand:
+                resolved = resolve_still(cand, project_dir=project_dir)
+                if resolved and os.path.exists(resolved):
+                    rel_p = os.path.relpath(resolved, os.path.dirname(output_path)).replace("\\", "/")
+                    c['stills'][k] = rel_p
+                    
+        # Fallback: if 'lut1' is still missing, try resolving any still_path
+        if not c['stills'].get('lut1'):
+            for fallback_key in ['still_path', 'preview_still_path', 'ingest_still_path']:
+                if c.get(fallback_key):
+                    resolved = resolve_still(c[fallback_key], project_dir=project_dir)
+                    if resolved and os.path.exists(resolved):
+                        rel_p = os.path.relpath(resolved, os.path.dirname(output_path)).replace("\\", "/")
+                        c['stills']['lut1'] = rel_p
+                        break
+
+        # Fallback: if 'log' is still missing and ingest_still_path exists
         if not c['stills'].get('log') and c.get('ingest_still_path'):
-            raw_thumb = resolve_still(c['ingest_still_path'])
-            if raw_thumb:
-                rel_p = os.path.relpath(raw_thumb, os.path.dirname(output_path)).replace("\\", "/")
+            resolved = resolve_still(c['ingest_still_path'], project_dir=project_dir)
+            if resolved and os.path.exists(resolved):
+                rel_p = os.path.relpath(resolved, os.path.dirname(output_path)).replace("\\", "/")
                 c['stills']['log'] = rel_p
              
         if c.get("proxy_path") and os.path.exists(c["proxy_path"]):
@@ -1735,23 +1827,27 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             display: flex;
             flex-direction: column;
             height: 100vh;
+            max-height: 100vh;
+            overflow: hidden;
+            box-sizing: border-box;
         }
-        ::-webkit-scrollbar { width: 10px; height: 10px; }
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
         ::-webkit-scrollbar-track { background: var(--bg-dark); }
-        ::-webkit-scrollbar-thumb { background: var(--border-color); border-radius: 5px; }
+        ::-webkit-scrollbar-thumb { background: var(--border-color); border-radius: 4px; }
         ::-webkit-scrollbar-thumb:hover { background: #4a4a52; }
         ::-webkit-scrollbar-corner { background: transparent; }
         .header {
             display: flex;
             justify-content: space-between;
-            align-items: flex-start;
-            padding: 20px 40px;
+            align-items: center;
+            padding: 8px 24px;
             background-color: var(--panel-bg);
             border-bottom: 1px solid var(--border-color);
+            flex-shrink: 0;
         }
         .header-title-container h1 {
             margin: 0;
-            font-size: 24px;
+            font-size: 16px;
             color: var(--text-main);
             font-weight: 600;
         }
@@ -1760,63 +1856,78 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         .project-details {
             display: flex;
             flex-wrap: wrap;
-            gap: 12px 24px;
-            margin-top: 12px;
-            font-size: 13px;
+            gap: 6px 14px;
+            margin-top: 4px;
+            font-size: 11px;
             color: var(--text-muted);
             text-transform: uppercase;
             letter-spacing: 0.05em;
         }
-        .project-details strong { color: var(--text-main); margin-left: 6px; }
+        .project-details strong { color: var(--text-main); margin-left: 4px; }
         
         .meta-tags {
             display: flex;
             flex-direction: column;
             align-items: flex-end;
-            gap: 8px;
+            gap: 2px;
             color: var(--text-muted);
-            font-size: 13px;
+            font-size: 11px;
             text-transform: uppercase;
             letter-spacing: 0.05em;
+            flex-shrink: 0;
         }
         .meta-tags span strong { color: var(--text-main); }
         
         .main-stage {
-            flex-grow: 1;
+            flex: 1;
+            min-height: 0;
             display: flex;
             flex-direction: column;
             align-items: center;
             justify-content: center;
-            padding: 20px;
+            padding: 6px 16px 4px 16px;
             overflow: hidden;
+            position: relative;
+            box-sizing: border-box;
         }
         
         .view-controls {
             position: absolute;
-            top: 15px;
+            top: 10px;
             left: 50%;
             transform: translateX(-50%);
             z-index: 100;
             display: flex;
-            gap: 10px;
-            background: rgba(18, 18, 20, 0.85);
+            flex-direction: row;
+            flex-wrap: nowrap;
+            white-space: nowrap;
+            align-items: center;
+            gap: 4px;
+            background: rgba(18, 18, 20, 0.88);
             backdrop-filter: blur(10px);
-            padding: 6px;
-            border-radius: 8px;
-            border: 1px solid rgba(255, 255, 255, 0.1);
+            padding: 3px 6px;
+            border-radius: 6px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
             box-shadow: 0 4px 15px rgba(0, 0, 0, 0.5);
+            max-width: 96%;
         }
         
         .view-btn {
             background: transparent;
             border: none;
             color: var(--text-muted);
-            padding: 6px 16px;
+            padding: 4px 8px;
             border-radius: 4px;
             cursor: pointer;
             font-weight: 600;
-            font-size: 13px;
-            transition: all 0.2s;
+            font-size: 11.5px;
+            transition: all 0.15s ease;
+            white-space: nowrap;
+            flex-shrink: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            line-height: 1.2;
         }
         .view-btn:hover { color: var(--text-main); }
         .view-btn.active {
@@ -1828,9 +1939,11 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             color: var(--bg-dark) !important;
         }
         .split-opt {
-            padding: 4px 8px;
-            font-size: 11px;
+            padding: 2px 6px;
+            font-size: 10.5px;
             border: 1px solid transparent;
+            white-space: nowrap;
+            flex-shrink: 0;
         }
         .split-opt.active {
             color: var(--accent-gold);
@@ -1841,16 +1954,19 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         .image-container {
             width: 100%;
             max-width: 1400px;
-            height: 65vh;
+            flex: 1;
+            min-height: 0;
+            height: 100%;
             display: flex;
             justify-content: center;
             align-items: center;
             background: var(--bg-dark);
-            border-radius: 12px;
+            border-radius: 8px;
             border: 1px solid var(--border-color);
             overflow: hidden;
-            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
             position: relative;
+            box-sizing: border-box;
         }
         
         .image-layer {
@@ -1929,26 +2045,26 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             top: 50%;
             left: 50%;
             transform: translate(-50%, -50%) rotate(90deg);
-            width: 30px;
-            height: 30px;
+            width: 26px;
+            height: 26px;
             background: var(--accent-gold);
             color: var(--bg-dark);
             border-radius: 50%;
             display: flex;
             justify-content: center;
             align-items: center;
-            font-size: 18px;
+            font-size: 15px;
             font-weight: bold;
             box-shadow: 0 2px 6px rgba(0,0,0,0.3);
         }
         
         .split-label {
             position: absolute;
-            bottom: 20px;
-            padding: 6px 12px;
+            bottom: 14px;
+            padding: 4px 10px;
             background: rgba(0, 0, 0, 0.6);
             color: var(--text-main);
-            font-size: 14px;
+            font-size: 12px;
             font-weight: bold;
             border-radius: 4px;
             z-index: 100;
@@ -1958,54 +2074,59 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             display: none;
         }
         .split-label-left {
-            left: 20px;
+            left: 14px;
             text-align: left;
         }
         .split-label-right {
-            right: 20px;
+            right: 14px;
             text-align: right;
         }
         
         .no-image {
             color: var(--text-muted);
-            font-size: 18px;
+            font-size: 16px;
             display: none;
         }
         
         .active-meta {
-            margin-top: 15px;
+            margin-top: 4px;
             display: flex;
-            gap: 20px;
+            gap: 12px;
             color: var(--text-muted);
-            font-size: 14px;
+            font-size: 11.5px;
             background: var(--panel-bg);
-            padding: 10px 20px;
-            border-radius: 20px;
+            padding: 3px 14px;
+            border-radius: 16px;
             border: 1px solid var(--border-color);
+            flex-shrink: 0;
         }
         .active-meta strong { color: var(--accent-gold); }
         
         .thumbnail-strip {
-            height: 120px;
+            height: 82px;
+            min-height: 82px;
             background-color: var(--panel-bg);
             border-top: 1px solid var(--border-color);
             display: flex;
-            gap: 10px;
-            padding: 10px 20px;
+            gap: 8px;
+            padding: 5px 16px;
             overflow-x: auto;
+            overflow-y: hidden;
             align-items: center;
+            flex-shrink: 0;
+            box-sizing: border-box;
         }
         
         .thumbnail {
             flex: 0 0 auto;
-            width: 177px;
-            height: 100px;
-            border-radius: 8px;
+            width: 125px;
+            height: 70px;
+            border-radius: 6px;
             overflow: hidden;
             border: 2px solid transparent;
             cursor: pointer;
             opacity: 0.6;
-            transition: all 0.2s;
+            transition: all 0.15s;
             background: var(--bg-dark);
             display: flex;
             justify-content: center;
@@ -2023,7 +2144,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         .thumbnail.active {
             opacity: 1;
             border-color: var(--accent-gold);
-            transform: scale(1.05);
+            transform: scale(1.04);
         }
         
         .thumbnail .clip-label {
@@ -2033,23 +2154,24 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             right: 0;
             background: rgba(0,0,0,0.7);
             color: white;
-            font-size: 10px;
-            padding: 4px;
+            font-size: 9.5px;
+            padding: 2px 4px;
             text-align: center;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
         }
         
-        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
         ::-webkit-scrollbar-track { background: var(--bg-dark); }
-        ::-webkit-scrollbar-thumb { background: #3f3f46; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb { background: #3f3f46; border-radius: 3px; }
         ::-webkit-scrollbar-thumb:hover { background: #52525b; }
         
         /* CSS Fullscreen mode to avoid macOS native fullscreen blacking out other monitors */
         body.css-fullscreen .header,
         body.css-fullscreen .thumbnail-strip,
-        body.css-fullscreen .active-meta {
+        body.css-fullscreen .active-meta,
+        body.css-fullscreen .gallery-filters {
             display: none !important;
         }
         body.css-fullscreen .main-stage {
@@ -2080,8 +2202,6 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         body.css-fullscreen .view-controls:hover {
             opacity: 1;
         }
-        
-        }
     </style>
 </head>
 <body>
@@ -2104,10 +2224,10 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 <button class="view-btn" data-view="log">Log</button>
                 <button class="view-btn" data-view="lut2">LUT 2</button>
                 
-                <button class="view-btn" data-view="split" style="margin-left: 10px;">Compare (Split)</button>
+                <button class="view-btn" data-view="split" style="margin-left: 4px;">Compare (Split)</button>
                 
-                <button class="view-btn" id="btn-play-proxy" data-view="proxy" style="color: var(--accent-gold); margin-left: 10px; display: none;">▶ Play Proxy</button>
-                <button class="view-btn" id="btn-fullscreen" style="background: #202024; border: 1px solid var(--border-color); color: var(--text-main); font-weight: bold; margin-left: 10px;">⛶ Fullscreen</button>
+                <button class="view-btn" id="btn-play-proxy" data-view="proxy" style="color: var(--accent-gold); margin-left: 4px; display: none;">▶ Play Proxy</button>
+                <button class="view-btn" id="btn-fullscreen" style="background: #202024; border: 1px solid var(--border-color); color: var(--text-main); font-weight: bold; margin-left: 4px;">⛶ Fullscreen</button>
             </div>
             
             <img id="img-log" class="image-layer" src="" alt="Log">
@@ -2142,22 +2262,22 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
     <style>
       .input-field {
          background: #09090b; color: #a8a8b3; border: 1px solid #3f3f46; 
-         padding: 0 8px; border-radius: 4px; appearance: none; -webkit-appearance: none; 
-         font-size: 12px; height: 36px; outline: none; width: 100%; box-sizing: border-box;
+         padding: 0 6px; border-radius: 4px; appearance: none; -webkit-appearance: none; 
+         font-size: 11px; height: 26px; outline: none; width: 100%; box-sizing: border-box;
       }
       .card-pill {
-         padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: bold; cursor: pointer;
+         padding: 2px 10px; border-radius: 14px; font-size: 11px; font-weight: bold; cursor: pointer;
          transition: all 0.15s ease; border: 1px solid #3f3f46; background: #27272a; color: #e4e4e7;
       }
       .card-pill.active {
          background: #E86A25; color: #ffffff; border: 1px solid #E86A25;
       }
     </style>
-    <div class="gallery-filters" id="gallery-filters" style="background: #18181b; border-top: 1px solid #27272a; border-bottom: 1px solid #27272a; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
-        <div id="missing-stills-banner" style="display:none; background: rgba(251,168,74,0.12); border: 1px solid #fba84a; border-radius: 6px; padding: 8px 14px; color: #fba84a; font-size: 12px; font-weight: 600;">
+    <div class="gallery-filters" id="gallery-filters" style="background: #18181b; border-top: 1px solid #27272a; border-bottom: 1px solid #27272a; padding: 6px 16px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0;">
+        <div id="missing-stills-banner" style="display:none; background: rgba(251,168,74,0.12); border: 1px solid #fba84a; border-radius: 6px; padding: 4px 10px; color: #fba84a; font-size: 11px; font-weight: 600;">
             ⚠️ Sebagian clip belum memiliki thumbnail — jalankan <strong>Transcode</strong> di LoaderFlow untuk mengisi preview gambar.
         </div>
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; align-items: center;">
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; align-items: center;">
             <select id="filter-date" class="input-field"><option value="ALL">All Dates...</option></select>
             <select id="filter-episode" class="input-field"><option value="ALL">All Episodes...</option></select>
             <select id="filter-location" class="input-field"><option value="ALL">All Locations...</option></select>
@@ -2178,10 +2298,10 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             </select>
             <input type="text" id="filter-search" class="input-field" placeholder="🔍 Global Search (Name, Notes...)">
         </div>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; border-top: 1px solid #27272a; padding-top: 10px;">
-            <span style="font-size: 12px; color: #a1a1aa; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-right: 4px;" id="card-count-label">CARDS (0):</span>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center; border-top: 1px solid #27272a; padding-top: 4px;">
+            <span style="font-size: 11px; color: #a1a1aa; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-right: 4px;" id="card-count-label">CARDS (0):</span>
             <button class="card-pill active" id="btn-all-cards" onclick="setCardFilter('ALL')">ALL CLIPS</button>
-            <div id="dynamic-card-pills" style="display: flex; gap: 8px; flex-wrap: wrap;"></div>
+            <div id="dynamic-card-pills" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
         </div>
     </div>
     
@@ -2561,12 +2681,15 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         
         function updateCardsPills() {
             const dVal = filterDate.value;
-            const filteredByDate = dVal === 'ALL' ? clips : clips.filter(c => getClipDate(c) === dVal);
+            const epVal = filterEpisode ? filterEpisode.value : 'ALL';
+            let filteredClips = clips;
+            if (dVal !== 'ALL') filteredClips = filteredClips.filter(c => getClipDate(c) === dVal);
+            if (epVal !== 'ALL') filteredClips = filteredClips.filter(c => String(c.episode || '') === String(epVal));
             
-            const allCards = [...new Set(filteredByDate.map(c => c.card || c.camera_brand || 'Unknown Card'))].sort();
+            const allCards = [...new Set(filteredClips.map(c => c.card || c.camera_brand || 'Unknown Card'))].sort();
             
             cardCountLabel.innerText = `CARDS (${allCards.length}):`;
-            btnAllCards.innerText = `ALL CLIPS (${filteredByDate.length})`;
+            btnAllCards.innerText = `ALL CLIPS (${filteredClips.length})`;
             btnAllCards.className = activeCardFilter === 'ALL' ? 'card-pill active' : 'card-pill';
             
             dynamicCardPills.innerHTML = '';
@@ -2575,7 +2698,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             
             allCards.forEach(c => {
                 if (c === activeCardFilter) cardFound = true;
-                const count = clips.filter(clip => (clip.card || clip.camera_brand || 'Unknown Card') === c).length;
+                const count = filteredClips.filter(clip => (clip.card || clip.camera_brand || 'Unknown Card') === c).length;
                 const btn = document.createElement('button');
                 btn.className = activeCardFilter === c ? 'card-pill active' : 'card-pill';
                 btn.innerText = `📂 ${c} (${count} Clips)`;
@@ -2604,9 +2727,12 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             
             updateCardsPills();
             
+            let firstVisibleIndex = -1;
+            let currentVisible = false;
+
             clips.forEach((clip, index) => {
                 if (dVal !== 'ALL' && getClipDate(clip) !== dVal) return;
-                if (epVal !== 'ALL' && (clip.episode || '') !== epVal) return;
+                if (epVal !== 'ALL' && String(clip.episode || '') !== String(epVal)) return;
                 
                 const cardName = clip.card || clip.camera_brand || 'Unknown Card';
                 if (activeCardFilter !== 'ALL' && cardName !== activeCardFilter) return;
@@ -2627,6 +2753,9 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                     if (!matchName && !matchNotes && !matchCard && !matchLoc) return;
                 }
                 
+                if (firstVisibleIndex === -1) firstVisibleIndex = index;
+                if (currentClip === clip) currentVisible = true;
+                
                 const thumb = document.createElement('div');
                 thumb.className = 'thumbnail';
                 if (currentClip === clip) thumb.classList.add('active');
@@ -2635,6 +2764,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 let thumbPath = '';
                 if(clip.stills && clip.stills.lut1) thumbPath = clip.stills.lut1;
                 else if(clip.stills && clip.stills.log) thumbPath = clip.stills.log;
+                else if(clip.stills && clip.stills.lut2) thumbPath = clip.stills.lut2;
                 
                 if(thumbPath) {
                     const img = document.createElement('img');
@@ -2651,13 +2781,45 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 
                 thumbStrip.appendChild(thumb);
             });
+
+            // If current clip is not visible under new filter, select the first visible clip
+            if (!currentVisible && firstVisibleIndex !== -1) {
+                setActiveClip(firstVisibleIndex);
+            }
         }
+
+        window.setEpisodeFilter = function(ep) {
+            if (filterEpisode) {
+                filterEpisode.value = (ep && ep !== 'ALL') ? ep : 'ALL';
+                activeCardFilter = 'ALL';
+                renderThumbnails();
+            }
+        };
+
+        // Listen for postMessage from parent LoaderFlow window
+        window.addEventListener('message', function(event) {
+            if (event.data && event.data.type === 'SET_GALLERY_EPISODE') {
+                window.setEpisodeFilter(event.data.episode);
+            }
+        });
+
+        // Initialize from URL params if present
+        try {
+            const urlParams = new URLSearchParams(window.location.search);
+            const initialEp = urlParams.get('ep') || window.location.hash.replace('#ep=', '');
+            if (initialEp && filterEpisode) {
+                filterEpisode.value = initialEp;
+            }
+        } catch (e) {}
         
         filterDate.addEventListener('change', () => {
             activeCardFilter = 'ALL';
             renderThumbnails();
         });
-        if (filterEpisode) filterEpisode.addEventListener('change', renderThumbnails);
+        if (filterEpisode) filterEpisode.addEventListener('change', () => {
+            activeCardFilter = 'ALL';
+            renderThumbnails();
+        });
         filterLocation.addEventListener('change', renderThumbnails);
         filterScene.addEventListener('input', renderThumbnails);
         filterShot.addEventListener('input', renderThumbnails);

@@ -469,10 +469,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     # Text: Timecode
     filters.append(f"drawtext=fontfile='{font_path_esc}':text='TC\\: {middle_tc}':x=iw/2-80:y=ih-55:fontsize=24:fontcolor=white")
     
-    # Text: Scene/Take
-    st_text = f"Scene\\: {scene} | Take\\: {take}" if scene or take else ""
-    if st_text:
-        filters.append(f"drawtext=fontfile='{font_path_esc}':text='{st_text}':x=iw-400:y=ih-55:fontsize=24:fontcolor=white")
+    # Text: Scene/Take removed to prevent metadata stamping on proxy/stills
 
     filter_complex = ",".join(filters)
 
@@ -611,11 +608,11 @@ def generate_mhl(dest_dir, hash_name, clips):
         f.write("\n".join(xml_lines))
 
 
-def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None, ingest_type="camera", card_name=None, quick_mode=False, backup_dirs=None, force_overwrite=False):
+def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None, ingest_type="camera", card_name=None, quick_mode=False, backup_dirs=None, force_overwrite=False, copy_card_structure=False):
     """
     Recursively scans src_dir for video/audio clips, copies them to dest_dirs preserving folder structure relative to src_dir,
     and returns a list of clip metadata dictionaries.
-    If quick_mode and backup_dir are provided, it performs an Emergency Fast Copy of the entire SD card to backup_dir.
+    If quick_mode or copy_card_structure and backup_dir are provided, it performs a 1:1 exact copy of the SD card to backup_dir.
     """
     supported_extensions = (".mov", ".mxf", ".mp4", ".r3d", ".braw") if ingest_type == "camera" else (".wav", ".mp3", ".aif")
     ingested_clips = []
@@ -642,7 +639,7 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
         src_dir = os.path.dirname(original_src_dir) # Adjust src_dir for relative path calculations below
     else:
         for root, dirs, files in os.walk(src_dir):
-            if quick_mode and backup_dirs:
+            if copy_card_structure and backup_dirs:
                 if is_rdc_direct:
                     rel_root = os.path.join(os.path.basename(original_src_dir), os.path.relpath(root, original_src_dir))
                 else:
@@ -689,7 +686,7 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
             current_dest_files.extend([os.path.join(dest_dir, rel_path) for dest_dir in dest_dirs])
             current_dest_dirs.extend(dest_dirs)
             
-        if quick_mode and backup_dirs:
+        if copy_card_structure and backup_dirs:
             # Backup keeps the exact relative path from original_src_dir to preserve DCIM/ etc.
             if is_single_file:
                 backup_rel = os.path.basename(original_src_dir)

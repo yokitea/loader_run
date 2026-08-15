@@ -59,13 +59,24 @@ def has_drawtext():
             _has_drawtext_cache = False
     return _has_drawtext_cache
 
-def transcode_video(input_path, output_path, quality="proxy", resolution="same", thermal_safe=False, lut_path=None, auto_cst=False, clip_info=None, progress_callback=None, sync_audio_path=None, sync_offset=0.0, cancel_event=None):
+def transcode_video(input_path, output_path, quality="proxy", resolution="same", thermal_safe=False, lut_path=None, auto_cst=False, clip_info=None, progress_callback=None, sync_audio_path=None, sync_offset=0.0, cancel_event=None, burn_in_metadata=False):
     """
-    Transcodes a video file. If it's an R3D file, it uses red_transcoder to decode raw frames
+    Transcodes a video file safely with .tmp temporary file writing.
+    If it's an R3D file, it uses red_transcoder to decode raw frames
     and pipes them to ffmpeg for ProRes/DNxHR encoding.
     """
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    base_p, ext_p = os.path.splitext(output_path)
+    temp_output_path = f"{base_p}.tmp{ext_p}"
     
+    # Clean up any leftover .tmp from prior interrupted runs
+    for p in [temp_output_path, output_path + ".tmp"]:
+        if os.path.exists(p):
+            try:
+                os.remove(p)
+            except Exception:
+                pass
+            
     cmd = [get_ffmpeg_path(), "-y"]
     
     from cli.transcoders.arri_wrapper import is_arri_file, transcode_arri
@@ -192,7 +203,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             vf_filters.append(scale_map[resolution])
 
     # (lut_path handled above)
-    if clip_info and has_drawtext():
+    if burn_in_metadata and clip_info and has_drawtext():
         font_path = get_font_file()
         font_prefix = f"fontfile='{escape_ffmpeg_path(font_path)}':" if font_path else ""
         
@@ -215,9 +226,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         
         drawtext_filters = [
             f"drawtext={font_prefix}text='{clip_name}':x=20:y=20:fontsize={fontsize}:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
-            f"drawtext={font_prefix}timecode='{start_tc_escaped}':rate={fps_str}:x=w-tw-20:y=20:fontsize={fontsize}:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
-            f"drawtext={font_prefix}text='SCENE\\: {scene} | TAKE\\: {take}':x=20:y=h-th-20:fontsize={fontsize}:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
-            f"drawtext={font_prefix}text='RATING\\: {rating}':x=w-tw-20:y=h-th-20:fontsize={fontsize}:fontcolor={r_color}:box=1:boxcolor=black@0.6:boxborderw=4"
+            f"drawtext={font_prefix}timecode='{start_tc_escaped}':rate={fps_str}:x=w-tw-20:y=20:fontsize={fontsize}:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4"
         ]
         vf_filters.extend(drawtext_filters)
         
@@ -271,7 +280,8 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             "-c:a", "pcm_s16le",
             "-ac", "2",
             "-movflags", "+faststart",
-            output_path
+            "-f", "mov",
+            temp_output_path
         ])
     else:
         # ProRes Profiles
@@ -300,7 +310,8 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                 "-c:a", "pcm_s16le",
                 "-ac", "2",
                 "-movflags", "+faststart",
-                output_path
+                "-f", "mov",
+                temp_output_path
             ])
         else:
             cmd.extend([
@@ -315,7 +326,8 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                 "-c:a", "pcm_s16le",
                 "-ac", "2",
                 "-movflags", "+faststart",
-                output_path
+                "-f", "mov",
+                temp_output_path
             ])
     
     try:
@@ -431,26 +443,26 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             if raw_decoder.returncode != 0:
                 err = raw_decoder.stderr.read().decode() if raw_decoder.stderr else "Unknown RAW decoding error"
                 print(f"RAW Decoder error: {err}", file=sys.stderr)
-                if os.path.exists(output_path):
+                if os.path.exists(temp_output_path):
                     try:
-                        os.remove(output_path)
+                        os.remove(temp_output_path)
                     except:
                         pass
                 return False
                 
         if cancel_event and cancel_event.is_set():
-            if os.path.exists(output_path):
+            if os.path.exists(temp_output_path):
                 try:
-                    os.remove(output_path) # cleanup partial file
+                    os.remove(temp_output_path) # cleanup partial file
                 except:
                     pass
             return False
             
         if proc.returncode != 0:
             print(f"Error transcoding {input_path}: ffmpeg exit code {proc.returncode}", file=sys.stderr)
-            if os.path.exists(output_path):
+            if os.path.exists(temp_output_path):
                 try:
-                    os.remove(output_path)
+                    os.remove(temp_output_path)
                 except:
                     pass
             return False
@@ -458,15 +470,26 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         if arri_intermediate and os.path.exists(arri_intermediate):
             os.remove(arri_intermediate)
 
-
+        # Atomic Rename: only upon 100% exit code 0 success, rename .tmp to actual destination!
+        if os.path.exists(temp_output_path):
+            try:
+                os.replace(temp_output_path, output_path)
+            except Exception as rename_err:
+                print(f"Error renaming temp proxy {temp_output_path} to {output_path}: {rename_err}", file=sys.stderr)
+                if os.path.exists(temp_output_path):
+                    try:
+                        os.remove(temp_output_path)
+                    except:
+                        pass
+                return False
 
         return True
 
     except (subprocess.CalledProcessError, FileNotFoundError, Exception) as e:
         print(f"Error transcoding {input_path}: {e}", file=sys.stderr)
-        if 'output_path' in locals() and os.path.exists(output_path):
+        if 'temp_output_path' in locals() and os.path.exists(temp_output_path):
             try:
-                os.remove(output_path)
+                os.remove(temp_output_path)
             except:
                 pass
         if 'arri_intermediate' in locals() and arri_intermediate and os.path.exists(arri_intermediate):
@@ -514,9 +537,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     middle_tc_escaped = middle_tc.replace(':', '\\:')
     drawtext_filters = [
         f"drawtext={font_prefix}text='{clip_name}':x=20:y=20:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
-        f"drawtext={font_prefix}text='{middle_tc_escaped}':x=w-tw-20:y=20:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
-        f"drawtext={font_prefix}text='SCENE\\: {scene} | TAKE\\: {take}':x=20:y=h-th-20:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4",
-        f"drawtext={font_prefix}text='RATING\\: {rating}':x=w-tw-20:y=h-th-20:fontsize=18:fontcolor={r_color}:box=1:boxcolor=black@0.6:boxborderw=4"
+        f"drawtext={font_prefix}text='{middle_tc_escaped}':x=w-tw-20:y=20:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4"
     ]
     
     base_cmd = [
