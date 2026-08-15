@@ -97,12 +97,12 @@ def prune_empty_directories(base_dir: str, protected_names: set = None):
             except Exception as e:
                 print(f"[Prune] Warning skipping {d_path}: {e}")
 
-def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{prefix}_{basename}_SC{scene}_SH{shot}"):
+def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template=None):
     """Generates the proxy filename based on metadata if rename is True.
     
     Supported tags:
       {basename} - original filename without extension
-      {card}     - card name (e.g. TSTH_DRONE)
+      {card}     - card name (e.g. TSTH_DRONE or DRONE)
       {scene}    - scene number
       {shot}     - shot number
       {take}     - take number
@@ -118,12 +118,18 @@ def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{pref
     if not rename:
         return f"{base_name}{suffix}"
     
-    if not template:
-        template = "{prefix}_{basename}_SC{scene}_SH{shot}"
+    val_ep     = sanitize_filename(clip.get("_episode") or clip.get("episode"))
+    if not template or template in ("{prefix}_{basename}_SC{scene}_SH{shot}", "{basename}_SC{scene}_SH{shot}_TK{take}"):
+        if val_ep:
+            template = "{prefix}_{card}_Eps{episode}_{basename}_SC{scene}_SH{shot}_TK{take}"
+        else:
+            template = "{prefix}_{card}_{basename}_SC{scene}_SH{shot}_TK{take}"
         
     val_scene  = sanitize_filename(clip.get("scene"))
     val_shot   = sanitize_filename(clip.get("shot"))
     val_take   = sanitize_filename(clip.get("take"))
+    val_prefix = sanitize_filename(clip.get("_project_prefix") or clip.get("original_prefix") or clip.get("project_prefix") or clip.get("project_code"))
+    
     val_card_raw = clip.get("card")
     if not val_card_raw:
         ing_path = (clip.get("ingested_path") or clip.get("path") or "").replace("\\", "/")
@@ -133,11 +139,13 @@ def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template="{pref
                 if any(k in p for k in ("CAM", "CARD", "FX", "A0", "B0", "C0", "D0", "TSTS")):
                     val_card_raw = p
                     break
-    val_card   = sanitize_filename(val_card_raw)
+    val_card = sanitize_filename(val_card_raw)
+    # If val_card already contains the prefix (e.g. DBSB_CAM_A with prefix DBSB), avoid DBSB_DBSB_CAM_A
+    if val_prefix and val_card and val_card.startswith(f"{val_prefix}_"):
+        val_card = val_card[len(val_prefix) + 1:]
+        
     val_cam    = sanitize_filename(clip.get("camera"))
     val_title  = sanitize_filename(clip.get("_project_title") or clip.get("project_title"))
-    val_ep     = sanitize_filename(clip.get("_episode") or clip.get("episode"))
-    val_prefix = sanitize_filename(clip.get("_project_prefix") or clip.get("original_prefix") or clip.get("project_prefix") or clip.get("project_code"))
     
     # Process tokens separated by '_'
     parts = template.split('_')

@@ -2863,7 +2863,14 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                 
             # Move Proxy
             if c.get("proxy_path"):
-                c["proxy_path"] = move_file(c["proxy_path"], proxy_base, subfolder)
+                if c.get("renamed_to"):
+                    # Renamed proxy stays flat directly in proxies/CARD/
+                    c["proxy_path"] = move_file(c["proxy_path"], proxy_base, "")
+                else:
+                    # Unrenamed proxy follows Movie/Series subfolder hierarchy:
+                    # Movie: proxies/CARD/Scene_XX/
+                    # Series: proxies/CARD/Episode_XX/Scene_YY/
+                    c["proxy_path"] = move_file(c["proxy_path"], proxy_base, subfolder)
                 c["proxy_path_symlink"] = None
                 
             # Move Stills
@@ -3095,16 +3102,17 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                 if src_raw and os.path.exists(src_raw):
                     try:
                         raw_folder = os.path.join(dest_folder, "RAW")
-                        
-                        # Add scene folder for RAW to prevent clutter
+                        raw_sub_parts = []
+                        if (pm.get("project_type") == "series" or req.episode_filter) and ep:
+                            ep_clean = str(ep).strip()
+                            ep_name = ep_clean if ep_clean.startswith("Episode_") else f"Episode_{ep_clean}"
+                            raw_sub_parts.append(ep_name)
                         if sc:
-                            project_prefix = pm.get("project_prefix") or pm.get("project_code", "")
-                            clip_prefix = c.get("original_prefix", project_prefix)
-                            scene_name = f"{clip_prefix}_Scene_{sc}" if clip_prefix else f"Scene_{sc}"
-                            raw_folder = os.path.join(raw_folder, scene_name)
+                            raw_sub_parts.append(f"Scene_{sc}")
                         else:
-                            raw_folder = os.path.join(raw_folder, "No_Scene")
+                            raw_sub_parts.append("No_Scene")
                             
+                        raw_folder = os.path.join(raw_folder, *raw_sub_parts)
                         os.makedirs(raw_folder, exist_ok=True)
                         dest_raw = os.path.join(raw_folder, os.path.basename(src_raw))
                         if os.path.isdir(src_raw):
@@ -3127,20 +3135,25 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                             c["_project_title"] = pm.get("project_title") or ""
                             c["_project_prefix"] = pm.get("project_prefix") or pm.get("project_code") or ""
                             c["_episode"] = c.get("episode") or pm.get("episode") or ""
-                            template = req.rename_template or "{prefix}_{basename}_SC{scene}_SH{shot}"
+                            template = req.rename_template or None
                             new_proxy_basename = generate_proxy_filename(c, True, suffix="", template=template)
                             ext = os.path.splitext(src_proxy)[1]
                             dest_proxy = os.path.join(proxy_folder, f"{new_proxy_basename}{ext}")
                         else:
-                            # Not renaming: emulate RAW behavior (put in Scene subfolders)
+                            # Not renaming:
+                            # Movies: Proxy -> Card -> Scene -> Files polos
+                            # Series: Proxy -> Card -> Episode -> Scene -> Files polos
+                            proxy_sub_parts = []
+                            if (pm.get("project_type") == "series" or req.episode_filter) and ep:
+                                ep_clean = str(ep).strip()
+                                ep_name = ep_clean if ep_clean.startswith("Episode_") else f"Episode_{ep_clean}"
+                                proxy_sub_parts.append(ep_name)
                             if sc:
-                                project_prefix = pm.get("project_prefix") or pm.get("project_code", "")
-                                clip_prefix = c.get("original_prefix", project_prefix)
-                                scene_name = f"{clip_prefix}_Scene_{sc}" if clip_prefix else f"Scene_{sc}"
-                                proxy_folder = os.path.join(proxy_folder, scene_name)
+                                proxy_sub_parts.append(f"Scene_{sc}")
                             else:
-                                proxy_folder = os.path.join(proxy_folder, "No_Scene")
+                                proxy_sub_parts.append("No_Scene")
                             
+                            proxy_folder = os.path.join(proxy_folder, *proxy_sub_parts)
                             os.makedirs(proxy_folder, exist_ok=True)
                             dest_proxy = os.path.join(proxy_folder, os.path.basename(src_proxy))
                         
