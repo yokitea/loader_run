@@ -24,22 +24,35 @@ def resolve_still(p, project_dir=None):
     if project_dir:
         stills_dir = os.path.join(project_dir, "stills")
         if os.path.exists(stills_dir):
+            # Extract card folder from p if present to constrain search to the clip's card!
+            card_cand = None
+            norm_p = p.replace("\\", "/")
+            if "/stills/" in norm_p:
+                after_stills = norm_p.split("/stills/")[1]
+                card_cand = after_stills.split("/")[0]
+            
+            search_roots = []
+            if card_cand and os.path.exists(os.path.join(stills_dir, card_cand)):
+                search_roots.append(os.path.join(stills_dir, card_cand))
+            else:
+                search_roots.append(stills_dir)
+            
             fn = os.path.basename(p)
-            for root, _, files in os.walk(stills_dir):
-                if fn in files:
-                    return os.path.join(root, fn)
-            # Try matching clip basename and variant (LUT1, LUT2, Log, RawThumb)
-            raw_base = fn.split('_Still_')[0].split('_RawThumb')[0].split('_Proxy_Still_')[0].split('_Proxy')[0]
-            if raw_base:
-                for root, _, files in os.walk(stills_dir):
-                    for f in files:
-                        if raw_base in f and f.lower().endswith(('.jpg', '.png', '.jpeg')):
-                            if 'LUT1' in fn and 'LUT1' in f:
-                                return os.path.join(root, f)
-                            elif 'LUT2' in fn and 'LUT2' in f:
-                                return os.path.join(root, f)
-                            elif 'Log' in fn and ('Log' in f or 'RawThumb' in f):
-                                return os.path.join(root, f)
+            for search_base in search_roots:
+                for root, _, files in os.walk(search_base):
+                    if fn in files:
+                        return os.path.join(root, fn)
+                raw_base = fn.split('_Still_')[0].split('_RawThumb')[0].split('_Proxy_Still_')[0].split('_Proxy')[0]
+                if raw_base:
+                    for root, _, files in os.walk(search_base):
+                        for f in files:
+                            if raw_base in f and f.lower().endswith(('.jpg', '.png', '.jpeg')):
+                                if 'LUT1' in fn and 'LUT1' in f:
+                                    return os.path.join(root, f)
+                                elif 'LUT2' in fn and 'LUT2' in f:
+                                    return os.path.join(root, f)
+                                elif 'Log' in fn and ('Log' in f or 'RawThumb' in f):
+                                    return os.path.join(root, f)
     return None
 
 def get_best_still(clip, project_dir=None):

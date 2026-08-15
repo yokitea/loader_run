@@ -2826,13 +2826,15 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                 if not current_path:
                     return current_path
                 
+                card_base = os.path.join(base_dir, card_folder)
                 if not os.path.exists(current_path):
-                    # Check if file is already in the target or under base_dir
+                    # Check if file is already inside this clip's card folder (NEVER search across other cards!)
                     filename_only = os.path.basename(current_path)
-                    for root_check, _, files_check in os.walk(base_dir):
-                        if filename_only in files_check:
-                            current_path = os.path.join(root_check, filename_only)
-                            break
+                    if os.path.exists(card_base):
+                        for root_check, _, files_check in os.walk(card_base):
+                            if filename_only in files_check:
+                                current_path = os.path.join(root_check, filename_only)
+                                break
 
                 if not os.path.exists(current_path):
                     return current_path
