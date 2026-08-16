@@ -65,6 +65,11 @@ def resolve_still(p, project_dir=None, card=None, episode=None):
                                     return os.path.join(root, f)
                                 elif 'RawThumb' in fn and 'RawThumb' in f:
                                     return os.path.join(root, f)
+                    # Generic fallback within this specific card only
+                    for root, _, files in os.walk(search_base):
+                        for f in files:
+                            if raw_base in f and f.lower().endswith(('.jpg', '.png', '.jpeg')):
+                                return os.path.join(root, f)
     return None
 
 def get_best_still(clip, project_dir=None):

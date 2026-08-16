@@ -2979,9 +2979,9 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
             # Use original prefix if this is a moved clip, otherwise use current project's prefix
             clip_prefix = c.get("original_prefix", prefix)
             
-            # Build subfolder hierarchy: Episode directly under category root (proxies/Episode_X, stills/Episode_X)
-            project_type_val = req.project_type or "movie"
-            if project_type_val == "series" and episode:
+            # Build subfolder hierarchy: Card -> Episode -> Scene
+            project_type_val = req.project_type or pm.get("project_type", "movie")
+            if (project_type_val == "series" or episode) and episode:
                 ep_clean = str(episode).strip()
                 if ep_clean.startswith("Episode_"):
                     ep_folder = ep_clean
@@ -3022,10 +3022,11 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                 target_dir = os.path.join(*parts)
                 
                 if not os.path.exists(current_path):
-                    # Check if file is already inside base_dir
+                    # Check if file is already inside card_dir (STRICT CARD ISOLATION — NEVER scan across other cards!)
                     filename_only = os.path.basename(current_path)
-                    if os.path.exists(base_dir):
-                        for root_check, _, files_check in os.walk(base_dir):
+                    card_search_dir = os.path.join(base_dir, card_dir) if card_dir else base_dir
+                    if os.path.exists(card_search_dir):
+                        for root_check, _, files_check in os.walk(card_search_dir):
                             if filename_only in files_check:
                                 current_path = os.path.join(root_check, filename_only)
                                 break
@@ -3038,13 +3039,10 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                 
                 if os.path.abspath(current_path) != os.path.abspath(target_path):
                     os.makedirs(target_dir, exist_ok=True)
-                    if os.path.exists(target_path):
-                        base_n, ext_n = os.path.splitext(filename)
-                        counter = 1
-                        while os.path.exists(target_path) and os.path.abspath(current_path) != os.path.abspath(target_path):
-                            target_path = os.path.join(target_dir, f"{base_n}_{counter}{ext_n}")
-                            counter += 1
                     try:
+                        if os.path.exists(target_path):
+                            if os.path.abspath(current_path) != os.path.abspath(target_path):
+                                os.remove(target_path)
                         shutil.move(current_path, target_path)
                         return target_path
                     except Exception as e:
@@ -3052,9 +3050,9 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                         return current_path
                 return target_path
                 
-            # Move RAW -> ingested_raw/[CARD]/[Episode_X]/
+            # Move RAW -> ingested_raw/[CARD]/[Episode_X]/[Scene]/
             if c.get("ingested_path"):
-                c["ingested_path"] = move_file(c["ingested_path"], raw_base, card_folder, ep_folder, "")
+                c["ingested_path"] = move_file(c["ingested_path"], raw_base, card_folder, ep_folder, scene_subfolder)
                 
             # Move Proxy -> proxies/[CARD]/[Episode_X]/[Scene]/
             if c.get("proxy_path"):
