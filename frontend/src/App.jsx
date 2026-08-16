@@ -2383,27 +2383,25 @@ function App() {
                   📺 SERIES / MINISERIES
                 </button>
               </div>
-              <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: '2.5fr 1fr', gap: '1.25rem' }}>
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label>Project Title / Judul Film</label>
-                  <input type="text" autoComplete="off" spellCheck="false" value={projectTitle} onChange={e => setProjectTitle(e.target.value)} placeholder="e.g. Preman Pulang Kampung" />
-                </div>
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label>Project Prefix / Code <span style={{ marginLeft: '0.35rem', color: 'var(--text-muted)', fontSize: '0.75rem' }}>(Custom)</span></label>
-                  <input 
-                    type="text" 
-                    autoComplete="off" 
-                    spellCheck="false" 
-                    style={{ fontFamily: 'monospace', fontWeight: 'bold', color: 'var(--accent)', textTransform: 'uppercase' }}
-                    value={projectPrefix} 
-                    onChange={e => {
-                      const val = e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-                      setProjectPrefix(val);
-                      localStorage.setItem("projectPrefix", val);
-                    }} 
-                    placeholder={getProjectCode(projectTitle) || "e.g. PPK"} 
-                  />
-                </div>
+              <div className="form-group">
+                <label>Project Title / Judul Film</label>
+                <input type="text" autoComplete="off" spellCheck="false" value={projectTitle} onChange={e => setProjectTitle(e.target.value)} placeholder="e.g. Preman Pulang Kampung" />
+              </div>
+              <div className="form-group">
+                <label>Project Prefix / Code <span style={{ marginLeft: '0.35rem', color: 'var(--text-muted)', fontSize: '0.75rem' }}>(Custom)</span></label>
+                <input 
+                  type="text" 
+                  autoComplete="off" 
+                  spellCheck="false" 
+                  style={{ fontFamily: 'monospace', fontWeight: 'bold', color: 'var(--accent)', textTransform: 'uppercase' }}
+                  value={projectPrefix} 
+                  onChange={e => {
+                    const val = e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+                    setProjectPrefix(val);
+                    localStorage.setItem("projectPrefix", val);
+                  }} 
+                  placeholder={getProjectCode(projectTitle) || "e.g. PPK"} 
+                />
               </div>
               {/* Episode field REMOVED from Metadata tab — now managed per-clip in Shoot List for Series */}
               <div className="form-group">
