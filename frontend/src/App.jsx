@@ -553,7 +553,8 @@ function App() {
   const [selectedPreviewCard, setSelectedPreviewCard] = useState("")
   const [selectedPreviewClip, setSelectedPreviewClip] = useState("")
   const [previewStillModalClip, setPreviewStillModalClip] = useState(null)
-  const [previewStillActiveView, setPreviewStillActiveView] = useState('split')
+  const [previewStillSplitActive, setPreviewStillSplitActive] = useState(true)
+  const [previewStillActiveViews, setPreviewStillActiveViews] = useState(['lut1', 'log'])
   const [previewStillSplitPos, setPreviewStillSplitPos] = useState(50)
   const [previewStillIsDragging, setPreviewStillIsDragging] = useState(false)
   const [previewStillFullscreen, setPreviewStillFullscreen] = useState(false)
@@ -1868,11 +1869,17 @@ function App() {
                   const hasLog = !!(stills.log || targetClip.ingest_still_path || targetClip.still_path);
                   
                   if (hasLut1 && (hasLut2 || hasLog)) {
-                    setPreviewStillActiveView('split');
+                    setPreviewStillSplitActive(true);
+                    setPreviewStillActiveViews(['lut1', hasLut2 ? 'lut2' : 'log']);
                   } else if (hasLut1) {
-                    setPreviewStillActiveView('lut1');
+                    setPreviewStillSplitActive(false);
+                    setPreviewStillActiveViews(['lut1']);
                   } else if (hasLog) {
-                    setPreviewStillActiveView('log');
+                    setPreviewStillSplitActive(false);
+                    setPreviewStillActiveViews(['log']);
+                  } else if (hasLut2) {
+                    setPreviewStillSplitActive(false);
+                    setPreviewStillActiveViews(['lut2']);
                   }
                   setPreviewStillSplitPos(50);
                   setPreviewStillModalClip(targetClip);
@@ -5084,21 +5091,62 @@ function App() {
               const hasLog = !!(stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.still_path);
               const hasLut1 = !!stills.lut1;
               const hasLut2 = !!stills.lut2;
-              const numStills = [hasLog, hasLut1, hasLut2].filter(Boolean).length;
+              const availableKeys = [hasLut1 ? 'lut1' : null, hasLog ? 'log' : null, hasLut2 ? 'lut2' : null].filter(Boolean);
+              const numStills = availableKeys.length;
+
+              const handleViewToggle = (viewKey) => {
+                if (viewKey === 'split') {
+                  if (previewStillSplitActive) {
+                    setPreviewStillSplitActive(false);
+                    setPreviewStillActiveViews(prev => [prev[0] || availableKeys[0] || 'log']);
+                  } else {
+                    setPreviewStillSplitActive(true);
+                    let next = [...previewStillActiveViews];
+                    if (next.length < 2) {
+                      for (const a of availableKeys) {
+                        if (!next.includes(a)) next.push(a);
+                        if (next.length === 2) break;
+                      }
+                    }
+                    if (next.length < 2 && availableKeys.length >= 2) {
+                      next = [availableKeys[0], availableKeys[1]];
+                    }
+                    setPreviewStillActiveViews(next.slice(0, 2));
+                  }
+                } else {
+                  if (previewStillSplitActive) {
+                    setPreviewStillActiveViews(prev => {
+                      if (prev.includes(viewKey)) {
+                        return prev;
+                      }
+                      const updated = [...prev, viewKey];
+                      if (updated.length > 2) updated.shift();
+                      return updated;
+                    });
+                  } else {
+                    setPreviewStillActiveViews([viewKey]);
+                  }
+                }
+              };
+
+              const isBtnActive = (v) => {
+                if (v === 'split') return previewStillSplitActive;
+                return previewStillActiveViews.includes(v);
+              };
 
               return (
                 <>
                   {hasLut1 && (
                     <button
-                      onClick={() => setPreviewStillActiveView('lut1')}
+                      onClick={() => handleViewToggle('lut1')}
                       style={{
                         padding: '0.4rem 0.9rem',
                         fontSize: '0.85rem',
                         fontWeight: 'bold',
                         borderRadius: '4px',
-                        border: previewStillActiveView === 'lut1' ? '1px solid #E86A25' : '1px solid #3f3f46',
-                        background: previewStillActiveView === 'lut1' ? '#E86A25' : '#202024',
-                        color: previewStillActiveView === 'lut1' ? '#ffffff' : 'var(--text-main)',
+                        border: isBtnActive('lut1') ? '1px solid #E86A25' : '1px solid #3f3f46',
+                        background: isBtnActive('lut1') ? '#E86A25' : '#202024',
+                        color: isBtnActive('lut1') ? '#ffffff' : 'var(--text-main)',
                         cursor: 'pointer',
                         transition: 'all 0.15s ease'
                       }}
@@ -5109,15 +5157,15 @@ function App() {
 
                   {hasLog && (
                     <button
-                      onClick={() => setPreviewStillActiveView('log')}
+                      onClick={() => handleViewToggle('log')}
                       style={{
                         padding: '0.4rem 0.9rem',
                         fontSize: '0.85rem',
                         fontWeight: 'bold',
                         borderRadius: '4px',
-                        border: previewStillActiveView === 'log' ? '1px solid #E86A25' : '1px solid #3f3f46',
-                        background: previewStillActiveView === 'log' ? '#E86A25' : '#202024',
-                        color: previewStillActiveView === 'log' ? '#ffffff' : 'var(--text-main)',
+                        border: isBtnActive('log') ? '1px solid #E86A25' : '1px solid #3f3f46',
+                        background: isBtnActive('log') ? '#E86A25' : '#202024',
+                        color: isBtnActive('log') ? '#ffffff' : 'var(--text-main)',
                         cursor: 'pointer',
                         transition: 'all 0.15s ease'
                       }}
@@ -5128,15 +5176,15 @@ function App() {
 
                   {hasLut2 && (
                     <button
-                      onClick={() => setPreviewStillActiveView('lut2')}
+                      onClick={() => handleViewToggle('lut2')}
                       style={{
                         padding: '0.4rem 0.9rem',
                         fontSize: '0.85rem',
                         fontWeight: 'bold',
                         borderRadius: '4px',
-                        border: previewStillActiveView === 'lut2' ? '1px solid #E86A25' : '1px solid #3f3f46',
-                        background: previewStillActiveView === 'lut2' ? '#E86A25' : '#202024',
-                        color: previewStillActiveView === 'lut2' ? '#ffffff' : 'var(--text-main)',
+                        border: isBtnActive('lut2') ? '1px solid #E86A25' : '1px solid #3f3f46',
+                        background: isBtnActive('lut2') ? '#E86A25' : '#202024',
+                        color: isBtnActive('lut2') ? '#ffffff' : 'var(--text-main)',
                         cursor: 'pointer',
                         transition: 'all 0.15s ease'
                       }}
@@ -5147,15 +5195,15 @@ function App() {
 
                   {numStills >= 2 && (
                     <button
-                      onClick={() => setPreviewStillActiveView('split')}
+                      onClick={() => handleViewToggle('split')}
                       style={{
                         padding: '0.4rem 0.9rem',
                         fontSize: '0.85rem',
                         fontWeight: 'bold',
                         borderRadius: '4px',
-                        border: previewStillActiveView === 'split' ? '1px solid #E86A25' : '1px solid #3f3f46',
-                        background: previewStillActiveView === 'split' ? '#E86A25' : '#202024',
-                        color: previewStillActiveView === 'split' ? '#ffffff' : 'var(--text-main)',
+                        border: isBtnActive('split') ? '1px solid #E86A25' : '1px solid #3f3f46',
+                        background: isBtnActive('split') ? '#E86A25' : '#202024',
+                        color: isBtnActive('split') ? '#ffffff' : 'var(--text-main)',
                         cursor: 'pointer',
                         transition: 'all 0.15s ease',
                         marginLeft: '0.5rem'
@@ -5225,12 +5273,17 @@ function App() {
 
             const getImgUrl = (p) => p ? `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(p)}` : '';
 
-            const activeSingleSrc = 
-              previewStillActiveView === 'lut1' ? getImgUrl(lut1Src || logSrc) :
-              previewStillActiveView === 'lut2' ? getImgUrl(lut2Src || logSrc) :
-              getImgUrl(logSrc || lut1Src);
+            const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
+            const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));
+            const sortedViews = [...(validActive.length > 0 ? validActive : ['log'])].sort((a, b) => (orderMap[a] || 0) - (orderMap[b] || 0));
 
-            if (previewStillActiveView !== 'split') {
+            if (!previewStillSplitActive || sortedViews.length < 2) {
+              const singleKey = sortedViews[0] || 'log';
+              const activeSingleSrc = 
+                singleKey === 'lut1' ? getImgUrl(lut1Src || logSrc) :
+                singleKey === 'lut2' ? getImgUrl(lut2Src || logSrc) :
+                getImgUrl(logSrc || lut1Src);
+
               return (
                 <img
                   src={activeSingleSrc}
@@ -5247,10 +5300,18 @@ function App() {
             }
 
             // SPLIT VIEW
-            const leftSrc = getImgUrl(lut1Src || logSrc);
-            const rightSrc = getImgUrl(lut2Src || logSrc || lut1Src);
-            const leftLabel = lut1Src ? (previewStillModalClip.lut1_name || 'LUT 1') : 'LOG';
-            const rightLabel = lut2Src ? (previewStillModalClip.lut2_name || 'LUT 2') : 'LOG';
+            const leftKey = sortedViews[0];
+            const rightKey = sortedViews[1];
+            const leftSrc = getImgUrl(leftKey === 'lut1' ? lut1Src : leftKey === 'lut2' ? lut2Src : logSrc);
+            const rightSrc = getImgUrl(rightKey === 'lut1' ? lut1Src : rightKey === 'lut2' ? lut2Src : logSrc);
+
+            const getName = (v) => {
+              if (v === 'lut1') return previewStillModalClip.lut1_name || 'LUT 1';
+              if (v === 'lut2') return previewStillModalClip.lut2_name || 'LUT 2';
+              return 'LOG';
+            };
+            const leftLabel = getName(leftKey);
+            const rightLabel = getName(rightKey);
 
             return (
               <div
@@ -5396,7 +5457,6 @@ function App() {
                     letterSpacing: '0.05em'
                   }}
                 >
-                  {rightLabel}
                 </div>
               </div>
             );
