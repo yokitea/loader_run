@@ -1300,11 +1300,13 @@ function App() {
     setHasUnconfirmedChanges(true)
   }
 
-  const handleCardDateUpdate = (targetClips, newDate) => {
-    const idSet = new Set(targetClips.map(c => c.id || c.name))
-    const nameSet = new Set(targetClips.map(c => c.name))
+  const handleCardDateUpdate = (cardKey, targetClips, newDate) => {
+    const targetIdSet = new Set(targetClips.map(c => c.id).filter(Boolean))
     setClips(prevClips => prevClips.map(c => {
-      if (idSet.has(c.id) || idSet.has(c.name) || nameSet.has(c.name)) {
+      const clipCardKey = c.card || c.camera_brand || "Unknown Card"
+      const isSameCard = (clipCardKey === cardKey)
+      const isTargetId = c.id && targetIdSet.has(c.id)
+      if (isSameCard || isTargetId) {
         return { ...c, shoot_date: newDate }
       }
       return c
@@ -3559,7 +3561,7 @@ function App() {
                       value={groupClips[0]?.shoot_date || shootDate || ""}
                       onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
                       onChange={(e) => {
-                        handleCardDateUpdate(groupClips, e.target.value);
+                        handleCardDateUpdate(groupKey, groupClips, e.target.value);
                       }}
                     />
                     <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
