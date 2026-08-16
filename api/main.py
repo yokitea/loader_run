@@ -2517,7 +2517,7 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                 still_base_path = curr_stills_dir
             os.makedirs(still_base_path, exist_ok=True)
             
-            basename = os.path.splitext(clip_name)[0]
+            basename = os.path.splitext(clip_name_str)[0]
             log_path = os.path.join(still_base_path, f"{basename}_Still.jpg")
             
             # Migrate existing stills to the new folder if tags changed
