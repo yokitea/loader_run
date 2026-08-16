@@ -4917,7 +4917,7 @@ function App() {
 
     {showDeliveryModal && (
       <div className="modal-overlay" style={{ zIndex: 1050 }}>
-        <div className="modal-content" style={{ maxWidth: '680px', width: '90vw', padding: 0, overflow: 'hidden', border: '1px solid #1e3a5f' }}>
+        <div className="modal-content" style={{ maxWidth: '980px', width: '94vw', padding: 0, overflow: 'hidden', border: '1px solid #1e3a5f' }}>
           {/* Header */}
           <div style={{ padding: '1.25rem 1.5rem', background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)', borderBottom: '1px solid #1e3a5f', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
             <Share2 size={22} style={{ color: '#f97316' }} />
