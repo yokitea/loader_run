@@ -2753,6 +2753,7 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                     c["location"] = ui_clip.get("location", c.get("location", ""))
                     c["episode"] = ui_clip.get("episode", c.get("episode", ""))
                     c["shoot_date"] = ui_clip.get("shoot_date", c.get("shoot_date", ""))
+                    c["camera"] = ui_clip.get("camera", c.get("camera", ""))
         # Save back to file
         try:
             with open(metadata_path, "w") as f:

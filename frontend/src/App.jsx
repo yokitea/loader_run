@@ -226,35 +226,20 @@ function App() {
 
   
   const [projectTitle, setProjectTitle] = useState(localStorage.getItem("projectTitle") || "")
+  const [projectPrefix, setProjectPrefix] = useState(localStorage.getItem("projectPrefix") || "")
   const [projectType, setProjectType] = useState(localStorage.getItem("projectType") || "movie")
   const [episode, setEpisode] = useState(localStorage.getItem("episode") || "")
   
   const getProjectCode = (title) => {
-    if (!title) return "XXXX"
+    if (!title || !title.trim()) return ""
     const cleanTitle = title.trim()
-    const words = cleanTitle.split(/\s+/)
-    let base = ""
-    if (words.length >= 3) {
-      base = words.slice(0, 3).map(w => w[0].toUpperCase()).join('')
-    } else {
-      const noSpace = cleanTitle.replace(/\s+/g, '').toUpperCase()
-      const consonants = noSpace.replace(/[AEIOU]/g, '')
-      base = (consonants.length >= 3 ? consonants : noSpace + "XXX").slice(0, 3)
+    const words = cleanTitle.split(/[\s_\-]+/).filter(Boolean)
+    if (words.length > 1) {
+      return words.map(w => w[0].toUpperCase()).join('')
     }
-    
-    // Gunakan deterministic hash dari keseluruhan string untuk karakter ke-4
-    // Ini menjamin perbedaan walau cuma beda 1 huruf di tengah kalimat
-    let hash = 0
-    for (let i = 0; i < cleanTitle.length; i++) {
-      hash = ((hash << 5) - hash) + cleanTitle.charCodeAt(i)
-      hash |= 0 
-    }
-    const charset = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    const hashChar = charset[Math.abs(hash) % charset.length]
-    
-    return base + hashChar
+    return cleanTitle.slice(0, 4).toUpperCase()
   }
-  const projectCode = getProjectCode(projectTitle)
+  const projectCode = (projectPrefix || getProjectCode(projectTitle) || "").toUpperCase()
 
   const [director, setDirector] = useState(localStorage.getItem("director") || "")
   const [dop, setDop] = useState(localStorage.getItem("dop") || "")
@@ -581,6 +566,57 @@ function App() {
   const [tagShLabel, setTagShLabel] = useState(localStorage.getItem('lf_tag_sh_lbl') || 'Sh-')
   const [tagUseTake, setTagUseTake] = useState(localStorage.getItem('lf_tag_tk') !== 'false')
   const [tagTkLabel, setTagTkLabel] = useState(localStorage.getItem('lf_tag_tk_lbl') || 'Tk-')
+  const [tagUseCamera, setTagUseCamera] = useState(localStorage.getItem('lf_tag_cam') === 'true')
+  const [tagCamLabel, setTagCamLabel] = useState(localStorage.getItem('lf_tag_cam_lbl') || 'Cam-')
+
+  const defaultBlockOrder = ['prefix', 'card', 'metadata', 'basename']
+  const [renameBlockOrder, setRenameBlockOrder] = useState(() => {
+    try {
+      const saved = localStorage.getItem('lf_tag_block_order')
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (Array.isArray(parsed) && parsed.includes('metadata') && parsed.includes('basename')) {
+          ['prefix', 'card', 'metadata', 'basename'].forEach(k => {
+            if (!parsed.includes(k)) parsed.push(k)
+          })
+          return parsed
+        }
+      }
+    } catch (e) {}
+    return defaultBlockOrder
+  })
+
+  const [draggedBlockIndex, setDraggedBlockIndex] = useState(null)
+
+  const handleDragStart = (e, index) => {
+    setDraggedBlockIndex(index)
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', index)
+  }
+
+  const handleDragOver = (e, index) => {
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'move'
+  }
+
+  const handleDrop = (e, dropIndex) => {
+    e.preventDefault()
+    if (draggedBlockIndex === null || draggedBlockIndex === dropIndex) return
+    const newOrder = [...renameBlockOrder]
+    const [moved] = newOrder.splice(draggedBlockIndex, 1)
+    newOrder.splice(dropIndex, 0, moved)
+    setRenameBlockOrder(newOrder)
+    setDraggedBlockIndex(null)
+  }
+
+  const moveRenameBlock = (index, direction) => {
+    const newIndex = index + direction
+    if (newIndex < 0 || newIndex >= renameBlockOrder.length) return
+    const newOrder = [...renameBlockOrder]
+    const [moved] = newOrder.splice(index, 1)
+    newOrder.splice(newIndex, 0, moved)
+    setRenameBlockOrder(newOrder)
+  }
 
   const sanitizeFilename = (val, replacement = '-') => {
     if (!val) return '';
@@ -635,13 +671,21 @@ function App() {
 
   useEffect(() => {
     const parts = [];
-    if (tagUsePrefix) parts.push('{prefix}');
-    if (tagUseCard) parts.push('{card}');
-    if (tagUseEpisode && projectType === 'series') parts.push(`${sanitizeFilename(tagEpLabel)}{episode}`);
-    parts.push('{basename}');
-    if (tagUseScene) parts.push(`${sanitizeFilename(tagScLabel)}{scene}`);
-    if (tagUseShot) parts.push(`${sanitizeFilename(tagShLabel)}{shot}`);
-    if (tagUseTake) parts.push(`${sanitizeFilename(tagTkLabel)}{take}`);
+    renameBlockOrder.forEach(blockKey => {
+      if (blockKey === 'prefix') {
+        if (tagUsePrefix) parts.push('{prefix}');
+      } else if (blockKey === 'card') {
+        if (tagUseCard) parts.push('{card}');
+      } else if (blockKey === 'basename') {
+        parts.push('{basename}');
+      } else if (blockKey === 'metadata') {
+        if (tagUseEpisode && projectType === 'series') parts.push(`${sanitizeFilename(tagEpLabel)}{episode}`);
+        if (tagUseScene) parts.push(`${sanitizeFilename(tagScLabel)}{scene}`);
+        if (tagUseShot) parts.push(`${sanitizeFilename(tagShLabel)}{shot}`);
+        if (tagUseTake) parts.push(`${sanitizeFilename(tagTkLabel)}{take}`);
+        if (tagUseCamera) parts.push(`${sanitizeFilename(tagCamLabel)}{camera}`);
+      }
+    });
     const tmpl = parts.join('_') || '{basename}';
     localStorage.setItem('loaderflow_rename_template', tmpl);
     localStorage.setItem('lf_tag_prefix', tagUsePrefix);
@@ -654,7 +698,10 @@ function App() {
     localStorage.setItem('lf_tag_sh_lbl', tagShLabel);
     localStorage.setItem('lf_tag_tk', tagUseTake);
     localStorage.setItem('lf_tag_tk_lbl', tagTkLabel);
-  }, [tagUsePrefix, tagUseCard, tagUseEpisode, tagEpLabel, tagUseScene, tagScLabel, tagUseShot, tagShLabel, tagUseTake, tagTkLabel, projectType])
+    localStorage.setItem('lf_tag_cam', tagUseCamera);
+    localStorage.setItem('lf_tag_cam_lbl', tagCamLabel);
+    localStorage.setItem('lf_tag_block_order', JSON.stringify(renameBlockOrder));
+  }, [renameBlockOrder, tagUsePrefix, tagUseCard, tagUseEpisode, tagEpLabel, tagUseScene, tagScLabel, tagUseShot, tagShLabel, tagUseTake, tagTkLabel, tagUseCamera, tagCamLabel, projectType])
 
   const getSampleProxyName = () => {
     const activeClips = getActiveReportClips();
@@ -666,16 +713,273 @@ function App() {
     const scVal = sampleClip?.scene || '10';
     const shVal = sampleClip?.shot || 'A';
     const tkVal = sampleClip?.take || '1';
+    const camVal = sampleClip?.camera || 'A';
+
+    const prefixClean = sanitizeFilename(projectCode);
+    let cardClean = sanitizeFilename(cardVal) || 'FX3-001';
+    if (tagUsePrefix && prefixClean && cardClean.startsWith(`${prefixClean}_`)) {
+      cardClean = cardClean.substring(prefixClean.length + 1);
+    }
 
     const parts = [];
-    if (tagUsePrefix && projectCode) parts.push(sanitizeFilename(projectCode));
-    if (tagUseCard) parts.push(sanitizeFilename(cardVal) || 'FX3-001');
-    if (tagUseEpisode && projectType === 'series') parts.push(`${sanitizeFilename(tagEpLabel) || 'Eps-'}${epVal}`);
-    parts.push(sanitizeFilename(rawName) || 'A001_C001');
-    if (tagUseScene) parts.push(`${sanitizeFilename(tagScLabel) || 'Sc-'}${scVal}`);
-    if (tagUseShot) parts.push(`${sanitizeFilename(tagShLabel) || 'Sh-'}${shVal}`);
-    if (tagUseTake) parts.push(`${sanitizeFilename(tagTkLabel) || 'Tk-'}${tkVal}`);
+    renameBlockOrder.forEach(blockKey => {
+      if (blockKey === 'prefix') {
+        if (tagUsePrefix && prefixClean) parts.push(prefixClean);
+      } else if (blockKey === 'card') {
+        if (tagUseCard && cardClean) parts.push(cardClean);
+      } else if (blockKey === 'basename') {
+        parts.push(sanitizeFilename(rawName) || 'A001_C001');
+      } else if (blockKey === 'metadata') {
+        if (tagUseEpisode && projectType === 'series' && epVal) {
+          parts.push(`${sanitizeFilename(tagEpLabel) || 'Eps-'}${epVal}`);
+        }
+        if (tagUseScene && scVal) {
+          parts.push(`${sanitizeFilename(tagScLabel) || 'Sc-'}${scVal}`);
+        }
+        if (tagUseShot && shVal) {
+          parts.push(`${sanitizeFilename(tagShLabel) || 'Sh-'}${shVal}`);
+        }
+        if (tagUseTake && tkVal) {
+          parts.push(`${sanitizeFilename(tagTkLabel) || 'Tk-'}${tkVal}`);
+        }
+        if (tagUseCamera && camVal) {
+          parts.push(`${sanitizeFilename(tagCamLabel) || 'Cam-'}${camVal}`);
+        }
+      }
+    });
+
     return `${parts.join('_')}_Proxy.mov`;
+  };
+
+  const renderTagPatternBuilder = (isCompact = false) => {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.15rem' }}>
+          <span style={{ fontSize: isCompact ? '0.72rem' : '0.75rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
+            💡 Geser (Drag & Drop) atau klik panah ◀ ▶ untuk mengatur urutan susunan nama proxy:
+          </span>
+        </div>
+
+        {/* Horizontal Drag-and-Drop Tags Sequence */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+          {renameBlockOrder.map((blockKey, idx) => {
+            return (
+              <React.Fragment key={blockKey}>
+                {idx > 0 && <span style={{ color: '#64748b', fontWeight: 'bold', fontSize: '0.85rem' }}>_</span>}
+                
+                {/* Block 1: PREFIX */}
+                {blockKey === 'prefix' && (
+                  <div 
+                    draggable
+                    onDragStart={(e) => handleDragStart(e, idx)}
+                    onDragOver={(e) => handleDragOver(e, idx)}
+                    onDrop={(e) => handleDrop(e, idx)}
+                    style={{ 
+                      display: 'flex', alignItems: 'center', gap: '0.35rem', 
+                      background: tagUsePrefix ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', 
+                      border: tagUsePrefix ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', 
+                      borderRadius: '6px', padding: isCompact ? '0.25rem 0.45rem' : '0.3rem 0.55rem',
+                      cursor: 'grab', userSelect: 'none'
+                    }}
+                    title="Drag atau gunakan tombol panah untuk memindah posisi Prefix"
+                  >
+                    <div style={{ display: 'flex', gap: '2px', marginRight: '2px' }}>
+                      <button type="button" onClick={() => moveRenameBlock(idx, -1)} disabled={idx === 0} style={{ background: 'none', border: 'none', color: idx === 0 ? '#3f3f46' : '#9ca3af', cursor: idx === 0 ? 'default' : 'pointer', fontSize: '0.72rem', padding: 0 }}>◀</button>
+                      <button type="button" onClick={() => moveRenameBlock(idx, 1)} disabled={idx === renameBlockOrder.length - 1} style={{ background: 'none', border: 'none', color: idx === renameBlockOrder.length - 1 ? '#3f3f46' : '#9ca3af', cursor: idx === renameBlockOrder.length - 1 ? 'default' : 'pointer', fontSize: '0.72rem', padding: 0 }}>▶</button>
+                    </div>
+                    <input type="checkbox" checked={tagUsePrefix} onChange={e => setTagUsePrefix(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                    <span style={{ fontSize: isCompact ? '0.75rem' : '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Prefix:</span>
+                    <span style={{ fontSize: isCompact ? '0.78rem' : '0.82rem', color: tagUsePrefix ? 'var(--accent)' : 'var(--text-muted)', fontWeight: 'bold', fontFamily: 'monospace' }}>{projectCode || 'PROJECT'}</span>
+                  </div>
+                )}
+
+                {/* Block 2: CARD */}
+                {blockKey === 'card' && (
+                  <div 
+                    draggable
+                    onDragStart={(e) => handleDragStart(e, idx)}
+                    onDragOver={(e) => handleDragOver(e, idx)}
+                    onDrop={(e) => handleDrop(e, idx)}
+                    style={{ 
+                      display: 'flex', alignItems: 'center', gap: '0.35rem', 
+                      background: tagUseCard ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', 
+                      border: tagUseCard ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', 
+                      borderRadius: '6px', padding: isCompact ? '0.25rem 0.45rem' : '0.3rem 0.55rem',
+                      cursor: 'grab', userSelect: 'none'
+                    }} 
+                    title="Drag atau gunakan tombol panah untuk memindah posisi Card"
+                  >
+                    <div style={{ display: 'flex', gap: '2px', marginRight: '2px' }}>
+                      <button type="button" onClick={() => moveRenameBlock(idx, -1)} disabled={idx === 0} style={{ background: 'none', border: 'none', color: idx === 0 ? '#3f3f46' : '#9ca3af', cursor: idx === 0 ? 'default' : 'pointer', fontSize: '0.72rem', padding: 0 }}>◀</button>
+                      <button type="button" onClick={() => moveRenameBlock(idx, 1)} disabled={idx === renameBlockOrder.length - 1} style={{ background: 'none', border: 'none', color: idx === renameBlockOrder.length - 1 ? '#3f3f46' : '#9ca3af', cursor: idx === renameBlockOrder.length - 1 ? 'default' : 'pointer', fontSize: '0.72rem', padding: 0 }}>▶</button>
+                    </div>
+                    <input type="checkbox" checked={tagUseCard} onChange={e => setTagUseCard(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                    <span style={{ fontSize: isCompact ? '0.75rem' : '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Card:</span>
+                    <span style={{ fontSize: isCompact ? '0.78rem' : '0.82rem', color: tagUseCard ? 'var(--accent)' : 'var(--text-muted)', fontWeight: 'bold', fontFamily: 'monospace' }}>
+                      {getActiveCardName()}
+                    </span>
+                  </div>
+                )}
+
+                {/* Block 3: BASENAME (ORIGINAL CLIP NAME) */}
+                {blockKey === 'basename' && (
+                  <div 
+                    draggable
+                    onDragStart={(e) => handleDragStart(e, idx)}
+                    onDragOver={(e) => handleDragOver(e, idx)}
+                    onDrop={(e) => handleDrop(e, idx)}
+                    style={{ 
+                      display: 'flex', alignItems: 'center', gap: '0.35rem', 
+                      background: 'rgba(56,189,248,0.12)', 
+                      border: '1px solid rgba(56,189,248,0.35)', 
+                      borderRadius: '6px', padding: isCompact ? '0.25rem 0.5rem' : '0.3rem 0.65rem',
+                      cursor: 'grab', userSelect: 'none'
+                    }}
+                    title="Drag atau gunakan tombol panah untuk memindah posisi Original Clip Name"
+                  >
+                    <div style={{ display: 'flex', gap: '2px', marginRight: '2px' }}>
+                      <button type="button" onClick={() => moveRenameBlock(idx, -1)} disabled={idx === 0} style={{ background: 'none', border: 'none', color: idx === 0 ? '#3f3f46' : '#38bdf8', cursor: idx === 0 ? 'default' : 'pointer', fontSize: '0.72rem', padding: 0 }}>◀</button>
+                      <button type="button" onClick={() => moveRenameBlock(idx, 1)} disabled={idx === renameBlockOrder.length - 1} style={{ background: 'none', border: 'none', color: idx === renameBlockOrder.length - 1 ? '#3f3f46' : '#38bdf8', cursor: idx === renameBlockOrder.length - 1 ? 'default' : 'pointer', fontSize: '0.72rem', padding: 0 }}>▶</button>
+                    </div>
+                    <span style={{ fontSize: isCompact ? '0.75rem' : '0.78rem', color: '#38bdf8', fontWeight: 'bold', fontFamily: 'monospace' }}>[ Original Clip Name ]</span>
+                  </div>
+                )}
+
+                {/* Block 4: METADATA BUNDLE (Episode - Scene - Shot - Take - Camera) */}
+                {blockKey === 'metadata' && (
+                  <div 
+                    draggable
+                    onDragStart={(e) => handleDragStart(e, idx)}
+                    onDragOver={(e) => handleDragOver(e, idx)}
+                    onDrop={(e) => handleDrop(e, idx)}
+                    style={{ 
+                      display: 'flex', alignItems: 'center', gap: '0.35rem', 
+                      background: 'rgba(24, 24, 27, 0.85)', 
+                      border: '1px solid rgba(234, 88, 12, 0.35)', 
+                      borderRadius: '6px', padding: isCompact ? '0.2rem 0.45rem' : '0.25rem 0.55rem',
+                      cursor: 'grab', userSelect: 'none'
+                    }}
+                    title="Drag atau gunakan tombol panah untuk memindah seluruh Paket Metadata"
+                  >
+                    <div style={{ display: 'flex', gap: '2px', marginRight: '2px' }}>
+                      <button type="button" onClick={() => moveRenameBlock(idx, -1)} disabled={idx === 0} style={{ background: 'none', border: 'none', color: idx === 0 ? '#3f3f46' : '#9ca3af', cursor: idx === 0 ? 'default' : 'pointer', fontSize: '0.72rem', padding: 0 }}>◀</button>
+                      <button type="button" onClick={() => moveRenameBlock(idx, 1)} disabled={idx === renameBlockOrder.length - 1} style={{ background: 'none', border: 'none', color: idx === renameBlockOrder.length - 1 ? '#3f3f46' : '#9ca3af', cursor: idx === renameBlockOrder.length - 1 ? 'default' : 'pointer', fontSize: '0.72rem', padding: 0 }}>▶</button>
+                    </div>
+
+                    {/* Episode (Series only) */}
+                    {projectType === 'series' && (
+                      <>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                          <input type="checkbox" checked={tagUseEpisode} onChange={e => setTagUseEpisode(e.target.checked)} style={{ cursor: 'pointer', accentColor: '#04d361' }} />
+                          <span style={{ fontSize: isCompact ? '0.72rem' : '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Episode:</span>
+                          <input
+                            type="text"
+                            value={tagEpLabel}
+                            onChange={e => setTagEpLabel(e.target.value)}
+                            placeholder="Eps-"
+                            style={{ width: '42px', padding: '0.1rem 0.25rem', fontSize: '0.78rem', background: '#09090b', border: '1px solid #3f3f46', color: '#04d361', borderRadius: '3px', fontFamily: 'monospace', fontWeight: 'bold' }}
+                          />
+                          <span style={{ fontSize: '0.72rem', color: '#64748b', fontFamily: 'monospace' }}>01</span>
+                        </div>
+                        <span style={{ color: '#52525b', fontWeight: 'bold' }}>_</span>
+                      </>
+                    )}
+
+                    {/* Scene */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                      <input type="checkbox" checked={tagUseScene} onChange={e => setTagUseScene(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                      <span style={{ fontSize: isCompact ? '0.72rem' : '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Scene:</span>
+                      <input
+                        type="text"
+                        value={tagScLabel}
+                        onChange={e => setTagScLabel(e.target.value)}
+                        placeholder="Sc-"
+                        style={{ width: '38px', padding: '0.1rem 0.25rem', fontSize: '0.78rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '3px', fontFamily: 'monospace', fontWeight: 'bold' }}
+                      />
+                      <span style={{ fontSize: '0.72rem', color: '#64748b', fontFamily: 'monospace' }}>10</span>
+                    </div>
+
+                    <span style={{ color: '#52525b', fontWeight: 'bold' }}>_</span>
+
+                    {/* Shot */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                      <input type="checkbox" checked={tagUseShot} onChange={e => setTagUseShot(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                      <span style={{ fontSize: isCompact ? '0.72rem' : '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Shot:</span>
+                      <input
+                        type="text"
+                        value={tagShLabel}
+                        onChange={e => setTagShLabel(e.target.value)}
+                        placeholder="Sh-"
+                        style={{ width: '38px', padding: '0.1rem 0.25rem', fontSize: '0.78rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '3px', fontFamily: 'monospace', fontWeight: 'bold' }}
+                      />
+                      <span style={{ fontSize: '0.72rem', color: '#64748b', fontFamily: 'monospace' }}>A</span>
+                    </div>
+
+                    <span style={{ color: '#52525b', fontWeight: 'bold' }}>_</span>
+
+                    {/* Take */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                      <input type="checkbox" checked={tagUseTake} onChange={e => setTagUseTake(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                      <span style={{ fontSize: isCompact ? '0.72rem' : '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Take:</span>
+                      <input
+                        type="text"
+                        value={tagTkLabel}
+                        onChange={e => setTagTkLabel(e.target.value)}
+                        placeholder="Tk-"
+                        style={{ width: '38px', padding: '0.1rem 0.25rem', fontSize: '0.78rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '3px', fontFamily: 'monospace', fontWeight: 'bold' }}
+                      />
+                      <span style={{ fontSize: '0.72rem', color: '#64748b', fontFamily: 'monospace' }}>1</span>
+                    </div>
+
+                    <span style={{ color: '#52525b', fontWeight: 'bold' }}>_</span>
+
+                    {/* Camera */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                      <input type="checkbox" checked={tagUseCamera} onChange={e => setTagUseCamera(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                      <span style={{ fontSize: isCompact ? '0.72rem' : '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Cam:</span>
+                      <input
+                        type="text"
+                        value={tagCamLabel}
+                        onChange={e => setTagCamLabel(e.target.value)}
+                        placeholder="Cam-"
+                        style={{ width: '42px', padding: '0.1rem 0.25rem', fontSize: '0.78rem', background: '#09090b', border: '1px solid #3f3f46', color: '#38bdf8', borderRadius: '3px', fontFamily: 'monospace', fontWeight: 'bold' }}
+                      />
+                      <span style={{ fontSize: '0.72rem', color: '#64748b', fontFamily: 'monospace' }}>A</span>
+                    </div>
+
+                  </div>
+                )}
+
+              </React.Fragment>
+            );
+          })}
+        </div>
+
+        {/* Live Output Preview Bar */}
+        <div style={{
+          marginTop: '0.35rem',
+          padding: '0.45rem 0.75rem',
+          background: 'rgba(15, 23, 42, 0.75)',
+          border: '1px solid rgba(255, 255, 255, 0.08)',
+          borderRadius: '6px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '0.5rem'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: isCompact ? '0.72rem' : '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>🏷️ Live Example:</span>
+            <code style={{ fontSize: isCompact ? '0.78rem' : '0.82rem', color: '#38bdf8', fontFamily: 'monospace', fontWeight: 'bold', background: '#09090b', padding: '2px 8px', borderRadius: '4px', border: '1px solid #1e3a5f' }}>
+              {getSampleProxyName()}
+            </code>
+          </div>
+          <span style={{ fontSize: isCompact ? '0.68rem' : '0.72rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
+            *Otomatis rapi tanpa strip kosong
+          </span>
+        </div>
+      </div>
+    );
   };
 
   useEffect(() => {
@@ -750,6 +1054,7 @@ function App() {
     localStorage.setItem("srcDir2", srcDir2)
     localStorage.setItem("destDir", destDir)
     localStorage.setItem("projectTitle", projectTitle)
+    localStorage.setItem("projectPrefix", projectPrefix)
     localStorage.setItem("projectType", projectType)
     localStorage.setItem("episode", episode)
     localStorage.setItem("director", director)
@@ -763,7 +1068,7 @@ function App() {
     localStorage.setItem("stillsStructure", stillsStructure)
     localStorage.setItem("additionalDestDirs", JSON.stringify(additionalDestDirs))
     localStorage.setItem("cardBackupDirs", JSON.stringify(cardBackupDirs))
-  }, [srcDir, destDir, projectTitle, director, dop, phStudio, location, projectRoot, projectType, episode, projectCode, ingestType, proxyStructure, stillsStructure, additionalDestDirs, cardBackupDirs])
+  }, [srcDir, destDir, projectTitle, projectPrefix, director, dop, phStudio, location, projectRoot, projectType, episode, projectCode, ingestType, proxyStructure, stillsStructure, additionalDestDirs, cardBackupDirs])
 
   // Load initial metadata if destDir exists in localStorage on startup
   useEffect(() => {
@@ -1308,6 +1613,21 @@ function App() {
       const isTargetId = c.id && targetIdSet.has(c.id)
       if (isSameCard || isTargetId) {
         return { ...c, shoot_date: newDate }
+      }
+      return c
+    }))
+    setIsShootListConfirmed(false)
+    setHasUnconfirmedChanges(true)
+  }
+
+  const handleCardCameraUpdate = (cardKey, targetClips, newCamera) => {
+    const targetIdSet = new Set(targetClips.map(c => c.id).filter(Boolean))
+    setClips(prevClips => prevClips.map(c => {
+      const clipCardKey = c.card || c.camera_brand || "Unknown Card"
+      const isSameCard = (clipCardKey === cardKey)
+      const isTargetId = c.id && targetIdSet.has(c.id)
+      if (isSameCard || isTargetId) {
+        return { ...c, camera: newCamera }
       }
       return c
     }))
@@ -2063,9 +2383,27 @@ function App() {
                   📺 SERIES / MINISERIES
                 </button>
               </div>
-              <div className="form-group" style={{ gridColumn: projectType === 'series' ? '1 / 2' : '1 / -1' }}>
-                <label>Project Title / Judul Film <span style={{ marginLeft: '0.5rem', color: 'var(--accent)', fontFamily: 'var(--font-mono)', fontSize: '0.875rem' }}>[{projectCode}]</span></label>
-                <input type="text" autoComplete="off" spellCheck="false" value={projectTitle} onChange={e => setProjectTitle(e.target.value)} placeholder="e.g. Misteri Bakul Nasi" />
+              <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: '2.5fr 1fr', gap: '1.25rem' }}>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label>Project Title / Judul Film</label>
+                  <input type="text" autoComplete="off" spellCheck="false" value={projectTitle} onChange={e => setProjectTitle(e.target.value)} placeholder="e.g. Preman Pulang Kampung" />
+                </div>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label>Project Prefix / Code <span style={{ marginLeft: '0.35rem', color: 'var(--text-muted)', fontSize: '0.75rem' }}>(Custom)</span></label>
+                  <input 
+                    type="text" 
+                    autoComplete="off" 
+                    spellCheck="false" 
+                    style={{ fontFamily: 'monospace', fontWeight: 'bold', color: 'var(--accent)', textTransform: 'uppercase' }}
+                    value={projectPrefix} 
+                    onChange={e => {
+                      const val = e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+                      setProjectPrefix(val);
+                      localStorage.setItem("projectPrefix", val);
+                    }} 
+                    placeholder={getProjectCode(projectTitle) || "e.g. PPK"} 
+                  />
+                </div>
               </div>
               {/* Episode field REMOVED from Metadata tab — now managed per-clip in Shoot List for Series */}
               <div className="form-group">
@@ -2814,129 +3152,8 @@ function App() {
                   </div>
 
                   {renameProxy && (
-                    <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid rgba(234, 88, 12, 0.2)', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                      
-                      {/* Horizontal Tags Sequence (Left to Right) */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                        
-                        {/* 1. Prefix Tag */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUsePrefix ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUsePrefix ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.3rem 0.55rem' }}>
-                          <input type="checkbox" checked={tagUsePrefix} onChange={e => setTagUsePrefix(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
-                          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Prefix:</span>
-                          <span style={{ fontSize: '0.82rem', color: tagUsePrefix ? 'var(--accent)' : 'var(--text-muted)', fontWeight: 'bold', fontFamily: 'monospace' }}>{projectCode || 'PROJECT'}</span>
-                        </div>
-
-                        <span style={{ color: '#64748b', fontWeight: 'bold' }}>_</span>
-
-                        {/* 2. Card Tag (Deretan Awal) */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseCard ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseCard ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.3rem 0.55rem' }} title="Nama Card dari Ingest">
-                          <input type="checkbox" checked={tagUseCard} onChange={e => setTagUseCard(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
-                          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Card:</span>
-                          <span style={{ fontSize: '0.82rem', color: tagUseCard ? 'var(--accent)' : 'var(--text-muted)', fontWeight: 'bold', fontFamily: 'monospace' }}>
-                            {getActiveCardName()}
-                          </span>
-                        </div>
-
-                        <span style={{ color: '#64748b', fontWeight: 'bold' }}>_</span>
-
-                        {/* 2. Episode Tag (Series only) */}
-                        {projectType === 'series' && (
-                          <>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseEpisode ? 'rgba(4,211,97,0.12)' : 'rgba(255,255,255,0.03)', border: tagUseEpisode ? '1px solid rgba(4,211,97,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.3rem 0.55rem' }}>
-                              <input type="checkbox" checked={tagUseEpisode} onChange={e => setTagUseEpisode(e.target.checked)} style={{ cursor: 'pointer', accentColor: '#04d361' }} />
-                              <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Episode:</span>
-                              <input
-                                type="text"
-                                value={tagEpLabel}
-                                onChange={e => setTagEpLabel(e.target.value)}
-                                placeholder="Eps-"
-                                style={{ width: '48px', padding: '0.15rem 0.35rem', fontSize: '0.8rem', background: '#09090b', border: '1px solid #3f3f46', color: '#04d361', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
-                              />
-                              <span style={{ fontSize: '0.75rem', color: '#64748b', fontFamily: 'monospace' }}>01</span>
-                            </div>
-                            <span style={{ color: '#64748b', fontWeight: 'bold' }}>_</span>
-                          </>
-                        )}
-
-                        {/* 3. Original Clip Name Tag (Always included) */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'rgba(56,189,248,0.12)', border: '1px solid rgba(56,189,248,0.35)', borderRadius: '6px', padding: '0.3rem 0.65rem' }}>
-                          <span style={{ fontSize: '0.78rem', color: '#38bdf8', fontWeight: 'bold', fontFamily: 'monospace' }}>[ Original Clip Name ]</span>
-                        </div>
-
-                        <span style={{ color: '#64748b', fontWeight: 'bold' }}>_</span>
-
-                        {/* 4. Scene Tag */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseScene ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseScene ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.3rem 0.55rem' }}>
-                          <input type="checkbox" checked={tagUseScene} onChange={e => setTagUseScene(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
-                          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Scene:</span>
-                          <input
-                            type="text"
-                            value={tagScLabel}
-                            onChange={e => setTagScLabel(e.target.value)}
-                            placeholder="Sc-"
-                            style={{ width: '42px', padding: '0.15rem 0.35rem', fontSize: '0.8rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
-                          />
-                          <span style={{ fontSize: '0.75rem', color: '#64748b', fontFamily: 'monospace' }}>10</span>
-                        </div>
-
-                        <span style={{ color: '#64748b', fontWeight: 'bold' }}>_</span>
-
-                        {/* 5. Shot Tag */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseShot ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseShot ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.3rem 0.55rem' }}>
-                          <input type="checkbox" checked={tagUseShot} onChange={e => setTagUseShot(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
-                          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Shot:</span>
-                          <input
-                            type="text"
-                            value={tagShLabel}
-                            onChange={e => setTagShLabel(e.target.value)}
-                            placeholder="Sh-"
-                            style={{ width: '42px', padding: '0.15rem 0.35rem', fontSize: '0.8rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
-                          />
-                          <span style={{ fontSize: '0.75rem', color: '#64748b', fontFamily: 'monospace' }}>A</span>
-                        </div>
-
-                        <span style={{ color: '#64748b', fontWeight: 'bold' }}>_</span>
-
-                        {/* 6. Take Tag */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseTake ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseTake ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.3rem 0.55rem' }}>
-                          <input type="checkbox" checked={tagUseTake} onChange={e => setTagUseTake(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
-                          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Take:</span>
-                          <input
-                            type="text"
-                            value={tagTkLabel}
-                            onChange={e => setTagTkLabel(e.target.value)}
-                            placeholder="Tk-"
-                            style={{ width: '42px', padding: '0.15rem 0.35rem', fontSize: '0.8rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
-                          />
-                          <span style={{ fontSize: '0.75rem', color: '#64748b', fontFamily: 'monospace' }}>1</span>
-                        </div>
-
-                      </div>
-
-                      {/* Live Output Preview Bar */}
-                      <div style={{
-                        marginTop: '0.4rem',
-                        padding: '0.45rem 0.75rem',
-                        background: 'rgba(15, 23, 42, 0.75)',
-                        border: '1px solid rgba(255, 255, 255, 0.08)',
-                        borderRadius: '6px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        flexWrap: 'wrap',
-                        gap: '0.5rem'
-                      }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>🏷️ Live Example:</span>
-                          <code style={{ fontSize: '0.82rem', color: '#38bdf8', fontFamily: 'monospace', fontWeight: 'bold', background: '#09090b', padding: '2px 8px', borderRadius: '4px', border: '1px solid #1e3a5f' }}>
-                            {getSampleProxyName()}
-                          </code>
-                        </div>
-                        <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
-                          *Otomatis rapi tanpa strip kosong
-                        </span>
-                      </div>
-
+                    <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid rgba(234, 88, 12, 0.2)' }}>
+                      {renderTagPatternBuilder(false)}
                     </div>
                   )}
                 </div>
@@ -3552,8 +3769,23 @@ function App() {
                   {/* Render Grouped Cards */}
                   {Object.entries(groupedClips).map(([groupKey, groupClips]) => (
                     <div key={groupKey} style={{ marginBottom: '2rem' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem', marginBottom: '1rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
                     <h3 style={{ margin: 0, color: 'var(--text-main)' }}>{groupKey}</h3>
+                    
+                    {/* Camera Tag Input */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: '#18181b', border: '1px solid #3f3f46', borderRadius: '4px', padding: '0.15rem 0.45rem' }}>
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>📹 Camera:</span>
+                      <input 
+                        type="text"
+                        placeholder="e.g. CAM A / A"
+                        style={{ width: '85px', padding: '0.12rem 0.35rem', fontSize: '0.82rem', background: '#09090b', border: '1px solid #27272a', color: '#38bdf8', borderRadius: '3px', fontFamily: 'monospace', fontWeight: 'bold' }}
+                        value={groupClips[0]?.camera || ""}
+                        onChange={(e) => {
+                          handleCardCameraUpdate(groupKey, groupClips, e.target.value);
+                        }}
+                      />
+                    </div>
+
                     <input autoComplete="off" spellCheck="false" 
                       type="date" 
                       className="input-field" 
@@ -4750,128 +4982,7 @@ function App() {
               
               {deliveryCopyProxy && deliveryRenameProxy && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', background: 'rgba(234, 88, 12, 0.05)', border: '1px solid rgba(234, 88, 12, 0.25)', borderRadius: '6px', padding: '0.85rem 1rem' }}>
-                  
-                  {/* Horizontal Tags Sequence (Left to Right) */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                    
-                    {/* 1. Prefix Tag */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUsePrefix ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUsePrefix ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.25rem 0.5rem' }}>
-                      <input type="checkbox" checked={tagUsePrefix} onChange={e => setTagUsePrefix(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
-                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Prefix:</span>
-                      <span style={{ fontSize: '0.78rem', color: tagUsePrefix ? 'var(--accent)' : 'var(--text-muted)', fontWeight: 'bold', fontFamily: 'monospace' }}>{projectCode || 'PROJECT'}</span>
-                    </div>
-
-                    <span style={{ color: '#64748b', fontWeight: 'bold', fontSize: '0.8rem' }}>_</span>
-
-                    {/* 2. Card Tag (Deretan Awal) */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseCard ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseCard ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.25rem 0.5rem' }} title="Nama Card dari Ingest">
-                      <input type="checkbox" checked={tagUseCard} onChange={e => setTagUseCard(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
-                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Card:</span>
-                      <span style={{ fontSize: '0.78rem', color: tagUseCard ? 'var(--accent)' : 'var(--text-muted)', fontWeight: 'bold', fontFamily: 'monospace' }}>
-                        {getActiveCardName()}
-                      </span>
-                    </div>
-
-                    <span style={{ color: '#64748b', fontWeight: 'bold', fontSize: '0.8rem' }}>_</span>
-
-                    {/* 2. Episode Tag (Series only) */}
-                    {projectType === 'series' && (
-                      <>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseEpisode ? 'rgba(4,211,97,0.12)' : 'rgba(255,255,255,0.03)', border: tagUseEpisode ? '1px solid rgba(4,211,97,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.25rem 0.5rem' }}>
-                          <input type="checkbox" checked={tagUseEpisode} onChange={e => setTagUseEpisode(e.target.checked)} style={{ cursor: 'pointer', accentColor: '#04d361' }} />
-                          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Episode:</span>
-                          <input
-                            type="text"
-                            value={tagEpLabel}
-                            onChange={e => setTagEpLabel(e.target.value)}
-                            placeholder="Eps-"
-                            style={{ width: '44px', padding: '0.1rem 0.3rem', fontSize: '0.78rem', background: '#09090b', border: '1px solid #3f3f46', color: '#04d361', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
-                          />
-                          <span style={{ fontSize: '0.72rem', color: '#64748b', fontFamily: 'monospace' }}>01</span>
-                        </div>
-                        <span style={{ color: '#64748b', fontWeight: 'bold', fontSize: '0.8rem' }}>_</span>
-                      </>
-                    )}
-
-                    {/* 3. Original Clip Name Tag (Always included) */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'rgba(56,189,248,0.12)', border: '1px solid rgba(56,189,248,0.35)', borderRadius: '6px', padding: '0.25rem 0.55rem' }}>
-                      <span style={{ fontSize: '0.75rem', color: '#38bdf8', fontWeight: 'bold', fontFamily: 'monospace' }}>[ Original Clip Name ]</span>
-                    </div>
-
-                    <span style={{ color: '#64748b', fontWeight: 'bold', fontSize: '0.8rem' }}>_</span>
-
-                    {/* 4. Scene Tag */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseScene ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseScene ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.25rem 0.5rem' }}>
-                      <input type="checkbox" checked={tagUseScene} onChange={e => setTagUseScene(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
-                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Scene:</span>
-                      <input
-                        type="text"
-                        value={tagScLabel}
-                        onChange={e => setTagScLabel(e.target.value)}
-                        placeholder="Sc-"
-                        style={{ width: '38px', padding: '0.1rem 0.3rem', fontSize: '0.78rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
-                      />
-                      <span style={{ fontSize: '0.72rem', color: '#64748b', fontFamily: 'monospace' }}>10</span>
-                    </div>
-
-                    <span style={{ color: '#64748b', fontWeight: 'bold', fontSize: '0.8rem' }}>_</span>
-
-                    {/* 5. Shot Tag */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseShot ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseShot ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.25rem 0.5rem' }}>
-                      <input type="checkbox" checked={tagUseShot} onChange={e => setTagUseShot(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
-                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Shot:</span>
-                      <input
-                        type="text"
-                        value={tagShLabel}
-                        onChange={e => setTagShLabel(e.target.value)}
-                        placeholder="Sh-"
-                        style={{ width: '38px', padding: '0.1rem 0.3rem', fontSize: '0.78rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
-                      />
-                      <span style={{ fontSize: '0.72rem', color: '#64748b', fontFamily: 'monospace' }}>A</span>
-                    </div>
-
-                    <span style={{ color: '#64748b', fontWeight: 'bold', fontSize: '0.8rem' }}>_</span>
-
-                    {/* 6. Take Tag */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: tagUseTake ? 'rgba(234,88,12,0.15)' : 'rgba(255,255,255,0.03)', border: tagUseTake ? '1px solid rgba(234,88,12,0.4)' : '1px solid #3f3f46', borderRadius: '6px', padding: '0.25rem 0.5rem' }}>
-                      <input type="checkbox" checked={tagUseTake} onChange={e => setTagUseTake(e.target.checked)} style={{ cursor: 'pointer', accentColor: 'var(--accent)' }} />
-                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Take:</span>
-                      <input
-                        type="text"
-                        value={tagTkLabel}
-                        onChange={e => setTagTkLabel(e.target.value)}
-                        placeholder="Tk-"
-                        style={{ width: '38px', padding: '0.1rem 0.3rem', fontSize: '0.78rem', background: '#09090b', border: '1px solid #3f3f46', color: '#fba84a', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 'bold' }}
-                      />
-                      <span style={{ fontSize: '0.72rem', color: '#64748b', fontFamily: 'monospace' }}>1</span>
-                    </div>
-
-                  </div>
-
-                  {/* Live Output Preview Bar */}
-                  <div style={{
-                    marginTop: '0.2rem',
-                    padding: '0.4rem 0.65rem',
-                    background: 'rgba(15, 23, 42, 0.75)',
-                    border: '1px solid rgba(255, 255, 255, 0.08)',
-                    borderRadius: '6px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: '0.4rem'
-                  }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600 }}>🏷️ Live Example:</span>
-                      <code style={{ fontSize: '0.78rem', color: '#38bdf8', fontFamily: 'monospace', fontWeight: 'bold', background: '#09090b', padding: '2px 6px', borderRadius: '4px', border: '1px solid #1e3a5f' }}>
-                        {getSampleProxyName()}
-                      </code>
-                    </div>
-                    <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
-                      *Otomatis rapi tanpa strip kosong
-                    </span>
-                  </div>
-
+                  {renderTagPatternBuilder(true)}
                 </div>
               )}
             </div>
