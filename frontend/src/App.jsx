@@ -324,6 +324,11 @@ function App() {
 
   const [reportPreviewType, setReportPreviewType] = useState('global') // global, editor, daily
 
+  const [burnInMetadata, setBurnInMetadata] = useState(localStorage.getItem('lf_burn_in') === 'true')
+  const handleBurnInChange = (val) => {
+    setBurnInMetadata(val);
+    localStorage.setItem('lf_burn_in', val ? 'true' : 'false');
+  }
   const [transcodeQuality, setTranscodeQuality] = useState('prores_proxy')
   const [transcodeResolution, setTranscodeResolution] = useState('1080p')
   const [renameProxy, setRenameProxy] = useState(false)
@@ -1710,7 +1715,8 @@ function App() {
           quality: transcodeQuality,
           resolution: transcodeResolution,
           rename_proxy: renameProxy,
-        rename_template: localStorage.getItem('loaderflow_rename_template') || "{prefix}_{basename}_SC{scene}_SH{shot}"
+          rename_template: localStorage.getItem('loaderflow_rename_template') || "{prefix}_{basename}_SC{scene}_SH{shot}",
+          burn_in_metadata: burnInMetadata
         })
       });
       const data = await res.json();
@@ -1782,7 +1788,8 @@ function App() {
         skip_existing: skipExisting,
         selected_cards: selectedCards,
         card_lut_map: cardLutMap,
-        episode: projectType === 'series' ? episode : ''
+        episode: projectType === 'series' ? episode : '',
+        burn_in_metadata: burnInMetadata
       })
     })
     let data;
@@ -3166,6 +3173,14 @@ function App() {
                         </optgroup>
                       </select>
                     </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: burnInMetadata ? '#fba84a' : 'inherit' }} title="Burn-in Clip Name & Timecode overlay onto Proxy Video">
+                      <input 
+                        type="checkbox" 
+                        checked={burnInMetadata} 
+                        onChange={(e) => handleBurnInChange(e.target.checked)} 
+                      />
+                      <span>🔥 Burn-in Metadata</span>
+                    </label>
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', alignItems: 'flex-end', marginTop: '1.5rem' }}>
@@ -3244,6 +3259,14 @@ function App() {
                   <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }} data-tooltip={t('tooltips').thermalSafe}>
                     <input type="checkbox" checked={thermalSafe} onChange={(e) => setThermalSafe(e.target.checked)} />
                     {t('thermalSafeLabel')}
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: burnInMetadata ? '#fba84a' : 'inherit' }} title="Burn-in Clip Name & Timecode overlay onto Proxy Video">
+                    <input 
+                      type="checkbox" 
+                      checked={burnInMetadata} 
+                      onChange={(e) => handleBurnInChange(e.target.checked)} 
+                    />
+                    <span>🔥 Burn-in Metadata</span>
                   </label>
                 </div>
 

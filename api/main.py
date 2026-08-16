@@ -299,6 +299,7 @@ class TranscodeSingleRequest(BaseModel):
     resolution: Optional[str] = "1080p"
     rename_proxy: Optional[bool] = False
     rename_template: Optional[str] = "{prefix}_{basename}_SC{scene}_SH{shot}"
+    burn_in_metadata: Optional[bool] = False
 
 class CancelRequest(BaseModel):
     job_id: str
@@ -2151,7 +2152,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     progress_callback=update_progress,
                     sync_audio_path=sync_audio_path,
                     sync_offset=sync_offset,
-                    cancel_event=cancel_event
+                    cancel_event=cancel_event,
+                    burn_in_metadata=getattr(req, "burn_in_metadata", False)
                 )
                 
                 if success:
