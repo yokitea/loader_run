@@ -1,0 +1,4 @@
+{
+  "python.experiments.optOutFrom": ["pythonEnvironmentTools", "pythonTerminalEnvVarActivation"],
+  "python.locator": ["mac", "posix"]
+}

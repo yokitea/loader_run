@@ -1294,9 +1294,22 @@ function App() {
 
   const handleTagUpdate = (clipId, field, value) => {
     setClips(prevClips => prevClips.map(c => 
-      c.id === clipId ? { ...c, [field]: value } : c
+      (c.id === clipId || c.name === clipId) ? { ...c, [field]: value } : c
     ))
     setIsShootListConfirmed(false) // Mark dirty on any metadata change
+    setHasUnconfirmedChanges(true)
+  }
+
+  const handleCardDateUpdate = (targetClips, newDate) => {
+    const idSet = new Set(targetClips.map(c => c.id || c.name))
+    const nameSet = new Set(targetClips.map(c => c.name))
+    setClips(prevClips => prevClips.map(c => {
+      if (idSet.has(c.id) || idSet.has(c.name) || nameSet.has(c.name)) {
+        return { ...c, shoot_date: newDate }
+      }
+      return c
+    }))
+    setIsShootListConfirmed(false)
     setHasUnconfirmedChanges(true)
   }
 
@@ -3543,13 +3556,10 @@ function App() {
                       type="date" 
                       className="input-field" 
                       style={{ width: 'auto', padding: '0.2rem 0.5rem', fontSize: '0.9rem', cursor: 'pointer' }} 
-                      value={groupClips[0]?.shoot_date || ""}
+                      value={groupClips[0]?.shoot_date || shootDate || ""}
                       onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
                       onChange={(e) => {
-                        const newDate = e.target.value;
-                        groupClips.forEach(c => {
-                          handleTagUpdate(c.id || c.name, 'shoot_date', newDate);
-                        });
+                        handleCardDateUpdate(groupClips, e.target.value);
                       }}
                     />
                     <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>

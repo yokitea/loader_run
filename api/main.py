@@ -1156,7 +1156,7 @@ def scan_database(project_root: str):
                 for clip in clips:
                     # Enrich clip with folder location and project metadata
                     clip["folder_location"] = root_dir
-                    clip["shoot_date"] = shoot_date
+                    clip["shoot_date"] = clip.get("shoot_date") or shoot_date
                     clip["project_title"] = project_title
                     clip["location"] = location
                     clip["director"] = director
@@ -2752,6 +2752,7 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                     c["int_ext"] = ui_clip.get("int_ext", c.get("int_ext", ""))
                     c["location"] = ui_clip.get("location", c.get("location", ""))
                     c["episode"] = ui_clip.get("episode", c.get("episode", ""))
+                    c["shoot_date"] = ui_clip.get("shoot_date", c.get("shoot_date", ""))
         # Save back to file
         try:
             with open(metadata_path, "w") as f:
