@@ -555,6 +555,7 @@ function App() {
   const [previewStillModalClip, setPreviewStillModalClip] = useState(null)
   const [previewStillActiveView, setPreviewStillActiveView] = useState('split')
   const [previewStillSplitPos, setPreviewStillSplitPos] = useState(50)
+  const [previewStillIsDragging, setPreviewStillIsDragging] = useState(false)
   const [previewStillFullscreen, setPreviewStillFullscreen] = useState(false)
   const [audioCards, setAudioCards] = useState([])  // Cards from ingested_audio/
   const [syncPairs, setSyncPairs] = useState([{ videoCard: '', audioCard: '' }])  // Card pairing config
@@ -5260,21 +5261,31 @@ function App() {
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  cursor: 'ew-resize'
+                  cursor: 'ew-resize',
+                  touchAction: 'none',
+                  userSelect: 'none'
                 }}
-                onMouseMove={(e) => {
+                onPointerDown={(e) => {
+                  setPreviewStillIsDragging(true);
+                  try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) {}
                   const rect = e.currentTarget.getBoundingClientRect();
                   const x = e.clientX - rect.left;
                   const pct = Math.max(5, Math.min(95, (x / rect.width) * 100));
                   setPreviewStillSplitPos(pct);
                 }}
-                onTouchMove={(e) => {
-                  if (e.touches.length > 0) {
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    const x = e.touches[0].clientX - rect.left;
-                    const pct = Math.max(5, Math.min(95, (x / rect.width) * 100));
-                    setPreviewStillSplitPos(pct);
-                  }
+                onPointerMove={(e) => {
+                  if (!previewStillIsDragging) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const x = e.clientX - rect.left;
+                  const pct = Math.max(5, Math.min(95, (x / rect.width) * 100));
+                  setPreviewStillSplitPos(pct);
+                }}
+                onPointerUp={(e) => {
+                  setPreviewStillIsDragging(false);
+                  try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (_) {}
+                }}
+                onPointerCancel={() => {
+                  setPreviewStillIsDragging(false);
                 }}
               >
                 {/* Background Image (Right View) */}
