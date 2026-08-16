@@ -338,6 +338,7 @@ function App() {
   const [shootListFilterLocation, setShootListFilterLocation] = useState('')
   const [shootListFilterIntExt, setShootListFilterIntExt] = useState('')
   const [shootListFilterDate, setShootListFilterDate] = useState('')
+  const [shootListProxyFilter, setShootListProxyFilter] = useState('all') // 'all' | 'proxied' | 'unprocessed'
   const [metaClip, setMetaClip] = useState(null)          // clip yg META panel-nya terbuka
   const [metaData, setMetaData] = useState(null)           // raw metadata dari /api/clip/raw_metadata
   const [metaLoading, setMetaLoading] = useState(false)
@@ -488,6 +489,11 @@ function App() {
     }
   }, [projectTitle, episode])
   
+  const isGlobalBusy = Boolean(
+    (progressState && (progressState.overall_status === 'running' || progressState.status === 'running')) ||
+    (deliveryProgress !== null)
+  );
+
   // Project type changes handled in transcode validation
 
   // Post-ingest countdown: auto-redirect to Shoot List after 2 seconds
@@ -1576,10 +1582,12 @@ function App() {
   }
 
 
-  const handleDeleteClip = async (clipId, clipName) => {
+  const handleDeleteClip = async (clip, clipName) => {
     if (!window.confirm(`Are you sure you want to remove the clip "${clipName}" from the Shoot List and Report?\n\nThis action cannot be undone.`)) {
       return;
     }
+    const clipId = typeof clip === 'object' ? (clip.id || clip.ingested_path || clip.name) : clip;
+    const clipCard = typeof clip === 'object' ? clip.card : undefined;
     
     try {
       const res = await fetch('http://127.0.0.1:8000/api/clip/delete', {
@@ -1587,12 +1595,20 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           dest_dir: destDir,
-          clip_id: clipId
+          clip_id: clipId,
+          card: clipCard
         })
       });
       if (!res.ok) throw new Error('Failed to delete clip');
-      // Update local state to remove the clip immediately
-      setClips(prevClips => prevClips.filter(c => (c.id || c.name) !== clipId));
+      // Update local state to remove specifically this clip
+      setClips(prevClips => prevClips.filter(c => {
+        if (typeof clip === 'object') {
+          if (c.id && clip.id) return c.id !== clip.id;
+          if (c.ingested_path && clip.ingested_path) return c.ingested_path !== clip.ingested_path;
+          return !(c.name === clipName && c.card === clipCard);
+        }
+        return (c.id || c.name) !== clipId;
+      }));
       if (selectedClips.includes(clipId)) {
         setSelectedClips(prev => prev.filter(id => id !== clipId));
       }
@@ -1604,8 +1620,9 @@ function App() {
   }
 
   const handleTagUpdate = (clipId, field, value) => {
+    if (!clipId) return;
     setClips(prevClips => prevClips.map(c => 
-      (c.id === clipId || c.name === clipId) ? { ...c, [field]: value } : c
+      (c.id === clipId || c.ingested_path === clipId || (!c.id && c.name === clipId)) ? { ...c, [field]: value } : c
     ))
     setIsShootListConfirmed(false) // Mark dirty on any metadata change
     setHasUnconfirmedChanges(true)
@@ -2213,22 +2230,88 @@ function App() {
           <div className="active-project-title" title={destDir} style={{ fontSize: '0.9rem', fontWeight: 600, color: '#f3f4f6', marginBottom: '0.75rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {projectTitle ? projectTitle : "No Project Loaded"}
           </div>
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
+          <div style={{ flex: 1, display: 'flex', gap: '0.5rem' }}>
             <button 
               className="btn btn-secondary btn-sm" 
-              style={{ flex: 1, fontSize: '0.75rem', padding: '0.6rem', background: '#262626', border: 'none', color: '#d1d5db', fontWeight: 600, letterSpacing: '1px' }}
-              onClick={() => { setPickerTarget('open_project'); setPickerOpen(true); }}
-              title="Open Existing Project"
+              style={{ flex: 1, fontSize: '0.75rem', padding: '0.6rem', background: '#262626', border: 'none', color: '#d1d5db', fontWeight: 600, letterSpacing: '1px', opacity: isGlobalBusy ? 0.5 : 1, cursor: isGlobalBusy ? 'not-allowed' : 'pointer' }}
+              disabled={isGlobalBusy}
+              onClick={() => { if (!isGlobalBusy) { setPickerTarget('open_project'); setPickerOpen(true); } }}
+              title={isGlobalBusy ? "Disk sedang sibuk menulis..." : "Open Existing Project"}
             >
               OPEN...
             </button>
             <button 
               className="btn btn-primary btn-sm" 
-              style={{ flex: 1, fontSize: '0.75rem', padding: '0.6rem', border: 'none', fontWeight: 600, letterSpacing: '1px' }}
-              onClick={handleCreateNewProject}
+              style={{ flex: 1, fontSize: '0.75rem', padding: '0.6rem', border: 'none', fontWeight: 600, letterSpacing: '1px', opacity: isGlobalBusy ? 0.5 : 1, cursor: isGlobalBusy ? 'not-allowed' : 'pointer' }}
+              disabled={isGlobalBusy}
+              onClick={() => { if (!isGlobalBusy) handleCreateNewProject(); }}
+              title={isGlobalBusy ? "Disk sedang sibuk menulis..." : "Create New Project"}
             >
               + NEW
             </button>
+          </div>
+        </div>
+
+        {/* Real-time Hardware DIT Storage Sync Status Widget */}
+        <div style={{
+          padding: '0.65rem 0.85rem',
+          margin: '0.5rem 1rem 0',
+          borderRadius: '6px',
+          background: isGlobalBusy && (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
+            ? 'rgba(6, 182, 212, 0.12)'
+            : isGlobalBusy
+              ? 'rgba(232, 106, 37, 0.12)'
+              : 'rgba(16, 185, 129, 0.08)',
+          border: isGlobalBusy && (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
+            ? '1px solid rgba(6, 182, 212, 0.4)'
+            : isGlobalBusy
+              ? '1px solid rgba(232, 106, 37, 0.4)'
+              : '1px solid rgba(16, 185, 129, 0.25)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px'
+        }}>
+          <div style={{
+            width: '8px',
+            height: '8px',
+            borderRadius: '50%',
+            background: isGlobalBusy && (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
+              ? '#06b6d4'
+              : isGlobalBusy
+                ? '#f97316'
+                : '#10b981',
+            boxShadow: isGlobalBusy
+              ? '0 0 8px currentColor'
+              : 'none'
+          }}></div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{
+              fontSize: '0.7rem',
+              fontWeight: 800,
+              letterSpacing: '0.5px',
+              color: isGlobalBusy && (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
+                ? '#22d3ee'
+                : isGlobalBusy
+                  ? '#fb923c'
+                  : '#34d399'
+            }}>
+              {isGlobalBusy && (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
+                ? '⏳ FLUSHING USB CACHE'
+                : isGlobalBusy
+                  ? '⚡ DISK I/O ACTIVE'
+                  : '🟢 DISK IDLE (SAFE)'}
+            </div>
+            <div style={{
+              fontSize: '0.62rem',
+              color: '#9ca3af',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis'
+            }}>
+              {isGlobalBusy
+                ? (progressState?.description || 'Writing to storage...')
+                : 'Storage safe to read / eject'}
+            </div>
           </div>
         </div>
         
@@ -2240,6 +2323,7 @@ function App() {
                 key={idx} 
                 className="recent-project-item" 
                 onClick={() => {
+                  if (isGlobalBusy) return;
                   setDestDir(p.dir)
                   setReportsAvailable(false)
                   loadMetadata(p.dir)
@@ -2248,7 +2332,8 @@ function App() {
                 title={p.dir}
                 style={{ 
                   marginBottom: '0.25rem', 
-                  cursor: 'pointer', 
+                  cursor: isGlobalBusy ? 'not-allowed' : 'pointer', 
+                  opacity: isGlobalBusy ? 0.5 : 1,
                   padding: '0.35rem 0.5rem', 
                   borderRadius: '4px', 
                   background: 'rgba(255,255,255,0.02)',
@@ -2264,13 +2349,13 @@ function App() {
                 <button 
                   onClick={(e) => {
                     e.stopPropagation();
-                    removeFromRecentProjects(p.dir);
+                    if (!isGlobalBusy) removeFromRecentProjects(p.dir);
                   }}
                   style={{
                     background: 'none',
                     border: 'none',
                     color: '#6b7280',
-                    cursor: 'pointer',
+                    cursor: isGlobalBusy ? 'not-allowed' : 'pointer',
                     padding: '0 4px',
                     fontSize: '0.85rem',
                     lineHeight: 1,
@@ -2291,7 +2376,13 @@ function App() {
         )}
         
         <div className="tabs-container" style={{ padding: '1rem 0', flex: 1, display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
-          <button className={`tab-button ${activeTab === 1 ? 'active' : ''}`} onClick={() => setActiveTab(1)}>
+          <button 
+            className={`tab-button ${activeTab === 1 ? 'active' : ''}`} 
+            disabled={isGlobalBusy}
+            style={{ opacity: isGlobalBusy ? 0.5 : 1, cursor: isGlobalBusy ? 'not-allowed' : 'pointer' }}
+            onClick={() => !isGlobalBusy && setActiveTab(1)}
+            title={isGlobalBusy ? "Disk sedang sibuk menulis..." : ""}
+          >
             <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
               <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 9.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
               <path d="M14 9V6a1 1 0 0 0-1-1H7a1 1 0 0 0-1 1v4" />
@@ -2300,7 +2391,13 @@ function App() {
             <span>{t('navProject')}</span>
           </button>
           
-          <button className={`tab-button ${activeTab === 2 ? 'active' : ''}`} disabled={!projectTitle} onClick={() => setActiveTab(2)}>
+          <button 
+            className={`tab-button ${activeTab === 2 ? 'active' : ''}`} 
+            disabled={isGlobalBusy || !projectTitle} 
+            style={{ opacity: (isGlobalBusy || !projectTitle) ? 0.5 : 1, cursor: (isGlobalBusy || !projectTitle) ? 'not-allowed' : 'pointer' }}
+            onClick={() => !isGlobalBusy && setActiveTab(2)}
+            title={isGlobalBusy ? "Disk sedang sibuk menulis..." : ""}
+          >
             <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
               <path d="M23 7l-7 5 7 5V7z" />
               <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
@@ -2311,7 +2408,13 @@ function App() {
             <span>WORKSPACE</span>
           </button>
           
-          <button className={`tab-button ${activeTab === 3 ? 'active' : ''}`} disabled={!projectTitle || clips.length === 0} onClick={() => setActiveTab(3)}>
+          <button 
+            className={`tab-button ${activeTab === 3 ? 'active' : ''}`} 
+            disabled={isGlobalBusy || !projectTitle || clips.length === 0} 
+            style={{ opacity: (isGlobalBusy || !projectTitle || clips.length === 0) ? 0.5 : 1, cursor: (isGlobalBusy || !projectTitle || clips.length === 0) ? 'not-allowed' : 'pointer' }}
+            onClick={() => !isGlobalBusy && setActiveTab(3)}
+            title={isGlobalBusy ? "Disk sedang sibuk menulis..." : ""}
+          >
             <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
               <path d="M3 3v18h18" />
               <path d="m19 9-5 5-4-4-3 3" />
@@ -2319,7 +2422,13 @@ function App() {
             <span>REPORT &amp; GALLERY</span>
           </button>
           
-          <button className={`tab-button ${activeTab === 4 ? 'active' : ''}`} disabled={!projectTitle} onClick={() => setActiveTab(4)}>
+          <button 
+            className={`tab-button ${activeTab === 4 ? 'active' : ''}`} 
+            disabled={isGlobalBusy || !projectTitle} 
+            style={{ opacity: (isGlobalBusy || !projectTitle) ? 0.5 : 1, cursor: (isGlobalBusy || !projectTitle) ? 'not-allowed' : 'pointer' }}
+            onClick={() => !isGlobalBusy && setActiveTab(4)}
+            title={isGlobalBusy ? "Disk sedang sibuk menulis..." : ""}
+          >
             <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="11" cy="11" r="8" />
               <line x1="21" y1="21" x2="16.65" y2="16.65" />
@@ -2597,9 +2706,10 @@ function App() {
                       return cards.map((cName, idx) => {
                         const cleanCard = cName.replace(/ /g, '_');
                         const finalCard = projectCode && !cleanCard.startsWith(projectCode) ? `${projectCode}_${cleanCard}` : cleanCard;
+                        const epSuffix = projectType === 'series' && episode ? `/${episode.startsWith('Episode_') ? episode : `Episode_${episode}`}` : '';
                         return (
                           <div key={idx} style={{ marginTop: idx > 0 ? '0.25rem' : '0' }}>
-                            {p}/{ingestType === 'sound' ? 'ingested_audio' : 'ingested_raw'}/{finalCard}
+                            {p}/{ingestType === 'sound' ? 'ingested_audio' : 'ingested_raw'}/{finalCard}{epSuffix}
                           </div>
                         );
                       });
@@ -3425,6 +3535,8 @@ function App() {
                 if (shootListFilterTake && (!clip.take || !String(clip.take).toLowerCase().includes(shootListFilterTake.toLowerCase().trim()))) return false;
                 if (shootListFilterRating && clip.rating !== shootListFilterRating) return false;
                 if (shootListFilterIntExt && clip.int_ext !== shootListFilterIntExt) return false;
+                if (shootListProxyFilter === 'proxied' && !(clip.proxy_path || clip.proxy_path_symlink)) return false;
+                if (shootListProxyFilter === 'unprocessed' && (clip.proxy_path || clip.proxy_path_symlink)) return false;
 
                 if (query) {
                   const matchName = clip.name && clip.name.toLowerCase().includes(query);
@@ -3438,7 +3550,7 @@ function App() {
               });
 
               // Check if any filter is active for reset button
-              const isAnyFilterActive = shootListFilterDate || shootListCardFilter !== 'ALL' || shootListSearchQuery || shootListFilterScene || shootListFilterShot || shootListFilterTake || shootListFilterRating || shootListFilterLocation || shootListFilterIntExt;
+              const isAnyFilterActive = shootListFilterDate || shootListCardFilter !== 'ALL' || shootListSearchQuery || shootListFilterScene || shootListFilterShot || shootListFilterTake || shootListFilterRating || shootListFilterLocation || shootListFilterIntExt || shootListProxyFilter !== 'all';
 
               const resetAllFilters = () => {
                 setShootListFilterDate('');
@@ -3450,6 +3562,7 @@ function App() {
                 setShootListFilterRating('');
                 setShootListFilterLocation('');
                 setShootListFilterIntExt('');
+                setShootListProxyFilter('all');
               };
 
               // Group filtered clips by Card
@@ -3472,13 +3585,15 @@ function App() {
                 {/* ── MINI READINESS CHIPS ── */}
                 {clips.length > 0 && (() => {
                   const n = clips.length;
-                  const wEp   = projectType === 'series' ? clips.filter(c => c.episode && c.episode.trim()).length : n;
-                  const wSc   = clips.filter(c => c.scene  && String(c.scene).trim()).length;
-                  const wSh   = clips.filter(c => c.shot   && String(c.shot).trim()).length;
-                  const wRat  = clips.filter(c => c.rating && ['OK','NG','ALT'].includes(c.rating)).length;
-                  const allOk = wSc === n && wRat === n && (projectType !== 'series' || wEp === n);
-                  const green = '#04d361';
-                  const amber = 'var(--accent)';
+                  const wEp     = projectType === 'series' ? clips.filter(c => c.episode && c.episode.trim()).length : n;
+                  const wSc     = clips.filter(c => c.scene  && String(c.scene).trim()).length;
+                  const wSh     = clips.filter(c => c.shot   && String(c.shot).trim()).length;
+                  const wRat    = clips.filter(c => c.rating && ['OK','NG','ALT'].includes(c.rating)).length;
+                  const wProxy  = clips.filter(c => Boolean(c.proxy_path || c.proxy_path_symlink)).length;
+                  const wMissing = n - wProxy;
+                  const allOk   = wSc === n && wRat === n && (projectType !== 'series' || wEp === n);
+                  const green   = '#04d361';
+                  const amber   = 'var(--accent)';
                   const chip = (label, count) => {
                     const ok = count === n;
                     return (
@@ -3488,12 +3603,73 @@ function App() {
                     );
                   };
                   return (
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
-                      {projectType === 'series' && chip('Ep', wEp)}
-                      {chip('Scene', wSc)}
-                      {chip('Shot', wSh)}
-                      {chip('Rating', wRat)}
-                      {allOk && <span style={{ fontSize: '11px', fontWeight: 700, color: green, padding: '2px 0' }}>— Data lengkap ✅</span>}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' }}>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        {projectType === 'series' && chip('Ep', wEp)}
+                        {chip('Scene', wSc)}
+                        {chip('Shot', wSh)}
+                        {chip('Rating', wRat)}
+                        {allOk && <span style={{ fontSize: '11px', fontWeight: 700, color: green, padding: '2px 0' }}>— Data lengkap ✅</span>}
+                      </div>
+                      
+                      {/* ── PROXY READINESS FILTER PILLS ── */}
+                      <div style={{ display: 'flex', gap: '6px', marginTop: '2px', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '11px', color: '#9ca3af', fontWeight: 600 }}>Filter Proxy:</span>
+                        <button
+                          type="button"
+                          onClick={() => setShootListProxyFilter('all')}
+                          style={{
+                            padding: '2px 8px', fontSize: '11px', fontWeight: 700, borderRadius: '4px', cursor: 'pointer',
+                            background: shootListProxyFilter === 'all' ? 'var(--accent)' : '#27272a',
+                            color: shootListProxyFilter === 'all' ? '#fff' : '#a1a1aa',
+                            border: '1px solid #3f3f46'
+                          }}
+                        >
+                          ALL ({n})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShootListProxyFilter('proxied')}
+                          style={{
+                            padding: '2px 8px', fontSize: '11px', fontWeight: 700, borderRadius: '4px', cursor: 'pointer',
+                            background: shootListProxyFilter === 'proxied' ? 'rgba(16, 185, 129, 0.25)' : '#27272a',
+                            color: shootListProxyFilter === 'proxied' ? '#34d399' : '#a1a1aa',
+                            border: shootListProxyFilter === 'proxied' ? '1px solid #10b981' : '1px solid #3f3f46'
+                          }}
+                        >
+                          🟢 PROXIED ({wProxy})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShootListProxyFilter('unprocessed')}
+                          style={{
+                            padding: '2px 8px', fontSize: '11px', fontWeight: 700, borderRadius: '4px', cursor: 'pointer',
+                            background: shootListProxyFilter === 'unprocessed' ? 'rgba(239, 68, 68, 0.25)' : '#27272a',
+                            color: shootListProxyFilter === 'unprocessed' ? '#f87171' : (wMissing > 0 ? '#f87171' : '#a1a1aa'),
+                            border: shootListProxyFilter === 'unprocessed' ? '1px solid #ef4444' : '1px solid #3f3f46'
+                          }}
+                        >
+                          {wMissing > 0 ? '⚠️' : '⚪'} UNPROCESSED ({wMissing})
+                        </button>
+
+                        {wMissing > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveTab(2);
+                              setWorkspaceSubTab('transcode');
+                            }}
+                            className="btn btn-primary btn-sm"
+                            style={{
+                              padding: '2px 10px', fontSize: '11px', fontWeight: 800, letterSpacing: '0.5px', marginLeft: '6px',
+                              boxShadow: '0 0 10px rgba(249, 115, 22, 0.4)'
+                            }}
+                            title="Buka tab Transcode untuk memproses sisa klip"
+                          >
+                            ⚡ BATCH TRANSCODE SISA ({wMissing}) →
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })()}
@@ -3817,7 +3993,7 @@ function App() {
                   </div>
                   <div className="clip-grid">
                     {groupClips.map(clip => (
-                      <div className="clip-card" key={clip.id || clip.name}>
+                      <div className="clip-card" key={clip.id || `${clip.card}_${clip.name}_${clip.ingested_path || ""}`}>
                         {/* ─── THUMBNAIL AREA ─── */}
                         {playingClip === (clip.id || clip.name) && (clip.proxy_path || clip.proxy_path_symlink) ? (
                           <div style={{ position: 'relative', background: 'var(--panel-bg)' }}>
@@ -3872,8 +4048,27 @@ function App() {
                                 style={{ transform: 'scale(1.2)' }}
                               />
                               {renderStatus(clip.rating)}
-                              <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                <span style={{ wordBreak: 'break-all' }}>{clip.name}</span>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                  <span style={{ wordBreak: 'break-all', fontWeight: 600 }}>{clip.name}</span>
+                                  {clip.proxy_path || clip.proxy_path_symlink ? (
+                                    <span style={{ 
+                                      padding: '1px 5px', fontSize: '0.6rem', fontWeight: 800, 
+                                      background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', 
+                                      border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: '3px' 
+                                    }}>
+                                      🟢 PROXIED
+                                    </span>
+                                  ) : (
+                                    <span style={{ 
+                                      padding: '1px 5px', fontSize: '0.6rem', fontWeight: 800, 
+                                      background: 'rgba(239, 68, 68, 0.15)', color: '#f87171', 
+                                      border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '3px' 
+                                    }}>
+                                      ⚪ NO PROXY
+                                    </span>
+                                  )}
+                                </div>
                                 {clip.move_history && clip.move_history.length > 0 && (
                                   <span style={{ fontSize: '0.65rem', color: '#f59e0b', background: 'rgba(245,158,11,0.1)', padding: '0.1rem 0.3rem', borderRadius: '2px', marginTop: '2px' }}>
                                     from: {clip.move_history[clip.move_history.length - 1]}
@@ -3911,7 +4106,7 @@ function App() {
                                 className="btn btn-danger"
                                 style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', backgroundColor: '#7f1d1d', color: '#fca5a5' }}
                                 title="Remove clip from Shoot List & Report"
-                                onClick={() => handleDeleteClip(clip.id || clip.name, clip.name)}
+                                onClick={() => handleDeleteClip(clip, clip.name)}
                               >🗑️</button>
                             </div>
                           </div>
@@ -5486,6 +5681,104 @@ function App() {
           <span>
             Source Res: <strong style={{ color: 'var(--accent)' }}>{previewStillModalClip.resolution || '3840x2160'} ({previewStillModalClip.fps || 25} fps)</strong>
           </span>
+        </div>
+      </div>
+    )}
+
+    {/* Floating Global Operations Lock Modal / Cyber DIT Activity HUD */}
+    {isGlobalBusy && (
+      <div style={{
+        position: 'fixed',
+        bottom: '24px',
+        right: '24px',
+        zIndex: 99999,
+        background: 'rgba(18, 18, 20, 0.96)',
+        backdropFilter: 'blur(16px)',
+        border: (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
+          ? '1px solid rgba(6, 182, 212, 0.6)'
+          : '1px solid rgba(232, 106, 37, 0.6)',
+        boxShadow: (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
+          ? '0 20px 40px rgba(0,0,0,0.8), 0 0 25px rgba(6, 182, 212, 0.25)'
+          : '0 20px 40px rgba(0,0,0,0.8), 0 0 25px rgba(232, 106, 37, 0.25)',
+        borderRadius: '12px',
+        padding: '1.25rem 1.5rem',
+        maxWidth: '420px',
+        width: 'calc(100vw - 48px)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '0.75rem',
+        animation: 'fadeIn 0.2s ease-out'
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <span style={{ fontSize: '1.3rem' }}>
+              {(progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync')) ? '⏳' : '⚡'}
+            </span>
+            <div>
+              <div style={{
+                fontWeight: 800,
+                fontSize: '0.85rem',
+                letterSpacing: '1px',
+                color: (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync')) ? '#22d3ee' : '#fb923c'
+              }}>
+                {(progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
+                  ? 'FLUSHING HARDWARE CACHE...'
+                  : 'STORAGE I/O WRITE ACTIVE'}
+              </div>
+              <div style={{ fontSize: '0.68rem', color: '#a1a1aa' }}>
+                DIT Hardware Data Protection Suite
+              </div>
+            </div>
+          </div>
+          <span style={{
+            fontSize: '0.9rem',
+            fontWeight: 800,
+            color: '#f4f4f5',
+            background: 'rgba(255,255,255,0.08)',
+            padding: '3px 10px',
+            borderRadius: '6px',
+            fontFamily: 'monospace'
+          }}>
+            {Math.round(progressState?.progress || (deliveryProgress ? deliveryProgress.progress : 0))}%
+          </span>
+        </div>
+        
+        <div style={{
+          fontSize: '0.78rem',
+          color: '#e4e4e7',
+          lineHeight: 1.4,
+          fontWeight: 500
+        }}>
+          {progressState?.description || (deliveryProgress ? deliveryProgress.description : 'Processing files & syncing storage...')}
+        </div>
+
+        <div style={{
+          width: '100%',
+          height: '6px',
+          background: 'rgba(255,255,255,0.1)',
+          borderRadius: '3px',
+          overflow: 'hidden'
+        }}>
+          <div style={{
+            width: `${progressState?.progress || (deliveryProgress ? deliveryProgress.progress : 0)}%`,
+            height: '100%',
+            background: (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
+              ? 'linear-gradient(90deg, #06b6d4, #3b82f6)'
+              : 'linear-gradient(90deg, #f97316, #e11d48)',
+            transition: 'width 0.3s ease'
+          }}></div>
+        </div>
+
+        <div style={{
+          fontSize: '0.7rem',
+          color: '#d4d4d8',
+          background: 'rgba(0,0,0,0.4)',
+          padding: '8px 12px',
+          borderRadius: '6px',
+          borderLeft: '3px solid #eab308',
+          lineHeight: 1.4
+        }}>
+          ⚠️ <strong>Penting:</strong> Jangan cabut kabel USB atau membuka folder di Finder selagi proses sinkronisasi fisik hardware berjalan.
         </div>
       </div>
     )}

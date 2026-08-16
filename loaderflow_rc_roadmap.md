@@ -308,3 +308,24 @@ Penyesuaian yang akan dilakukan:
   - Memasukkan karya seni / grafik **Splash Screen** resmi LoaderFlow Pro ke dalam About Box.
   - Menyusun teks narasi lengkap, credits, dan lisensi resmi setelah draft materi dipaketkan oleh developer.
 
+### 23. LoaderFlow Observer (Remote Live DIT Monitoring & Review Portal)
+- **Latar Belakang & Kebutuhan Lapangan:**
+  - Di lokasi syuting, Sutradara, Produser, DoP, atau Post-Production Supervisor sering berada di tenda monitor/basecamp terpisah dari meja/gerobak DIT (*DIT Cart*).
+  - Kru sering bolak-balik bertanya kepada DIT: *"Klip adegan tadi udah ke-copy belum?"*, *"Bisa liat still grab scene 12 gak?"*, atau *"Total shoot time hari ini udah berapa jam?"*.
+- **Konsep Fitur: LoaderFlow Observer Portal (Web-Based Read-Only Interface):**
+  - DIT mengaktifkan toggle **"Start Observer Web Portal"** di LoaderFlow.
+  - Sistem membuat Web Server lokal / Secure Cloud Tunnel ringan dengan akses PIN atau **QR Code Pairing** yang bisa langsung di-scan dari layar laptop DIT menggunakan iPad/iPhone/Android/Laptop kru.
+- **Fitur Khusus Antarmuka Observer (Khusus Penonton / Reviewer):**
+  1. **Live DIT Transfer HUD:**
+     - Menampilkan status Ingest realtime per card (`Card A: 85% • 220 MB/s`, `Card B: Verified MHL Checksum ✅`).
+     - Estimasi waktu selesai copy dan total sisa storage di drive master/backup.
+  2. **Set Footage Gallery & Still Grabs Review:**
+     - Review visual seluruh still image adegan per Scene/Shot/Take lengkap dengan metadata dan *Director Notes*.
+     - Toggle preview tampilan *Rec.709 LUT* vs *LOG profile*.
+  3. **On-Demand Web Proxy Stream Player:**
+     - Memutar video proxy H.264/WebMP4 secara instan dan ringan lewat browser tablet/ponsel tanpa perlu transfer file fisik.
+  4. **Live Daily DIT & Production Report:**
+     - Ringkasan live statistik syuting (Total klip diambil, Take OK/NG/ALT, rasio durasi footage vs target jadwal, dan status kamera).
+  5. **Keamanan & Restriksi Total (Zero Tampering):**
+     - Portal Observer bersifat **100% Read-Only**. Kru tidak memiliki akses untuk menghapus file, mengubah metadata master, atau membatalkan proses transcode yang sedang berjalan di DIT Cart.
+

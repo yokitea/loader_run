@@ -4,8 +4,10 @@ import xml.etree.ElementTree as ET
 from xml.dom import minidom
 from cli.ingest import get_tc_fps, tc_to_frames, frames_to_tc
 
-def resolve_still(p, project_dir=None):
-    """Helper to prioritize existing still files, otherwise fallback to other extensions and search project_dir/stills"""
+def resolve_still(p, project_dir=None, card=None, episode=None):
+    """Helper to prioritize existing still files, otherwise fallback to other extensions and search project_dir/stills.
+    STRICT CARD ISOLATION: When card is known, NEVER search other cards' folders to avoid cross-card thumbnail collision!
+    """
     if not p: return None
     if os.path.exists(p): return p
     
@@ -20,20 +22,28 @@ def resolve_still(p, project_dir=None):
     res = check_exts(b)
     if res: return res
     
-    # Fallback to search in project_dir/stills if original path is missing (e.g. moved into episode folder)
+    # Fallback to search in project_dir/stills
     if project_dir:
         stills_dir = os.path.join(project_dir, "stills")
         if os.path.exists(stills_dir):
-            # Extract card folder from p if present to constrain search to the clip's card!
-            card_cand = None
+            card_cand = card
             norm_p = p.replace("\\", "/")
-            if "/stills/" in norm_p:
+            if not card_cand and "/stills/" in norm_p:
                 after_stills = norm_p.split("/stills/")[1]
-                card_cand = after_stills.split("/")[0]
+                parts = after_stills.split("/")
+                if len(parts) > 1 and parts[0] != "Episode":
+                    card_cand = parts[0]
             
             search_roots = []
-            if card_cand and os.path.exists(os.path.join(stills_dir, card_cand)):
-                search_roots.append(os.path.join(stills_dir, card_cand))
+            if card_cand:
+                c_dir = os.path.join(stills_dir, card_cand)
+                if os.path.exists(c_dir):
+                    search_roots.append(c_dir)
+                else:
+                    # Legacy fallback: stills/Episode_X/Card_Y
+                    for root_check, dirs_check, _ in os.walk(stills_dir):
+                        if card_cand in dirs_check:
+                            search_roots.append(os.path.join(root_check, card_cand))
             else:
                 search_roots.append(stills_dir)
             
@@ -53,12 +63,16 @@ def resolve_still(p, project_dir=None):
                                     return os.path.join(root, f)
                                 elif 'Log' in fn and ('Log' in f or 'RawThumb' in f):
                                     return os.path.join(root, f)
+                                elif 'RawThumb' in fn and 'RawThumb' in f:
+                                    return os.path.join(root, f)
     return None
 
 def get_best_still(clip, project_dir=None):
     """Resolve the best available thumbnail for a clip, trying all sources in priority order.
-    Priority: still_paths['lut1'] > still_paths['log'] > still_path > preview_still_path > ingest_still_path
+    STRICT CARD ISOLATION: Isolates search to clip's card so identical clip names across cards never clash!
     """
+    card = clip.get("card")
+    ep = clip.get("episode") or clip.get("episode_folder")
     sp = clip.get("still_paths") or {}
     candidates = [
         sp.get("lut1"),
@@ -70,7 +84,7 @@ def get_best_still(clip, project_dir=None):
     ]
     for candidate in candidates:
         if candidate:
-            resolved = resolve_still(candidate, project_dir)
+            resolved = resolve_still(candidate, project_dir, card=card, episode=ep)
             if resolved and os.path.exists(resolved):
                 return resolved
     return None
@@ -1804,7 +1818,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 elif k == 'log':
                     cand = c.get("ingest_still_path")
             if cand:
-                resolved = resolve_still(cand, project_dir=project_dir)
+                resolved = resolve_still(cand, project_dir=project_dir, card=c.get('card'), episode=c.get('episode'))
                 if resolved and os.path.exists(resolved):
                     rel_p = os.path.relpath(resolved, os.path.dirname(output_path)).replace("\\", "/")
                     c['stills'][k] = rel_p
@@ -1813,7 +1827,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         if not c['stills'].get('lut1'):
             for fallback_key in ['still_path', 'preview_still_path', 'ingest_still_path']:
                 if c.get(fallback_key):
-                    resolved = resolve_still(c[fallback_key], project_dir=project_dir)
+                    resolved = resolve_still(c[fallback_key], project_dir=project_dir, card=c.get('card'), episode=c.get('episode'))
                     if resolved and os.path.exists(resolved):
                         rel_p = os.path.relpath(resolved, os.path.dirname(output_path)).replace("\\", "/")
                         c['stills']['lut1'] = rel_p
@@ -1821,7 +1835,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
 
         # Fallback: if 'log' is still missing and ingest_still_path exists
         if not c['stills'].get('log') and c.get('ingest_still_path'):
-            resolved = resolve_still(c['ingest_still_path'], project_dir=project_dir)
+            resolved = resolve_still(c['ingest_still_path'], project_dir=project_dir, card=c.get('card'), episode=c.get('episode'))
             if resolved and os.path.exists(resolved):
                 rel_p = os.path.relpath(resolved, os.path.dirname(output_path)).replace("\\", "/")
                 c['stills']['log'] = rel_p

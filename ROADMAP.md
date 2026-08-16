@@ -138,4 +138,16 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [ ] **Enterprise Licensing**: Membangun mekanisme aktivasi lisensi sistem gabungan ini untuk target market *High-End Studio* dan *Production House* berskala besar.
 
 ---
-*Document last updated: 21 July 2026*
+
+## Phase 10: LoaderFlow Observer (Remote Live DIT Monitoring Portal)
+*Fokus: Web portal read-only interaktif untuk Sutradara, Produser, DoP, dan Post-Super di lokasi syuting via Wi-Fi lokal / Secure Cloud Tunnel.*
+
+- [ ] **QR Code / PIN Pairing**: Scan QR dari monitor DIT Cart untuk pairing instan ke smartphone / iPad.
+- [ ] **Live DIT Status HUD**: Live progress transfer per card, transfer speed, sisa storage, dan MHL verification status.
+- [ ] **Set Footage Gallery & Stills Review**: Review visual seluruh still adegan per Scene/Shot/Take lengkap dengan *Director Notes* dan toggle Rec.709 LUT vs LOG.
+- [ ] **On-Demand Web Proxy Stream Player**: Playback video proxy H.264/WebMP4 secara instan tanpa perlu transfer file fisik.
+- [ ] **Live Daily DIT & Production Report**: Auto-updating summary statistik syuting harian (Take OK/NG/ALT, runtime footage, dan health status kamera).
+- [ ] **100% Read-Only Safety**: Proteksi penuh agar data master dan proses render di DIT Cart tidak bisa dimodifikasi dari jarak jauh.
+
+---
+*Document last updated: 16 August 2026*
