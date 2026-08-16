@@ -75,6 +75,20 @@ def get_best_still(clip, project_dir=None):
                 return resolved
     return None
 
+def resolve_clip_display_name(clip):
+    """Resolve the best display name for a clip, prioritizing renamed proxy name."""
+    if clip.get("renamed_to"):
+        return clip["renamed_to"]
+    proxy_path = clip.get("proxy_path") or clip.get("proxy_filename")
+    if proxy_path:
+        base = os.path.splitext(os.path.basename(str(proxy_path)))[0]
+        if base.endswith("_Proxy"):
+            base = base[:-6]
+        orig_base = os.path.splitext(clip.get("name", ""))[0]
+        if base and base != orig_base:
+            return base
+    return clip.get("name", "")
+
 def export_json(clips_data, output_path, project_metadata=None, preserve_backend_paths=True):
     """Saves the clips metadata list to a JSON file."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
@@ -360,7 +374,7 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
                 </div>
                 <div class="clip-info">
                     <div class="clip-info-header">
-                        <div class="clip-name">{clip.get('renamed_to') or clip['name']}{ot_tag_html}{isolate_tag_html}</div>
+                        <div class="clip-name">{resolve_clip_display_name(clip)}{ot_tag_html}{isolate_tag_html}</div>
                         <span class="rating-badge {badge_class}">{clip.get('rating') or 'UNRATED'}</span>
                     </div>
                     <div class="meta-field">
@@ -599,7 +613,7 @@ def export_csv(clips_data, output_path, project_metadata=None):
             writer.writerow([
                 c.get("card") or c.get("camera_brand") or "",
                 c.get("name") or "",
-                c.get("renamed_to") or c.get("proxy_filename") or "",
+                resolve_clip_display_name(c) or c.get("proxy_filename") or "",
                 c.get("rating") or "NONE",
                 c.get("episode") or "",
                 c.get("scene") or "",
@@ -896,7 +910,7 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
                 </div>
                 <div class="clip-info">
                     <div class="clip-info-header">
-                        <div class="clip-name">{episode_tag_html}{clip.get('renamed_to') or clip['name']}{ot_tag_html}</div>
+                        <div class="clip-name">{episode_tag_html}{resolve_clip_display_name(clip)}{ot_tag_html}</div>
                         <span class="rating-badge {badge_class}">{clip.get('rating') or 'UNRATED'}</span>
                     </div>
                     <div class="meta-field">
@@ -1094,7 +1108,7 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
             time_str = f" ({clip.get('_time_str')})" if clip.get('_time_str') else ""
             is_series = project_metadata.get("project_type") == "series"
             episode_tag = f"[Eps {clip.get('episode')}] " if is_series and clip.get("episode") else ""
-            clip_title = f"{episode_tag}{clip.get('renamed_to') or clip['name']}{time_str} (Rating: {clip.get('rating') or 'UNRATED'})"
+            clip_title = f"{episode_tag}{resolve_clip_display_name(clip)}{time_str} (Rating: {clip.get('rating') or 'UNRATED'})"
             if clip.get("_is_ot"):
                 clip_title += " [OVER TIME]"
                 pdf.set_text_color(211, 47, 47) # Red for OT
@@ -1281,7 +1295,7 @@ def _pdf_clip_row(pdf, clip, show_path=False, project_dir=None):
     pdf.set_font("helvetica", "B", 10)
     ot_tag     = " [OT]" if clip.get("is_ot") else ""
     episode_tag = f"[Eps {clip.get('episode')}] " if clip.get("episode") else ""
-    clip_title = f"{episode_tag}{clip.get('renamed_to') or clip.get('name','?')}{ot_tag}  (Rating: {clip.get('rating') or 'UNRATED'})"
+    clip_title = f"{episode_tag}{resolve_clip_display_name(clip)}{ot_tag}  (Rating: {clip.get('rating') or 'UNRATED'})"
     if clip.get("is_ot"):
         pdf.set_text_color(211, 47, 47)
     
@@ -1814,6 +1828,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
              
         if c.get("proxy_path") and os.path.exists(c["proxy_path"]):
              c['proxy_rel'] = os.path.relpath(c['proxy_path'], os.path.dirname(output_path)).replace("\\", "/")
+        c['display_name'] = resolve_clip_display_name(c)
                     
     clips_json = json.dumps(report_clips)
     
@@ -2614,7 +2629,8 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             }
             
             let episodeTag = currentClip.episode ? ` <span style="color: #04d361; font-size: 13px;">[Eps ${currentClip.episode}]</span>` : '';
-            metaName.innerHTML = `Clip: <strong>${currentClip.name}</strong>${episodeTag}`;
+            const clipNameStr = currentClip.display_name || currentClip.renamed_to || currentClip.name;
+            metaName.innerHTML = `Clip: <strong>${clipNameStr}</strong>${episodeTag}`;
             metaSceneTake.innerHTML = `SCENE: <strong>${currentClip.scene || '-'}</strong> | SHOT: <strong>${currentClip.shot || '-'}</strong> | TAKE: <strong>${currentClip.take || '-'}</strong>`;
             metaRes.innerHTML = `Source Res: <strong>${currentClip.resolution} (${currentClip.fps} fps)</strong>`;
             
@@ -2789,7 +2805,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 
                 const label = document.createElement('div');
                 label.className = 'clip-label';
-                label.innerText = clip.name;
+                label.innerText = clip.display_name || clip.renamed_to || clip.name;
                 thumb.appendChild(label);
                 
                 thumbStrip.appendChild(thumb);

@@ -423,9 +423,10 @@ function App() {
 
   const [currentPreviewFile, setCurrentPreviewFile] = useState('shoot_list_report.html')
 
-  useEffect(() => {
-    if (destDir) {
-      fetch('http://127.0.0.1:8000/api/reports/generate_html', {
+  const refreshHtmlReport = async () => {
+    if (!destDir) return;
+    try {
+      const res = await fetch('http://127.0.0.1:8000/api/reports/generate_html', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
@@ -434,17 +435,20 @@ function App() {
           episode_filter: (projectType === 'series' && dailyReportEpisode) ? dailyReportEpisode : null,
           report_date: reportPreviewType === 'daily' ? dailyReportDate : null
         })
-      })
-      .then(res => res.json())
-      .then(data => {
-        if (data.file) {
-          setCurrentPreviewFile(data.file);
-          setReportCacheBuster(Date.now());
-        }
-      })
-      .catch(console.error);
+      });
+      const data = await res.json();
+      if (data.file) {
+        setCurrentPreviewFile(data.file);
+        setReportCacheBuster(Date.now());
+      }
+    } catch (e) {
+      console.error('Failed to regenerate report:', e);
     }
-  }, [reportPreviewType, dailyReportEpisode, dailyReportDate, destDir, projectType]);
+  };
+
+  useEffect(() => {
+    refreshHtmlReport();
+  }, [reportPreviewType, dailyReportEpisode, dailyReportDate, destDir, projectType, activeTab]);
   const [aboutOpen, setAboutOpen] = useState(false)
   const [trialStatus, setTrialStatus] = useState({ days_remaining: 30, expired: false })
 
@@ -1704,6 +1708,7 @@ function App() {
               setProgressState(state)
               if (state.overall_status === 'completed' || state.status === 'completed' || state.status === 'success') {
                 await loadMetadata(destDir)
+                refreshHtmlReport()
                 return
               } else if (state.overall_status === 'error' || state.status === 'error' || state.overall_status === 'cancelled' || state.status === 'cancelled') {
                 return
@@ -1780,6 +1785,7 @@ function App() {
             setProgressState(state)
             if (state.overall_status === 'completed' || state.status === 'completed' || state.status === 'success') {
               await loadMetadata(destDir)
+              refreshHtmlReport()
               return
             } else if (state.overall_status === 'error' || state.status === 'error' || state.overall_status === 'cancelled' || state.status === 'cancelled') {
               return
