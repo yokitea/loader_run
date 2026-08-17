@@ -19,7 +19,7 @@ except ImportError:
 # ─────────────────────────────────────────────
 _splash_window = None
 _splash_done = threading.Event()
-SPLASH_MIN_SECONDS = 3.5   # minimum time (seconds) the splash is visible
+SPLASH_MIN_SECONDS = 5.0   # minimum time (seconds) the splash is visible (cinema splash showcase)
 _splash_start_time = 0.0   # recorded when splash starts showing
 
 
@@ -73,7 +73,7 @@ def show_splash():
 
         def _do_fade_step():
             """One step of the fade-out animation, scheduled on the tkinter event loop."""
-            _alpha[0] -= 1.0 / 25  # 25 steps — smoother & slightly longer (~750ms)
+            _alpha[0] -= 1.0 / 30  # 30 steps — smooth, cinematic fade-out (~900ms)
             if _alpha[0] <= 0:
                 root.destroy()
                 return
