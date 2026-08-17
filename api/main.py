@@ -3242,7 +3242,7 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                 export_pdf_editor_report(date_clips, os.path.join(editor_dir, filename), pm)
             elif req.report_type == 'daily':
                 safe_date = target_date.strftime("%Y-%m-%d")
-                daily_folder_name = f"DIT_Report_Harian_{safe_date}{ep_suffix}"
+                daily_folder_name = f"DIT_Daily_Report_{safe_date}{ep_suffix}"
                 filename = f"{daily_folder_name}.pdf"
                 daily_dir = os.path.join(req.target_dir, daily_folder_name)
                 os.makedirs(daily_dir, exist_ok=True)
@@ -3270,7 +3270,7 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                 subfolder = os.path.join(editor_folder_name, card_with_title)
             elif req.report_type == 'daily':
                 safe_date = target_date.strftime("%Y-%m-%d")
-                daily_folder_name = f"DIT_Report_Harian_{safe_date}{ep_suffix}"
+                daily_folder_name = f"DIT_Daily_Report_{safe_date}{ep_suffix}"
                 subfolder = os.path.join(daily_folder_name, card_with_title)
             else:
                 global_folder_name = f"DIT_Report_Global{ep_suffix}"
@@ -3737,7 +3737,7 @@ def generate_report_html_endpoint(req: GenerateReportRequest):
         safe_date = target_date.strftime("%Y-%m-%d")
         filename = f"preview_daily_{safe_date}{ep_suffix}.html"
         output_path = os.path.join(html_dir, filename)
-        export_html_report(clips, output_path, project_metadata, report_title="Laporan Harian DIT", date_str=tanggal_str)
+        export_html_report(clips, output_path, project_metadata, report_title="Daily DIT Report", date_str=tanggal_str)
         
     elif req.report_type == 'gallery':
         from cli.exporters import export_gallery_report
@@ -3774,7 +3774,7 @@ def generate_report_pdf_endpoint(req: GenerateReportRequest):
         
     elif req.report_type == 'daily':
         safe_date = target_date.strftime("%Y-%m-%d")
-        filename = f"DIT_Report_Harian_{safe_date}{ep_suffix}.pdf"
+        filename = f"DIT_Daily_Report_{safe_date}{ep_suffix}.pdf"
         output_path = os.path.join(pdf_dir, filename)
         export_pdf_daily_report(clips, output_path, project_metadata, target_date)
     else:
@@ -3815,7 +3815,7 @@ def open_report(req: ReportActionRequest):
         file_path = _find_report_file([os.path.join(reports_dir, "PDF", "Editor_Scene_Report.pdf"), os.path.join(reports_dir, "Editor_Scene_Report.pdf")])
     elif req.report_type == 'pdf_daily':
         import glob
-        daily_pdfs = sorted(glob.glob(os.path.join(reports_dir, "PDF", "DIT_Report_Harian_*.pdf")) + glob.glob(os.path.join(reports_dir, "DIT_Report_Harian_*.pdf")), reverse=True)
+        daily_pdfs = sorted(glob.glob(os.path.join(reports_dir, "PDF", "DIT_Daily_Report_*.pdf")) + glob.glob(os.path.join(reports_dir, "PDF", "DIT_Report_Harian_*.pdf")) + glob.glob(os.path.join(reports_dir, "DIT_Daily_Report_*.pdf")), reverse=True)
         file_path = daily_pdfs[0] if daily_pdfs else os.path.join(reports_dir, "PDF", "DIT_Report.pdf")
     elif req.report_type == 'html_shoot':
         file_path = _find_report_file([os.path.join(html_dir, "shoot_list_report.html"), os.path.join(reports_dir, "shoot_list_report.html")])
@@ -3823,11 +3823,11 @@ def open_report(req: ReportActionRequest):
         file_path = _find_report_file([os.path.join(html_dir, "shoot_list_report_editor.html"), os.path.join(reports_dir, "shoot_list_report_editor.html")])
     elif req.report_type == 'html_daily':
         if req.report_date:
-            file_path = _find_report_file([os.path.join(html_dir, f"DIT_Report_Harian_{req.report_date}.html"), os.path.join(reports_dir, f"DIT_Report_Harian_{req.report_date}.html")])
+            file_path = _find_report_file([os.path.join(html_dir, f"DIT_Daily_Report_{req.report_date}.html"), os.path.join(reports_dir, f"DIT_Daily_Report_{req.report_date}.html")])
         else:
             import glob
-            daily_htmls = sorted(glob.glob(os.path.join(html_dir, "DIT_Report_Harian_*.html")) + glob.glob(os.path.join(reports_dir, "DIT_Report_Harian_*.html")), reverse=True)
-            file_path = daily_htmls[0] if daily_htmls else os.path.join(html_dir, "DIT_Report_Harian_N_A.html")
+            daily_htmls = sorted(glob.glob(os.path.join(html_dir, "DIT_Daily_Report_*.html")) + glob.glob(os.path.join(html_dir, "DIT_Report_Harian_*.html")) + glob.glob(os.path.join(reports_dir, "DIT_Daily_Report_*.html")), reverse=True)
+            file_path = daily_htmls[0] if daily_htmls else os.path.join(html_dir, "DIT_Daily_Report_N_A.html")
     elif req.report_type == 'html_gallery':
         file_path = _find_report_file([os.path.join(html_dir, "gallery_report.html"), os.path.join(reports_dir, "gallery_report.html")])
     elif req.report_type == 'root_folder':

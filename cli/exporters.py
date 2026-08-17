@@ -1474,9 +1474,9 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
     class DITDailyReport(FPDF):
         def header(self):
             self.set_font("helvetica", "B", 18)
-            report_title = "LoaderFlow - LAPORAN HARIAN DIT (Daily)"
+            report_title = "LoaderFlow - DAILY DIT REPORT"
             if project_metadata and project_metadata.get("_report_episode"):
-                report_title = f"LoaderFlow - LAPORAN HARIAN DIT (Daily - Episode {project_metadata['_report_episode']})"
+                report_title = f"LoaderFlow - DAILY DIT REPORT (Episode {project_metadata['_report_episode']})"
             self.cell(0, 10, report_title, align="L", ln=True)
             self.line(10, 20, 200, 20)
             self.ln(5)
@@ -1492,9 +1492,9 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
     tanggal_str = _format_tanggal_indonesia(target_date)
     report_episode = project_metadata.get("_report_episode", "")
     if report_episode:
-        extra_line = f"HARI LAPORAN:  {tanggal_str}    |    EPISODE: {report_episode}"
+        extra_line = f"REPORT DATE:  {tanggal_str}    |    EPISODE: {report_episode}"
     else:
-        extra_line = f"HARI LAPORAN:  {tanggal_str}"
+        extra_line = f"REPORT DATE:  {tanggal_str}"
     _pdf_header_info(pdf, project_metadata,
                      extra_title_line=extra_line)
 
@@ -1517,7 +1517,7 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
 
     if not matched:
         pdf.set_font("helvetica", "I", 11)
-        pdf.cell(0, 10, f"Tidak ada clip yang tercatat pada tanggal {tanggal_str}.", ln=True)
+        pdf.cell(0, 10, f"No clips recorded on date {tanggal_str}.", ln=True)
     else:
         # Group by card
         grouped = {}
@@ -1582,9 +1582,9 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None):
     class DITEditorReport(FPDF):
         def header(self):
             self.set_font("helvetica", "B", 18)
-            report_title = "LoaderFlow - LAPORAN EDITOR (Per Scene)"
+            report_title = "LoaderFlow - EDITOR SCENE REPORT (Per Scene)"
             if project_metadata and project_metadata.get("_report_episode"):
-                report_title = f"LoaderFlow - LAPORAN EDITOR (Scene - Episode {project_metadata['_report_episode']})"
+                report_title = f"LoaderFlow - EDITOR SCENE REPORT (Scene - Episode {project_metadata['_report_episode']})"
             self.cell(0, 10, report_title, align="L", ln=True)
             self.line(10, 20, 200, 20)
             self.ln(5)
@@ -1598,7 +1598,7 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None):
     pdf.add_page()
 
     _pdf_header_info(pdf, project_metadata,
-                     extra_title_line="Laporan ini dikelompokkan berdasarkan SCENE")
+                     extra_title_line="Clips grouped by SCENE")
 
     # Group by episode and scene — preserve scene numbering order
     grouped = {}
@@ -2341,7 +2341,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
     </style>
     <div class="gallery-filters" id="gallery-filters" style="background: #18181b; border-top: 1px solid #27272a; border-bottom: 1px solid #27272a; padding: 6px 16px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0;">
         <div id="missing-stills-banner" style="display:none; background: rgba(251,168,74,0.12); border: 1px solid #fba84a; border-radius: 6px; padding: 4px 10px; color: #fba84a; font-size: 11px; font-weight: 600;">
-            ⚠️ Sebagian clip belum memiliki thumbnail — jalankan <strong>Transcode</strong> di LoaderFlow untuk mengisi preview gambar.
+            ⚠️ Some clips do not have thumbnails yet — run <strong>Transcode</strong> in LoaderFlow to populate previews.
         </div>
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; align-items: center;">
             <select id="filter-date" class="input-field"><option value="ALL">All Dates...</option></select>
@@ -2731,7 +2731,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         const clipsWithoutStills = clips.filter(c => !c.stills || Object.keys(c.stills).length === 0).length;
         if (clips.length > 0 && clipsWithoutStills / clips.length > 0.5) {
             missingStillsBanner.style.display = 'block';
-            missingStillsBanner.innerHTML = `⚠️ <strong>${clipsWithoutStills} dari ${clips.length} clip</strong> belum memiliki thumbnail — jalankan <strong>Transcode</strong> di LoaderFlow untuk mengisi preview gambar.`;
+            missingStillsBanner.innerHTML = `⚠️ <strong>${clipsWithoutStills} of ${clips.length} clip(s)</strong> missing thumbnail — run <strong>Transcode</strong> in LoaderFlow to populate previews.`;
         }
         
         const allLocations = [...new Set(clips.map(c => c.location).filter(Boolean))].sort();

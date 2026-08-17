@@ -773,7 +773,7 @@ function App() {
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.15rem' }}>
           <span style={{ fontSize: isCompact ? '0.72rem' : '0.75rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
-            💡 Geser (Drag & Drop) atau klik panah ◀ ▶ untuk mengatur urutan susunan nama proxy:
+            💡 Drag & drop or use arrow buttons ◀ ▶ to reorder proxy naming blocks:
           </span>
         </div>
 
@@ -798,7 +798,7 @@ function App() {
                       borderRadius: '6px', padding: isCompact ? '0.25rem 0.45rem' : '0.3rem 0.55rem',
                       cursor: 'grab', userSelect: 'none'
                     }}
-                    title="Drag atau gunakan tombol panah untuk memindah posisi Prefix"
+                    title="Drag or use arrow buttons to move Prefix position"
                   >
                     <div style={{ display: 'flex', gap: '2px', marginRight: '2px' }}>
                       <button type="button" onClick={() => moveRenameBlock(idx, -1)} disabled={idx === 0} style={{ background: 'none', border: 'none', color: idx === 0 ? '#3f3f46' : '#9ca3af', cursor: idx === 0 ? 'default' : 'pointer', fontSize: '0.72rem', padding: 0 }}>◀</button>
@@ -824,7 +824,7 @@ function App() {
                       borderRadius: '6px', padding: isCompact ? '0.25rem 0.45rem' : '0.3rem 0.55rem',
                       cursor: 'grab', userSelect: 'none'
                     }} 
-                    title="Drag atau gunakan tombol panah untuk memindah posisi Card"
+                    title="Drag or use arrow buttons to move Card position"
                   >
                     <div style={{ display: 'flex', gap: '2px', marginRight: '2px' }}>
                       <button type="button" onClick={() => moveRenameBlock(idx, -1)} disabled={idx === 0} style={{ background: 'none', border: 'none', color: idx === 0 ? '#3f3f46' : '#9ca3af', cursor: idx === 0 ? 'default' : 'pointer', fontSize: '0.72rem', padding: 0 }}>◀</button>
@@ -852,7 +852,7 @@ function App() {
                       borderRadius: '6px', padding: isCompact ? '0.25rem 0.5rem' : '0.3rem 0.65rem',
                       cursor: 'grab', userSelect: 'none'
                     }}
-                    title="Drag atau gunakan tombol panah untuk memindah posisi Original Clip Name"
+                    title="Drag or use arrow buttons to move Original Clip Name position"
                   >
                     <div style={{ display: 'flex', gap: '2px', marginRight: '2px' }}>
                       <button type="button" onClick={() => moveRenameBlock(idx, -1)} disabled={idx === 0} style={{ background: 'none', border: 'none', color: idx === 0 ? '#3f3f46' : '#38bdf8', cursor: idx === 0 ? 'default' : 'pointer', fontSize: '0.72rem', padding: 0 }}>◀</button>
@@ -876,7 +876,7 @@ function App() {
                       borderRadius: '6px', padding: isCompact ? '0.2rem 0.45rem' : '0.25rem 0.55rem',
                       cursor: 'grab', userSelect: 'none'
                     }}
-                    title="Drag atau gunakan tombol panah untuk memindah seluruh Paket Metadata"
+                    title="Drag or use arrow buttons to move Metadata Pack position"
                   >
                     <div style={{ display: 'flex', gap: '2px', marginRight: '2px' }}>
                       <button type="button" onClick={() => moveRenameBlock(idx, -1)} disabled={idx === 0} style={{ background: 'none', border: 'none', color: idx === 0 ? '#3f3f46' : '#9ca3af', cursor: idx === 0 ? 'default' : 'pointer', fontSize: '0.72rem', padding: 0 }}>◀</button>
@@ -992,7 +992,7 @@ function App() {
             </code>
           </div>
           <span style={{ fontSize: isCompact ? '0.68rem' : '0.72rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
-            *Otomatis rapi tanpa strip kosong
+            *Automatically formatted without trailing hyphens
           </span>
         </div>
       </div>
@@ -1282,7 +1282,7 @@ function App() {
             setProjectSelectionOpen(true);
           }
         } else {
-          await showAlert("Tidak ditemukan Project LoaderFlow (metadata.json) di folder ini atau subfoldernya.");
+          await showAlert("No LoaderFlow project (metadata.json) found in this folder or its subdirectories.");
         }
       } catch (e) {
         await showAlert("Error scanning folder.");
@@ -1379,7 +1379,7 @@ function App() {
       });
       const data = await res.json();
       if (!res.ok) {
-        await showAlert('Gagal generate laporan PDF: ' + (data.detail || 'Unknown error'));
+        await showAlert('Failed to generate PDF report: ' + (data.detail || 'Unknown error'));
       }
       // PDF opened automatically by backend
     } catch (e) {
@@ -1796,7 +1796,7 @@ function App() {
     try {
       data = await res.json();
     } catch (e) {
-      await showAlert("Transcode Request Failed! Backend error (500). Cek terminal server.");
+      await showAlert("Transcode Request Failed! Backend error (500). Please check server terminal.");
       return;
     }
     if (res.ok) {
@@ -2047,7 +2047,7 @@ function App() {
   const handleDeliveryExport = async () => {
     if (!destDir) return
     if (!deliveryTarget) {
-      await showAlert("Pilih folder tujuan (Shuttle Drive) dulu!")
+      await showAlert("Please select a destination folder (Shuttle Drive) first!")
       return
     }
     setShowDeliveryModal(false)
@@ -2078,11 +2078,11 @@ function App() {
           if (pState.status === 'completed') {
             setJobId(null)
             setDeliveryProgress(null)
-            await showAlert("✅ Export selesai! File berhasil di-copy ke Shuttle Drive.")
+            await showAlert("✅ Delivery Export completed! Files copied to Shuttle Drive successfully.")
           } else if (pState.status === 'error') {
             setJobId(null)
             setDeliveryProgress(null)
-            await showAlert("Export Delivery gagal: " + pState.description)
+            await showAlert("Delivery Export failed: " + pState.description)
           } else {
             setDeliveryProgress({ progress: pState.progress || 0, description: pState.description || 'Copying...' })
             setTimeout(pollProgress, 800)
@@ -2909,7 +2909,7 @@ function App() {
             {progressState && (progressState.overall_status === 'completed' || progressState.status === 'completed') && (
               <div style={{ marginTop: '2rem', padding: '1.5rem', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid var(--accent)', borderRadius: '8px', textAlign: 'center' }}>
                 <h3 style={{ color: 'var(--accent)', marginBottom: '1rem' }}>🎉 Ingest Completed Successfully!</h3>
-                <p style={{ color: 'var(--text-main)', marginBottom: '0.5rem' }}>Footage berhasil di-ingest. Lanjut ke Shoot List untuk mengisi metadata sebelum Transcode.</p>
+                <p style={{ color: 'var(--text-main)', marginBottom: '0.5rem' }}>Footage ingested successfully. Proceed to Shoot List to fill metadata prior to Transcode.</p>
                 {postIngestCountdown !== null && (
                   <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '1rem' }}>
                     Menuju Shoot List dalam <strong style={{ color: 'var(--accent)' }}>{postIngestCountdown}</strong> detik...
@@ -3292,7 +3292,7 @@ function App() {
                       </span>
                     </label>
                     <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                      Urutan tags dari kiri ke kanan. Tags yang kosong di Shoot List otomatis di-skip.
+                      Tag order from left to right. Empty tags in Shoot List are automatically skipped.
                     </span>
                   </div>
 
@@ -3389,7 +3389,7 @@ function App() {
                   {/* Card Pairing UI */}
                   <div style={{ flex: 1, minWidth: '300px', background: 'rgba(0,0,0,0.2)', padding: '1rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
                     <div style={{ fontSize: '0.85rem', fontWeight: 'bold', marginBottom: '0.75rem', color: 'var(--accent)' }}>🎙️ Sync Audio — Card Pairing</div>
-                    <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '0.75rem' }}>Pasangkan Video Card dengan Audio Card. Sync hanya akan dijalankan dalam batas pasangan yang ditentukan.</div>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '0.75rem' }}>Pair Video Card with Audio Card. Sync is executed strictly within designated pairs.</div>
                     {syncPairs.map((pair, idx) => (
                       <div key={idx} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.5rem' }}>
                         <select
@@ -3632,7 +3632,7 @@ function App() {
                         {chip('Scene', wSc)}
                         {chip('Shot', wSh)}
                         {chip('Rating', wRat)}
-                        {allOk && <span style={{ fontSize: '11px', fontWeight: 700, color: green, padding: '2px 0' }}>— Data lengkap ✅</span>}
+                        {allOk && <span style={{ fontSize: '11px', fontWeight: 700, color: green, padding: '2px 0' }}>— Complete Data ✅</span>}
                       </div>
                       
                       {/* ── PROXY READINESS FILTER PILLS ── */}
@@ -4012,7 +4012,7 @@ function App() {
                       }}
                     />
                     <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                      {groupClips.some(c => c.proxy_path || c.proxy_path_symlink) ? 'Still dari Transcode' : 'Still dari Ingest'}
+                      {groupClips.some(c => c.proxy_path || c.proxy_path_symlink) ? 'Post-Transcode Still' : 'Raw Ingest Thumbnail'}
                     </span>
                     <span style={{ fontSize: '0.75rem', color: '#4b5563', marginLeft: 'auto', fontFamily: 'monospace' }}>
                       {groupClips[0]?.ingested_path ? groupClips[0].ingested_path.replace(/\\/g, '/').substring(0, groupClips[0].ingested_path.replace(/\\/g, '/').lastIndexOf('/')) : ''}
@@ -4341,7 +4341,7 @@ function App() {
                 return (
                   <div style={{ marginBottom: '0.75rem', padding: '0.6rem 1rem', background: allOk ? 'rgba(4,211,97,0.06)' : 'rgba(251,168,74,0.06)', border: `1px solid ${allOk ? 'rgba(4,211,97,0.25)' : 'rgba(251,168,74,0.3)'}`, borderRadius: '8px', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                     <span style={{ fontSize: '11px', fontWeight: 700, color: allOk ? green : accent, textTransform: 'uppercase', letterSpacing: 1, marginRight: '4px', whiteSpace: 'nowrap' }}>
-                      {allOk ? '✅ Report Ready' : '⚠️ Cek Data'}
+                      {allOk ? '✅ Report Ready' : '⚠️ Check Data'}
                     </span>
                     {projectType === 'series' && <Chip label="Episode" count={withEpisode} total={n} required={true} />}
                     <Chip label="Scene"   count={withScene}  total={n} required={true}  />
@@ -4509,7 +4509,7 @@ function App() {
                     )}
                     {stillsMissing && (
                       <div style={{ background: 'rgba(251,168,74,0.12)', border: '1px solid var(--accent)', borderRadius: '6px', padding: '3px 10px', color: 'var(--accent)', fontSize: '11px', fontWeight: 600 }}>
-                        ⚠️ {clips.length - clipsWithStills}/{clips.length} clip belum punya thumbnail — jalankan Transcode
+                        ⚠️ {clips.length - clipsWithStills}/{clips.length} clip(s) missing thumbnail — run Transcode
                       </div>
                     )}
                   </div>
@@ -5234,12 +5234,12 @@ function App() {
                 </>
               ) : reportPreviewType === 'daily' ? (
                 <>
-                  <div>└─ 📁 DIT_Report_Harian_YYYY-MM-DD/</div>
+                  <div>└─ 📁 DIT_Daily_Report_YYYY-MM-DD/</div>
                   <div>&nbsp;&nbsp;&nbsp;├─ 📁 Card_Name/</div>
                   <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;└─ 📁 {projectType === 'series' ? 'Eps_XX / ' : ''}Scene_XX / Shot_XX/</div>
                   {deliveryCopyRaw && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ 📁 <span style={{ color: '#f97316' }}>ingest_raw/</span> ← file .braw / .r3d</div>}
                   {deliveryCopyProxy && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└─ 📁 <span style={{ color: '#60a5fa' }}>proxy/</span> ← file _Proxy.mov</div>}
-                  <div style={{ marginTop: '0.25rem', color: '#475569' }}>&nbsp;&nbsp;&nbsp;└─ 📄 DIT_Report_Harian_YYYY-MM-DD.pdf</div>
+                  <div style={{ marginTop: '0.25rem', color: '#475569' }}>&nbsp;&nbsp;&nbsp;└─ 📄 DIT_Daily_Report_YYYY-MM-DD.pdf</div>
                 </>
               ) : (
                 <>
