@@ -3687,7 +3687,7 @@ function App() {
                               padding: '2px 10px', fontSize: '11px', fontWeight: 800, letterSpacing: '0.5px', marginLeft: '6px',
                               boxShadow: '0 0 10px rgba(249, 115, 22, 0.4)'
                             }}
-                            title="Buka tab Transcode untuk memproses sisa klip"
+                            title="Open Transcode tab to process remaining clips"
                           >
                             ⚡ BATCH TRANSCODE SISA ({wMissing}) →
                           </button>
@@ -4428,7 +4428,7 @@ function App() {
                     <option value="">⚙️ Export Metadata...</option>
                     <option value="mnc_delivery">Export Files (Follow Active Report)</option>
                     <option value="html">Open External View (Browser)</option>
-                    <option value="folder">Buka Folder di Finder</option>
+                    <option value="folder">Open Folder in Finder</option>
                     <option value="flashdisk">Copy to Flashdisk/Drive</option>
                     <option value="fcp">Export to Premiere / FCP (XML)</option>
                     <option value="davinci">Send to DaVinci Resolve</option>
@@ -5185,7 +5185,7 @@ function App() {
                   type="text" 
                   readOnly
                   value={deliveryTarget} 
-                  placeholder="Klik Browse untuk memilih folder..."
+                  placeholder="Click Browse to select folder..."
                   style={{ flex: 1, padding: '0.6rem 0.85rem', background: '#0f172a', border: '1px solid #334155', color: deliveryTarget ? '#f8fafc' : '#475569', borderRadius: '6px', fontSize: '0.85rem' }}
                 />
                 <button 
@@ -5805,7 +5805,7 @@ function App() {
           borderLeft: '3px solid #eab308',
           lineHeight: 1.4
         }}>
-          ⚠️ <strong>Penting:</strong> Jangan cabut kabel USB atau membuka folder di Finder selagi proses sinkronisasi fisik hardware berjalan.
+          ⚠️ <strong>Important:</strong> Do not unplug USB drives or browse destination folders in Finder/Explorer while physical hardware synchronization is in progress.
         </div>
       </div>
     )}
