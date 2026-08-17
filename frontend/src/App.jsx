@@ -349,38 +349,55 @@ function App() {
   const [metaLoading, setMetaLoading] = useState(false)
 
   useEffect(() => {
-    if (standaloneTranscodeCard && destDir) {
-      const fetchFiles = async () => {
-        setIsStandaloneFilesLoading(true)
-        try {
-          let cardPath = ""
-          const sampleClip = clips.find(c => c.card === standaloneTranscodeCard)
-          if (sampleClip && sampleClip.ingested_path) {
-            const normalizedPath = sampleClip.ingested_path.replace(/\\/g, '/')
-            cardPath = normalizedPath.substring(0, normalizedPath.lastIndexOf('/'))
-          } else {
-            const baseFolder = 'ingested_raw'
-            cardPath = `${destDir}/${baseFolder}/${standaloneTranscodeCard}`
+    if (standaloneTranscodeCard) {
+      // 1. Directly extract matching clips from shoot list state (ensures 100% clip completeness across all scenes/episodes)
+      const matchingClips = (clips || []).filter(c => (c.card || c.camera_brand || 'Unknown Card') === standaloneTranscodeCard)
+      if (matchingClips.length > 0) {
+        const filesFromClips = matchingClips.map(c => ({
+          name: c.name || (c.ingested_path ? c.ingested_path.split('/').pop() : 'Unknown Clip'),
+          path: c.ingested_path || c.original_path || '',
+          rel_path: c.name || ''
+        })).filter(f => f.path)
+        
+        const uniqueFiles = []
+        const seen = new Set()
+        for (const f of filesFromClips) {
+          if (!seen.has(f.path)) {
+            seen.add(f.path)
+            uniqueFiles.push(f)
           }
-          
-          const res = await fetch(`http://127.0.0.1:8000/api/fs/list_videos?path=${encodeURIComponent(cardPath)}`)
-          const data = await res.json()
-          if (data && data.videos) {
-            setStandaloneCardFiles(data.videos)
-            setStandaloneTranscodeSrc("") // Reset selected file
-          } else {
-            setStandaloneCardFiles([])
-            setStandaloneTranscodeSrc("")
-          }
-        } catch (e) {
-          console.error(e)
-          setStandaloneCardFiles([])
-          setStandaloneTranscodeSrc("")
-        } finally {
-          setIsStandaloneFilesLoading(false)
         }
+        uniqueFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
+        setStandaloneCardFiles(uniqueFiles)
+        setIsStandaloneFilesLoading(false)
+        return
       }
-      fetchFiles()
+
+      // 2. Fallback to recursive disk scan if clips state is empty
+      if (destDir) {
+        const fetchFiles = async () => {
+          setIsStandaloneFilesLoading(true)
+          try {
+            let cardPath = `${destDir}/ingested_raw/${standaloneTranscodeCard}`
+            const res = await fetch(`http://127.0.0.1:8000/api/fs/list_videos?path=${encodeURIComponent(cardPath)}`)
+            const data = await res.json()
+            if (data && data.videos) {
+              setStandaloneCardFiles(data.videos)
+            } else {
+              setStandaloneCardFiles([])
+            }
+          } catch (e) {
+            console.error(e)
+            setStandaloneCardFiles([])
+          } finally {
+            setIsStandaloneFilesLoading(false)
+          }
+        }
+        fetchFiles()
+      } else {
+        setStandaloneCardFiles([])
+        setIsStandaloneFilesLoading(false)
+      }
     } else {
       setStandaloneCardFiles([])
       setStandaloneTranscodeSrc("")
@@ -4004,7 +4021,7 @@ function App() {
                     <input autoComplete="off" spellCheck="false" 
                       type="date" 
                       className="input-field" 
-                      style={{ width: 'auto', padding: '0.2rem 0.5rem', fontSize: '0.9rem', cursor: 'pointer' }} 
+                      style={{ width: 'auto', padding: '0.2rem 0.5rem', fontSize: '0.9rem', cursor: 'pointer', colorScheme: 'dark' }} 
                       value={groupClips[0]?.shoot_date || shootDate || ""}
                       onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
                       onChange={(e) => {
@@ -4374,7 +4391,7 @@ function App() {
                         value={dailyReportDate}
                         onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
                         onChange={e => setDailyReportDate(e.target.value)}
-                        style={{ background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.45rem' }}
+                        style={{ background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.45rem', colorScheme: 'dark' }}
                       />
                     </div>
                   )}
