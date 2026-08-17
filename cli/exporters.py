@@ -1,3 +1,19 @@
+
+def format_card_name(card_name, clips_in_card=None):
+    if not card_name:
+        return "Unknown Card"
+    cam = None
+    if clips_in_card and len(clips_in_card) > 0:
+        for c in clips_in_card:
+            if c.get("camera"):
+                cam = str(c.get("camera")).strip()
+                break
+    if cam:
+        cam_clean = cam if cam.upper().startswith("CAM") else f"CAM {cam}"
+        if cam_clean.upper() not in card_name.upper():
+            return f"{card_name} - {cam_clean}"
+    return card_name
+
 import os
 import json
 import xml.etree.ElementTree as ET
@@ -902,7 +918,8 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
                 natural_keys(x.get('take') or '')
             ))
         
-        date_html = f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card} <span style='color: #a8a8b3; font-size: 16px; margin-left: 12px; font-weight: normal;'>{card_shoot_date}</span></h2></div>\n" if card_shoot_date else f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card}</h2></div>\n"
+        card_display = format_card_name(card, card_clips)
+        date_html = f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card_display} <span style='color: #a8a8b3; font-size: 16px; margin-left: 12px; font-weight: normal;'>{card_shoot_date}</span></h2></div>\n" if card_shoot_date else f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card_display}</h2></div>\n"
         html += date_html
         is_series = project_metadata.get("project_type") == "series"
         for clip in card_clips:
@@ -1092,9 +1109,10 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
             natural_keys(x.get('take') or '')
         ))
         
+        card_display = format_card_name(card, card_clips)
         pdf.set_font("helvetica", "B", 14)
         pdf.set_text_color(4, 211, 97)
-        pdf.cell(0, 10, f"Card: {card}   |   Shooting Date: {s_date}", ln=True, border='B')
+        pdf.cell(0, 10, f"Card: {card_display}   |   Shooting Date: {s_date}", ln=True, border='B')
         pdf.set_text_color(0, 0, 0)
         pdf.ln(5)
         
@@ -1508,9 +1526,10 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
             grouped.setdefault(card, []).append(clip)
 
         for card, card_clips in sorted(grouped.items()):
+            card_display = format_card_name(card, card_clips)
             pdf.set_font("helvetica", "B", 13)
             pdf.set_text_color(4, 211, 97)
-            pdf.cell(0, 9, f"Card: {card} - Total {len(card_clips)} clip(s)", ln=True, border='B')
+            pdf.cell(0, 9, f"Card: {card_display} - Total {len(card_clips)} clip(s)", ln=True, border='B')
             pdf.set_text_color(0, 0, 0)
             pdf.ln(3)
             project_dir = os.path.dirname(os.path.dirname(output_path))
@@ -2642,7 +2661,8 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             const metaCard = document.getElementById('meta-card');
             if(currentClip.card) {
                 metaCard.style.display = 'inline';
-                metaCard.innerHTML = `Card: <strong style="color: var(--accent-gold);">${currentClip.card}</strong>`;
+                const camStr = currentClip.camera ? ` - CAM ${currentClip.camera.replace(/^CAM\s*/i, '')}` : '';
+                metaCard.innerHTML = `Card: <strong style="color: var(--accent-gold);">${currentClip.card}${camStr}</strong>`;
             } else {
                 metaCard.style.display = 'none';
             }
@@ -2746,10 +2766,12 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             
             allCards.forEach(c => {
                 if (c === activeCardFilter) cardFound = true;
-                const count = filteredClips.filter(clip => (clip.card || clip.camera_brand || 'Unknown Card') === c).length;
+                const cardClips = filteredClips.filter(clip => (clip.card || clip.camera_brand || 'Unknown Card') === c);
+                const count = cardClips.length;
+                const camStr = cardClips[0]?.camera ? ` - CAM ${cardClips[0].camera.replace(/^CAM\s*/i, '')}` : '';
                 const btn = document.createElement('button');
                 btn.className = activeCardFilter === c ? 'card-pill active' : 'card-pill';
-                btn.innerText = `📂 ${c} (${count} Clips)`;
+                btn.innerText = `📂 ${c}${camStr} (${count} Clips)`;
                 btn.onclick = () => window.setCardFilter(c);
                 dynamicCardPills.appendChild(btn);
             });

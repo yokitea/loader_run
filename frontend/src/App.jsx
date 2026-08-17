@@ -3935,7 +3935,9 @@ function App() {
 
                       {/* Card-specific Pills */}
                       {allCardNames.map(card => {
-                        const count = clips.filter(c => (c.card || c.camera_brand || "Unknown Card") === card).length;
+                        const cardClips = clips.filter(c => (c.card || c.camera_brand || "Unknown Card") === card);
+                        const count = cardClips.length;
+                        const camLabel = cardClips[0]?.camera ? ` - CAM ${cardClips[0].camera.replace(/^CAM\s*/i, "")}` : "";
                         const isActive = shootListCardFilter === card;
                         return (
                           <button
@@ -3954,7 +3956,7 @@ function App() {
                               transition: 'all 0.15s ease'
                             }}
                           >
-                            📂 {card} ({count} Clips)
+                            📂 {card}{camLabel} ({count} Clips)
                           </button>
                         );
                       })}
@@ -3981,7 +3983,9 @@ function App() {
                   {Object.entries(groupedClips).map(([groupKey, groupClips]) => (
                     <div key={groupKey} style={{ marginBottom: '2rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
-                    <h3 style={{ margin: 0, color: 'var(--text-main)' }}>{groupKey}</h3>
+                    <h3 style={{ margin: 0, color: 'var(--text-main)' }}>
+                      {groupKey}{groupClips[0]?.camera ? ` - CAM ${groupClips[0].camera.replace(/^CAM\s*/i, "")}` : ""}
+                    </h3>
                     
                     {/* Camera Tag Input */}
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: '#18181b', border: '1px solid #3f3f46', borderRadius: '4px', padding: '0.15rem 0.45rem' }}>

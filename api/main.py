@@ -1806,7 +1806,7 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
         job_progress[job_id] = {"status": "success", "progress": 100, "description": "Completed"}
     except Exception as e:
         job_progress[job_id] = {"status": "error", "progress": 0, "description": f"Failed: {str(e)}"}
-def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, rename_template: str = "{prefix}_{basename}_SC{scene}_SH{shot}", quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None, card_lut_map: dict = None, project_title: str = None, episode: str = None):
+def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, rename_template: str = "{prefix}_{basename}_SC{scene}_SH{shot}", quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None, card_lut_map: dict = None, project_title: str = None, episode: str = None, burn_in_metadata: bool = False):
     try:
         cancel_event = threading.Event()
         job_cancel_events[job_id] = cancel_event
@@ -2153,7 +2153,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     sync_audio_path=sync_audio_path,
                     sync_offset=sync_offset,
                     cancel_event=cancel_event,
-                    burn_in_metadata=getattr(req, "burn_in_metadata", False)
+                    burn_in_metadata=burn_in_metadata
                 )
                 
                 if success:
@@ -2607,7 +2607,8 @@ async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTas
         req.selected_cards,
         req.card_lut_map,
         req.project_title,
-        req.episode
+        req.episode,
+        req.burn_in_metadata
     )
     return {"job_id": job_id}
 
