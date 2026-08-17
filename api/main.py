@@ -299,6 +299,7 @@ class TranscodeSingleRequest(BaseModel):
     resolution: Optional[str] = "1080p"
     rename_proxy: Optional[bool] = False
     rename_template: Optional[str] = "{prefix}_{basename}_SC{scene}_SH{shot}"
+    thermal_safe: Optional[bool] = False
     burn_in_metadata: Optional[bool] = False
 
 class CancelRequest(BaseModel):
@@ -1704,7 +1705,7 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
                 job_progress[job_id]["description"] = f"Transcoding {base_name}... {prog}%"
 
         job_progress[job_id]["description"] = f"Transcoding {base_name}..."
-        transcode_video(src, proxy_path, quality=req.quality, resolution=req.resolution, thermal_safe=True, lut_path=req.lut, auto_cst=True, clip_info=clip_info, progress_callback=progress_cb, cancel_event=cancel_event, burn_in_metadata=req.burn_in_metadata)
+        transcode_video(src, proxy_path, quality=req.quality, resolution=req.resolution, thermal_safe=bool(req.thermal_safe), lut_path=req.lut, auto_cst=True, clip_info=clip_info, progress_callback=progress_cb, cancel_event=cancel_event, burn_in_metadata=req.burn_in_metadata)
         
         if cancel_event.is_set():
             job_progress[job_id] = {"status": "error", "progress": 0, "description": "Cancelled"}
@@ -2145,7 +2146,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     output_path=proxy_path,
                     quality=quality,
                     resolution=resolution,
-                    thermal_safe=True,
+                    thermal_safe=thermal_safe,
                     lut_path=embedded_lut_path,
                     auto_cst=(c_lut.get("mode") == "auto" if c_lut else False),
                     clip_info=c,
