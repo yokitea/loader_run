@@ -2935,6 +2935,46 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         window.addEventListener('mousemove', onDrag);
         window.addEventListener('touchmove', onDrag, {passive: true});
         
+        // Keyboard-First Navigation (Arrows, 1, 2, 3, S, F, Space)
+        window.addEventListener('keydown', (e) => {
+            if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+            
+            const visibleThumbs = Array.from(document.querySelectorAll('.thumbnail'));
+            const activeIdx = visibleThumbs.findIndex(el => el.classList.contains('active'));
+            
+            if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A' || e.key === 'j' || e.key === 'J') {
+                e.preventDefault();
+                if (activeIdx > 0) visibleThumbs[activeIdx - 1].click();
+                else if (activeIdx === 0 && visibleThumbs.length > 1) visibleThumbs[visibleThumbs.length - 1].click();
+            } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D' || e.key === 'l' || e.key === 'L') {
+                e.preventDefault();
+                if (activeIdx !== -1 && activeIdx < visibleThumbs.length - 1) visibleThumbs[activeIdx + 1].click();
+                else if (activeIdx === visibleThumbs.length - 1 && visibleThumbs.length > 1) visibleThumbs[0].click();
+            } else if (e.key === '1') {
+                e.preventDefault();
+                const btn = document.querySelector('[data-view="lut1"]');
+                if (btn && btn.style.display !== 'none') btn.click();
+            } else if (e.key === '2') {
+                e.preventDefault();
+                const btn = document.querySelector('[data-view="log"]');
+                if (btn && btn.style.display !== 'none') btn.click();
+            } else if (e.key === '3') {
+                e.preventDefault();
+                const btn = document.querySelector('[data-view="lut2"]');
+                if (btn && btn.style.display !== 'none') btn.click();
+            } else if (e.key === 's' || e.key === 'S' || e.key === 'c' || e.key === 'C') {
+                e.preventDefault();
+                const splitBtn = document.querySelector('[data-view="split"]');
+                if (splitBtn && splitBtn.style.display !== 'none') splitBtn.click();
+            } else if (e.key === 'f' || e.key === 'F') {
+                e.preventDefault();
+                if (btnFullscreen) btnFullscreen.click();
+            } else if (e.key === ' ' || e.code === 'Space') {
+                e.preventDefault();
+                if (btnPlayProxy && btnPlayProxy.style.display !== 'none') btnPlayProxy.click();
+            }
+        });
+        
         if(clips.length > 0) setActiveClip(0);
     </script>
 </body>

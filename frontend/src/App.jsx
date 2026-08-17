@@ -1245,9 +1245,76 @@ function App() {
     };
     
     updateTitle();
-    window.addEventListener('pywebviewready', updateTitle);
-    return () => window.removeEventListener('pywebviewready', updateTitle);
   }, [projectTitle, episode]);
+
+  // Keyboard-First navigation for Still Preview Modal (Arrows, 1, 2, 3, S, F, Esc)
+  useEffect(() => {
+    if (!previewStillModalClip) return;
+
+    const handleKeyDown = (e) => {
+      if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+
+      const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
+      const hasLog = !!(stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.still_path);
+      const hasLut1 = !!stills.lut1;
+      const hasLut2 = !!stills.lut2;
+      const availableKeys = [hasLut1 ? 'lut1' : null, hasLog ? 'log' : null, hasLut2 ? 'lut2' : null].filter(Boolean);
+
+      const clipsList = filteredClips && filteredClips.length > 0 ? filteredClips : (allMetadata?.clips || []);
+      const idx = clipsList.findIndex(c => c.name === previewStillModalClip.name);
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPreviewStillModalClip(null);
+      } else if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A' || e.key === 'j' || e.key === 'J') {
+        e.preventDefault();
+        if (idx > 0) {
+          setPreviewStillModalClip(clipsList[idx - 1]);
+        } else if (idx === 0 && clipsList.length > 1) {
+          setPreviewStillModalClip(clipsList[clipsList.length - 1]);
+        }
+      } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D' || e.key === 'l' || e.key === 'L') {
+        e.preventDefault();
+        if (idx !== -1 && idx < clipsList.length - 1) {
+          setPreviewStillModalClip(clipsList[idx + 1]);
+        } else if (idx === clipsList.length - 1 && clipsList.length > 1) {
+          setPreviewStillModalClip(clipsList[0]);
+        }
+      } else if (e.key === '1' && hasLut1) {
+        e.preventDefault();
+        if (previewStillSplitActive) {
+          setPreviewStillActiveViews(prev => prev.includes('lut1') ? prev : [...prev.slice(1), 'lut1']);
+        } else {
+          setPreviewStillActiveViews(['lut1']);
+        }
+      } else if (e.key === '2' && hasLog) {
+        e.preventDefault();
+        if (previewStillSplitActive) {
+          setPreviewStillActiveViews(prev => prev.includes('log') ? prev : [...prev.slice(1), 'log']);
+        } else {
+          setPreviewStillActiveViews(['log']);
+        }
+      } else if (e.key === '3' && hasLut2) {
+        e.preventDefault();
+        if (previewStillSplitActive) {
+          setPreviewStillActiveViews(prev => prev.includes('lut2') ? prev : [...prev.slice(1), 'lut2']);
+        } else {
+          setPreviewStillActiveViews(['lut2']);
+        }
+      } else if (e.key === 's' || e.key === 'S' || e.key === 'c' || e.key === 'C') {
+        if (availableKeys.length >= 2) {
+          e.preventDefault();
+          setPreviewStillSplitActive(prev => !prev);
+        }
+      } else if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        setPreviewStillFullscreen(prev => !prev);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [previewStillModalClip, filteredClips, allMetadata, previewStillSplitActive]);
 
   const handleCreateNewProject = () => {
     setNewProjectType('movie');
@@ -5361,9 +5428,66 @@ function App() {
           zIndex: 10
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.9rem', fontWeight: 'bold', color: 'var(--text-muted)', marginRight: '0.5rem' }}>
+            <span style={{ fontSize: '0.9rem', fontWeight: 'bold', color: 'var(--text-muted)', marginRight: '0.25rem' }}>
               STILL PREVIEW:
             </span>
+
+            {/* Prev / Next Clip Navigation */}
+            {(() => {
+              const clipsList = filteredClips && filteredClips.length > 0 ? filteredClips : (allMetadata?.clips || []);
+              const curIdx = clipsList.findIndex(c => c.name === previewStillModalClip.name);
+              const totalCount = clipsList.length;
+
+              const goToPrev = () => {
+                if (curIdx > 0) setPreviewStillModalClip(clipsList[curIdx - 1]);
+                else if (curIdx === 0 && totalCount > 1) setPreviewStillModalClip(clipsList[totalCount - 1]);
+              };
+
+              const goToNext = () => {
+                if (curIdx !== -1 && curIdx < totalCount - 1) setPreviewStillModalClip(clipsList[curIdx + 1]);
+                else if (curIdx === totalCount - 1 && totalCount > 1) setPreviewStillModalClip(clipsList[0]);
+              };
+
+              return (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', marginRight: '0.75rem' }}>
+                  <button
+                    onClick={goToPrev}
+                    title="Previous Clip [← / A]"
+                    style={{
+                      padding: '0.4rem 0.65rem',
+                      fontSize: '0.85rem',
+                      fontWeight: 'bold',
+                      borderRadius: '4px',
+                      border: '1px solid #3f3f46',
+                      background: '#202024',
+                      color: 'var(--text-main)',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    ◀
+                  </button>
+                  <span style={{ fontSize: '0.8rem', color: 'var(--accent)', fontWeight: 'bold', padding: '0 0.35rem' }}>
+                    {curIdx !== -1 ? `${curIdx + 1} / ${totalCount}` : ''}
+                  </span>
+                  <button
+                    onClick={goToNext}
+                    title="Next Clip [→ / D]"
+                    style={{
+                      padding: '0.4rem 0.65rem',
+                      fontSize: '0.85rem',
+                      fontWeight: 'bold',
+                      borderRadius: '4px',
+                      border: '1px solid #3f3f46',
+                      background: '#202024',
+                      color: 'var(--text-main)',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    ▶
+                  </button>
+                </div>
+              );
+            })()}
 
             {/* View Selector Buttons */}
             {(() => {
@@ -5419,6 +5543,7 @@ function App() {
                   {hasLut1 && (
                     <button
                       onClick={() => handleViewToggle('lut1')}
+                      title={`LUT 1 [1]: ${previewStillModalClip.lut1_name || 'LUT 1'}`}
                       style={{
                         padding: '0.4rem 0.9rem',
                         fontSize: '0.85rem',
@@ -5431,13 +5556,14 @@ function App() {
                         transition: 'all 0.15s ease'
                       }}
                     >
-                      LUT 1
+                      LUT 1 <span style={{ opacity: 0.7, fontSize: '0.75rem' }}>[1]</span>
                     </button>
                   )}
 
                   {hasLog && (
                     <button
                       onClick={() => handleViewToggle('log')}
+                      title="Log [2]"
                       style={{
                         padding: '0.4rem 0.9rem',
                         fontSize: '0.85rem',
@@ -5450,13 +5576,14 @@ function App() {
                         transition: 'all 0.15s ease'
                       }}
                     >
-                      Log
+                      Log <span style={{ opacity: 0.7, fontSize: '0.75rem' }}>[2]</span>
                     </button>
                   )}
 
                   {hasLut2 && (
                     <button
                       onClick={() => handleViewToggle('lut2')}
+                      title={`LUT 2 [3]: ${previewStillModalClip.lut2_name || 'LUT 2'}`}
                       style={{
                         padding: '0.4rem 0.9rem',
                         fontSize: '0.85rem',
@@ -5469,13 +5596,14 @@ function App() {
                         transition: 'all 0.15s ease'
                       }}
                     >
-                      LUT 2
+                      LUT 2 <span style={{ opacity: 0.7, fontSize: '0.75rem' }}>[3]</span>
                     </button>
                   )}
 
                   {numStills >= 2 && (
                     <button
                       onClick={() => handleViewToggle('split')}
+                      title="Compare (Split) [S]"
                       style={{
                         padding: '0.4rem 0.9rem',
                         fontSize: '0.85rem',
@@ -5489,7 +5617,7 @@ function App() {
                         marginLeft: '0.5rem'
                       }}
                     >
-                      Compare (Split)
+                      Compare (Split) <span style={{ opacity: 0.7, fontSize: '0.75rem' }}>[S]</span>
                     </button>
                   )}
                 </>
@@ -5498,6 +5626,7 @@ function App() {
 
             <button
               onClick={() => setPreviewStillFullscreen(!previewStillFullscreen)}
+              title="Fullscreen [F]"
               style={{
                 padding: '0.4rem 0.9rem',
                 fontSize: '0.85rem',
@@ -5510,7 +5639,7 @@ function App() {
                 marginLeft: '0.5rem'
               }}
             >
-              ⛶ Fullscreen
+              ⛶ Fullscreen <span style={{ opacity: 0.7, fontSize: '0.75rem' }}>[F]</span>
             </button>
           </div>
 
