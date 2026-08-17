@@ -27,7 +27,8 @@ def add_ffmpeg_to_path():
         pass
 
     # Look for WinGet Gyan.FFmpeg or other winget ffmpeg packages
-    winget_packages_dir = r"C:\Users\anjay\AppData\Local\Microsoft\WinGet\Packages"
+    local_appdata = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")
+    winget_packages_dir = os.path.join(local_appdata, "Microsoft", "WinGet", "Packages")
     if os.path.exists(winget_packages_dir):
         for root, dirs, files in os.walk(winget_packages_dir):
             if "ffmpeg.exe" in files:

@@ -89,8 +89,10 @@ def read_video_timecode(video_path):
     Returns (timecode_string, fps) or (None, None).
     """
     try:
+        from api.config_manager import get_ffprobe_path
+        ffprobe_bin = get_ffprobe_path()
         cmd = [
-            "ffprobe", "-v", "quiet", "-print_format", "json",
+            ffprobe_bin, "-v", "quiet", "-print_format", "json",
             "-show_streams", "-show_format", video_path
         ]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=20)

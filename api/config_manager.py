@@ -61,6 +61,34 @@ def get_ffmpeg_path() -> str:
     # 3. System PATH (last resort)
     return exe  # 'ffmpeg' or 'ffmpeg.exe'
 
+def get_ffprobe_path() -> str:
+    """
+    Resolve the ffprobe binary path.
+    Priority:
+      1. User-configured path via config.json (engines.ffprobe)
+      2. Bundled inside app (frozen or dev repo)
+      3. System PATH as last resort
+    Works in: dev mode, PyInstaller frozen app (Mac & Windows)
+    """
+    config = get_config()
+    user_path = config.get("engines", {}).get("ffprobe")
+    if user_path and os.path.exists(user_path):
+        return user_path
+
+    base = get_base_path()
+    exe = "ffprobe.exe" if os.name == "nt" else "ffprobe"
+    candidates = [
+        os.path.join(base, "ffmpeg", "bin", exe),
+        os.path.join(base, "ffmpeg", exe),
+        os.path.join(os.path.dirname(base), "Resources", "ffmpeg", "bin", exe),
+        os.path.join(os.path.dirname(base), "Resources", "ffmpeg", exe),
+    ]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+
+    return exe
+
 def get_app_dir():
     if sys.platform.startswith("win"):
         base = os.environ.get("APPDATA", os.path.expanduser("~"))
