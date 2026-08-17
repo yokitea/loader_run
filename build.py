@@ -240,6 +240,14 @@ def main():
     subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], cwd=root_dir, check=True)
     subprocess.run([sys.executable, "-m", "pip", "install", "pyinstaller"], check=True)
     
+    print("\n3.5 Running Automated Regression Test Suite...")
+    try:
+        from test_reports_suite import run_pre_build_suite
+        if not run_pre_build_suite():
+            raise RuntimeError("Pre-build regression tests failed. Aborting build.")
+    except Exception as te:
+        raise RuntimeError(f"Pre-build regression test suite error: {te}")
+    
     print("\n4. Packaging with PyInstaller...")
     
     entitlements_path = os.path.abspath("entitlements.plist")

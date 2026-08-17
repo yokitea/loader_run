@@ -24,3 +24,16 @@
 ### No Cache Buster on Local HTML Reports (LoaderFlow Rule)
 - **Core Value**: Menjaga kestabilan fungsi export HTML (seperti `gallery_report.html`) yang berjalan secara lokal via protokol `file://`.
 - **Actionable**: JANGAN PERNAH menambahkan parameter *cache buster* seperti `?t={timestamp}` pada string URL/path lokal (misalnya atribut `c['stills']` di `export_gallery_report`). Browser memblokir query parameter pada local file dan menganggapnya sebagai bagian dari nama file, menyebabkan efek *Broken Image* massal. Jika tergoda menambahkan *cache buster* untuk HTML lokal, **TOLAK**.
+
+### Universal Metadata Propagation (LoaderFlow Rule)
+- **Core Value**: Menghindari kelalaian visual di mana metadata baru (seperti Camera Tag / CAM A, Reel ID, Scene Depth) hanya muncul di satu tampilan tapi hilang di modul/report lain (misal: muncul di DIT Report tapi hilang di Editor Scene Report).
+- **Actionable**: Setiap kali menambahkan atau memodifikasi field/tag metadata klip atau card, **WAJIB** menyisir dan memastikan tampil seragam di seluruh 7 output exporter:
+  1. `export_html_report` (Shoot List HTML)
+  2. `export_html_editor_report` (Editor Scene HTML)
+  3. `export_gallery_report` (Gallery View HTML)
+  4. `export_pdf_report` (DIT PDF Report)
+  5. `export_pdf_editor_report` (Editor Scene PDF Report)
+  6. `export_csv` (CSV Metadata Spreadsheet)
+  7. `export_fcpxml` / `export_premiere_xml` (NLE Timeline Conforming)
+- **Automated Guard**: Wajib menjalankan `python3 test_reports_suite.py` sebelum proses packaging/build installer.
+
