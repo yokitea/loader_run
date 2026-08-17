@@ -4078,8 +4078,8 @@ function App() {
                         )}
                         
                         <div className="clip-info">
-                          <div className="clip-name" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', alignItems: 'flex-start' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                          <div className="clip-name" style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', alignItems: 'stretch', width: '100%' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', width: '100%' }}>
                               <input 
                                 type="checkbox" 
                                 disabled={!!clip.moved_to}
@@ -4092,66 +4092,73 @@ function App() {
                                 style={{ transform: 'scale(1.2)' }}
                               />
                               {renderStatus(clip.rating)}
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                  <span style={{ wordBreak: 'break-all', fontWeight: 600 }}>{clip.name}</span>
-                                  {clip.proxy_path || clip.proxy_path_symlink ? (
-                                    <span style={{ 
-                                      padding: '1px 5px', fontSize: '0.6rem', fontWeight: 800, 
-                                      background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', 
-                                      border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: '3px' 
-                                    }}>
-                                      🟢 PROXIED
-                                    </span>
-                                  ) : (
-                                    <span style={{ 
-                                      padding: '1px 5px', fontSize: '0.6rem', fontWeight: 800, 
-                                      background: 'rgba(239, 68, 68, 0.15)', color: '#f87171', 
-                                      border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '3px' 
-                                    }}>
-                                      ⚪ NO PROXY
-                                    </span>
-                                  )}
-                                </div>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', flex: 1, minWidth: 0 }}>
+                                <span style={{ wordBreak: 'break-all', fontWeight: 600, fontSize: '0.85rem' }}>{clip.name}</span>
                                 {clip.move_history && clip.move_history.length > 0 && (
-                                  <span style={{ fontSize: '0.65rem', color: '#f59e0b', background: 'rgba(245,158,11,0.1)', padding: '0.1rem 0.3rem', borderRadius: '2px', marginTop: '2px' }}>
+                                  <span style={{ fontSize: '0.65rem', color: '#f59e0b', background: 'rgba(245,158,11,0.1)', padding: '0.1rem 0.3rem', borderRadius: '2px', alignSelf: 'flex-start' }}>
                                     from: {clip.move_history[clip.move_history.length - 1]}
                                   </span>
                                 )}
                               </div>
                             </div>
-                            {/* ─── PREVIEW BUTTONS ─── */}
-                            <div style={{ display: 'flex', gap: '0.25rem', alignSelf: 'flex-end' }}>
-                              {/* Left: inline preview in thumbnail */}
-                              <button
-                                className="btn btn-secondary"
-                                style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', opacity: (clip.proxy_path || clip.proxy_path_symlink) ? 1 : 0.35, cursor: (clip.proxy_path || clip.proxy_path_symlink) ? 'pointer' : 'not-allowed' }}
-                                disabled={!(clip.proxy_path || clip.proxy_path_symlink)}
-                                title={(clip.proxy_path || clip.proxy_path_symlink) ? 'Preview proxy inline' : 'No proxy — transcode first'}
-                                onClick={() => {
-                                  if (!(clip.proxy_path || clip.proxy_path_symlink)) return;
-                                  if (playingClip === (clip.id || clip.name)) setPlayingClip(null);
-                                  else setPlayingClip(clip.id || clip.name);
-                                }}
-                              >▶ Preview</button>
-                              {/* Right: floating macOS-style window */}
-                              <button
-                                className="btn btn-secondary"
-                                style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', backgroundColor: '#1e293b', opacity: (clip.proxy_path || clip.proxy_path_symlink) ? 1 : 0.35, cursor: (clip.proxy_path || clip.proxy_path_symlink) ? 'pointer' : 'not-allowed' }}
-                                disabled={!(clip.proxy_path || clip.proxy_path_symlink)}
-                                title={(clip.proxy_path || clip.proxy_path_symlink) ? 'Open floating preview window' : 'No proxy — transcode first'}
-                                onClick={() => {
-                                  if (!(clip.proxy_path || clip.proxy_path_symlink)) return;
-                                  setFloatingPreviewClip(clip);
-                                }}
-                              >🪟 Float</button>
-                              {/* Right: delete button */}
-                              <button
-                                className="btn btn-danger"
-                                style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', backgroundColor: '#7f1d1d', color: '#fca5a5' }}
-                                title="Remove clip from Shoot List & Report"
-                                onClick={() => handleDeleteClip(clip, clip.name)}
-                              >🗑️</button>
+
+                            {/* ─── STICKY PROXY STATUS & ACTION BUTTONS ─── */}
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: '0.5rem', marginTop: '0.15rem' }}>
+                              {/* Left: Sticky Proxied Status Badge */}
+                              <div>
+                                {clip.proxy_path || clip.proxy_path_symlink ? (
+                                  <span style={{ 
+                                    padding: '2px 6px', fontSize: '0.65rem', fontWeight: 800, 
+                                    background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', 
+                                    border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: '3px',
+                                    display: 'inline-flex', alignItems: 'center', gap: '4px',
+                                    whiteSpace: 'nowrap'
+                                  }}>
+                                    🟢 PROXIED
+                                  </span>
+                                ) : (
+                                  <span style={{ 
+                                    padding: '2px 6px', fontSize: '0.65rem', fontWeight: 800, 
+                                    background: 'rgba(239, 68, 68, 0.15)', color: '#f87171', 
+                                    border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '3px',
+                                    display: 'inline-flex', alignItems: 'center', gap: '4px',
+                                    whiteSpace: 'nowrap'
+                                  }}>
+                                    ⚪ NO PROXY
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Right: Action Buttons (Preview, Float, Delete) */}
+                              <div style={{ display: 'flex', gap: '0.25rem', alignItems: 'center' }}>
+                                <button
+                                  className="btn btn-secondary"
+                                  style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', opacity: (clip.proxy_path || clip.proxy_path_symlink) ? 1 : 0.35, cursor: (clip.proxy_path || clip.proxy_path_symlink) ? 'pointer' : 'not-allowed' }}
+                                  disabled={!(clip.proxy_path || clip.proxy_path_symlink)}
+                                  title={(clip.proxy_path || clip.proxy_path_symlink) ? 'Preview proxy inline' : 'No proxy — transcode first'}
+                                  onClick={() => {
+                                    if (!(clip.proxy_path || clip.proxy_path_symlink)) return;
+                                    if (playingClip === (clip.id || clip.name)) setPlayingClip(null);
+                                    else setPlayingClip(clip.id || clip.name);
+                                  }}
+                                >▶ Preview</button>
+                                <button
+                                  className="btn btn-secondary"
+                                  style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', backgroundColor: '#1e293b', opacity: (clip.proxy_path || clip.proxy_path_symlink) ? 1 : 0.35, cursor: (clip.proxy_path || clip.proxy_path_symlink) ? 'pointer' : 'not-allowed' }}
+                                  disabled={!(clip.proxy_path || clip.proxy_path_symlink)}
+                                  title={(clip.proxy_path || clip.proxy_path_symlink) ? 'Open floating preview window' : 'No proxy — transcode first'}
+                                  onClick={() => {
+                                    if (!(clip.proxy_path || clip.proxy_path_symlink)) return;
+                                    setFloatingPreviewClip(clip);
+                                  }}
+                                >🪟 Float</button>
+                                <button
+                                  className="btn btn-danger"
+                                  style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', backgroundColor: '#7f1d1d', color: '#fca5a5' }}
+                                  title="Remove clip from Shoot List & Report"
+                                  onClick={() => handleDeleteClip(clip, clip.name)}
+                                >🗑️</button>
+                              </div>
                             </div>
                           </div>
                           <div className="clip-meta">
