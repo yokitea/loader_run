@@ -40,7 +40,7 @@ input, textarea {
   -webkit-user-select: text;
 }
 
-/* --- Custom Checkbox & Radio Styles (Matching Mockups) --- */
+/* --- Custom Checkbox & Radio Styles (Dark Mode Outline & Solid Orange Active) --- */
 
 /* DEFAULT INPUT BLOCK (Base styles & when not in a label) */
 input[type="checkbox"], input[type="radio"] {
@@ -48,19 +48,42 @@ input[type="checkbox"], input[type="radio"] {
   -webkit-appearance: none !important;
   width: 1.15rem;
   height: 1.15rem;
-  background-color: white !important;
-  border-radius: 2px;
+  background-color: var(--panel-bg, #222222) !important;
+  border: 1px solid var(--border-color, #383838) !important;
+  border-radius: 3px;
   margin: 0;
   cursor: pointer;
   flex-shrink: 0;
-  transition: all 0.2s ease;
+  transition: all 0.15s ease-in-out;
   outline: none !important;
-  border: none !important;
   vertical-align: middle;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
-input[type="checkbox"]:checked, input[type="radio"]:checked {
+input[type="radio"] {
+  border-radius: 50% !important;
+}
+
+input[type="checkbox"]:hover, input[type="radio"]:hover {
+  border-color: #666666 !important;
+  background-color: rgba(255, 255, 255, 0.05) !important;
+}
+
+input[type="checkbox"]:checked {
   background-color: var(--accent) !important;
+  border-color: var(--accent) !important;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 16 16' fill='white' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M12.207 4.793a1 1 0 010 1.414l-5 5a1 1 0 01-1.414 0l-2-2a1 1 0 011.414-1.414L6.5 9.086l4.293-4.293a1 1 0 011.414 0z'/%3E%3C/svg%3E") !important;
+  background-size: 80% !important;
+  background-position: center !important;
+  background-repeat: no-repeat !important;
+}
+
+input[type="radio"]:checked {
+  background-color: var(--accent) !important;
+  border-color: var(--accent) !important;
+  background-image: radial-gradient(circle, #ffffff 35%, transparent 40%) !important;
 }
 
 /* WHEN INSIDE A LABEL */
@@ -80,6 +103,13 @@ label:has(input[type="checkbox"]), label:has(input[type="radio"]) {
   letter-spacing: 0.5px;
   background-color: transparent; /* No !important */
   margin: 2px 0;
+  cursor: pointer;
+  transition: all 0.15s ease-in-out;
+}
+
+label:has(input[type="checkbox"]):hover, label:has(input[type="radio"]):hover {
+  border-color: #555555;
+  color: var(--text-main);
 }
 
 /* Vertically center text inside the label */
@@ -101,7 +131,23 @@ label:has(input[type="checkbox"]) input, label:has(input[type="radio"]) input {
   height: auto !important; /* Fill parent height */
   min-height: 1.6rem;
   border-radius: 0 !important;
-  box-shadow: 1px 0 0 0 var(--border-color); /* Vertical separator line */
+  background-color: var(--sidebar-bg, #1c1c1c) !important;
+  border: none !important;
+  box-shadow: 1px 0 0 0 var(--border-color) !important; /* Vertical separator line */
+  background-image: none !important;
+}
+
+label:has(input[type="checkbox"]) input:hover, label:has(input[type="radio"]) input:hover {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+}
+
+label:has(input[type="checkbox"]:checked) input, label:has(input[type="radio"]:checked) input {
+  background-color: var(--accent) !important;
+  box-shadow: 1px 0 0 0 var(--accent) !important;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 16 16' fill='white' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M12.207 4.793a1 1 0 010 1.414l-5 5a1 1 0 01-1.414 0l-2-2a1 1 0 011.414-1.414L6.5 9.086l4.293-4.293a1 1 0 011.414 0z'/%3E%3C/svg%3E") !important;
+  background-size: 70% !important;
+  background-position: center !important;
+  background-repeat: no-repeat !important;
 }
 
 /* Do NOT change border/text color when checked (unless overridden inline) */
