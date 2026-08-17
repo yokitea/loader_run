@@ -1,8 +1,6 @@
 import os
 import struct
 import subprocess
-import numpy as np
-from scipy import signal
 import json
 import wave
 
@@ -152,6 +150,11 @@ def extract_audio_for_sync(video_path, output_wav_path, sample_rate=8000):
 
 
 def read_wav(file_path):
+    try:
+        import numpy as np
+    except Exception as e:
+        raise RuntimeError(f"NumPy C-extension loading failed: {e}")
+
     with wave.open(file_path, 'rb') as wf:
         sampwidth = wf.getsampwidth()
         framerate = wf.getframerate()
@@ -175,6 +178,12 @@ def read_wav(file_path):
 
 def find_audio_offset(ref_wav_path, target_wav_path):
     """FFT cross-correlation between two WAV files. Returns (offset_seconds, confidence)."""
+    try:
+        import numpy as np
+        from scipy import signal
+    except Exception as e:
+        raise RuntimeError(f"SciPy/NumPy signal library not available on this macOS version: {e}")
+
     ref_sig, sr1 = read_wav(ref_wav_path)
     tgt_sig, sr2 = read_wav(target_wav_path)
 

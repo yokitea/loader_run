@@ -10,7 +10,7 @@ xxhash
 fpdf2
 xxhash
 pyaaf2
-numpy
-scipy
+numpy>=1.24.0,<2.0.0
+scipy>=1.10.0,<1.14.0
 Pillow
 rsa
