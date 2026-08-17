@@ -1260,7 +1260,7 @@ function App() {
       const hasLut2 = !!stills.lut2;
       const availableKeys = [hasLut1 ? 'lut1' : null, hasLog ? 'log' : null, hasLut2 ? 'lut2' : null].filter(Boolean);
 
-      const clipsList = filteredClips && filteredClips.length > 0 ? filteredClips : (allMetadata?.clips || []);
+      const clipsList = clips || [];
       const idx = clipsList.findIndex(c => c.name === previewStillModalClip.name);
 
       if (e.key === 'Escape') {
@@ -1314,7 +1314,7 @@ function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [previewStillModalClip, filteredClips, allMetadata, previewStillSplitActive]);
+  }, [previewStillModalClip, clips, previewStillSplitActive]);
 
   const handleCreateNewProject = () => {
     setNewProjectType('movie');
@@ -5434,7 +5434,7 @@ function App() {
 
             {/* Prev / Next Clip Navigation */}
             {(() => {
-              const clipsList = filteredClips && filteredClips.length > 0 ? filteredClips : (allMetadata?.clips || []);
+              const clipsList = clips || [];
               const curIdx = clipsList.findIndex(c => c.name === previewStillModalClip.name);
               const totalCount = clipsList.length;
 
