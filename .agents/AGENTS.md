@@ -37,3 +37,7 @@
   7. `export_fcpxml` / `export_premiere_xml` (NLE Timeline Conforming)
 - **Automated Guard**: Wajib menjalankan `python3 test_reports_suite.py` sebelum proses packaging/build installer.
 
+### macOS 1-Click PKG Installer First (LoaderFlow Rule)
+- **Core Value**: Menjamin pengalaman instalasi zero-friction untuk pengguna lapangan (DIT/Editor). Menghindari kepanikan user akibat Gatekeeper quarantine block ("App is damaged") pada file .app mentah atau Drag-and-Drop DMG standar.
+- **Actionable**: Output installer resmi macOS **WAJIB** berupa Apple Native Package (`.pkg`) atau DMG berisi `.pkg` yang dibuild menggunakan `pkgbuild` + `productbuild` (via `build_mac.command`). Script `postinstall` wajib menyertakan pembersihan karantina (`xattr -cr /Applications/LoaderFlow.app`) dan perbaikan permission (`chmod -R 755 /Applications/LoaderFlow.app`) secara otomatis tanpa memaksa user membuka Terminal atau menjalankan command manual.
+
