@@ -5712,24 +5712,24 @@ function App() {
       </div>
     )}
 
-    {/* Floating Global Operations Lock Modal / Cyber DIT Activity HUD */}
+    {/* Floating Global Operations Lock Modal / Cinema Hardware Data Guard HUD */}
     {isGlobalBusy && (
       <div style={{
         position: 'fixed',
         bottom: '24px',
         right: '24px',
         zIndex: 99999,
-        background: 'rgba(18, 18, 20, 0.96)',
-        backdropFilter: 'blur(16px)',
+        background: 'rgba(15, 15, 18, 0.95)',
+        backdropFilter: 'blur(20px)',
         border: (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
-          ? '1px solid rgba(6, 182, 212, 0.6)'
-          : '1px solid rgba(232, 106, 37, 0.6)',
+          ? '1px solid rgba(6, 182, 212, 0.5)'
+          : '1px solid rgba(249, 115, 22, 0.5)',
         boxShadow: (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
-          ? '0 20px 40px rgba(0,0,0,0.8), 0 0 25px rgba(6, 182, 212, 0.25)'
-          : '0 20px 40px rgba(0,0,0,0.8), 0 0 25px rgba(232, 106, 37, 0.25)',
+          ? '0 20px 40px rgba(0,0,0,0.8), 0 0 25px rgba(6, 182, 212, 0.2)'
+          : '0 20px 40px rgba(0,0,0,0.8), 0 0 25px rgba(249, 115, 22, 0.2)',
         borderRadius: '12px',
         padding: '1.25rem 1.5rem',
-        maxWidth: '420px',
+        maxWidth: '430px',
         width: 'calc(100vw - 48px)',
         display: 'flex',
         flexDirection: 'column',
@@ -5739,32 +5739,33 @@ function App() {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <span style={{ fontSize: '1.3rem' }}>
-              {(progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync')) ? '⏳' : '⚡'}
+              {(progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync')) ? '⏳' : '🛡️'}
             </span>
             <div>
               <div style={{
                 fontWeight: 800,
                 fontSize: '0.85rem',
-                letterSpacing: '1px',
+                letterSpacing: '0.8px',
                 color: (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync')) ? '#22d3ee' : '#fb923c'
               }}>
                 {(progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
                   ? 'FLUSHING HARDWARE CACHE...'
-                  : 'STORAGE I/O WRITE ACTIVE'}
+                  : 'HARDWARE WRITE PROTECTION ACTIVE'}
               </div>
-              <div style={{ fontSize: '0.68rem', color: '#a1a1aa' }}>
-                DIT Hardware Data Protection Suite
+              <div style={{ fontSize: '0.68rem', color: '#94a3b8', fontWeight: 500 }}>
+                LoaderFlow Cinema Master Guard
               </div>
             </div>
           </div>
           <span style={{
             fontSize: '0.9rem',
             fontWeight: 800,
-            color: '#f4f4f5',
+            color: '#f8fafc',
             background: 'rgba(255,255,255,0.08)',
             padding: '3px 10px',
             borderRadius: '6px',
-            fontFamily: 'monospace'
+            fontFamily: 'monospace',
+            border: '1px solid rgba(255,255,255,0.1)'
           }}>
             {Math.round(progressState?.progress || (deliveryProgress ? deliveryProgress.progress : 0))}%
           </span>
@@ -5772,17 +5773,17 @@ function App() {
         
         <div style={{
           fontSize: '0.78rem',
-          color: '#e4e4e7',
+          color: '#e2e8f0',
           lineHeight: 1.4,
           fontWeight: 500
         }}>
-          {progressState?.description || (deliveryProgress ? deliveryProgress.description : 'Processing files & syncing storage...')}
+          {progressState?.description || (deliveryProgress ? deliveryProgress.description : 'Synchronizing master storage safely...')}
         </div>
 
         <div style={{
           width: '100%',
           height: '6px',
-          background: 'rgba(255,255,255,0.1)',
+          background: 'rgba(255,255,255,0.08)',
           borderRadius: '3px',
           overflow: 'hidden'
         }}>
@@ -5791,21 +5792,30 @@ function App() {
             height: '100%',
             background: (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
               ? 'linear-gradient(90deg, #06b6d4, #3b82f6)'
-              : 'linear-gradient(90deg, #f97316, #e11d48)',
+              : 'linear-gradient(90deg, #f97316, #fbbf24)',
             transition: 'width 0.3s ease'
           }}></div>
         </div>
 
         <div style={{
           fontSize: '0.7rem',
-          color: '#d4d4d8',
-          background: 'rgba(0,0,0,0.4)',
+          color: '#cbd5e1',
+          background: 'rgba(15, 23, 42, 0.6)',
           padding: '8px 12px',
           borderRadius: '6px',
-          borderLeft: '3px solid #eab308',
-          lineHeight: 1.4
+          border: '1px solid rgba(148, 163, 184, 0.15)',
+          borderLeft: (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
+            ? '3px solid #06b6d4'
+            : '3px solid #f97316',
+          lineHeight: 1.45,
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px'
         }}>
-          ⚠️ <strong>Important:</strong> Do not unplug USB drives or browse destination folders in Finder/Explorer while physical hardware synchronization is in progress.
+          <span style={{ fontSize: '1rem', flexShrink: 0 }}>🔒</span>
+          <span>
+            <strong>Data Integrity Lock:</strong> Storage volumes are protected for safe bit-for-bit transfer. Please keep external drives connected until operation completes.
+          </span>
         </div>
       </div>
     )}
