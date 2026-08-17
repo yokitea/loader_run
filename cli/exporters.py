@@ -15,10 +15,16 @@ def format_card_name(card_name, clips_in_card=None):
     return card_name
 
 import os
+import re
+from html import escape as html_escape
 import json
 import xml.etree.ElementTree as ET
 from xml.dom import minidom
 from cli.ingest import get_tc_fps, tc_to_frames, frames_to_tc
+
+def natural_keys(text):
+    """Sort strings with embedded numbers naturally (e.g. Card 2 before Card 10)."""
+    return [int(c) if c.isdigit() else str(c).lower() for c in re.split(r'(\d+)', str(text or ''))]
 
 def resolve_still(p, project_dir=None, card=None, episode=None):
     """Helper to prioritize existing still files, otherwise fallback to other extensions and search project_dir/stills.
@@ -148,7 +154,7 @@ def export_json(clips_data, output_path, project_metadata=None, preserve_backend
             idx = existing_names[clip_key]
             old_clip = existing_clips[idx]
             
-            # Preserve user tags and proxy paths
+            # Preserve user tags and proxy paths if omitted in new_clip
             preserved_keys = ["card", "scene", "shot", "take", "rating", "notes", "clip_id", "original_clip_name", "proxy_clip_name", "metadata"]
             if preserve_backend_paths:
                 # ingest_still_path is ALWAYS preserved — it's the permanent original RAW thumbnail
@@ -157,14 +163,11 @@ def export_json(clips_data, output_path, project_metadata=None, preserve_backend
             if new_clip.get("moved_to"):
                 preserved_keys = ["card", "scene", "shot", "take", "rating", "notes", "clip_id", "original_clip_name", "proxy_clip_name", "metadata"]
                 
-            preserved_data = {k: old_clip[k] for k in preserved_keys if k in old_clip and old_clip[k]}
-            
+            for k in preserved_keys:
+                if k in old_clip and (k not in new_clip or new_clip[k] is None):
+                    new_clip[k] = old_clip[k]
+                    
             old_clip.update(new_clip)
-            
-            # Restore preserved data
-            for k, v in preserved_data.items():
-                if v: # Only restore if it was truthy
-                    old_clip[k] = v
         else:
             existing_clips.append(new_clip)
             
@@ -343,11 +346,11 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
     project_details_html = ""
     if project_metadata and any(project_metadata.values()):
         project_details_html = '<div class="project-details">'
-        if project_metadata.get("project_title"): project_details_html += f'<div>TITLE:<strong>{project_metadata["project_title"]}</strong></div>'
-        if project_metadata.get("director"): project_details_html += f'<div>DIR:<strong>{project_metadata["director"]}</strong></div>'
-        if project_metadata.get("dop"): project_details_html += f'<div>DOP:<strong>{project_metadata["dop"]}</strong></div>'
-        if project_metadata.get("ph_studio"): project_details_html += f'<div>PH / STUDIO:<strong>{project_metadata["ph_studio"]}</strong></div>'
-        if project_metadata.get("loader"): project_details_html += f'<div>LOADER:<strong>{project_metadata["loader"]}</strong></div>'
+        if project_metadata.get("project_title"): project_details_html += f'<div>TITLE:<strong>{html_escape(str(project_metadata["project_title"]))}</strong></div>'
+        if project_metadata.get("director"): project_details_html += f'<div>DIR:<strong>{html_escape(str(project_metadata["director"]))}</strong></div>'
+        if project_metadata.get("dop"): project_details_html += f'<div>DOP:<strong>{html_escape(str(project_metadata["dop"]))}</strong></div>'
+        if project_metadata.get("ph_studio"): project_details_html += f'<div>PH / STUDIO:<strong>{html_escape(str(project_metadata["ph_studio"]))}</strong></div>'
+        if project_metadata.get("loader"): project_details_html += f'<div>LOADER:<strong>{html_escape(str(project_metadata["loader"]))}</strong></div>'
         project_details_html += '</div>'
         
     html = html.replace("{total_clips}", str(len(clips_data))).replace("{gen_date}", now_str).replace("{project_details_html}", project_details_html)
@@ -364,10 +367,6 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
         grouped_clips[group_key].append(clip)
         
     # Sort scenes naturally: Episode -> Scene
-    import re
-    def natural_keys(text):
-        return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
-    
     sorted_group_keys = sorted(grouped_clips.keys(), key=lambda k: (natural_keys(k[0]), natural_keys(k[1])))
     project_dir = os.path.dirname(os.path.dirname(output_path))
         
@@ -397,7 +396,7 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
             
             still_html = f"<img src='{still_rel_path}' alt='Still'>" if still_rel_path else "<span class='no-image'>No Still Grab</span>"
             
-            notes_html = f"<div class='meta-notes'><span>Notes</span>{clip['notes']}</div>" if clip.get("notes") else ""
+            notes_html = f"<div class='meta-notes'><span>Notes</span>{html_escape(str(clip['notes']))}</div>" if clip.get("notes") else ""
             ot_tag_html = "<span style='color: #ff4d4d; font-size: 12px; margin-left: 8px;'>[OVER TIME]</span>" if clip.get("is_ot") else ""
             isolate_tag_html = "<span style='color: #38bdf8; font-size: 12px; margin-left: 8px;'>[ISOLATED]</span>" if clip.get("isolate_shot") else ""
             card_display = format_card_name(clip.get("card") or "-", [clip])
@@ -506,32 +505,47 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
     sequence = ET.SubElement(project, "sequence", format="r1", tcStart="0s", tcFormat="NDF")
     spine = ET.SubElement(sequence, "spine")
     
+    def sec_to_fcpxml_time(sec, fps):
+        if abs(fps - 23.976) < 0.05 or abs(fps - 23.98) < 0.05:
+            frames = round(sec * 24000 / 1001)
+            return f"{frames * 1001}/24000s"
+        elif abs(fps - 29.97) < 0.05:
+            frames = round(sec * 30000 / 1001)
+            return f"{frames * 1001}/30000s"
+        elif abs(fps - 59.94) < 0.05:
+            frames = round(sec * 60000 / 1001)
+            return f"{frames * 1001}/60000s"
+        else:
+            int_fps = int(round(fps)) if fps > 0 else 24
+            frames = round(sec * int_fps)
+            return f"{frames}/{int_fps}s"
+
     for idx, clip in enumerate(target_clips):
         asset_id = f"r{idx+2}"
         dur_sec = clip.get("duration_seconds", 0.0)
         
         # Calculate offset in the spine (accumulative)
         # FCPXML spine places them back to back automatically, we just need duration
-        dur_str = f"{int(dur_sec * 30000)}/30000s"
+        dur_str = sec_to_fcpxml_time(dur_sec, fps_base)
         
         overlaps = get_overlapping_audio(clip, audio_clips_data, fps_base)
         
         if overlaps:
             sync_clip = ET.SubElement(spine, "sync-clip", name=f"{clip['name']} Sync")
             v_start_frames = tc_to_frames(clip.get("start_tc", "00:00:00:00"), fps_base)
-            v_start_str = f"{int(v_start_frames * 30000 / fps_base)}/30000s"
+            v_start_str = sec_to_fcpxml_time(v_start_frames / fps_base, fps_base)
             ET.SubElement(sync_clip, "asset-clip", ref=asset_id, name=clip["name"], start=v_start_str, duration=dur_str, offset="0s")
             
             for i, ov in enumerate(overlaps):
                 a_asset_id = f"aud_r{audio_clips_data.index(ov['clip'])+1}"
                 a_start_sec = ov["start_frames"] / fps_base
-                a_start_str = f"{int(a_start_sec * 30000)}/30000s"
+                a_start_str = sec_to_fcpxml_time(a_start_sec, fps_base)
                 
                 a_dur_sec = ov["dur_frames"] / fps_base
-                a_dur_str = f"{int(a_dur_sec * 30000)}/30000s"
+                a_dur_str = sec_to_fcpxml_time(a_dur_sec, fps_base)
                 
                 off_sec = ov["offset_frames"] / fps_base
-                off_str = f"{int(off_sec * 30000)}/30000s"
+                off_str = sec_to_fcpxml_time(off_sec, fps_base)
                 
                 ET.SubElement(sync_clip, "asset-clip", ref=a_asset_id, name=ov['clip']["name"], lane=str(-1 - i), start=a_start_str, duration=a_dur_str, offset=off_str)
         else:
@@ -845,22 +859,18 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
     project_details_html = ""
     if project_metadata and any(project_metadata.values()):
         project_details_html = '<div class="project-details">'
-        if project_metadata.get("project_title"): project_details_html += f'<div>TITLE:<strong>{project_metadata["project_title"]}</strong></div>'
-        if project_metadata.get("director"): project_details_html += f'<div>DIR:<strong>{project_metadata["director"]}</strong></div>'
-        if project_metadata.get("dop"): project_details_html += f'<div>DOP:<strong>{project_metadata["dop"]}</strong></div>'
-        if project_metadata.get("ph_studio"): project_details_html += f'<div>PH / STUDIO:<strong>{project_metadata["ph_studio"]}</strong></div>'
-        if project_metadata.get("loader"): project_details_html += f'<div>LOADER:<strong>{project_metadata["loader"]}</strong></div>'
-        if project_metadata.get("shoot_date"): project_details_html += f'<div>DATE:<strong>{project_metadata["shoot_date"]}</strong></div>'
+        if project_metadata.get("project_title"): project_details_html += f'<div>TITLE:<strong>{html_escape(str(project_metadata["project_title"]))}</strong></div>'
+        if project_metadata.get("director"): project_details_html += f'<div>DIR:<strong>{html_escape(str(project_metadata["director"]))}</strong></div>'
+        if project_metadata.get("dop"): project_details_html += f'<div>DOP:<strong>{html_escape(str(project_metadata["dop"]))}</strong></div>'
+        if project_metadata.get("ph_studio"): project_details_html += f'<div>PH / STUDIO:<strong>{html_escape(str(project_metadata["ph_studio"]))}</strong></div>'
+        if project_metadata.get("loader"): project_details_html += f'<div>LOADER:<strong>{html_escape(str(project_metadata["loader"]))}</strong></div>'
+        if project_metadata.get("shoot_date"): project_details_html += f'<div>DATE:<strong>{html_escape(str(project_metadata["shoot_date"]))}</strong></div>'
         project_details_html += '</div>'
         
     html = html.replace("{total_clips}", str(len(clips_data))).replace("{gen_date}", now_str).replace("{project_details_html}", project_details_html).replace("{report_title}", report_title).replace("{date_str}", str(date_str))
     
     from datetime import datetime, timedelta
-    import re
     
-    def natural_keys(text):
-        return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
-
     # Group clips by card (or date+card for daily)
     is_daily = "Harian" in report_title or "Daily" in report_title
     grouped_clips = {}
@@ -938,7 +948,7 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
             
             still_html = f"<img src='{still_rel_path}' alt='Still'>" if still_rel_path else "<span class='no-image'>No Still Grab</span>"
             
-            notes_html = f"<div class='meta-notes'><span>Notes</span>{clip['notes']}</div>" if clip.get("notes") else ""
+            notes_html = f"<div class='meta-notes'><span>Notes</span>{html_escape(str(clip['notes']))}</div>" if clip.get("notes") else ""
             
             ot_tag_html = "<span style='color: #ff4d4d; font-size: 12px; margin-left: 8px;'>[OVER TIME]</span>" if clip.get("is_ot") else ""
             
@@ -1053,10 +1063,6 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
         pdf.ln(5)
     
     from datetime import datetime, timedelta
-    import re
-    
-    def natural_keys(text):
-        return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
     
     grouped_clips = {}
     for clip in clips_data:
@@ -1525,10 +1531,6 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
             pdf.set_text_color(0, 0, 0)
             pdf.ln(3)
             project_dir = os.path.dirname(os.path.dirname(output_path))
-            import re
-            def natural_keys(text):
-                return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
-                
             card_clips.sort(key=lambda x: (
                 natural_keys(x.get('name') or ''),
                 natural_keys(x.get('episode') or ''),
@@ -1600,10 +1602,6 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None):
         episode = str(clip.get("episode", "")).strip() if is_series else ""
         group_key = (episode, scene)
         grouped.setdefault(group_key, []).append(clip)
-
-    import re
-    def natural_keys(text):
-        return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
 
     for (episode, scene), scene_clips in sorted(grouped.items(), key=lambda x: (natural_keys(x[0][0]), natural_keys(x[0][1]))):
         # Ensure Scene Header + first clip card fit together without orphan headers
@@ -1720,7 +1718,6 @@ def export_aaf(clips_data, output_path, ok_only=False):
         timeline_slot.segment = seq
         
         for clip in target_clips:
-            import os
             name = os.path.splitext(clip['name'])[0]
             file_path = clip.get("transcoded_path")
             if not file_path and clip.get("folder_location"):
@@ -1794,16 +1791,10 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
 
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     
-    import time
-    cache_buster = int(time.time())
-    
     import copy
     report_clips = copy.deepcopy(clips_data)
     
     # Sort clips: card → episode → name → scene → shot → take
-    import re
-    def natural_keys(text):
-        return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
 
     def sort_key(c):
         card = str(c.get('card') or 'z')

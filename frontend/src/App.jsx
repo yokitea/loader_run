@@ -194,6 +194,19 @@ function App() {
   const [splashState, setSplashState] = useState('showing')
   const [licenseStatus, setLicenseStatus] = useState(null)
   const { modal: appModal, showAlert, showConfirm } = useAppModal()
+  const pollingTimeoutsRef = useRef({})
+  const setTrackedTimeout = (key, fn, ms) => {
+    if (pollingTimeoutsRef.current[key]) {
+      clearTimeout(pollingTimeoutsRef.current[key])
+    }
+    pollingTimeoutsRef.current[key] = setTimeout(fn, ms)
+  }
+  const clearTrackedTimeout = (key) => {
+    if (pollingTimeoutsRef.current[key]) {
+      clearTimeout(pollingTimeoutsRef.current[key])
+      delete pollingTimeoutsRef.current[key]
+    }
+  }
   const [splashText, setSplashText] = useState('Initializing workspace...')
   const [srcDir, setSrcDir] = useState(localStorage.getItem("srcDir") || "")
   const [srcDir2, setSrcDir2] = useState(localStorage.getItem("srcDir2") || "")
@@ -503,13 +516,6 @@ function App() {
     }
   }, [])
   
-  useEffect(() => {
-    if (projectTitle) {
-      document.title = `LoaderFlow - ${projectTitle}${episode ? ` Eps${episode}` : ''}`
-    } else {
-      document.title = "LoaderFlow"
-    }
-  }, [projectTitle, episode])
   
   const isGlobalBusy = Boolean(
     (progressState && (progressState.overall_status === 'running' || progressState.status === 'running')) ||
@@ -1226,7 +1232,10 @@ function App() {
   }, [jobId])
 
   useEffect(() => {
-    const titleStr = projectTitle ? `LoaderFlow ${projectTitle.toUpperCase()}` : 'LoaderFlow';
+    let titleStr = 'LoaderFlow';
+    if (projectTitle) {
+      titleStr = `LoaderFlow - ${projectTitle}${episode ? ` Eps ${episode}` : ''}`;
+    }
     document.title = titleStr;
     
     const updateTitle = () => {
@@ -1238,7 +1247,7 @@ function App() {
     updateTitle();
     window.addEventListener('pywebviewready', updateTitle);
     return () => window.removeEventListener('pywebviewready', updateTitle);
-  }, [projectTitle]);
+  }, [projectTitle, episode]);
 
   const handleCreateNewProject = () => {
     setNewProjectType('movie');
@@ -1452,13 +1461,15 @@ function App() {
 
   const loadMetadata = async (dir) => {
     console.log('[LOAD_META] called with dir:', dir)
-    if (!dir) { console.log('[LOAD_META] no dir, returning'); return }
+    if (!dir) { console.log('[LOAD_META] no dir, returning'); return null }
     setLoadingClips(true)
+    let resultData = null
     try {
       const res = await fetch(`http://127.0.0.1:8000/api/metadata?dest_dir=${encodeURIComponent(dir)}`)
       console.log('[LOAD_META] fetch status:', res.status)
       if (res.ok) {
         const data = await res.json()
+        resultData = data
         console.log('[LOAD_META] clips received:', data.clips?.length)
         setClips(data.clips || [])
         if (data.project_metadata) {
@@ -1505,6 +1516,7 @@ function App() {
       console.error(e)
     }
     setLoadingClips(false)
+    return resultData
   }
 
   const handleIngest = async (isEmergency = false) => {
@@ -1569,6 +1581,7 @@ function App() {
         
         // Poll /api/status/{job_id} directly — do not rely on WebSocket timing
         // The ingest can finish before WS subscription is set up, causing "completed" to be missed
+        const pollKey = `ingest_${jobId}`;
         const pollStatus = async () => {
           try {
             const statusRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`)
@@ -1581,19 +1594,22 @@ function App() {
                 console.log('[POLL] COMPLETED! Calling loadMetadata with:', projectDir)
                 await loadMetadata(projectDir)
                 console.log('[POLL] loadMetadata done')
+                clearTrackedTimeout(pollKey)
                 return // stop polling
               } else if (state.overall_status === 'error' || state.status === 'error') {
+                clearTrackedTimeout(pollKey)
                 return // stop polling on error too
               } else if (state.overall_status === 'cancelled' || state.status === 'cancelled') {
+                clearTrackedTimeout(pollKey)
                 return // stop polling on cancel
               }
             }
           } catch (e) {
             console.error('Polling error:', e)
           }
-          setTimeout(pollStatus, 600) // retry after 600ms
+          setTrackedTimeout(pollKey, pollStatus, 600)
         }
-        setTimeout(pollStatus, 500) // start polling after 500ms
+        setTrackedTimeout(pollKey, pollStatus, 500)
       } else {
         await showAlert("Ingestion Error: " + (data.detail || "Unknown error"))
       }
@@ -1605,7 +1621,7 @@ function App() {
 
 
   const handleDeleteClip = async (clip, clipName) => {
-    if (!window.confirm(`Are you sure you want to remove the clip "${clipName}" from the Shoot List and Report?\n\nThis action cannot be undone.`)) {
+    if (!await showConfirm(`Are you sure you want to remove the clip "${clipName}" from the Shoot List and Report?\n\nThis action cannot be undone.`)) {
       return;
     }
     const clipId = typeof clip === 'object' ? (clip.id || clip.ingested_path || clip.name) : clip;
@@ -1637,7 +1653,7 @@ function App() {
       setIsShootListConfirmed(false);
       setHasUnconfirmedChanges(true);
     } catch (err) {
-      alert("Error deleting clip: " + err.message);
+      await showAlert("Error deleting clip: " + err.message);
     }
   }
 
@@ -1742,6 +1758,7 @@ function App() {
         setJobId(jobId);
         setProgressState({ overall_status: 'running', status: 'running', progress: 0, description: 'Initializing standalone transcode...' });
         
+        const pollKey = `standalone_${jobId}`;
         const pollStatus = async () => {
           try {
             const statusRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`)
@@ -1751,17 +1768,19 @@ function App() {
               if (state.overall_status === 'completed' || state.status === 'completed' || state.status === 'success') {
                 await loadMetadata(destDir)
                 refreshHtmlReport()
+                clearTrackedTimeout(pollKey)
                 return
               } else if (state.overall_status === 'error' || state.status === 'error' || state.overall_status === 'cancelled' || state.status === 'cancelled') {
+                clearTrackedTimeout(pollKey)
                 return
               }
             }
           } catch (e) {
             console.error('Polling error:', e)
           }
-          setTimeout(pollStatus, 600)
+          setTrackedTimeout(pollKey, pollStatus, 600)
         }
-        setTimeout(pollStatus, 500)
+        setTrackedTimeout(pollKey, pollStatus, 500)
       } else {
         await showAlert("Transcode Error: " + (data.detail || "Unknown error"));
       }
@@ -1820,6 +1839,7 @@ function App() {
       const jobId = data.job_id;
       setJobId(jobId)
       
+      const pollKey = `transcode_${jobId}`;
       const pollStatus = async () => {
         try {
           const statusRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`)
@@ -1829,17 +1849,19 @@ function App() {
             if (state.overall_status === 'completed' || state.status === 'completed' || state.status === 'success') {
               await loadMetadata(destDir)
               refreshHtmlReport()
+              clearTrackedTimeout(pollKey)
               return
             } else if (state.overall_status === 'error' || state.status === 'error' || state.overall_status === 'cancelled' || state.status === 'cancelled') {
+              clearTrackedTimeout(pollKey)
               return
             }
           }
         } catch (e) {
           console.error('Polling error:', e)
         }
-        setTimeout(pollStatus, 600)
+        setTrackedTimeout(pollKey, pollStatus, 600)
       }
-      setTimeout(pollStatus, 500)
+      setTrackedTimeout(pollKey, pollStatus, 500)
     } else {
       if (res.status === 403 && data.detail === "TRIAL_EXPIRED") {
         await showAlert("TRIAL EXPIRED: Masa uji coba 30 hari telah habis. Fitur Transcode dikunci. Silakan upload file .lic resmi di menu Settings.");
@@ -1884,6 +1906,7 @@ function App() {
       const jobId = data.job_id;
       setJobId(jobId) // We'll reuse the job progress UI for this
       
+      const pollKey = `stills_${jobId}`;
       const pollStatus = async () => {
         try {
           const statusRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`)
@@ -1926,17 +1949,19 @@ function App() {
                   setPreviewStillModalClip(targetClip);
                 }
               }
+              clearTrackedTimeout(pollKey)
               return
             } else if (state.overall_status === 'error' || state.status === 'error' || state.overall_status === 'cancelled' || state.status === 'cancelled') {
+              clearTrackedTimeout(pollKey)
               return
             }
           }
         } catch (e) {
           console.error('Polling error:', e)
         }
-        setTimeout(pollStatus, 500)
+        setTrackedTimeout(pollKey, pollStatus, 500)
       }
-      setTimeout(pollStatus, 300)
+      setTrackedTimeout(pollKey, pollStatus, 300)
     } else {
       await showAlert("Preview Stills Error: " + (data.detail || "Unknown error"))
     }
@@ -1994,19 +2019,22 @@ function App() {
             }
             // Restore normal behavior after state has updated
             setTimeout(() => { isConfirmingRef.current = false }, 100)
+            clearTrackedTimeout(pollKey)
             return
           } else if (pState.status === 'error' || pState.overall_status === 'error') {
             setJobId(null)
             isConfirmingRef.current = false
+            clearTrackedTimeout(pollKey)
             await showAlert("Metadata Confirm Error: " + pState.description)
             return
           }
         } catch (e) {
           console.error('Polling error:', e)
         }
-        setTimeout(pollProgress, 600)
+        setTrackedTimeout(pollKey, pollProgress, 600)
       }
-      setTimeout(pollProgress, 500)
+      const pollKey = `meta_update_${data.job_id}`;
+      setTrackedTimeout(pollKey, pollProgress, 500)
     } else {
       await showAlert("Metadata Confirm Error: " + (data.detail || "Unknown error"))
     }
@@ -2035,27 +2063,30 @@ function App() {
     if (data.job_id) {
       setJobId(data.job_id)
       
+      const pollKey = `export_${data.job_id}`;
       const pollProgress = async () => {
         try {
           const pRes = await fetch(`http://127.0.0.1:8000/api/status/${data.job_id}`)
           const pState = await pRes.json()
           if (pState.status === 'completed') {
             setJobId(null)
+            clearTrackedTimeout(pollKey)
             await showAlert("Export successful!")
             setReportsAvailable(true)
             setReportCacheBuster(Date.now())
             loadMetadata(destDir) // refresh metadata because paths might have changed
           } else if (pState.status === 'error') {
             setJobId(null)
+            clearTrackedTimeout(pollKey)
             await showAlert("Export failed: " + pState.description)
           } else {
-            setTimeout(pollProgress, 1000)
+            setTrackedTimeout(pollKey, pollProgress, 1000)
           }
         } catch (e) {
-          setTimeout(pollProgress, 1000)
+          setTrackedTimeout(pollKey, pollProgress, 1000)
         }
       }
-      pollProgress()
+      setTrackedTimeout(pollKey, pollProgress, 500)
     } else {
       await showAlert("Export failed to start: " + JSON.stringify(data))
     }
@@ -2088,6 +2119,7 @@ function App() {
       setJobId(data.job_id)
       setDeliveryProgress({ progress: 0, description: 'Initializing Export...' })
       
+      const pollKey = `delivery_${data.job_id}`;
       const pollProgress = async () => {
         try {
           const pRes = await fetch(`http://127.0.0.1:8000/api/status/${data.job_id}`)
@@ -2095,20 +2127,22 @@ function App() {
           if (pState.status === 'completed') {
             setJobId(null)
             setDeliveryProgress(null)
+            clearTrackedTimeout(pollKey)
             await showAlert("✅ Delivery Export completed! Files copied to Shuttle Drive successfully.")
           } else if (pState.status === 'error') {
             setJobId(null)
             setDeliveryProgress(null)
+            clearTrackedTimeout(pollKey)
             await showAlert("Delivery Export failed: " + pState.description)
           } else {
             setDeliveryProgress({ progress: pState.progress || 0, description: pState.description || 'Copying...' })
-            setTimeout(pollProgress, 800)
+            setTrackedTimeout(pollKey, pollProgress, 800)
           }
         } catch (e) {
-          setTimeout(pollProgress, 1000)
+          setTrackedTimeout(pollKey, pollProgress, 1000)
         }
       }
-      pollProgress()
+      setTrackedTimeout(pollKey, pollProgress, 500)
     } else {
       await showAlert("Delivery Export failed to start: " + JSON.stringify(data))
     }
@@ -5162,7 +5196,7 @@ function App() {
               onClick={() => {
                 if (!metaData) return;
                 const text = JSON.stringify(metaData, null, 2);
-                navigator.clipboard.writeText(text).then(() => alert('Metadata copied to clipboard!'));
+                navigator.clipboard.writeText(text).then(() => showAlert('Metadata copied to clipboard!'));
               }}
             >📋 Copy JSON</button>
             <button
