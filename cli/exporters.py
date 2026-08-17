@@ -1404,21 +1404,6 @@ def _pdf_clip_row(pdf, clip, show_path=False, project_dir=None):
             pdf.multi_cell(0, 4, proxy_dir)
             pdf.set_left_margin(old_m)
 
-        # Still path
-        sp_dir = ""
-        still_p = clip.get('still_path') or (clip.get('still_paths') or {}).get('lut1')
-        if still_p:
-            sp_dir = os.path.dirname(still_p)
-        if sp_dir:
-            pdf.set_x(75)
-            pdf.set_font("helvetica", "B", 8); pdf.cell(22, 5, "Stills Path:")
-            pdf.set_font("helvetica", "",  7)
-            old_m = pdf.l_margin
-            pdf.set_left_margin(97)
-            pdf.set_y(pdf.get_y())
-            pdf.multi_cell(0, 4, sp_dir)
-            pdf.set_left_margin(old_m)
-
         # Audio path (if explicitly synced)
         sync_aud = clip.get('sync_audio_path', '')
         if sync_aud and os.path.exists(sync_aud):
