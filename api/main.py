@@ -1773,32 +1773,32 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
                     else:
                         reports_dir = os.path.join(req.dest_dir, "reports")
                         
-                        try:
-                            pdf_dir = os.path.join(reports_dir, "PDF")
-                            csv_dir = os.path.join(reports_dir, "CSV")
-                            html_dir = os.path.join(reports_dir, "HTML")
-                            os.makedirs(pdf_dir, exist_ok=True)
-                            os.makedirs(csv_dir, exist_ok=True)
-                            os.makedirs(html_dir, exist_ok=True)
-                            from cli.exporters import export_html_report, export_html_editor_report, export_pdf_report, export_gallery_report, export_pdf_editor_report, export_csv
-                            pm = meta.get("project_metadata")
-                            export_html_report(meta["clips"], os.path.join(html_dir, "shoot_list_report.html"), pm)
-                            export_html_editor_report(meta["clips"], os.path.join(html_dir, "shoot_list_report_editor.html"), pm)
-                            export_gallery_report(meta["clips"], os.path.join(html_dir, "gallery_report.html"), pm)
-                            export_pdf_report(meta["clips"], os.path.join(pdf_dir, "DIT_Report.pdf"), pm)
-                            export_pdf_editor_report(meta["clips"], os.path.join(pdf_dir, "Editor_Scene_Report.pdf"), pm)
-                            export_csv(meta["clips"], os.path.join(csv_dir, "DIT_Report.csv"), pm)
-                            export_csv(meta["clips"], os.path.join(csv_dir, "Editor_Scene_Report.csv"), pm)
-                            for stray_f in os.listdir(reports_dir):
-                                if stray_f.endswith((".pdf", ".html", ".csv", ".edl", ".xml", ".fcpxml")):
-                                    stray_p = os.path.join(reports_dir, stray_f)
-                                    if os.path.isfile(stray_p):
-                                        try:
-                                            os.remove(stray_p)
-                                        except Exception:
-                                            pass
-                        except Exception as export_e:
-                            print(f"Warning: Could not regenerate reports: {export_e}", file=sys.stderr)
+                    try:
+                        pdf_dir = os.path.join(reports_dir, "PDF")
+                        csv_dir = os.path.join(reports_dir, "CSV")
+                        html_dir = os.path.join(reports_dir, "HTML")
+                        os.makedirs(pdf_dir, exist_ok=True)
+                        os.makedirs(csv_dir, exist_ok=True)
+                        os.makedirs(html_dir, exist_ok=True)
+                        from cli.exporters import export_html_report, export_html_editor_report, export_pdf_report, export_gallery_report, export_pdf_editor_report, export_csv
+                        pm = meta.get("project_metadata")
+                        export_html_report(meta["clips"], os.path.join(html_dir, "shoot_list_report.html"), pm)
+                        export_html_editor_report(meta["clips"], os.path.join(html_dir, "shoot_list_report_editor.html"), pm)
+                        export_gallery_report(meta["clips"], os.path.join(html_dir, "gallery_report.html"), pm)
+                        export_pdf_report(meta["clips"], os.path.join(pdf_dir, "DIT_Report.pdf"), pm)
+                        export_pdf_editor_report(meta["clips"], os.path.join(pdf_dir, "Editor_Scene_Report.pdf"), pm)
+                        export_csv(meta["clips"], os.path.join(csv_dir, "DIT_Report.csv"), pm)
+                        export_csv(meta["clips"], os.path.join(csv_dir, "Editor_Scene_Report.csv"), pm)
+                        for stray_f in os.listdir(reports_dir):
+                            if stray_f.endswith((".pdf", ".html", ".csv", ".edl", ".xml", ".fcpxml")):
+                                stray_p = os.path.join(reports_dir, stray_f)
+                                if os.path.isfile(stray_p):
+                                    try:
+                                        os.remove(stray_p)
+                                    except Exception:
+                                        pass
+                    except Exception as export_e:
+                        print(f"Warning: Could not regenerate reports: {export_e}", file=sys.stderr)
         except Exception as meta_e:
             print(f"Warning: Could not update metadata.json: {meta_e}", file=sys.stderr)
 
