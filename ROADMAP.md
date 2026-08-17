@@ -150,4 +150,42 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [ ] **100% Read-Only Safety**: Proteksi penuh agar data master dan proses render di DIT Cart tidak bisa dimodifikasi dari jarak jauh.
 
 ---
-*Document last updated: 16 August 2026*
+
+## Phase 11: LoaderFlow Version 2.0 (The Next Evolution: DIT Live Look Lab & Pro Themes)
+*Fokus: Mengembangkan Command Centre Shoot List menjadi stasiun QC & Live Grading portabel, serta standarisasi tema profesional untuk berbagai kondisi pencahayaan lokasi syuting.*
+
+### 1. DIT Live Look Lab & Realtime QC Player (Floating Window)
+- [ ] **Dedicated QC Floating Window**: Membuka player video fullscreen/floating terisolasi dari tombol `FLOAT` di Shoot List untuk inspeksi mendalam klip.
+- [ ] **Pure LOG Detection & Anti-Double-LUT Guard**:
+  - Sistem memeriksa status proksi eksisting. Jika proksi sudah *ter-embed LUT* (Rec.709/Creative LUT), sistem **menolak** penggunaan proksi tersebut untuk grading.
+  - Backend secara otomatis men-generate **Clean Neutral LOG Micro-Proxy** (dari file RAW ARRI, RED, BRAW, SONY, dll) ke *temporary scratch cache* agar kurva gamma dan gamut warna sensor tetap 100% murni tanpa distorsi *double-LUT* / *crushed shadow*.
+- [ ] **GPU-Accelerated WebGL/WebGPU Color Wheels**:
+  - Pengolahan warna real-time diproses 100% di GPU fragment shader (Lift, Gamma, Gain, Offset, Saturation, Temp/Tint) sehingga playback 60fps tetap mulus di hardware grafis menengah (e.g. AMD Radeon RX 580 / Intel Iris / Apple Silicon).
+- [ ] **Hardware Video Scopes Real-Time**:
+  - **Luma & RGB Parade Waveform**: Monitoring clipping highlight dan black level.
+  - **Vectorscope**: Pengecekan garis *skin-tone* akurat.
+  - **Histogram**: Distribusi tonal exposure.
+- [ ] **Export 3D LUT (.cube)**:
+  - Kemampuan mengekspor hasil grading menjadi file 3D LUT standar industri (`.cube` 33x33x33 atau 65x65x65) yang siap di-load ke monitor wireless sutradara (SmallHD / Teradek) atau dikirim ke Colorist DaVinci Resolve.
+- [ ] **3-Point Marker Bridge ke SpeedFlow (Instant Rough-Cut)**:
+  - **Poster Frame (`P`)**: Mengunci thumbnail still terbaik untuk Shoot List dan Report PDF/HTML.
+  - **Mark In (`I`) & Mark Out (`O`)**: Memotong clapper board (pre-roll) dan post-roll langsung di LoaderFlow.
+  - **Direct NLE Conforming**: SpeedFlow langsung membaca metadata In/Out ini untuk melakukan *Auto-Assemble Rough Cut Stringout* secara instan.
+- [ ] **NLE Pro Keyboard-First Navigation**:
+  - `J - K - L` Shuttle Playback (1x, 2x, 4x, 8x reverse/forward).
+  - `Space` Play/Pause, `Left/Right Arrow` step frame demi frame.
+  - `I` / `O` Mark In / Out, `P` Poster frame, `Shift + R` Reset Grade.
+
+### 2. Multi-Theme Suite & Pro Slate Grey Mode
+- [ ] **Pro Slate Grey Theme (`#202023` / `#2a2a2e`)**:
+  - Standar warna abu-abu netral 18% (mengikuti standar DaVinci Resolve & Avid Media Composer).
+  - Menghilangkan *chromatic & exposure bias* di mata DIT/Colorist serta mencegah *eye fatigue* (mata lelah) saat marathon syuting 14 jam.
+- [ ] **OLED Deep Black (`#000000`)**:
+  - Mode hitam pekat untuk tenda DIT yang gelap gulita (*zero light-spill*) dan hemat baterai di MacBook Mini-LED/OLED.
+- [ ] **Outdoor High-Visibility / Sun-Glare Mode (`#E5E7EB`)**:
+  - Mode terang kontras tinggi khusus lokasi syuting *outdoor* terik matahari (pantai, gunung, rooftop) agar angka Timecode dan nama Scene tetap terbaca jelas tanpa terhalang pantulan silau (*anti-glare*).
+- [ ] **Zero-Overhead CSS Token Switching**:
+  - Beralih tema secara instan via `data-theme` selector di settings tanpa membebani performa aplikasi.
+
+---
+*Document last updated: 17 August 2026 (Edisi Spesial Kemerdekaan RI 79)*
