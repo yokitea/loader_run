@@ -2980,9 +2980,9 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
             # Use original prefix if this is a moved clip, otherwise use current project's prefix
             clip_prefix = c.get("original_prefix", prefix)
             
-            # Build subfolder hierarchy: Card -> Episode -> Scene
+            # Build subfolder hierarchy: Card -> Episode (if series) -> Scene
             project_type_val = req.project_type or pm.get("project_type", "movie")
-            if (project_type_val == "series" or episode) and episode:
+            if project_type_val == "series" and episode:
                 ep_clean = str(episode).strip()
                 if ep_clean.startswith("Episode_"):
                     ep_folder = ep_clean
