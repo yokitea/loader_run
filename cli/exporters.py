@@ -400,7 +400,7 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
             notes_html = f"<div class='meta-notes'><span>Notes</span>{clip['notes']}</div>" if clip.get("notes") else ""
             ot_tag_html = "<span style='color: #ff4d4d; font-size: 12px; margin-left: 8px;'>[OVER TIME]</span>" if clip.get("is_ot") else ""
             isolate_tag_html = "<span style='color: #38bdf8; font-size: 12px; margin-left: 8px;'>[ISOLATED]</span>" if clip.get("isolate_shot") else ""
-            isolate_tag_html = "<span style='color: #38bdf8; font-size: 12px; margin-left: 8px;'>[ISOLATED]</span>" if clip.get("isolate_shot") else ""
+            card_display = format_card_name(clip.get("card") or "-", [clip])
             
             html += f"""
             <div class="clip-card {card_class}">
@@ -414,7 +414,7 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
                     </div>
                     <div class="meta-field">
                         <span>Card</span>
-                        <strong>{clip.get('card') or '-'}</strong>
+                        <strong>{card_display}</strong>
                     </div>
                     <div class="meta-field">
                         <span>Scene / Shot / Take</span>
@@ -666,7 +666,7 @@ def export_csv(clips_data, output_path, project_metadata=None):
                 f"{c.get('fps', 0):.3f}" if c.get("fps") else "",
                 c.get("resolution") or "",
                 c.get("sync_audio_name") or ("Yes" if c.get("sync_audio_path") else "No"),
-                c.get("camera_brand") or "",
+                c.get("camera") or c.get("camera_brand") or "",
                 c.get("shoot_date") or project_metadata.get("shoot_date") or "",
                 c.get("notes") or "",
                 c.get("path") or "",
@@ -1374,7 +1374,8 @@ def _pdf_clip_row(pdf, clip, show_path=False, project_dir=None):
     pdf.set_font("helvetica", "B", 9); pdf.cell(18, 5, "Format:")
     pdf.set_font("helvetica", "",  9); pdf.cell(42, 5, f"{clip.get('resolution','-')} @ {float(clip.get('fps') or 0):.2f}fps")
     pdf.set_font("helvetica", "B", 9); pdf.cell(18, 5, "Card:")
-    pdf.set_font("helvetica", "",  9); pdf.cell(30, 5, str(clip.get('card', '-')), ln=True)
+    card_display = format_card_name(str(clip.get('card', '-')), [clip])
+    pdf.set_font("helvetica", "",  9); pdf.cell(40, 5, card_display, ln=True)
 
     if show_path:
         # Ingest path
