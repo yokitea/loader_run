@@ -426,7 +426,52 @@ def main():
     
     print("\n=== Build Complete! ===")
     print("Check the 'dist' folder for LoaderFlow.exe (or .app)")
-    
+
+    if sys.platform.startswith("darwin"):
+        dist_path_base = "/tmp/loaderflow_dist"
+        app_bundle_path = os.path.join(dist_path_base, "LoaderFlow.app")
+        if not os.path.exists(app_bundle_path):
+            app_bundle_path = os.path.join(root_dir, "dist", "LoaderFlow.app")
+            
+        if os.path.exists(app_bundle_path):
+            print("\n6. Building macOS DMG Drag-and-Drop Installer...")
+            dmg_staging = "/tmp/loaderflow_dmg_staging"
+            if os.path.exists(dmg_staging):
+                shutil.rmtree(dmg_staging)
+            os.makedirs(dmg_staging, exist_ok=True)
+            
+            # Copy LoaderFlow.app into staging
+            dest_app = os.path.join(dmg_staging, "LoaderFlow.app")
+            subprocess.run(["cp", "-R", app_bundle_path, dest_app], check=True)
+            
+            # Create /Applications symlink for drag and drop
+            apps_symlink = os.path.join(dmg_staging, "Applications")
+            if os.path.lexists(apps_symlink):
+                os.remove(apps_symlink)
+            os.symlink("/Applications", apps_symlink)
+            
+            # Copy helper scripts
+            for script in ["LoaderFlow_Fix_Mac_Block.command", "LoaderFlow_Uninstaller.command", "LoaderFlow_User_Guide.md"]:
+                src_s = os.path.join(root_dir, script)
+                if os.path.exists(src_s):
+                    shutil.copy2(src_s, os.path.join(dmg_staging, script))
+                    
+            output_dmg = os.path.join(root_dir, "dist", "LoaderFlow_Installer_macOS.dmg")
+            if os.path.exists(output_dmg):
+                os.remove(output_dmg)
+                
+            cmd_dmg = [
+                "hdiutil", "create",
+                "-volname", "LoaderFlow Installer",
+                "-srcfolder", dmg_staging,
+                "-ov",
+                "-format", "UDZO",
+                output_dmg
+            ]
+            subprocess.run(cmd_dmg, check=True)
+            shutil.rmtree(dmg_staging, ignore_errors=True)
+            print(f"✅ macOS DMG Installer created: {output_dmg}")
+
     if not sys.platform.startswith("darwin"):
         print("\n6. Building Windows Installer (Inno Setup)...")
         # Check for ISCC.exe in typical installation paths
