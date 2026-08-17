@@ -1848,6 +1848,20 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 rel_p = os.path.relpath(resolved, os.path.dirname(output_path)).replace("\\", "/")
                 c['stills']['log'] = rel_p
              
+        if not c.get('lut1_name'):
+            if c.get('lut_name'):
+                c['lut1_name'] = c['lut_name']
+            elif c.get('lut'):
+                c['lut1_name'] = os.path.splitext(os.path.basename(c['lut']))[0]
+            elif c.get('still_paths', {}).get('lut1') or c.get('preview_still_paths', {}).get('lut1'):
+                c['lut1_name'] = 'LUT 1'
+                
+        if not c.get('lut2_name'):
+            if c.get('lut2'):
+                c['lut2_name'] = os.path.splitext(os.path.basename(c['lut2']))[0]
+            elif c.get('still_paths', {}).get('lut2') or c.get('preview_still_paths', {}).get('lut2'):
+                c['lut2_name'] = 'LUT 2'
+                
         if c.get("proxy_path") and os.path.exists(c["proxy_path"]):
              c['proxy_rel'] = os.path.relpath(c['proxy_path'], os.path.dirname(output_path)).replace("\\", "/")
         c['display_name'] = resolve_clip_display_name(c)
@@ -2297,6 +2311,8 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 <div id="split-label-right" class="split-label split-label-right"></div>
             </div>
             
+            <div id="single-view-label" class="split-label split-label-left" style="display: none;"></div>
+            
             <div id="no-image-text" class="no-image">No Image Available</div>
         </div>
         
@@ -2575,6 +2591,18 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 }
             });
             
+            const btnLut1 = document.querySelector('[data-view="lut1"]');
+            const btnLut2 = document.querySelector('[data-view="lut2"]');
+            if (btnLut1) btnLut1.title = currentClip.lut1_name || 'LUT 1';
+            if (btnLut2) btnLut2.title = currentClip.lut2_name || 'LUT 2';
+            
+            const getName = (viewType) => {
+                if (viewType === 'lut1') return currentClip.lut1_name || 'LUT 1';
+                if (viewType === 'lut2') return currentClip.lut2_name || 'LUT 2';
+                return 'LOG';
+            };
+            
+            const singleLabel = document.getElementById('single-view-label');
             if(activeViews.length === 1) {
                 const view = activeViews[0];
                 if(view === 'log') {
@@ -2593,7 +2621,14 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                     videoProxy.classList.add('active');
                     videoProxy.play().catch(e => console.log('Autoplay prevented', e));
                 }
+                if (singleLabel && view !== 'proxy') {
+                    singleLabel.textContent = getName(view);
+                    singleLabel.style.display = 'block';
+                } else if (singleLabel) {
+                    singleLabel.style.display = 'none';
+                }
             } else if(activeViews.length === 2) {
+                if (singleLabel) singleLabel.style.display = 'none';
                 splitContainer.classList.add('active');
                 const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
                 const sortedViews = [...activeViews].sort((a, b) => orderMap[a] - orderMap[b]);
@@ -2605,11 +2640,6 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 
                 const lblLeft = document.getElementById('split-label-left');
                 const lblRight = document.getElementById('split-label-right');
-                const getName = (viewType) => {
-                    if (viewType === 'lut1') return currentClip.lut1_name || 'LUT 1';
-                    if (viewType === 'lut2') return currentClip.lut2_name || 'LUT 2';
-                    return 'LOG';
-                };
                 if (lblLeft && lblRight) {
                     lblLeft.textContent = getName(leftView);
                     lblRight.textContent = getName(rightView);

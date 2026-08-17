@@ -5557,6 +5557,22 @@ function App() {
             const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));
             const sortedViews = [...(validActive.length > 0 ? validActive : ['log'])].sort((a, b) => (orderMap[a] || 0) - (orderMap[b] || 0));
 
+            const getName = (v) => {
+              if (v === 'lut1') {
+                return previewStillModalClip.lut1_name ||
+                       (previewStillModalClip.lut ? previewStillModalClip.lut.split(/[\\/]/).pop().replace(/\.[^/.]+$/, '') : '') ||
+                       (lutDir ? lutDir.split(/[\\/]/).pop().replace(/\.[^/.]+$/, '') : '') ||
+                       'LUT 1';
+              }
+              if (v === 'lut2') {
+                return previewStillModalClip.lut2_name ||
+                       (previewStillModalClip.lut2 ? previewStillModalClip.lut2.split(/[\\/]/).pop().replace(/\.[^/.]+$/, '') : '') ||
+                       (lut2Dir ? lut2Dir.split(/[\\/]/).pop().replace(/\.[^/.]+$/, '') : '') ||
+                       'LUT 2';
+              }
+              return 'LOG';
+            };
+
             if (!previewStillSplitActive || sortedViews.length < 2) {
               const singleKey = sortedViews[0] || 'log';
               const activeSingleSrc = 
@@ -5565,17 +5581,38 @@ function App() {
                 getImgUrl(logSrc || lut1Src);
 
               return (
-                <img
-                  src={activeSingleSrc}
-                  alt="Still Preview"
-                  style={{
-                    maxWidth: '100%',
-                    maxHeight: '100%',
-                    width: 'auto',
-                    height: 'auto',
-                    objectFit: 'contain'
-                  }}
-                />
+                <div style={{ position: 'relative', width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <img
+                    src={activeSingleSrc}
+                    alt="Still Preview"
+                    style={{
+                      maxWidth: '100%',
+                      maxHeight: '100%',
+                      width: 'auto',
+                      height: 'auto',
+                      objectFit: 'contain'
+                    }}
+                  />
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: '20px',
+                      bottom: '20px',
+                      padding: '6px 14px',
+                      background: 'rgba(0,0,0,0.75)',
+                      border: '1px solid rgba(255,255,255,0.1)',
+                      color: '#ffffff',
+                      fontSize: '13px',
+                      fontWeight: 'bold',
+                      borderRadius: '4px',
+                      zIndex: 25,
+                      pointerEvents: 'none',
+                      letterSpacing: '0.05em'
+                    }}
+                  >
+                    {getName(singleKey)}
+                  </div>
+                </div>
               );
             }
 
@@ -5585,11 +5622,6 @@ function App() {
             const leftSrc = getImgUrl(leftKey === 'lut1' ? lut1Src : leftKey === 'lut2' ? lut2Src : logSrc);
             const rightSrc = getImgUrl(rightKey === 'lut1' ? lut1Src : rightKey === 'lut2' ? lut2Src : logSrc);
 
-            const getName = (v) => {
-              if (v === 'lut1') return previewStillModalClip.lut1_name || 'LUT 1';
-              if (v === 'lut2') return previewStillModalClip.lut2_name || 'LUT 2';
-              return 'LOG';
-            };
             const leftLabel = getName(leftKey);
             const rightLabel = getName(rightKey);
 
@@ -5737,6 +5769,7 @@ function App() {
                     letterSpacing: '0.05em'
                   }}
                 >
+                  {rightLabel}
                 </div>
               </div>
             );

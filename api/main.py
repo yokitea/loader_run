@@ -2254,6 +2254,12 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             c["still_paths"] = stills
                         c["still_path"] = c["still_paths"].get("lut1") or c["still_paths"].get("log") or log_path
                         
+                    lut1_source = embedded_lut_path or lut
+                    if lut1_source:
+                        c["lut1_name"] = os.path.splitext(os.path.basename(lut1_source))[0]
+                    if lut2:
+                        c["lut2_name"] = os.path.splitext(os.path.basename(lut2))[0]
+                        
                     # ── ATOMIC PER-CLIP IMMEDIATE METADATA SAVE ──
                     export_json(clips, metadata_path, data.get("project_metadata"), preserve_backend_paths=False)
                     
@@ -2525,7 +2531,13 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         else:
                             c["still_paths"] = stills
                         c["still_path"] = c["still_paths"].get("lut1") or c["still_paths"].get("log") or c.get("still_path")
-                        transcode_log.append({"clip": clip_name, "status": "success"})
+                        
+                    if lut:
+                        c["lut1_name"] = os.path.splitext(os.path.basename(lut))[0]
+                    if lut2:
+                        c["lut2_name"] = os.path.splitext(os.path.basename(lut2))[0]
+                        
+                    transcode_log.append({"clip": clip_name, "status": "success"})
                 else:
                     failed_count += 1
                     transcode_log.append({"clip": clip_name, "status": "error"})
