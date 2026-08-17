@@ -1306,7 +1306,9 @@ def _pdf_header_info(pdf, project_metadata, extra_title_line=None):
 
 def _pdf_clip_row(pdf, clip, show_path=False, project_dir=None):
     """Renders one clip entry on the PDF. Re-used by both new report types."""
-    if pdf.get_y() > 240:
+    # Atomic Clip Card Guard: ensure entire clip card (including paths and notes) fits on one page without splitting
+    threshold = 215 if show_path else 225
+    if pdf.get_y() > threshold:
         pdf.add_page()
 
     start_y = pdf.get_y()
@@ -1604,7 +1606,8 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None):
         return [ int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', str(text)) ]
 
     for (episode, scene), scene_clips in sorted(grouped.items(), key=lambda x: (natural_keys(x[0][0]), natural_keys(x[0][1]))):
-        if pdf.get_y() > 230:
+        # Ensure Scene Header + first clip card fit together without orphan headers
+        if pdf.get_y() > 205:
             pdf.add_page()
 
         pdf.set_font("helvetica", "B", 14)
