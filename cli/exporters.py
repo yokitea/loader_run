@@ -476,9 +476,11 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
     for idx, clip in enumerate(target_clips):
         asset_id = f"r{idx+2}"
         
-        file_path = clip.get("transcoded_path")
+        file_path = clip.get("proxy_path") or clip.get("transcoded_path") or clip.get("ingested_path")
         if not file_path and clip.get("folder_location"):
              file_path = os.path.join(clip["folder_location"], clip["name"])
+        if not file_path and clip.get("original_path"):
+             file_path = clip.get("original_path")
              
         file_url = ""
         if file_path:
@@ -585,9 +587,11 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
     current_start = 0
     
     for idx, clip in enumerate(target_clips):
-        file_path = clip.get("transcoded_path")
+        file_path = clip.get("proxy_path") or clip.get("transcoded_path") or clip.get("ingested_path")
         if not file_path and clip.get("folder_location"):
              file_path = os.path.join(clip["folder_location"], clip["name"])
+        if not file_path and clip.get("original_path"):
+             file_path = clip.get("original_path")
              
         file_url = ""
         if file_path:
