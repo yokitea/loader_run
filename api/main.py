@@ -4515,6 +4515,9 @@ def reveal_in_finder(req: RevealPathRequest):
 class FolderManageRequest(BaseModel):
     dest_dir: str
     folder_path: str
+    target_card_name: Optional[str] = None
+    camera: Optional[str] = None
+    episode: Optional[str] = None
     permanent: Optional[bool] = False
 
 @app.post("/api/project/quarantine_folder")
@@ -4549,19 +4552,29 @@ def restore_quarantine(req: FolderManageRequest):
     ingested_raw_dir = os.path.join(dest_dir, "ingested_raw")
     os.makedirs(ingested_raw_dir, exist_ok=True)
     
-    # Calculate relative path from _quarantine/ to preserve card subfolder structure!
-    try:
-        rel_path = os.path.relpath(req.folder_path, quarantine_dir)
-    except Exception:
-        rel_path = os.path.basename(req.folder_path)
-        
-    if rel_path.startswith("..") or rel_path == ".":
-        rel_path = os.path.basename(req.folder_path)
-        
-    target_path = os.path.join(ingested_raw_dir, rel_path)
+    # If user provided a custom destination card name:
+    if req.target_card_name and req.target_card_name.strip():
+        chosen_card = req.target_card_name.strip()
+        if os.path.isdir(req.folder_path):
+            target_path = os.path.join(ingested_raw_dir, chosen_card)
+        else:
+            target_card_dir = os.path.join(ingested_raw_dir, chosen_card)
+            os.makedirs(target_card_dir, exist_ok=True)
+            target_path = os.path.join(target_card_dir, os.path.basename(req.folder_path))
+    else:
+        # Calculate relative path from _quarantine/ to preserve card subfolder structure!
+        try:
+            rel_path = os.path.relpath(req.folder_path, quarantine_dir)
+        except Exception:
+            rel_path = os.path.basename(req.folder_path)
+            
+        if rel_path.startswith("..") or rel_path == ".":
+            rel_path = os.path.basename(req.folder_path)
+            
+        target_path = os.path.join(ingested_raw_dir, rel_path)
     
-    # Collision handling: If destination already exists (e.g. Card re-ingested under same name)
-    if os.path.exists(target_path):
+    # Collision handling: If destination already exists (and it's not the exact same folder)
+    if os.path.exists(target_path) and os.path.abspath(target_path) != os.path.abspath(req.folder_path):
         target_parent = os.path.dirname(target_path)
         base_item_name = os.path.basename(target_path)
         if os.path.isfile(req.folder_path):
@@ -4581,14 +4594,23 @@ def restore_quarantine(req: FolderManageRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to move out of quarantine: {e}")
         
-    # Automatically re-index the restored folder/file & generate still thumbnails
-    req_reindex = FolderManageRequest(dest_dir=dest_dir, folder_path=target_path)
+    # Automatically re-index the restored folder/file with camera/episode & generate still thumbnails
+    effective_card = os.path.basename(target_path) if os.path.isdir(target_path) else os.path.basename(os.path.dirname(target_path))
+    req_reindex = FolderManageRequest(
+        dest_dir=dest_dir, 
+        folder_path=target_path,
+        target_card_name=effective_card,
+        camera=req.camera,
+        episode=req.episode
+    )
     reindex_result = reindex_folder(req_reindex)
     
     return {
         "status": "ok",
         "new_path": target_path,
-        "added_clips_count": reindex_result.get("added_clips_count", 0)
+        "card_name": effective_card,
+        "added_clips_count": reindex_result.get("added_clips_count", 0),
+        "updated_clips_count": reindex_result.get("updated_clips_count", 0)
     }
 
 @app.post("/api/project/delete_folder")
@@ -4636,12 +4658,12 @@ def reindex_folder(req: FolderManageRequest):
     if os.path.isfile(req.folder_path):
         if req.folder_path.lower().endswith(video_exts) and not os.path.basename(req.folder_path).startswith('.'):
             parent_dir = os.path.basename(os.path.dirname(req.folder_path))
-            c_name = parent_dir if parent_dir not in ["_quarantine", "ingested_raw"] else os.path.basename(dest_dir)
+            c_name = req.target_card_name or (parent_dir if parent_dir not in ["_quarantine", "ingested_raw"] else os.path.basename(dest_dir))
             files_to_process.append((req.folder_path, os.path.basename(req.folder_path), c_name))
     else:
         for root, _, files in os.walk(req.folder_path):
             parent_dir = os.path.basename(root)
-            c_name = parent_dir if parent_dir not in ["_quarantine", "ingested_raw"] else os.path.basename(req.folder_path)
+            c_name = req.target_card_name or (parent_dir if parent_dir not in ["_quarantine", "ingested_raw"] else os.path.basename(req.folder_path))
             for file in files:
                 if file.lower().endswith(video_exts) and not file.startswith('.'):
                     files_to_process.append((os.path.join(root, file), file, c_name))
@@ -4714,6 +4736,10 @@ def reindex_folder(req: FolderManageRequest):
             matched_clip["duration_seconds"] = round(duration_sec, 2)
             matched_clip["fps"] = round(fps, 3)
             matched_clip["resolution"] = resolution
+            if req.camera and req.camera.strip():
+                matched_clip["camera"] = req.camera.strip()
+            if req.episode and req.episode.strip():
+                matched_clip["episode"] = req.episode.strip()
             if not matched_clip.get("still_path") or not os.path.exists(matched_clip.get("still_path", "")):
                 matched_clip["still_path"] = still_path_val
                 matched_clip["ingest_still_path"] = still_path_val
@@ -4735,6 +4761,8 @@ def reindex_folder(req: FolderManageRequest):
                 "timecode": timecode,
                 "camera_brand": brand,
                 "log_profile": profile,
+                "camera": req.camera.strip() if req.camera and req.camera.strip() else "",
+                "episode": req.episode.strip() if req.episode and req.episode.strip() else "",
                 "scene": "",
                 "shot": "",
                 "take": "",

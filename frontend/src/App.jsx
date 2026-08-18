@@ -805,12 +805,19 @@ function App() {
   };
 
   const [orphanModal, setOrphanModal] = useState(null);
+  const [restoreCardName, setRestoreCardName] = useState('');
+  const [restoreCameraTag, setRestoreCameraTag] = useState('');
+  const [restoreEpisode, setRestoreEpisode] = useState('');
 
   const handleQuarantineFolder = (node) => {
     setOrphanModal({ type: 'quarantine', node });
   };
 
   const handleRestoreQuarantine = (node) => {
+    const defaultCard = node.is_dir ? node.name : (node.path.includes('/_quarantine/') ? node.path.split('/_quarantine/')[1].split('/')[0] : '');
+    setRestoreCardName(defaultCard || '');
+    setRestoreCameraTag('');
+    setRestoreEpisode('');
     setOrphanModal({ type: 'restore', node });
   };
 
@@ -845,11 +852,17 @@ function App() {
         const res = await fetch('http://127.0.0.1:8000/api/project/restore_quarantine', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ dest_dir: destDir, folder_path: node.path })
+          body: JSON.stringify({ 
+            dest_dir: destDir, 
+            folder_path: node.path,
+            target_card_name: restoreCardName.trim() || undefined,
+            camera: restoreCameraTag.trim() || undefined,
+            episode: restoreEpisode.trim() || undefined
+          })
         });
         const data = await res.json();
         if (res.ok) {
-          await showAlert(`Successfully restored "${node.name}" to ingested_raw and re-indexed ${data.added_clips_count || 0} clips into Shoot List.`);
+          await showAlert(`Successfully restored "${data.card_name || node.name}" to ingested_raw and indexed clips into Shoot List.`);
           loadMetadata(destDir);
           fetchProjectTree(destDir);
         } else {
@@ -5801,16 +5814,61 @@ function App() {
 
               {orphanModal.type === 'restore' && (
                 <div>
-                  <p style={{ margin: '0 0 8px', color: '#34d399', fontWeight: 600 }}>
-                    ↩️ Last Chance Rescue: Restore to Active Project
+                  <p style={{ margin: '0 0 10px', color: '#34d399', fontWeight: 600 }}>
+                    ↩️ Ingest & Restore from Quarantine:
                   </p>
-                  <p style={{ margin: '0 0 8px' }}>
-                    This item will be moved out of <code>_quarantine/</code> back into <code>ingested_raw/</code>, and all its video clips will be automatically registered back into your Project Shoot List.
+                  
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', background: '#141416', padding: '12px', borderRadius: '8px', border: '1px solid #27272a', marginBottom: '10px' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.72rem', color: '#9ca3af', fontWeight: 700, marginBottom: '4px' }}>
+                        DESTINATION CARD NAME:
+                      </label>
+                      <input 
+                        type="text" 
+                        value={restoreCardName} 
+                        onChange={e => setRestoreCardName(e.target.value)}
+                        placeholder="e.g. PKM_Card_18"
+                        style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.85rem', background: '#09090b', border: '1px solid #3f3f46', borderRadius: '4px', color: '#fff', fontWeight: 'bold' }}
+                      />
+                      <span style={{ fontSize: '0.68rem', color: '#71717a', marginTop: '2px', display: 'block' }}>
+                        Will be restored into: <code>ingested_raw/{restoreCardName || 'CardName'}</code>
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: projectType === 'series' ? '1fr 1fr' : '1fr', gap: '8px' }}>
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.72rem', color: '#9ca3af', fontWeight: 700, marginBottom: '4px' }}>
+                          CAMERA TAG (OPTIONAL):
+                        </label>
+                        <input 
+                          type="text" 
+                          value={restoreCameraTag} 
+                          onChange={e => setRestoreCameraTag(e.target.value)}
+                          placeholder="e.g. CAM A / A"
+                          style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.82rem', background: '#09090b', border: '1px solid #3f3f46', borderRadius: '4px', color: '#38bdf8', fontFamily: 'monospace', fontWeight: 'bold' }}
+                        />
+                      </div>
+
+                      {projectType === 'series' && (
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.72rem', color: '#9ca3af', fontWeight: 700, marginBottom: '4px' }}>
+                            EPISODE (OPTIONAL):
+                          </label>
+                          <input 
+                            type="text" 
+                            value={restoreEpisode} 
+                            onChange={e => setRestoreEpisode(e.target.value)}
+                            placeholder="e.g. 01 / Episode 01"
+                            style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.82rem', background: '#09090b', border: '1px solid #3f3f46', borderRadius: '4px', color: '#e86a25', fontWeight: 'bold' }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <p style={{ margin: '0 0 4px', fontSize: '0.75rem', color: '#a1a1aa' }}>
+                    Clips will be automatically re-indexed, thumbnail stills generated, and camera metadata updated.
                   </p>
-                  <ul style={{ margin: 0, paddingLeft: '1.2rem', color: '#a1a1aa', fontSize: '0.78rem' }}>
-                    <li>Clips and camera metadata will immediately reappear in Shoot List and Workspace.</li>
-                    <li>Included back in all 7 export reports (HTML, PDF, CSV, XML).</li>
-                  </ul>
                 </div>
               )}
 
