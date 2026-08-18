@@ -495,6 +495,7 @@ function App() {
     refreshHtmlReport();
   }, [reportPreviewType, dailyReportEpisode, dailyReportDate, destDir, projectType, activeTab]);
   const [aboutOpen, setAboutOpen] = useState(false)
+  const [aboutTab, setAboutTab] = useState('info')
   const [trialStatus, setTrialStatus] = useState({ days_remaining: 30, expired: false })
 
   const [showNewProjectModal, setShowNewProjectModal] = useState(false)
@@ -4933,7 +4934,7 @@ function App() {
 
       {aboutOpen && (
         <div className="modal-overlay" onClick={() => setAboutOpen(false)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '540px', background: '#18181b', border: '1px solid #3f3f46', borderRadius: '12px', boxShadow: '0 20px 40px rgba(0,0,0,0.6)' }}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '620px', background: '#18181b', border: '1px solid #3f3f46', borderRadius: '12px', boxShadow: '0 20px 40px rgba(0,0,0,0.6)' }}>
             <div className="modal-header" style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid #27272a', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <img src="/logo.png" alt="LoaderFlow" style={{ width: '28px', height: '28px' }} />
@@ -4941,64 +4942,188 @@ function App() {
               </div>
               <button className="close-button" onClick={() => setAboutOpen(false)} style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', fontSize: '1.2rem' }}>✕</button>
             </div>
-            <div className="modal-body" style={{ lineHeight: '1.6', fontSize: '13px', color: '#d4d4d8', padding: '1.5rem' }}>
-              <div style={{ position: 'relative', textAlign: 'center', marginBottom: '1.5rem', borderRadius: '10px', overflow: 'hidden', border: '1px solid #3f3f46', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <img src="/Pic_About_Box.png" alt="Background" style={{ width: '100%', height: 'auto', display: 'block' }} />
-                <div style={{ 
-                  position: 'absolute', 
-                  width: '90%',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  textShadow: '0 4px 16px rgba(0,0,0,0.9), 0 2px 4px rgba(0,0,0,1)'
-                }}>
-                  <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '140px', height: 'auto', marginBottom: '10px', filter: 'drop-shadow(0px 8px 16px rgba(0,0,0,0.8))' }} />
-                  <div style={{ fontSize: '0.8rem', letterSpacing: '3px', color: '#e86a25', fontWeight: 800 }}>DATA PROTECTION SUITE</div>
-                  <div style={{ marginTop: '8px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.95rem' }}>Version 1.0.0 (Release Candidate 1)</div>
-                  <div style={{ fontSize: '0.75rem', color: '#e4e4e7', marginTop: '4px', fontWeight: 600 }}>Build: 2026.08.06 &bull; Mac / Win / Linux</div>
-                </div>
-              </div>
 
-              <div style={{ background: '#27272a', padding: '1rem', borderRadius: '8px', marginBottom: '1.25rem', fontSize: '0.78rem' }}>
-                <div style={{ marginBottom: '10px' }}>
-                  <span style={{ color: '#a1a1aa', fontWeight: 600, letterSpacing: '1px', fontSize: '0.7rem' }}>CBUS MULTIMEDIA TEAM:</span>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', marginTop: '6px' }}>
-                    <div><strong style={{ color: '#f4f4f5' }}>yokitea</strong> <span style={{ color: '#a1a1aa' }}>— design programm</span></div>
-                    <div><strong style={{ color: '#f4f4f5' }}>farid</strong> <span style={{ color: '#a1a1aa' }}>— qc field (stress test)</span></div>
-                    <div><strong style={{ color: '#f4f4f5' }}>ismoyo</strong> <span style={{ color: '#a1a1aa' }}>— technical consultant</span></div>
-                    <div><strong style={{ color: '#f4f4f5' }}>sigit</strong> <span style={{ color: '#a1a1aa' }}>— operasional &amp; logistic</span></div>
-                    <div style={{ gridColumn: '1 / -1' }}><strong style={{ color: '#f4f4f5' }}>antigravity</strong> <span style={{ color: '#a1a1aa' }}>— ai coding assistant</span></div>
+            {/* TAB SELECTOR */}
+            <div style={{ display: 'flex', background: '#121215', padding: '6px 12px', gap: '6px', borderBottom: '1px solid #27272a' }}>
+              <button
+                type="button"
+                onClick={() => setAboutTab('info')}
+                style={{
+                  flex: 1,
+                  padding: '8px 12px',
+                  borderRadius: '6px',
+                  border: 'none',
+                  background: aboutTab === 'info' ? '#e86a25' : 'transparent',
+                  color: aboutTab === 'info' ? '#fff' : '#a1a1aa',
+                  fontWeight: 700,
+                  fontSize: '0.78rem',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                🚀 Product & Team
+              </button>
+              <button
+                type="button"
+                onClick={() => setAboutTab('licenses')}
+                style={{
+                  flex: 1,
+                  padding: '8px 12px',
+                  borderRadius: '6px',
+                  border: 'none',
+                  background: aboutTab === 'licenses' ? '#e86a25' : 'transparent',
+                  color: aboutTab === 'licenses' ? '#fff' : '#a1a1aa',
+                  fontWeight: 700,
+                  fontSize: '0.78rem',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                📜 Open Source & SDKs
+              </button>
+              <button
+                type="button"
+                onClick={() => setAboutTab('legal')}
+                style={{
+                  flex: 1,
+                  padding: '8px 12px',
+                  borderRadius: '6px',
+                  border: 'none',
+                  background: aboutTab === 'legal' ? '#e86a25' : 'transparent',
+                  color: aboutTab === 'legal' ? '#fff' : '#a1a1aa',
+                  fontWeight: 700,
+                  fontSize: '0.78rem',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                🛡️ Legal & Trademarks
+              </button>
+            </div>
+
+            <div className="modal-body" style={{ lineHeight: '1.6', fontSize: '13px', color: '#d4d4d8', padding: '1.25rem 1.5rem', maxHeight: '60vh', overflowY: 'auto' }}>
+              
+              {/* TAB 1: PRODUCT & TEAM INFO */}
+              {aboutTab === 'info' && (
+                <>
+                  <div style={{ position: 'relative', textAlign: 'center', marginBottom: '1.25rem', borderRadius: '10px', overflow: 'hidden', border: '1px solid #3f3f46', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <img src="/Pic_About_Box.png" alt="Background" style={{ width: '100%', height: 'auto', display: 'block' }} />
+                    <div style={{ 
+                      position: 'absolute', 
+                      width: '90%',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      textShadow: '0 4px 16px rgba(0,0,0,0.9), 0 2px 4px rgba(0,0,0,1)'
+                    }}>
+                      <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '140px', height: 'auto', marginBottom: '10px', filter: 'drop-shadow(0px 8px 16px rgba(0,0,0,0.8))' }} />
+                      <div style={{ fontSize: '0.8rem', letterSpacing: '3px', color: '#e86a25', fontWeight: 800 }}>DATA PROTECTION & DIT SUITE</div>
+                      <div style={{ marginTop: '8px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.95rem' }}>Version 1.0.0 (Field Edition Golden Master) &bull; v2.0 Studio Ready</div>
+                      <div style={{ fontSize: '0.75rem', color: '#e4e4e7', marginTop: '4px', fontWeight: 600 }}>Apple Native PKG &bull; macOS / Windows / Linux</div>
+                    </div>
+                  </div>
+
+                  <div style={{ background: '#27272a', padding: '1rem', borderRadius: '8px', marginBottom: '1.25rem', fontSize: '0.78rem' }}>
+                    <div style={{ marginBottom: '10px' }}>
+                      <span style={{ color: '#a1a1aa', fontWeight: 600, letterSpacing: '1px', fontSize: '0.7rem' }}>CBUS MULTIMEDIA TEAM:</span>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', marginTop: '6px' }}>
+                        <div><strong style={{ color: '#f4f4f5' }}>yokitea</strong> <span style={{ color: '#a1a1aa' }}>— design programm</span></div>
+                        <div><strong style={{ color: '#f4f4f5' }}>farid</strong> <span style={{ color: '#a1a1aa' }}>— qc field (stress test)</span></div>
+                        <div><strong style={{ color: '#f4f4f5' }}>ismoyo</strong> <span style={{ color: '#a1a1aa' }}>— technical consultant</span></div>
+                        <div><strong style={{ color: '#f4f4f5' }}>sigit</strong> <span style={{ color: '#a1a1aa' }}>— operasional &amp; logistic</span></div>
+                        <div style={{ gridColumn: '1 / -1' }}><strong style={{ color: '#f4f4f5' }}>antigravity</strong> <span style={{ color: '#a1a1aa' }}>— ai coding assistant</span></div>
+                      </div>
+                    </div>
+                    <div style={{ height: '1px', background: '#3f3f46', margin: '12px 0' }}></div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                      <div>
+                        <span style={{ color: '#a1a1aa' }}>License Tier:</span><br/>
+                        <strong style={{ color: '#e86a25' }}>CBUS Studio Commercial License</strong>
+                      </div>
+                      <div>
+                        <span style={{ color: '#a1a1aa' }}>Verification Standard:</span><br/>
+                        <span style={{ color: '#d4d4d8' }}>ASC MHL XML / xxHash64 / MD5 / SHA1</span>
+                      </div>
+                      <div style={{ gridColumn: '1 / -1' }}>
+                        <span style={{ color: '#a1a1aa' }}>Supported Camera Systems:</span><br/>
+                        <span style={{ color: '#d4d4d8' }}>ARRI (LogC3/LogC4), RED (R3D IPP2), Blackmagic (BRAW Gen5), Sony (S-Log3), Canon (C-Log2/3), ProRes, DNxHR</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ fontSize: '0.75rem', color: '#a1a1aa', background: 'rgba(0,0,0,0.3)', padding: '0.85rem', borderRadius: '6px', borderLeft: '3px solid #e86a25' }}>
+                    <strong style={{ color: '#f4f4f5', display: 'block', marginBottom: '4px' }}>🛡️ Official MHL Standard Verification:</strong>
+                    Includes real-time multi-threaded xxHash64, MD5, and SHA1 checksum verification, producing official ASC Media Hash List (.mhl) reports for cinema insurance, post-production conforming &amp; laboratory handoff.
+                  </div>
+                </>
+              )}
+
+              {/* TAB 2: OPEN SOURCE & THIRD-PARTY SDK LICENSES */}
+              {aboutTab === 'licenses' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.75rem' }}>
+                  <div style={{ background: '#27272a', padding: '10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
+                    <strong style={{ color: '#f4f4f5', fontSize: '0.82rem' }}>FFmpeg / FFprobe Media Engine</strong>
+                    <div style={{ color: '#a1a1aa', marginTop: '2px' }}>
+                      Licensed under the GNU Lesser General Public License (LGPL) version 2.1 or later / GNU General Public License (GPL) version 3.0+. LoaderFlow interacts with FFmpeg via independent command-line subprocess execution without static linking. Source code for FFmpeg is available at <a href="https://ffmpeg.org" target="_blank" rel="noreferrer" style={{ color: '#38bdf8' }}>https://ffmpeg.org</a>.
+                    </div>
+                  </div>
+
+                  <div style={{ background: '#27272a', padding: '10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
+                    <strong style={{ color: '#f4f4f5', fontSize: '0.82rem' }}>Blackmagic Design RAW SDK</strong>
+                    <div style={{ color: '#a1a1aa', marginTop: '2px' }}>
+                      Native SDK integration under the Blackmagic Design Developer SDK License. Blackmagic RAW™ and libBlackmagicRawAPI are property of Blackmagic Design Pty. Ltd.
+                    </div>
+                  </div>
+
+                  <div style={{ background: '#27272a', padding: '10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
+                    <strong style={{ color: '#f4f4f5', fontSize: '0.82rem' }}>RED Digital Cinema R3D SDK</strong>
+                    <div style={{ color: '#a1a1aa', marginTop: '2px' }}>
+                      Native SDK integration under the RED SDK Software License Agreement. REDCODE®, R3D®, and R3DSDK are property of RED Digital Cinema, LLC.
+                    </div>
+                  </div>
+
+                  <div style={{ background: '#27272a', padding: '10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
+                    <strong style={{ color: '#f4f4f5', fontSize: '0.82rem' }}>Core Application Libraries (MIT &amp; BSD Licenses)</strong>
+                    <div style={{ color: '#a1a1aa', marginTop: '2px' }}>
+                      &bull; <strong>FastAPI / Pydantic / Uvicorn:</strong> MIT &amp; BSD-3-Clause Licenses.<br/>
+                      &bull; <strong>python-xxhash:</strong> BSD-2-Clause License (xxHash by Yann Collet).<br/>
+                      &bull; <strong>pywebview:</strong> BSD-3-Clause License (by Roman Sirokov).<br/>
+                      &bull; <strong>React &amp; Vite:</strong> MIT License (Meta &amp; Evan You).<br/>
+                      &bull; <strong>ReportLab &amp; fpdf2:</strong> BSD &amp; LGPL Licenses.
+                    </div>
                   </div>
                 </div>
-                <div style={{ height: '1px', background: '#3f3f46', margin: '12px 0' }}></div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                  <div>
-                    <span style={{ color: '#a1a1aa' }}>License Holder:</span><br/>
-                    <strong style={{ color: '#e86a25' }}>Single-User Pro License</strong>
+              )}
+
+              {/* TAB 3: LEGAL & TRADEMARKS */}
+              {aboutTab === 'legal' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.73rem', color: '#a1a1aa' }}>
+                  <div style={{ background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', padding: '10px', borderRadius: '6px' }}>
+                    <strong style={{ color: '#ef4444', display: 'block', marginBottom: '4px', fontSize: '0.8rem' }}>DISCLAIMER OF WARRANTY &amp; LIMITATION OF LIABILITY:</strong>
+                    LoaderFlow is provided "AS IS" without warranty of any kind, either express or implied, including but not limited to the implied warranties of merchantability and fitness for a particular purpose. In no event shall the authors, developers, or copyright holders be liable for any claim, damages, data loss, card corruption, or other liability arising from, out of, or in connection with the software or the use or other dealings in the software. Users must independently verify checksum hashes before re-formatting camera media.
                   </div>
-                  <div>
-                    <span style={{ color: '#a1a1aa' }}>Target Engine:</span><br/>
-                    <span style={{ color: '#d4d4d8' }}>FFmpeg + DaVinci Resolve Bridge</span>
-                  </div>
-                  <div style={{ gridColumn: '1 / -1' }}>
-                    <span style={{ color: '#a1a1aa' }}>Supported Formats:</span><br/>
-                    <span style={{ color: '#d4d4d8' }}>ARRI, RED, BRAW, ProRes, DNxHR</span>
+
+                  <div style={{ background: '#27272a', padding: '10px', borderRadius: '6px' }}>
+                    <strong style={{ color: '#f4f4f5', display: 'block', marginBottom: '4px', fontSize: '0.8rem' }}>TRADEMARKS &amp; BRAND ACKNOWLEDGEMENTS:</strong>
+                    All trademarks, service marks, trade names, trade dress, product names, and logos appearing in LoaderFlow are the property of their respective owners:
+                    <ul style={{ margin: '6px 0 0 16px', padding: 0 }}>
+                      <li><strong>ARRI®, ALEXA®, AMIRA®, and LogC®</strong> are registered trademarks of Arnold &amp; Richter Cine Technik GmbH &amp; Co. Betriebs KG.</li>
+                      <li><strong>RED®, REDCODE®, R3D®, and IPP2®</strong> are registered trademarks of RED Digital Cinema, LLC.</li>
+                      <li><strong>Blackmagic Design®, Blackmagic RAW™, URSA®, and DaVinci Resolve®</strong> are registered trademarks of Blackmagic Design Pty. Ltd.</li>
+                      <li><strong>Sony®, CineAlta™, Venice™, and S-Log3®</strong> are registered trademarks of Sony Group Corporation.</li>
+                      <li><strong>Canon®, EOS®, and Cinema EOS®</strong> are registered trademarks of Canon Inc.</li>
+                      <li><strong>Apple®, macOS®, ProRes®, Final Cut Pro®, and QuickTime®</strong> are registered trademarks of Apple Inc.</li>
+                      <li><strong>Adobe® and Premiere Pro®</strong> are registered trademarks of Adobe Inc.</li>
+                      <li><strong>Avid® and Media Composer®</strong> are registered trademarks of Avid Technology, Inc.</li>
+                      <li><strong>ASC® and ASC Media Hash List (ASC MHL)</strong> are trademarks of the American Society of Cinematographers.</li>
+                    </ul>
+                    <div style={{ marginTop: '8px', fontStyle: 'italic', color: '#71717a' }}>
+                      Reference to these trademarks is strictly for descriptive, identification, and technical compatibility purposes and does not imply endorsement, sponsorship, or affiliation with LoaderFlow.
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
 
-              <div style={{ fontSize: '0.75rem', color: '#a1a1aa', marginBottom: '1rem', background: 'rgba(0,0,0,0.3)', padding: '0.85rem', borderRadius: '6px', borderLeft: '3px solid #e86a25' }}>
-                <strong style={{ color: '#f4f4f5', display: 'block', marginBottom: '4px' }}>🛡️ Official MHL Standard Verification:</strong>
-                Includes real-time xxHash64, MD5, and SHA1 checksum verification, producing official ASC Media Hash List (.mhl) reports for cinema insurance &amp; laboratory handoff.
-              </div>
-
-              <div style={{ fontSize: '0.72rem', color: '#71717a', lineHeight: '1.5', borderTop: '1px solid #27272a', paddingTop: '1rem' }}>
-                <strong style={{ color: '#ef4444', display: 'block', marginBottom: '2px' }}>DISCLAIMER OF LIABILITY:</strong>
-                LoaderFlow is provided "as is" without warranty. Always perform independent verification of your backup media prior to formatting camera cards. User assumes full responsibility for data handling.
-                <br/><br/>
-                <strong style={{ color: '#a1a1aa', display: 'block', marginBottom: '2px' }}>TRADEMARKS &amp; OPEN SOURCE:</strong>
-                ARRI, RED, Blackmagic Design, and DaVinci Resolve are registered trademarks of their respective owners. This software uses FFmpeg and other open-source libraries under their respective licenses.
-              </div>
             </div>
             <div className="modal-footer" style={{ padding: '1rem 1.5rem', borderTop: '1px solid #27272a', display: 'flex', justifyContent: 'flex-end' }}>
               <button className="btn btn-primary" onClick={() => setAboutOpen(false)} style={{ padding: '0.5rem 1.5rem', fontSize: '0.85rem', fontWeight: 600 }}>Close</button>
