@@ -425,13 +425,18 @@ function App() {
   }, [standaloneTranscodeCard, destDir, projectType, clips])
 
   const handleShowMeta = async (clip) => {
-    const filePath = clip.original_path || clip.ingested_path || ''
-    if (!filePath) return
+    const filePath = clip.ingested_path || clip.path || clip.original_path || clip.proxy_path || ''
+    if (!filePath && !clip.name) return
     setMetaClip(clip)
     setMetaData(null)
     setMetaLoading(true)
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/clip/raw_metadata?path=${encodeURIComponent(filePath)}`)
+      const queryParams = new URLSearchParams({
+        path: filePath,
+        dest_dir: destDir || '',
+        clip_name: clip.name || ''
+      })
+      const res = await fetch(`http://127.0.0.1:8000/api/clip/raw_metadata?${queryParams.toString()}`)
       if (res.ok) {
         const d = await res.json()
         setMetaData(d)

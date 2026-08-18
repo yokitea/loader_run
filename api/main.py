@@ -922,11 +922,81 @@ def get_job_status(job_id: str):
     return state
 
 @app.get("/api/clip/raw_metadata")
-def get_clip_raw_metadata(path: str):
+def get_clip_raw_metadata(path: str, dest_dir: Optional[str] = None, clip_name: Optional[str] = None):
     """Returns raw metadata for any footage file. Uses native SDK wrappers for BRAW/R3D, ffprobe for everything else."""
-    if not os.path.exists(path):
-        raise HTTPException(status_code=404, detail="File not found")
+    target_path = path
+    # If path not found directly, resolve using dest_dir or search
+    if not target_path or not os.path.exists(target_path):
+        resolved = None
+        base = clip_name or (os.path.basename(path) if path else "")
+        if dest_dir and os.path.exists(dest_dir):
+            # 1. Check relative path under dest_dir
+            if path:
+                cand = os.path.join(dest_dir, path.lstrip("/\\"))
+                if os.path.exists(cand):
+                    resolved = cand
+            
+            # 2. Check metadata.json in dest_dir for clip
+            if not resolved:
+                try:
+                    data = load_metadata_safe(dest_dir, "metadata.json")
+                    for c in data.get("clips", []):
+                        if (clip_name and c.get("name") == clip_name) or (path and (c.get("ingested_path") == path or c.get("original_path") == path or c.get("path") == path or os.path.basename(c.get("ingested_path", "")) == base or os.path.basename(c.get("name", "")) == base)):
+                            for cand in [c.get("ingested_path"), c.get("path"), c.get("proxy_path"), c.get("original_path")]:
+                                if cand and os.path.exists(cand):
+                                    resolved = cand
+                                    break
+                            if resolved:
+                                break
+                except Exception:
+                    pass
+            
+            # 3. Walk dest_dir for the file with matching basename
+            if not resolved and base:
+                for root, _, files in os.walk(dest_dir):
+                    if base in files:
+                        resolved = os.path.join(root, base)
+                        break
+        
+        if resolved and os.path.exists(resolved):
+            target_path = resolved
+        else:
+            # Fallback to cached clip data from metadata.json if file is unmounted
+            if dest_dir and os.path.exists(dest_dir) and base:
+                try:
+                    data = load_metadata_safe(dest_dir, "metadata.json")
+                    for c in data.get("clips", []):
+                        if (clip_name and c.get("name") == clip_name) or os.path.basename(c.get("name", "")) == base:
+                            return {
+                                "file_path": c.get("ingested_path") or c.get("path") or path,
+                                "file_name": c.get("name") or base,
+                                "file_size_mb": round((c.get("file_size_bytes") or 0) / 1024 / 1024, 1),
+                                "duration_seconds": c.get("duration_seconds", 0),
+                                "container": c.get("container") or os.path.splitext(base)[1].upper().lstrip("."),
+                                "bitrate_mbps": c.get("bitrate_mbps", 0),
+                                "camera_brand": c.get("camera_brand", "Unknown"),
+                                "log_profile": c.get("log_profile", "Rec.709"),
+                                "camera_company": c.get("camera_brand", ""),
+                                "camera_model": c.get("camera_model", ""),
+                                "timecode": c.get("start_tc") or c.get("timecode", ""),
+                                "video_codec": c.get("video_codec") or c.get("codec", ""),
+                                "resolution": c.get("resolution", "Unknown"),
+                                "fps": str(c.get("fps", "")),
+                                "color_space": c.get("color_space", ""),
+                                "color_primaries": c.get("color_primaries", ""),
+                                "color_transfer": c.get("color_transfer", ""),
+                                "pixel_format": c.get("pixel_format", ""),
+                                "video_bitrate": "",
+                                "audio_codec": c.get("audio_codec", ""),
+                                "sample_rate": str(c.get("sample_rate", "")),
+                                "channels": str(c.get("channels", "")),
+                                "raw_format_tags": {"offline_notice": "File physically unmounted; displaying verified metadata from project database."},
+                            }
+                except Exception:
+                    pass
+            raise HTTPException(status_code=404, detail="File not found")
 
+    path = target_path
     import subprocess, json as _json
     from cli.ingest import get_ffprobe_path, detect_camera_info
 
