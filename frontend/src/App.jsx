@@ -146,15 +146,20 @@ const getClipThumbnailUrl = (clip) => {
 
 // ─── Project Folder Tree Node Component ───
 function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDeleteFolder, onReindex }) {
-  const [expanded, setExpanded] = useState(
-    isRoot || ['ingested_raw', 'proxies', 'stills', 'reports', 'mhl', '_quarantine', '_orphans'].includes(node.name)
-  );
+  const isAutoExpanded = isRoot || (Boolean(node && node.name) && ['ingested_raw', 'proxies', 'stills', 'reports', 'mhl', '_quarantine', '_orphans'].includes(node.name));
+  const [expanded, setExpanded] = useState(isAutoExpanded);
 
-  if (!node) return null;
+  if (!node || typeof node !== 'object') return null;
+
+  const nodeName = node.name || 'Unnamed';
+  const nodePath = node.path || '';
+  const nodeSize = node.size || '';
+  const isOrphan = Boolean(node.is_orphan);
+  const isQuarantine = Boolean(node.is_quarantine);
 
   if (node.type === 'directory') {
-    const getFolderIcon = (name, isQuarantine) => {
-      if (isQuarantine || name === '_quarantine' || name === '_orphans') return '📦';
+    const getFolderIcon = (name, isQuar) => {
+      if (isQuar || name === '_quarantine' || name === '_orphans') return '📦';
       if (name === 'ingested_raw') return '📦';
       if (name === 'proxies') return '🎞️';
       if (name === 'stills') return '🖼️';
@@ -174,37 +179,37 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
             cursor: 'pointer', 
             padding: '3px 6px',
             borderRadius: '4px',
-            background: node.is_orphan ? 'rgba(234, 88, 12, 0.12)' : node.is_quarantine ? 'rgba(168, 85, 247, 0.1)' : 'rgba(255,255,255,0.02)',
-            border: node.is_orphan ? '1px dashed rgba(234, 88, 12, 0.4)' : node.is_quarantine ? '1px dashed rgba(168, 85, 247, 0.3)' : '1px solid transparent',
+            background: isOrphan ? 'rgba(234, 88, 12, 0.12)' : isQuarantine ? 'rgba(168, 85, 247, 0.1)' : 'rgba(255,255,255,0.02)',
+            border: isOrphan ? '1px dashed rgba(234, 88, 12, 0.4)' : isQuarantine ? '1px dashed rgba(168, 85, 247, 0.3)' : '1px solid transparent',
             color: '#e4e4e7',
             transition: 'background 0.1s'
           }}
-          onMouseEnter={e => e.currentTarget.style.background = node.is_orphan ? 'rgba(234, 88, 12, 0.2)' : 'rgba(255,255,255,0.06)'}
-          onMouseLeave={e => e.currentTarget.style.background = node.is_orphan ? 'rgba(234, 88, 12, 0.12)' : 'rgba(255,255,255,0.02)'}
-          title={node.path}
+          onMouseEnter={e => e.currentTarget.style.background = isOrphan ? 'rgba(234, 88, 12, 0.2)' : 'rgba(255,255,255,0.06)'}
+          onMouseLeave={e => e.currentTarget.style.background = isOrphan ? 'rgba(234, 88, 12, 0.12)' : 'rgba(255,255,255,0.02)'}
+          title={nodePath}
         >
           <span style={{ fontSize: '0.62rem', color: '#71717a', width: '10px', textAlign: 'center' }}>{expanded ? '▼' : '▶'}</span>
-          <span style={{ fontSize: '0.8rem' }}>{getFolderIcon(node.name, node.is_quarantine)}</span>
-          <span style={{ fontWeight: node.is_orphan ? 700 : 600, color: node.is_orphan ? '#fb923c' : node.is_quarantine ? '#c084fc' : '#f4f4f5', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, fontSize: '0.72rem' }}>
-            {node.name}
+          <span style={{ fontSize: '0.8rem' }}>{getFolderIcon(nodeName, isQuarantine)}</span>
+          <span style={{ fontWeight: isOrphan ? 700 : 600, color: isOrphan ? '#fb923c' : isQuarantine ? '#c084fc' : '#f4f4f5', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, fontSize: '0.72rem' }}>
+            {nodeName}
           </span>
 
-          {node.is_orphan && (
+          {isOrphan && (
             <span style={{ fontSize: '0.55rem', background: '#ea580c', color: '#fff', padding: '1px 4px', borderRadius: '3px', fontWeight: 800, letterSpacing: '0.5px' }}>
               ORPHAN
             </span>
           )}
 
-          {node.is_quarantine && (
+          {isQuarantine && (
             <span style={{ fontSize: '0.55rem', background: '#9333ea', color: '#fff', padding: '1px 4px', borderRadius: '3px', fontWeight: 800 }}>
               QUARANTINE
             </span>
           )}
 
-          {node.size && <span style={{ fontSize: '0.6rem', color: '#71717a', marginRight: '2px' }}>{node.size}</span>}
+          {nodeSize && <span style={{ fontSize: '0.6rem', color: '#71717a', marginRight: '2px' }}>{nodeSize}</span>}
 
           <div style={{ display: 'flex', gap: '2px' }} onClick={e => e.stopPropagation()}>
-            {node.is_orphan && onQuarantine && (
+            {isOrphan && onQuarantine && (
               <button
                 type="button"
                 onClick={() => onQuarantine(node)}
@@ -217,7 +222,7 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
               </button>
             )}
 
-            {node.is_orphan && onReindex && (
+            {isOrphan && onReindex && (
               <button
                 type="button"
                 onClick={() => onReindex(node)}
@@ -230,7 +235,7 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
               </button>
             )}
 
-            {(node.is_orphan || node.is_quarantine) && onDeleteFolder && (
+            {(isOrphan || isQuarantine) && onDeleteFolder && (
               <button
                 type="button"
                 onClick={() => onDeleteFolder(node)}
@@ -243,23 +248,25 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => onReveal(node.path)}
-              title="Open folder in Finder / Explorer"
-              style={{ background: 'none', border: 'none', color: '#71717a', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
-              onMouseEnter={e => e.target.style.color = '#38bdf8'}
-              onMouseLeave={e => e.target.style.color = '#71717a'}
-            >
-              🔍
-            </button>
+            {onReveal && (
+              <button
+                type="button"
+                onClick={() => onReveal(nodePath)}
+                title="Open folder in Finder / Explorer"
+                style={{ background: 'none', border: 'none', color: '#71717a', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
+                onMouseEnter={e => e.target.style.color = '#38bdf8'}
+                onMouseLeave={e => e.target.style.color = '#71717a'}
+              >
+                🔍
+              </button>
+            )}
           </div>
         </div>
-        {expanded && node.children && node.children.length > 0 && (
+        {expanded && Array.isArray(node.children) && node.children.length > 0 && (
           <div style={{ borderLeft: '1px solid rgba(255,255,255,0.08)', marginLeft: '7px', paddingLeft: '3px' }}>
-            {node.children.map((child, idx) => (
+            {node.children.filter(Boolean).map((child, idx) => (
               <FolderTreeNode 
-                key={idx} 
+                key={child?.path || idx} 
                 node={child} 
                 isRoot={false} 
                 onReveal={onReveal} 
@@ -276,6 +283,7 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
 
   // File node
   const getFileIcon = (ext) => {
+    if (!ext) return '📄';
     if (['.braw', '.r3d', '.ari', '.arx', '.crm'].includes(ext)) return '🎥';
     if (['.mov', '.mp4', '.mxf', '.mkv', '.avi'].includes(ext)) return '🎬';
     if (['.jpg', '.jpeg', '.png', '.webp', '.tiff'].includes(ext)) return '🖼️';
@@ -298,28 +306,30 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
         borderRadius: '3px',
         fontSize: '0.68rem',
         cursor: 'default',
-        background: node.is_orphan ? 'rgba(234, 88, 12, 0.08)' : 'transparent'
+        background: isOrphan ? 'rgba(234, 88, 12, 0.08)' : 'transparent'
       }}
-      onMouseEnter={e => e.currentTarget.style.background = node.is_orphan ? 'rgba(234, 88, 12, 0.15)' : 'rgba(255,255,255,0.04)'}
-      onMouseLeave={e => e.currentTarget.style.background = node.is_orphan ? 'rgba(234, 88, 12, 0.08)' : 'transparent'}
-      onDoubleClick={() => onReveal(node.path)}
-      title={`${node.path}\nDouble-click to reveal in Finder / Explorer`}
+      onMouseEnter={e => e.currentTarget.style.background = isOrphan ? 'rgba(234, 88, 12, 0.15)' : 'rgba(255,255,255,0.04)'}
+      onMouseLeave={e => e.currentTarget.style.background = isOrphan ? 'rgba(234, 88, 12, 0.08)' : 'transparent'}
+      onDoubleClick={() => onReveal && onReveal(nodePath)}
+      title={`${nodePath}\nDouble-click to reveal in Finder / Explorer`}
     >
       <span style={{ fontSize: '0.72rem' }}>{getFileIcon(node.ext)}</span>
-      <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, color: node.is_orphan ? '#fb923c' : node.ext === '.mhl' ? '#34d399' : '#d4d4d8' }}>
-        {node.name}
+      <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, color: isOrphan ? '#fb923c' : node.ext === '.mhl' ? '#34d399' : '#d4d4d8' }}>
+        {nodeName}
       </span>
-      {node.size && <span style={{ fontSize: '0.58rem', color: '#71717a', marginRight: '2px' }}>{node.size}</span>}
-      <button
-        type="button"
-        onClick={() => onReveal(node.path)}
-        title="Reveal file in Finder / Explorer"
-        style={{ background: 'none', border: 'none', color: '#71717a', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
-        onMouseEnter={e => e.target.style.color = '#38bdf8'}
-        onMouseLeave={e => e.target.style.color = '#71717a'}
-      >
-        🔍
-      </button>
+      {nodeSize && <span style={{ fontSize: '0.58rem', color: '#71717a', marginRight: '2px' }}>{nodeSize}</span>}
+      {onReveal && (
+        <button
+          type="button"
+          onClick={() => onReveal(nodePath)}
+          title="Reveal file in Finder / Explorer"
+          style={{ background: 'none', border: 'none', color: '#71717a', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
+          onMouseEnter={e => e.target.style.color = '#38bdf8'}
+          onMouseLeave={e => e.target.style.color = '#71717a'}
+        >
+          🔍
+        </button>
+      )}
     </div>
   );
 }
@@ -695,12 +705,19 @@ function App() {
     setLoadingTree(true);
     try {
       const res = await fetch(`http://127.0.0.1:8000/api/project/tree?dest_dir=${encodeURIComponent(dirToFetch)}&max_depth=5`);
-      const data = await res.json();
-      if (data.status === 'ok' && data.tree) {
-        setFolderTree(data.tree);
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.status === 'ok' && data.tree) {
+          setFolderTree(data.tree);
+        } else {
+          setFolderTree(null);
+        }
+      } else {
+        setFolderTree(null);
       }
     } catch (err) {
       console.error("Failed to fetch project tree:", err);
+      setFolderTree(null);
     } finally {
       setLoadingTree(false);
     }
