@@ -437,6 +437,7 @@ class TranscodeRequest(BaseModel):
     proxy_structure: Optional[str] = "flat"
     stills_structure: Optional[str] = "flat"
     skip_existing: Optional[bool] = True
+    selected_cards: Optional[List[str]] = None
     card_lut_map: Optional[dict] = {}
     embed_sync_audio: bool = False
 
