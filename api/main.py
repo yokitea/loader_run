@@ -2033,7 +2033,7 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
     finally:
         PowerAssertionGuard.release(f"Single Transcode {job_id}")
 
-def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, rename_template: str = "{prefix}_{basename}_SC{scene}_SH{shot}", quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None, card_lut_map: dict = None, project_title: str = None, episode: str = None, burn_in_metadata: bool = False):
+def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, rename_template: str = "{prefix}_{basename}_SC{scene}_SH{shot}", quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None, card_lut_map: dict = None, project_title: str = None, episode: str = None, burn_in_metadata: bool = False, embed_sync_audio: bool = False):
     PowerAssertionGuard.acquire(f"Transcode {job_id}")
     try:
         cancel_event = threading.Event()
@@ -2333,8 +2333,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     eta_secs = int(total_eta % 60)
                     job_progress[job_id]["eta"] = f"{eta_mins}m {eta_secs}s"
                         
-                sync_audio_path = c.get("sync_audio_path") if getattr(req, "embed_sync_audio", False) else None
-                sync_offset = c.get("sync_offset", 0.0) if getattr(req, "embed_sync_audio", False) else 0.0
+                sync_audio_path = c.get("sync_audio_path") if embed_sync_audio else None
+                sync_offset = c.get("sync_offset", 0.0) if embed_sync_audio else 0.0
                 
                 # Determine Embedded LUT
                 embedded_lut_path = None
@@ -2844,7 +2844,8 @@ async def start_transcode(req: TranscodeRequest, background_tasks: BackgroundTas
         req.card_lut_map,
         req.project_title,
         req.episode,
-        req.burn_in_metadata
+        req.burn_in_metadata,
+        req.embed_sync_audio
     )
     return {"job_id": job_id}
 
