@@ -4333,10 +4333,7 @@ def get_registered_project_info(dest_dir: str):
             pass
     return registered_cards, registered_clip_paths
 
-def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0, registered_cards = None, registered_clip_paths = None, parent_name = None) -> Optional[dict]:
-    if not os.path.exists(current_path):
-        return None
-    
+def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0, registered_cards: set = None, registered_clip_paths: set = None, parent_name: str = "", is_in_quarantine: bool = False) -> Optional[dict]:
     try:
         stat = os.stat(current_path)
     except Exception:
@@ -4345,10 +4342,13 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
     name = os.path.basename(current_path) or current_path
     norm_path = os.path.normpath(os.path.abspath(current_path))
     
+    is_current_quarantine_root = name in ["_quarantine", "_orphans", "_inbox"]
+    is_current_quarantine = is_in_quarantine or is_current_quarantine_root
+    
     if os.path.isfile(current_path):
         ext = os.path.splitext(name)[1].lower()
         is_orphan_file = False
-        if registered_clip_paths is not None and ext in ['.mp4', '.mov', '.braw', '.mxf', '.r3d', '.ari', '.arx', '.crm']:
+        if not is_current_quarantine and registered_clip_paths is not None and ext in ['.mp4', '.mov', '.braw', '.mxf', '.r3d', '.ari', '.arx', '.crm']:
             if norm_path not in registered_clip_paths and not any(norm_path.startswith(p) for p in registered_clip_paths):
                 is_orphan_file = True
 
@@ -4360,6 +4360,8 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
             "size": format_byte_size(stat.st_size),
             "ext": ext,
             "is_orphan": is_orphan_file,
+            "is_quarantine": is_current_quarantine,
+            "is_quarantine_root": False,
             "modified": int(stat.st_mtime)
         }
         
@@ -4376,7 +4378,7 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
                     # Skip hidden system metadata
                     if entry.name.startswith(".") or entry.name in ["Thumbs.db", "$RECYCLE.BIN", "System Volume Information"]:
                         continue
-                    child_node = build_dir_tree(entry.path, max_depth, current_depth + 1, registered_cards, registered_clip_paths, parent_name=name)
+                    child_node = build_dir_tree(entry.path, max_depth, current_depth + 1, registered_cards, registered_clip_paths, parent_name=name, is_in_quarantine=is_current_quarantine)
                     if child_node:
                         children.append(child_node)
                         total_dir_size += child_node.get("size_bytes", 0)
@@ -4388,11 +4390,9 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
             pass
 
     is_orphan_dir = False
-    if parent_name == "ingested_raw" and registered_cards is not None:
+    if not is_current_quarantine and parent_name == "ingested_raw" and registered_cards is not None:
         if name not in registered_cards:
             is_orphan_dir = True
-
-    is_quarantine_dir = name in ["_quarantine", "_orphans", "_inbox"]
 
     return {
         "name": name,
@@ -4402,7 +4402,8 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
         "size": format_byte_size(total_dir_size),
         "file_count": total_files,
         "is_orphan": is_orphan_dir,
-        "is_quarantine": is_quarantine_dir,
+        "is_quarantine": is_current_quarantine,
+        "is_quarantine_root": is_current_quarantine_root,
         "children": children
     }
 
@@ -4467,6 +4468,36 @@ def quarantine_folder(req: FolderManageRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.post("/api/project/restore_quarantine")
+def restore_quarantine(req: FolderManageRequest):
+    if not req.folder_path or not os.path.exists(req.folder_path):
+        raise HTTPException(status_code=404, detail="Item not found")
+        
+    dest_dir = req.dest_dir or os.path.dirname(os.path.dirname(req.folder_path))
+    ingested_raw_dir = os.path.join(dest_dir, "ingested_raw")
+    os.makedirs(ingested_raw_dir, exist_ok=True)
+    
+    item_name = os.path.basename(req.folder_path)
+    target_path = os.path.join(ingested_raw_dir, item_name)
+    
+    if os.path.exists(target_path):
+        import time
+        target_path = os.path.join(ingested_raw_dir, f"{item_name}_restored_{int(time.time())}")
+        
+    try:
+        shutil.move(req.folder_path, target_path)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to move out of quarantine: {e}")
+        
+    req_reindex = FolderManageRequest(dest_dir=dest_dir, folder_path=target_path)
+    reindex_result = reindex_folder(req_reindex)
+    
+    return {
+        "status": "ok",
+        "new_path": target_path,
+        "added_clips_count": reindex_result.get("added_clips_count", 0)
+    }
+
 @app.post("/api/project/delete_folder")
 def delete_folder(req: FolderManageRequest):
     if not req.folder_path or not os.path.exists(req.folder_path):
@@ -4507,62 +4538,69 @@ def reindex_folder(req: FolderManageRequest):
     existing_clips = meta_data.get("clips", [])
     existing_paths = {os.path.normpath(c.get("ingested_path", "")) for c in existing_clips if c.get("ingested_path")}
     
-    card_name = os.path.basename(req.folder_path)
     video_exts = ('.mp4', '.mov', '.braw', '.mxf', '.r3d', '.ari', '.arx', '.crm')
-    
-    new_clips = []
     from cli.ingest import detect_camera_info, get_ffprobe_path
     
-    for root, _, files in os.walk(req.folder_path):
-        for file in files:
-            if file.lower().endswith(video_exts) and not file.startswith('.'):
-                file_path = os.path.join(root, file)
-                if os.path.normpath(file_path) not in existing_paths:
-                    file_size_bytes = os.path.getsize(file_path)
-                    brand, profile = detect_camera_info(file_path)
+    files_to_process = []
+    if os.path.isfile(req.folder_path):
+        if req.folder_path.lower().endswith(video_exts) and not os.path.basename(req.folder_path).startswith('.'):
+            card_name = os.path.basename(os.path.dirname(req.folder_path))
+            files_to_process.append((req.folder_path, os.path.basename(req.folder_path), card_name))
+    else:
+        card_name = os.path.basename(req.folder_path)
+        for root, _, files in os.walk(req.folder_path):
+            for file in files:
+                if file.lower().endswith(video_exts) and not file.startswith('.'):
+                    files_to_process.append((os.path.join(root, file), file, card_name))
                     
-                    duration_sec = 0.0
-                    fps = 25.0
-                    resolution = "1920x1080"
-                    timecode = "00:00:00:00"
-                    
-                    try:
-                        ffprobe = get_ffprobe_path()
-                        r = subprocess.run([ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", file_path], capture_output=True, text=True, timeout=5)
-                        if r.stdout:
-                            probe_data = json.loads(r.stdout)
-                            duration_sec = float(probe_data.get("format", {}).get("duration", 0))
-                            for s in probe_data.get("streams", []):
-                                if s.get("codec_type") == "video":
-                                    resolution = f"{s.get('width', 1920)}x{s.get('height', 1080)}"
-                                    r_fps = s.get("r_frame_rate", "25/1")
-                                    if "/" in r_fps:
-                                        num, den = r_fps.split("/")
-                                        fps = float(num) / float(den) if float(den) > 0 else 25.0
-                                    break
-                    except Exception:
-                        pass
-                        
-                    clip_obj = {
-                        "name": file,
-                        "card": card_name,
-                        "ingested_path": file_path,
-                        "size_bytes": file_size_bytes,
-                        "size_mb": round(file_size_bytes / 1024 / 1024, 1),
-                        "duration_seconds": round(duration_sec, 2),
-                        "fps": round(fps, 3),
-                        "resolution": resolution,
-                        "timecode": timecode,
-                        "camera_brand": brand,
-                        "log_profile": profile,
-                        "scene": "",
-                        "shot": "",
-                        "take": "",
-                        "rating": "OK",
-                        "status": "ready"
-                    }
-                    new_clips.append(clip_obj)
-                    
+    new_clips = []
+    for file_path, file_name, c_name in files_to_process:
+        if os.path.normpath(file_path) not in existing_paths:
+            file_size_bytes = os.path.getsize(file_path)
+            brand, profile = detect_camera_info(file_path)
+            
+            duration_sec = 0.0
+            fps = 25.0
+            resolution = "1920x1080"
+            timecode = "00:00:00:00"
+            
+            try:
+                ffprobe = get_ffprobe_path()
+                r = subprocess.run([ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", file_path], capture_output=True, text=True, timeout=5)
+                if r.stdout:
+                    probe_data = json.loads(r.stdout)
+                    duration_sec = float(probe_data.get("format", {}).get("duration", 0))
+                    for s in probe_data.get("streams", []):
+                        if s.get("codec_type") == "video":
+                            resolution = f"{s.get('width', 1920)}x{s.get('height', 1080)}"
+                            r_fps = s.get("r_frame_rate", "25/1")
+                            if "/" in r_fps:
+                                num, den = r_fps.split("/")
+                                fps = float(num) / float(den) if float(den) > 0 else 25.0
+                            break
+            except Exception:
+                pass
+                
+            clip_obj = {
+                "name": file_name,
+                "card": c_name if c_name not in ["_quarantine", "ingested_raw"] else os.path.basename(dest_dir),
+                "ingested_path": file_path,
+                "size_bytes": file_size_bytes,
+                "size_mb": round(file_size_bytes / 1024 / 1024, 1),
+                "duration_seconds": round(duration_sec, 2),
+                "fps": round(fps, 3),
+                "resolution": resolution,
+                "timecode": timecode,
+                "camera_brand": brand,
+                "log_profile": profile,
+                "scene": "",
+                "shot": "",
+                "take": "",
+                "rating": "OK",
+                "status": "ready"
+            }
+            new_clips.append(clip_obj)
+            
     if new_clips:
         meta_data["clips"] = existing_clips + new_clips
         with open(meta_file, "w", encoding="utf-8") as f:
