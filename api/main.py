@@ -4304,6 +4304,106 @@ def serve_workspace_file(b64_dest_dir: str, rest_of_path: str):
         
     return FileResponse(file_path)
 
+def format_byte_size(bytes_size: int) -> str:
+    if bytes_size < 1024:
+        return f"{bytes_size} B"
+    elif bytes_size < 1024 * 1024:
+        return f"{bytes_size / 1024:.1f} KB"
+    elif bytes_size < 1024 * 1024 * 1024:
+        return f"{bytes_size / (1024 * 1024):.1f} MB"
+    else:
+        return f"{bytes_size / (1024 * 1024 * 1024):.2f} GB"
+
+def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0) -> Optional[dict]:
+    if not os.path.exists(current_path):
+        return None
+    
+    try:
+        stat = os.stat(current_path)
+    except Exception:
+        return None
+        
+    name = os.path.basename(current_path) or current_path
+    
+    if os.path.isfile(current_path):
+        ext = os.path.splitext(name)[1].lower()
+        return {
+            "name": name,
+            "path": current_path,
+            "type": "file",
+            "size_bytes": stat.st_size,
+            "size": format_byte_size(stat.st_size),
+            "ext": ext,
+            "modified": int(stat.st_mtime)
+        }
+        
+    children = []
+    total_dir_size = 0
+    total_files = 0
+    
+    if current_depth < max_depth:
+        try:
+            with os.scandir(current_path) as entries:
+                # Sort: directories first, then alphabetical
+                sorted_entries = sorted(entries, key=lambda e: (not e.is_dir(), e.name.lower()))
+                for entry in sorted_entries:
+                    # Skip hidden system metadata
+                    if entry.name.startswith(".") or entry.name in ["Thumbs.db", "$RECYCLE.BIN", "System Volume Information"]:
+                        continue
+                    child_node = build_dir_tree(entry.path, max_depth, current_depth + 1)
+                    if child_node:
+                        children.append(child_node)
+                        total_dir_size += child_node.get("size_bytes", 0)
+                        if child_node.get("type") == "file":
+                            total_files += 1
+                        else:
+                            total_files += child_node.get("file_count", 0)
+        except (PermissionError, FileNotFoundError):
+            pass
+
+    return {
+        "name": name,
+        "path": current_path,
+        "type": "directory",
+        "size_bytes": total_dir_size,
+        "size": format_byte_size(total_dir_size),
+        "file_count": total_files,
+        "children": children
+    }
+
+@app.get("/api/project/tree")
+def get_project_tree(dest_dir: str, max_depth: int = 5):
+    if not dest_dir or not os.path.exists(dest_dir):
+        raise HTTPException(status_code=404, detail="Project destination directory not found")
+    tree = build_dir_tree(dest_dir, max_depth=max_depth)
+    return {"status": "ok", "tree": tree}
+
+class RevealPathRequest(BaseModel):
+    path: str
+
+@app.post("/api/system/reveal_in_finder")
+def reveal_in_finder(req: RevealPathRequest):
+    target_path = req.path
+    if not target_path or not os.path.exists(target_path):
+        raise HTTPException(status_code=404, detail="Target path not found")
+        
+    try:
+        if sys.platform == "darwin":
+            if os.path.isfile(target_path):
+                subprocess.Popen(["open", "-R", target_path])
+            else:
+                subprocess.Popen(["open", target_path])
+        elif sys.platform == "win32":
+            if os.path.isfile(target_path):
+                subprocess.Popen(f'explorer /select,"{os.path.abspath(target_path)}"')
+            else:
+                os.startfile(target_path)
+        else:
+            subprocess.Popen(["xdg-open", os.path.dirname(target_path) if os.path.isfile(target_path) else target_path])
+        return {"status": "ok", "revealed": target_path}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 frontend_dist = os.path.join(get_base_path(), "frontend", "dist")
 if os.path.exists(frontend_dist):
     from fastapi.responses import FileResponse

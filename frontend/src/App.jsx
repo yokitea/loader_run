@@ -144,6 +144,123 @@ const getClipThumbnailUrl = (clip) => {
   return p ? `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(p)}` : '';
 };
 
+// ─── Project Folder Tree Node Component ───
+function FolderTreeNode({ node, isRoot = false, onReveal }) {
+  const [expanded, setExpanded] = useState(
+    isRoot || ['ingested_raw', 'proxies', 'stills', 'reports', 'mhl'].includes(node.name)
+  );
+
+  if (!node) return null;
+
+  if (node.type === 'directory') {
+    const getFolderIcon = (name) => {
+      if (name === 'ingested_raw') return '📦';
+      if (name === 'proxies') return '🎞️';
+      if (name === 'stills') return '🖼️';
+      if (name === 'reports') return '📄';
+      if (name === 'mhl') return '🛡️';
+      return '📁';
+    };
+
+    return (
+      <div style={{ marginLeft: isRoot ? 0 : '10px', marginTop: '2px' }}>
+        <div 
+          onClick={() => setExpanded(!expanded)}
+          style={{ 
+            display: 'flex', 
+            alignItems: 'center', 
+            gap: '5px', 
+            cursor: 'pointer', 
+            padding: '3px 6px',
+            borderRadius: '4px',
+            background: 'rgba(255,255,255,0.02)',
+            color: '#e4e4e7',
+            transition: 'background 0.1s'
+          }}
+          onMouseEnter={e => e.currentTarget.style.background = 'rgba(255,255,255,0.06)'}
+          onMouseLeave={e => e.currentTarget.style.background = 'rgba(255,255,255,0.02)'}
+          title={node.path}
+        >
+          <span style={{ fontSize: '0.62rem', color: '#71717a', width: '10px', textAlign: 'center' }}>{expanded ? '▼' : '▶'}</span>
+          <span style={{ fontSize: '0.8rem' }}>{getFolderIcon(node.name)}</span>
+          <span style={{ fontWeight: 600, color: '#f4f4f5', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, fontSize: '0.72rem' }}>
+            {node.name}
+          </span>
+          {node.size && <span style={{ fontSize: '0.6rem', color: '#71717a', marginRight: '3px' }}>{node.size}</span>}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onReveal(node.path);
+            }}
+            title="Open folder in Finder / Explorer"
+            style={{ background: 'none', border: 'none', color: '#71717a', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
+            onMouseEnter={e => e.target.style.color = '#38bdf8'}
+            onMouseLeave={e => e.target.style.color = '#71717a'}
+          >
+            🔍
+          </button>
+        </div>
+        {expanded && node.children && node.children.length > 0 && (
+          <div style={{ borderLeft: '1px solid rgba(255,255,255,0.08)', marginLeft: '7px', paddingLeft: '3px' }}>
+            {node.children.map((child, idx) => (
+              <FolderTreeNode key={idx} node={child} isRoot={false} onReveal={onReveal} />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // File node
+  const getFileIcon = (ext) => {
+    if (['.braw', '.r3d', '.ari', '.arx', '.crm'].includes(ext)) return '🎥';
+    if (['.mov', '.mp4', '.mxf', '.mkv', '.avi'].includes(ext)) return '🎬';
+    if (['.jpg', '.jpeg', '.png', '.webp', '.tiff'].includes(ext)) return '🖼️';
+    if (['.pdf', '.html', '.csv', '.xml', '.fcpxml'].includes(ext)) return '📄';
+    if (ext === '.mhl') return '🛡️';
+    if (ext === '.json') return '⚙️';
+    if (ext === '.cube') return '🎨';
+    return '📄';
+  };
+
+  return (
+    <div 
+      style={{ 
+        marginLeft: '12px', 
+        padding: '2px 5px', 
+        display: 'flex', 
+        alignItems: 'center', 
+        gap: '5px',
+        color: '#a1a1aa',
+        borderRadius: '3px',
+        fontSize: '0.68rem',
+        cursor: 'default'
+      }}
+      onMouseEnter={e => e.currentTarget.style.background = 'rgba(255,255,255,0.04)'}
+      onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
+      onDoubleClick={() => onReveal(node.path)}
+      title={`${node.path}\nDouble-click to reveal in Finder / Explorer`}
+    >
+      <span style={{ fontSize: '0.72rem' }}>{getFileIcon(node.ext)}</span>
+      <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, color: node.ext === '.mhl' ? '#34d399' : '#d4d4d8' }}>
+        {node.name}
+      </span>
+      {node.size && <span style={{ fontSize: '0.58rem', color: '#71717a', marginRight: '2px' }}>{node.size}</span>}
+      <button
+        type="button"
+        onClick={() => onReveal(node.path)}
+        title="Reveal file in Finder / Explorer"
+        style={{ background: 'none', border: 'none', color: '#71717a', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
+        onMouseEnter={e => e.target.style.color = '#38bdf8'}
+        onMouseLeave={e => e.target.style.color = '#71717a'}
+      >
+        🔍
+      </button>
+    </div>
+  );
+}
+
 function App() {
   const urlParams = new URLSearchParams(window.location.search)
   const isPlayer = urlParams.get('player') === 'true'
@@ -504,6 +621,38 @@ function App() {
   const [newProjectEpisode, setNewProjectEpisode] = useState('')
   const [newProjectBaseDir, setNewProjectBaseDir] = useState('')
   const [isMovingClips, setIsMovingClips] = useState(false)
+  const [folderTree, setFolderTree] = useState(null)
+  const [folderTreeOpen, setFolderTreeOpen] = useState(false)
+  const [loadingTree, setLoadingTree] = useState(false)
+
+  const fetchProjectTree = async (targetDir = destDir) => {
+    if (!targetDir) return;
+    setLoadingTree(true);
+    try {
+      const res = await fetch(`http://127.0.0.1:8000/api/project/tree?dest_dir=${encodeURIComponent(targetDir)}&max_depth=5`);
+      const data = await res.json();
+      if (data.status === 'ok' && data.tree) {
+        setFolderTree(data.tree);
+      }
+    } catch (err) {
+      console.error("Failed to fetch project tree:", err);
+    } finally {
+      setLoadingTree(false);
+    }
+  };
+
+  const revealInFinder = async (targetPath) => {
+    if (!targetPath) return;
+    try {
+      await fetch('http://127.0.0.1:8000/api/system/reveal_in_finder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: targetPath })
+      });
+    } catch (err) {
+      console.error("Failed to reveal path in Finder:", err);
+    }
+  };
   
   useEffect(() => {
     fetch('http://127.0.0.1:8000/api/trial-status')
@@ -1587,6 +1736,7 @@ function App() {
           const audioDirs = (fsData.items || []).filter(i => i.is_dir).map(i => i.name)
           setAudioCards(audioDirs)
         }
+        fetchProjectTree(dir)
       } catch (e) { /* ingested_audio may not exist yet */ }
     } catch (e) {
       console.error(e)
@@ -2511,6 +2661,68 @@ function App() {
                 </button>
               </div>
             ))}
+          </div>
+        )}
+
+        {/* PROJECT FOLDER EXPLORER ACCORDION */}
+        {destDir && (
+          <div className="project-tree-section" style={{ borderBottom: '1px solid var(--border-color)', background: 'rgba(0,0,0,0.15)' }}>
+            <div 
+              onClick={() => {
+                const nextState = !folderTreeOpen;
+                setFolderTreeOpen(nextState);
+                if (nextState) fetchProjectTree(destDir);
+              }}
+              style={{
+                padding: '0.6rem 1rem',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                cursor: 'pointer',
+                userSelect: 'none',
+                background: folderTreeOpen ? 'rgba(232, 106, 37, 0.08)' : 'transparent',
+                transition: 'background 0.15s'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span style={{ fontSize: '0.65rem', color: folderTreeOpen ? '#e86a25' : '#9ca3af' }}>{folderTreeOpen ? '▼' : '▶'}</span>
+                <span style={{ fontSize: '0.68rem', fontWeight: 800, letterSpacing: '1px', color: folderTreeOpen ? '#f4f4f5' : '#9ca3af' }}>PROJECT EXPLORER</span>
+              </div>
+              <div style={{ display: 'flex', gap: '4px' }} onClick={e => e.stopPropagation()}>
+                <button
+                  type="button"
+                  onClick={() => fetchProjectTree(destDir)}
+                  title="Refresh folder tree"
+                  style={{ background: 'none', border: 'none', color: '#9ca3af', cursor: 'pointer', fontSize: '0.75rem', padding: '2px 4px' }}
+                  onMouseEnter={e => e.target.style.color = '#fff'}
+                  onMouseLeave={e => e.target.style.color = '#9ca3af'}
+                >
+                  🔄
+                </button>
+                <button
+                  type="button"
+                  onClick={() => revealInFinder(destDir)}
+                  title="Reveal project folder in Finder / Explorer"
+                  style={{ background: 'none', border: 'none', color: '#9ca3af', cursor: 'pointer', fontSize: '0.75rem', padding: '2px 4px' }}
+                  onMouseEnter={e => e.target.style.color = '#38bdf8'}
+                  onMouseLeave={e => e.target.style.color = '#9ca3af'}
+                >
+                  🔍
+                </button>
+              </div>
+            </div>
+
+            {folderTreeOpen && (
+              <div style={{ padding: '0.5rem', maxHeight: '220px', overflowY: 'auto', fontSize: '0.72rem', background: '#121214', borderTop: '1px solid rgba(255,255,255,0.05)' }}>
+                {loadingTree ? (
+                  <div style={{ color: '#6b7280', padding: '8px', textAlign: 'center', fontStyle: 'italic', fontSize: '0.7rem' }}>Loading folder tree...</div>
+                ) : folderTree ? (
+                  <FolderTreeNode node={folderTree} isRoot={true} onReveal={revealInFinder} />
+                ) : (
+                  <div style={{ color: '#6b7280', padding: '8px', textAlign: 'center', fontSize: '0.7rem' }}>No files found in destination</div>
+                )}
+              </div>
+            )}
           </div>
         )}
         
