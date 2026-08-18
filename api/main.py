@@ -4474,21 +4474,43 @@ def restore_quarantine(req: FolderManageRequest):
         raise HTTPException(status_code=404, detail="Item not found")
         
     dest_dir = req.dest_dir or os.path.dirname(os.path.dirname(req.folder_path))
+    quarantine_dir = os.path.join(dest_dir, "_quarantine")
     ingested_raw_dir = os.path.join(dest_dir, "ingested_raw")
     os.makedirs(ingested_raw_dir, exist_ok=True)
     
-    item_name = os.path.basename(req.folder_path)
-    target_path = os.path.join(ingested_raw_dir, item_name)
+    # Calculate relative path from _quarantine/ to preserve card subfolder structure!
+    try:
+        rel_path = os.path.relpath(req.folder_path, quarantine_dir)
+    except Exception:
+        rel_path = os.path.basename(req.folder_path)
+        
+    if rel_path.startswith("..") or rel_path == ".":
+        rel_path = os.path.basename(req.folder_path)
+        
+    target_path = os.path.join(ingested_raw_dir, rel_path)
     
+    # Collision handling: If destination already exists (e.g. Card re-ingested under same name)
     if os.path.exists(target_path):
-        import time
-        target_path = os.path.join(ingested_raw_dir, f"{item_name}_restored_{int(time.time())}")
+        target_parent = os.path.dirname(target_path)
+        base_item_name = os.path.basename(target_path)
+        if os.path.isfile(req.folder_path):
+            name_part, ext_part = os.path.splitext(base_item_name)
+        else:
+            name_part, ext_part = base_item_name, ""
+            
+        counter = 1
+        while os.path.exists(os.path.join(target_parent, f"{name_part}-{counter}{ext_part}")):
+            counter += 1
+        target_path = os.path.join(target_parent, f"{name_part}-{counter}{ext_part}")
+    else:
+        os.makedirs(os.path.dirname(target_path), exist_ok=True)
         
     try:
         shutil.move(req.folder_path, target_path)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to move out of quarantine: {e}")
         
+    # Automatically re-index the restored folder/file & generate still thumbnails
     req_reindex = FolderManageRequest(dest_dir=dest_dir, folder_path=target_path)
     reindex_result = reindex_folder(req_reindex)
     
@@ -4536,55 +4558,104 @@ def reindex_folder(req: FolderManageRequest):
         meta_data = json.load(f)
         
     existing_clips = meta_data.get("clips", [])
-    existing_paths = {os.path.normpath(c.get("ingested_path", "")) for c in existing_clips if c.get("ingested_path")}
-    
     video_exts = ('.mp4', '.mov', '.braw', '.mxf', '.r3d', '.ari', '.arx', '.crm')
-    from cli.ingest import detect_camera_info, get_ffprobe_path
+    from cli.ingest import detect_camera_info, get_ffprobe_path, extract_quick_thumbnail
     
     files_to_process = []
     if os.path.isfile(req.folder_path):
         if req.folder_path.lower().endswith(video_exts) and not os.path.basename(req.folder_path).startswith('.'):
-            card_name = os.path.basename(os.path.dirname(req.folder_path))
-            files_to_process.append((req.folder_path, os.path.basename(req.folder_path), card_name))
+            parent_dir = os.path.basename(os.path.dirname(req.folder_path))
+            c_name = parent_dir if parent_dir not in ["_quarantine", "ingested_raw"] else os.path.basename(dest_dir)
+            files_to_process.append((req.folder_path, os.path.basename(req.folder_path), c_name))
     else:
-        card_name = os.path.basename(req.folder_path)
         for root, _, files in os.walk(req.folder_path):
+            parent_dir = os.path.basename(root)
+            c_name = parent_dir if parent_dir not in ["_quarantine", "ingested_raw"] else os.path.basename(req.folder_path)
             for file in files:
                 if file.lower().endswith(video_exts) and not file.startswith('.'):
-                    files_to_process.append((os.path.join(root, file), file, card_name))
+                    files_to_process.append((os.path.join(root, file), file, c_name))
                     
-    new_clips = []
+    added_count = 0
+    updated_count = 0
+    
     for file_path, file_name, c_name in files_to_process:
-        if os.path.normpath(file_path) not in existing_paths:
-            file_size_bytes = os.path.getsize(file_path)
-            brand, profile = detect_camera_info(file_path)
+        norm_fp = os.path.normpath(file_path)
+        file_size_bytes = os.path.getsize(file_path)
+        brand, profile = detect_camera_info(file_path)
+        
+        duration_sec = 0.0
+        fps = 25.0
+        resolution = "1920x1080"
+        timecode = "00:00:00:00"
+        
+        try:
+            ffprobe = get_ffprobe_path()
+            r = subprocess.run([ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", file_path], capture_output=True, text=True, timeout=5)
+            if r.stdout:
+                probe_data = json.loads(r.stdout)
+                duration_sec = float(probe_data.get("format", {}).get("duration", 0))
+                for s in probe_data.get("streams", []):
+                    if s.get("codec_type") == "video":
+                        resolution = f"{s.get('width', 1920)}x{s.get('height', 1080)}"
+                        r_fps = s.get("r_frame_rate", "25/1")
+                        if "/" in r_fps:
+                            num, den = r_fps.split("/")
+                            fps = float(num) / float(den) if float(den) > 0 else 25.0
+                        break
+        except Exception:
+            pass
             
-            duration_sec = 0.0
-            fps = 25.0
-            resolution = "1920x1080"
-            timecode = "00:00:00:00"
-            
+        # Generate still thumbnail in stills/<CardName>/<ClipName>_Still.jpg
+        stills_card_dir = os.path.join(dest_dir, "stills", c_name)
+        os.makedirs(stills_card_dir, exist_ok=True)
+        base_name_no_ext = os.path.splitext(file_name)[0]
+        still_target = os.path.join(stills_card_dir, f"{base_name_no_ext}_Still.jpg")
+        
+        if not os.path.exists(still_target) or os.path.getsize(still_target) == 0:
             try:
-                ffprobe = get_ffprobe_path()
-                r = subprocess.run([ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", file_path], capture_output=True, text=True, timeout=5)
-                if r.stdout:
-                    probe_data = json.loads(r.stdout)
-                    duration_sec = float(probe_data.get("format", {}).get("duration", 0))
-                    for s in probe_data.get("streams", []):
-                        if s.get("codec_type") == "video":
-                            resolution = f"{s.get('width', 1920)}x{s.get('height', 1080)}"
-                            r_fps = s.get("r_frame_rate", "25/1")
-                            if "/" in r_fps:
-                                num, den = r_fps.split("/")
-                                fps = float(num) / float(den) if float(den) > 0 else 25.0
-                            break
-            except Exception:
-                pass
+                extract_quick_thumbnail(file_path, still_target, duration_sec, camera_brand=brand)
+            except Exception as e:
+                logger.warning(f"Could not generate quick still for {file_name}: {e}")
                 
-            clip_obj = {
+        still_path_val = still_target if os.path.exists(still_target) else ""
+        
+        # De-duplication match in existing_clips:
+        # Match if: exact ingested_path OR same name + same card OR same name where old ingested_path is missing on disk
+        matched_clip = None
+        for c in existing_clips:
+            c_ingested = os.path.normpath(c.get("ingested_path", ""))
+            if c_ingested == norm_fp:
+                matched_clip = c
+                break
+            if c.get("name") == file_name and c.get("card") == c_name:
+                matched_clip = c
+                break
+            if c.get("name") == file_name and not os.path.exists(c.get("ingested_path", "")):
+                matched_clip = c
+                break
+                
+        if matched_clip:
+            # Update existing clip in-place to prevent duplication
+            matched_clip["ingested_path"] = file_path
+            matched_clip["card"] = c_name
+            matched_clip["size_bytes"] = file_size_bytes
+            matched_clip["size_mb"] = round(file_size_bytes / 1024 / 1024, 1)
+            matched_clip["duration_seconds"] = round(duration_sec, 2)
+            matched_clip["fps"] = round(fps, 3)
+            matched_clip["resolution"] = resolution
+            if not matched_clip.get("still_path") or not os.path.exists(matched_clip.get("still_path", "")):
+                matched_clip["still_path"] = still_path_val
+                matched_clip["ingest_still_path"] = still_path_val
+            matched_clip["status"] = "ready"
+            updated_count += 1
+        else:
+            # Add new clip
+            new_clip_obj = {
                 "name": file_name,
-                "card": c_name if c_name not in ["_quarantine", "ingested_raw"] else os.path.basename(dest_dir),
+                "card": c_name,
                 "ingested_path": file_path,
+                "still_path": still_path_val,
+                "ingest_still_path": still_path_val,
                 "size_bytes": file_size_bytes,
                 "size_mb": round(file_size_bytes / 1024 / 1024, 1),
                 "duration_seconds": round(duration_sec, 2),
@@ -4599,14 +4670,89 @@ def reindex_folder(req: FolderManageRequest):
                 "rating": "OK",
                 "status": "ready"
             }
-            new_clips.append(clip_obj)
+            existing_clips.append(new_clip_obj)
+            added_count += 1
             
-    if new_clips:
-        meta_data["clips"] = existing_clips + new_clips
-        with open(meta_file, "w", encoding="utf-8") as f:
-            json.dump(meta_data, f, indent=2)
+    # Clean up duplicate entries in existing_clips (keep only unique (name, card, size_bytes))
+    seen_unique = set()
+    cleaned_clips = []
+    for c in existing_clips:
+        key = (c.get("name"), c.get("card"), c.get("size_bytes"))
+        if key not in seen_unique:
+            seen_unique.add(key)
+            # Check if still_path is missing but video file exists on disk -> regenerate still!
+            c_still = c.get("still_path") or c.get("ingest_still_path")
+            c_video = c.get("ingested_path") or c.get("original_path")
+            if (not c_still or not os.path.exists(c_still)) and c_video and os.path.exists(c_video):
+                c_card = c.get("card") or os.path.basename(dest_dir)
+                stills_card_dir = os.path.join(dest_dir, "stills", c_card)
+                os.makedirs(stills_card_dir, exist_ok=True)
+                base_name_no_ext = os.path.splitext(c.get("name", "clip"))[0]
+                still_target = os.path.join(stills_card_dir, f"{base_name_no_ext}_Still.jpg")
+                if not os.path.exists(still_target) or os.path.getsize(still_target) == 0:
+                    try:
+                        extract_quick_thumbnail(c_video, still_target, c.get("duration_seconds", 0.0), camera_brand=c.get("camera_brand"))
+                    except Exception:
+                        pass
+                if os.path.exists(still_target):
+                    c["still_path"] = still_target
+                    c["ingest_still_path"] = still_target
+            cleaned_clips.append(c)
             
-    return {"status": "ok", "added_clips_count": len(new_clips)}
+    meta_data["clips"] = cleaned_clips
+    with open(meta_file, "w", encoding="utf-8") as f:
+        json.dump(meta_data, f, indent=2)
+        
+    return {"status": "ok", "added_clips_count": added_count, "updated_clips_count": updated_count}
+
+@app.post("/api/project/regenerate_stills")
+def regenerate_stills(req: FolderManageRequest):
+    """Regenerates missing thumbnails and cleans duplicates across the entire project."""
+    dest_dir = req.dest_dir
+    meta_file = os.path.join(dest_dir, "metadata.json")
+    if not os.path.exists(meta_file):
+        raise HTTPException(status_code=404, detail="metadata.json not found")
+        
+    with open(meta_file, "r", encoding="utf-8") as f:
+        meta_data = json.load(f)
+        
+    from cli.ingest import extract_quick_thumbnail
+    seen_unique = set()
+    cleaned_clips = []
+    fixed_stills_count = 0
+    
+    for c in meta_data.get("clips", []):
+        key = (c.get("name"), c.get("card"), c.get("size_bytes"))
+        if key in seen_unique:
+            continue
+        seen_unique.add(key)
+        
+        c_still = c.get("still_path") or c.get("ingest_still_path")
+        c_video = c.get("ingested_path") or c.get("original_path")
+        
+        if (not c_still or not os.path.exists(c_still)) and c_video and os.path.exists(c_video):
+            c_card = c.get("card") or os.path.basename(dest_dir)
+            stills_card_dir = os.path.join(dest_dir, "stills", c_card)
+            os.makedirs(stills_card_dir, exist_ok=True)
+            base_name_no_ext = os.path.splitext(c.get("name", "clip"))[0]
+            still_target = os.path.join(stills_card_dir, f"{base_name_no_ext}_Still.jpg")
+            
+            try:
+                extract_quick_thumbnail(c_video, still_target, c.get("duration_seconds", 0.0), camera_brand=c.get("camera_brand"))
+                if os.path.exists(still_target) and os.path.getsize(still_target) > 0:
+                    c["still_path"] = still_target
+                    c["ingest_still_path"] = still_target
+                    fixed_stills_count += 1
+            except Exception as e:
+                logger.warning(f"Error regenerating still for {c.get('name')}: {e}")
+                
+        cleaned_clips.append(c)
+        
+    meta_data["clips"] = cleaned_clips
+    with open(meta_file, "w", encoding="utf-8") as f:
+        json.dump(meta_data, f, indent=2)
+        
+    return {"status": "ok", "fixed_stills_count": fixed_stills_count, "total_clips": len(cleaned_clips)}
 
 frontend_dist = os.path.join(get_base_path(), "frontend", "dist")
 if os.path.exists(frontend_dist):

@@ -889,6 +889,28 @@ function App() {
     }
   };
 
+  const handleRegenerateStills = async () => {
+    if (!destDir) return;
+    try {
+      const res = await fetch('http://127.0.0.1:8000/api/project/regenerate_stills', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dest_dir: destDir, folder_path: destDir })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        await showAlert(`Recovered ${data.fixed_stills_count || 0} missing thumbnails and cleaned duplicates.`);
+        loadMetadata(destDir);
+        fetchProjectTree(destDir);
+      } else {
+        await showAlert(`Failed to sync stills: ${data.detail || 'Unknown error'}`);
+      }
+    } catch (e) {
+      console.error(e);
+      await showAlert(`Error syncing stills: ${e.message}`);
+    }
+  };
+
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     try {
       const stored = localStorage.getItem("sidebarWidth");
@@ -4645,6 +4667,19 @@ function App() {
                           ✕ Reset
                         </button>
                       )}
+
+                      {/* Sync Stills & Deduplicate Button */}
+                      <button
+                        type="button"
+                        onClick={handleRegenerateStills}
+                        className="btn btn-secondary"
+                        title="Re-extract missing thumbnails and clean up duplicate clip entries across the project"
+                        style={{ height: '36px', fontSize: '0.75rem', padding: '0 12px', background: '#1e293b', color: '#38bdf8', border: '1px solid #0284c7' }}
+                        onMouseEnter={e => { e.currentTarget.style.background = '#0284c7'; e.currentTarget.style.color = '#fff'; }}
+                        onMouseLeave={e => { e.currentTarget.style.background = '#1e293b'; e.currentTarget.style.color = '#38bdf8'; }}
+                      >
+                        🔄 Sync Stills
+                      </button>
                     </div>
 
                     {/* Bottom Row: Card Pills */}
