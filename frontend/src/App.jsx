@@ -2424,7 +2424,7 @@ function App() {
           }}></div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{
-              fontSize: '0.7rem',
+              fontSize: '0.72rem',
               fontWeight: 800,
               letterSpacing: '0.5px',
               color: isGlobalBusy && (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
@@ -2437,19 +2437,20 @@ function App() {
                 ? '⏳ FLUSHING USB CACHE'
                 : isGlobalBusy
                   ? '⚡ DISK I/O ACTIVE'
-                  : '🟢 DISK IDLE (SAFE)'}
+                  : '🟢 DISK IDLE'}
             </div>
-            <div style={{
-              fontSize: '0.62rem',
-              color: '#9ca3af',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis'
-            }}>
-              {isGlobalBusy
-                ? (progressState?.description || 'Writing to storage...')
-                : 'Storage safe to read / eject'}
-            </div>
+            {isGlobalBusy && (
+              <div style={{
+                fontSize: '0.62rem',
+                color: '#9ca3af',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                marginTop: '1px'
+              }}>
+                {progressState?.description || 'Writing to storage...'}
+              </div>
+            )}
           </div>
         </div>
         
