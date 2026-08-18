@@ -140,10 +140,24 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [ ] **Export 3D LUT (.cube)**: Export grading menjadi file `.cube` 33x33x33 / 65x65x65.
 - [ ] **3-Point Marker Bridge ke SpeedFlow (Instant Rough-Cut)**: Poster frame (`P`), Mark In (`I`), Mark Out (`O`).
 - [ ] **NLE Pro Keyboard-First Navigation**: `J - K - L` Shuttle Playback, `Space`, Arrow frame-step.
-- [ ] **Broadcast Monitor Live Output (DeckLink / UltraStudio SDI & HDMI)**:
-  - Integrasi native Blackmagic Desktop Video API / DeckLink SDK untuk mengirimkan *clean video feed* 10-bit/12-bit uncompressed langsung ke broadcast monitor (Sony BVM, Flanders Scientific, SmallHD) via SDI/HDMI tanpa terpengaruh oleh *OS color management / ICC profiles*.
+- [ ] Live preview on Broadcast Monitor via Decklink and other profesional Video Output 
 
-### 2. Multi-Theme Suite & Pro Slate Grey Mode
+### 2. Professional Camera IDT & Two-Stage Color Science (Exposure Restoration First, Looks Second)
+- [ ] **Pre-bundled Official Camera Technical 3D LUT Library (Zero-Setup Out-of-the-Box)**:
+  - **ARRI**: LogC3 & LogC4 (Reveal Color Science) $\to$ Rec.709
+  - **Sony**: S-Log3 / S-Gamut3.Cine $\to$ s709 & LC-709TypeA
+  - **RED**: Log3G10 / REDWideGamutRGB $\to$ IPP2 Rec.709
+  - **Blackmagic**: BMDFILM Gen5 $\to$ Extended Video / Rec.709
+  - **Canon**: C-Log2 & C-Log3 (Cinema Gamut) $\to$ Rec.709
+  - **Panasonic / DJI / Fuji / Nikon**: V-Log, D-Log, F-Log2, N-Log $\to$ Rec.709
+- [ ] **Field Exposure Restoration & Pre-LUT CDL Balance (Stops $\pm 2$ EV, Slope/Offset/Power)**:
+  - Restorasi exposure cepat di domain Log SEBELUM dikonversi ke Rec.709/Creative Look. Mencegah *crushed shadow*, *muddy skin tones*, dan *clipping*.
+- [ ] **2-Stage Dual-Slot Color Pipeline**:
+  - `[Slot 1: Auto-Detected Technical Camera IDT (Rec.709)]` $\to$ `[Slot 2: Creative Show Look / Film Print Emulation (Opsional)]`.
+- [ ] **ASC CDL & DaVinci Resolve Grade Sync (`.cdl` / `.edl` CDL metadata tags)**:
+  - Ekspor parameter koreksi exposure & balance lapangan langsung ke studio Colorist DaVinci Resolve secara non-destruktif.
+
+### 3. Multi-Theme Suite & Pro Slate Grey Mode
 - [ ] **Pro Slate Grey Theme (`#202023` / `#2a2a2e`)**: Standar abu-abu netral 18% (Resolve/Avid standard) anti-eye-fatigue.
 - [ ] **OLED Deep Black (`#000000`)**: Mode hitam pekat hemat daya & zero light-spill.
 - [ ] **Outdoor High-Visibility / Sun-Glare Mode (`#E5E7EB`)**: Mode kontras tinggi anti-silau matahari.
