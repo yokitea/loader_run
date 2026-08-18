@@ -624,12 +624,14 @@ function App() {
   const [folderTree, setFolderTree] = useState(null)
   const [folderTreeOpen, setFolderTreeOpen] = useState(false)
   const [loadingTree, setLoadingTree] = useState(false)
+  const [treeSelectedPath, setTreeSelectedPath] = useState("")
 
-  const fetchProjectTree = async (targetDir = destDir) => {
-    if (!targetDir) return;
+  const fetchProjectTree = async (targetDir = null) => {
+    const dirToFetch = targetDir || treeSelectedPath || destDir;
+    if (!dirToFetch) return;
     setLoadingTree(true);
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/project/tree?dest_dir=${encodeURIComponent(targetDir)}&max_depth=5`);
+      const res = await fetch(`http://127.0.0.1:8000/api/project/tree?dest_dir=${encodeURIComponent(dirToFetch)}&max_depth=5`);
       const data = await res.json();
       if (data.status === 'ok' && data.tree) {
         setFolderTree(data.tree);
@@ -2665,66 +2667,130 @@ function App() {
         )}
 
         {/* PROJECT FOLDER EXPLORER ACCORDION */}
-        {destDir && (
-          <div className="project-tree-section" style={{ borderBottom: '1px solid var(--border-color)', background: 'rgba(0,0,0,0.15)' }}>
-            <div 
-              onClick={() => {
-                const nextState = !folderTreeOpen;
-                setFolderTreeOpen(nextState);
-                if (nextState) fetchProjectTree(destDir);
-              }}
-              style={{
-                padding: '0.6rem 1rem',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                cursor: 'pointer',
-                userSelect: 'none',
-                background: folderTreeOpen ? 'rgba(232, 106, 37, 0.08)' : 'transparent',
-                transition: 'background 0.15s'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span style={{ fontSize: '0.65rem', color: folderTreeOpen ? '#e86a25' : '#9ca3af' }}>{folderTreeOpen ? '▼' : '▶'}</span>
-                <span style={{ fontSize: '0.68rem', fontWeight: 800, letterSpacing: '1px', color: folderTreeOpen ? '#f4f4f5' : '#9ca3af' }}>PROJECT EXPLORER</span>
-              </div>
-              <div style={{ display: 'flex', gap: '4px' }} onClick={e => e.stopPropagation()}>
-                <button
-                  type="button"
-                  onClick={() => fetchProjectTree(destDir)}
-                  title="Refresh folder tree"
-                  style={{ background: 'none', border: 'none', color: '#9ca3af', cursor: 'pointer', fontSize: '0.75rem', padding: '2px 4px' }}
-                  onMouseEnter={e => e.target.style.color = '#fff'}
-                  onMouseLeave={e => e.target.style.color = '#9ca3af'}
-                >
-                  🔄
-                </button>
-                <button
-                  type="button"
-                  onClick={() => revealInFinder(destDir)}
-                  title="Reveal project folder in Finder / Explorer"
-                  style={{ background: 'none', border: 'none', color: '#9ca3af', cursor: 'pointer', fontSize: '0.75rem', padding: '2px 4px' }}
-                  onMouseEnter={e => e.target.style.color = '#38bdf8'}
-                  onMouseLeave={e => e.target.style.color = '#9ca3af'}
-                >
-                  🔍
-                </button>
-              </div>
-            </div>
+        {(destDir || (cardBackupDirs && cardBackupDirs.some(d => d && d.trim())) || (additionalDestDirs && additionalDestDirs.some(d => d && d.trim()))) && (() => {
+          const validCardDirs = (cardBackupDirs || []).filter(d => d && d.trim());
+          const validAddDirs = (additionalDestDirs || []).filter(d => d && d.trim());
+          
+          const explorerTargets = [
+            ...(destDir ? [{ label: '🎯 Main Project', path: destDir, type: 'main' }] : []),
+            ...validCardDirs.map((d, i) => ({
+              label: `🛡️ 1:1 SD Card ${validCardDirs.length > 1 ? i + 1 : ''}`.trim(),
+              path: d,
+              type: 'card_backup'
+            })),
+            ...validAddDirs.map((d, i) => ({
+              label: `🗄️ Project Copy ${validAddDirs.length > 1 ? i + 1 : ''}`.trim(),
+              path: d,
+              type: 'additional_dest'
+            }))
+          ];
 
-            {folderTreeOpen && (
-              <div style={{ padding: '0.5rem', maxHeight: '220px', overflowY: 'auto', fontSize: '0.72rem', background: '#121214', borderTop: '1px solid rgba(255,255,255,0.05)' }}>
-                {loadingTree ? (
-                  <div style={{ color: '#6b7280', padding: '8px', textAlign: 'center', fontStyle: 'italic', fontSize: '0.7rem' }}>Loading folder tree...</div>
-                ) : folderTree ? (
-                  <FolderTreeNode node={folderTree} isRoot={true} onReveal={revealInFinder} />
-                ) : (
-                  <div style={{ color: '#6b7280', padding: '8px', textAlign: 'center', fontSize: '0.7rem' }}>No files found in destination</div>
-                )}
+          const activePath = treeSelectedPath || (explorerTargets[0]?.path || destDir);
+
+          return (
+            <div className="project-tree-section" style={{ borderBottom: '1px solid var(--border-color)', background: 'rgba(0,0,0,0.15)' }}>
+              <div 
+                onClick={() => {
+                  const nextState = !folderTreeOpen;
+                  setFolderTreeOpen(nextState);
+                  if (nextState) fetchProjectTree(activePath);
+                }}
+                style={{
+                  padding: '0.6rem 1rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                  background: folderTreeOpen ? 'rgba(232, 106, 37, 0.08)' : 'transparent',
+                  transition: 'background 0.15s'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span style={{ fontSize: '0.65rem', color: folderTreeOpen ? '#e86a25' : '#9ca3af' }}>{folderTreeOpen ? '▼' : '▶'}</span>
+                  <span style={{ fontSize: '0.68rem', fontWeight: 800, letterSpacing: '1px', color: folderTreeOpen ? '#f4f4f5' : '#9ca3af' }}>PROJECT EXPLORER</span>
+                </div>
+                <div style={{ display: 'flex', gap: '4px' }} onClick={e => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    onClick={() => fetchProjectTree(activePath)}
+                    title="Refresh folder tree"
+                    style={{ background: 'none', border: 'none', color: '#9ca3af', cursor: 'pointer', fontSize: '0.75rem', padding: '2px 4px' }}
+                    onMouseEnter={e => e.target.style.color = '#fff'}
+                    onMouseLeave={e => e.target.style.color = '#9ca3af'}
+                  >
+                    🔄
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => revealInFinder(activePath)}
+                    title="Reveal active folder in Finder / Explorer"
+                    style={{ background: 'none', border: 'none', color: '#9ca3af', cursor: 'pointer', fontSize: '0.75rem', padding: '2px 4px' }}
+                    onMouseEnter={e => e.target.style.color = '#38bdf8'}
+                    onMouseLeave={e => e.target.style.color = '#9ca3af'}
+                  >
+                    🔍
+                  </button>
+                </div>
               </div>
-            )}
-          </div>
-        )}
+
+              {folderTreeOpen && (
+                <div>
+                  {/* MULTI-TARGET SELECTOR TABS */}
+                  {explorerTargets.length > 1 && (
+                    <div style={{ 
+                      padding: '4px 8px', 
+                      background: '#141416', 
+                      borderTop: '1px solid rgba(255,255,255,0.05)',
+                      borderBottom: '1px solid rgba(255,255,255,0.05)', 
+                      display: 'flex', 
+                      gap: '4px', 
+                      overflowX: 'auto' 
+                    }}>
+                      {explorerTargets.map((target, idx) => {
+                        const isSelected = activePath === target.path;
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => {
+                              setTreeSelectedPath(target.path);
+                              fetchProjectTree(target.path);
+                            }}
+                            style={{
+                              padding: '2px 6px',
+                              fontSize: '0.62rem',
+                              fontWeight: isSelected ? 800 : 500,
+                              borderRadius: '4px',
+                              border: isSelected ? '1px solid #e86a25' : '1px solid #3f3f46',
+                              background: isSelected ? 'rgba(232, 106, 37, 0.15)' : 'transparent',
+                              color: isSelected ? '#fff' : '#a1a1aa',
+                              cursor: 'pointer',
+                              whiteSpace: 'nowrap'
+                            }}
+                            title={target.path}
+                          >
+                            {target.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div style={{ padding: '0.5rem', maxHeight: '220px', overflowY: 'auto', fontSize: '0.72rem', background: '#121214' }}>
+                    {loadingTree ? (
+                      <div style={{ color: '#6b7280', padding: '8px', textAlign: 'center', fontStyle: 'italic', fontSize: '0.7rem' }}>Loading folder tree...</div>
+                    ) : folderTree ? (
+                      <FolderTreeNode node={folderTree} isRoot={true} onReveal={revealInFinder} />
+                    ) : (
+                      <div style={{ color: '#6b7280', padding: '8px', textAlign: 'center', fontSize: '0.7rem' }}>No files found in folder</div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
         
         <div className="tabs-container" style={{ padding: '1rem 0', flex: 1, display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
           <button 
