@@ -808,6 +808,7 @@ function App() {
   const [restoreCardName, setRestoreCardName] = useState('');
   const [restoreCameraTag, setRestoreCameraTag] = useState('');
   const [restoreEpisode, setRestoreEpisode] = useState('');
+  const [reingestHud, setReingestHud] = useState(null);
 
   const handleQuarantineFolder = (node) => {
     setOrphanModal({ type: 'quarantine', node });
@@ -836,6 +837,7 @@ function App() {
   const executeOrphanAction = async (permanent = false) => {
     if (!orphanModal || !orphanModal.node) return;
     const { type, node } = orphanModal;
+    const targetCard = restoreCardName.trim() || node.name;
     setOrphanModal(null);
 
     try {
@@ -853,6 +855,12 @@ function App() {
           await showAlert(`Failed to quarantine folder: ${data.detail || 'Unknown error'}`);
         }
       } else if (type === 'restore') {
+        setReingestHud({
+          status: 'running',
+          title: 'RE-INGESTING FROM QUARANTINE...',
+          detail: `Moving media & generating thumbnails for ${targetCard}`,
+          cardName: targetCard
+        });
         const res = await fetch('http://127.0.0.1:8000/api/project/restore_quarantine', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -866,11 +874,23 @@ function App() {
         });
         const data = await res.json();
         if (res.ok) {
-          await showAlert(`Successfully restored "${data.card_name || node.name}" to ingested_raw and indexed clips into Shoot List.`);
+          setReingestHud({
+            status: 'done',
+            title: 'RE-INGEST COMPLETED!',
+            detail: `${data.added_clips_count || data.updated_clips_count || 'Clips'} registered into Shoot List (${data.card_name || targetCard})`,
+            cardName: data.card_name || targetCard
+          });
+          setTimeout(() => setReingestHud(null), 3500);
           loadMetadata(destDir);
           fetchProjectTree(destDir);
         } else {
-          await showAlert(`Failed to restore from quarantine: ${data.detail || 'Unknown error'}`);
+          setReingestHud({
+            status: 'error',
+            title: 'RE-INGEST FAILED',
+            detail: data.detail || 'Unknown error',
+            cardName: targetCard
+          });
+          setTimeout(() => setReingestHud(null), 5000);
         }
       } else if (type === 'delete') {
         const res = await fetch('http://127.0.0.1:8000/api/project/delete_folder', {
@@ -886,6 +906,12 @@ function App() {
           await showAlert(`Failed to delete: ${data.detail || 'Unknown error'}`);
         }
       } else if (type === 'reindex') {
+        setReingestHud({
+          status: 'running',
+          title: 'RE-INDEXING ORPHAN TO SHOOT LIST...',
+          detail: `Scanning files & generating frame thumbnails for ${targetCard}`,
+          cardName: targetCard
+        });
         const res = await fetch('http://127.0.0.1:8000/api/project/reindex_folder', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -899,21 +925,45 @@ function App() {
         });
         const data = await res.json();
         if (res.ok) {
-          await showAlert(`Successfully re-indexed and registered clips into Shoot List.`);
+          setReingestHud({
+            status: 'done',
+            title: 'RE-INDEX COMPLETED!',
+            detail: `${data.added_clips_count || data.updated_clips_count || 'Clips'} registered into Shoot List (${targetCard})`,
+            cardName: targetCard
+          });
+          setTimeout(() => setReingestHud(null), 3500);
           loadMetadata(destDir);
           fetchProjectTree(destDir);
         } else {
-          await showAlert(`Failed to re-index: ${data.detail || 'Unknown error'}`);
+          setReingestHud({
+            status: 'error',
+            title: 'RE-INDEX FAILED',
+            detail: data.detail || 'Unknown error',
+            cardName: targetCard
+          });
+          setTimeout(() => setReingestHud(null), 5000);
         }
       }
     } catch (err) {
       console.error(err);
-      await showAlert(`Error executing ${type}: ${err.message}`);
+      setReingestHud({
+        status: 'error',
+        title: `${type.toUpperCase()} FAILED`,
+        detail: err.message,
+        cardName: targetCard
+      });
+      setTimeout(() => setReingestHud(null), 5000);
     }
   };
 
   const handleRegenerateStills = async () => {
     if (!destDir) return;
+    setReingestHud({
+      status: 'running',
+      title: 'SYNCING PROJECT STILLS...',
+      detail: 'Checking & extracting missing frame thumbnails across project...',
+      cardName: 'All Cards'
+    });
     try {
       const res = await fetch('http://127.0.0.1:8000/api/project/regenerate_stills', {
         method: 'POST',
@@ -922,15 +972,33 @@ function App() {
       });
       const data = await res.json();
       if (res.ok) {
-        await showAlert(`Recovered ${data.fixed_stills_count || 0} missing thumbnails and cleaned duplicates.`);
+        setReingestHud({
+          status: 'done',
+          title: 'STILLS SYNC COMPLETED!',
+          detail: `Recovered ${data.fixed_stills_count || 0} thumbnails and cleaned duplicates`,
+          cardName: 'All Cards'
+        });
+        setTimeout(() => setReingestHud(null), 3500);
         loadMetadata(destDir);
         fetchProjectTree(destDir);
       } else {
-        await showAlert(`Failed to sync stills: ${data.detail || 'Unknown error'}`);
+        setReingestHud({
+          status: 'error',
+          title: 'SYNC STILLS FAILED',
+          detail: data.detail || 'Unknown error',
+          cardName: 'All Cards'
+        });
+        setTimeout(() => setReingestHud(null), 5000);
       }
     } catch (e) {
       console.error(e);
-      await showAlert(`Error syncing stills: ${e.message}`);
+      setReingestHud({
+        status: 'error',
+        title: 'SYNC STILLS ERROR',
+        detail: e.message,
+        cardName: 'All Cards'
+      });
+      setTimeout(() => setReingestHud(null), 5000);
     }
   };
 
@@ -7131,6 +7199,77 @@ function App() {
             <strong>Data Integrity Lock:</strong> Storage volumes are protected for safe bit-for-bit transfer. Please keep external drives connected until operation completes.
           </span>
         </div>
+      </div>
+    )}
+
+    {/* ─── FLOATING RE-INGEST & SYNC HUD NOTIFICATION ─── */}
+    {reingestHud && (
+      <div style={{
+        position: 'fixed',
+        bottom: '24px',
+        right: '24px',
+        zIndex: 99999,
+        background: 'rgba(15, 15, 20, 0.95)',
+        backdropFilter: 'blur(16px)',
+        border: reingestHud.status === 'done' 
+          ? '1px solid rgba(52, 211, 153, 0.4)' 
+          : reingestHud.status === 'error' 
+            ? '1px solid rgba(239, 68, 68, 0.4)' 
+            : '1px solid rgba(56, 189, 248, 0.4)',
+        boxShadow: reingestHud.status === 'done'
+          ? '0 12px 36px rgba(0,0,0,0.8), 0 0 20px rgba(52, 211, 153, 0.2)'
+          : reingestHud.status === 'error'
+            ? '0 12px 36px rgba(0,0,0,0.8), 0 0 20px rgba(239, 68, 68, 0.2)'
+            : '0 12px 36px rgba(0,0,0,0.8), 0 0 20px rgba(56, 189, 248, 0.25)',
+        borderRadius: '10px',
+        padding: '14px 18px',
+        minWidth: '320px',
+        maxWidth: '420px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px',
+        animation: 'slideInUp 0.25s cubic-bezier(0.16, 1, 0.3, 1)'
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {reingestHud.status === 'running' ? (
+              <span style={{ display: 'inline-block', animation: 'spin 1s linear infinite', fontSize: '1.1rem' }}>🔄</span>
+            ) : reingestHud.status === 'done' ? (
+              <span style={{ fontSize: '1.1rem' }}>✅</span>
+            ) : (
+              <span style={{ fontSize: '1.1rem' }}>⚠️</span>
+            )}
+            <span style={{
+              fontSize: '0.78rem',
+              fontWeight: 800,
+              letterSpacing: '1px',
+              color: reingestHud.status === 'done' ? '#34d399' : reingestHud.status === 'error' ? '#ef4444' : '#38bdf8'
+            }}>
+              {reingestHud.title}
+            </span>
+          </div>
+          <button 
+            type="button" 
+            onClick={() => setReingestHud(null)}
+            style={{ background: 'none', border: 'none', color: '#6b7280', cursor: 'pointer', fontSize: '0.9rem', padding: '0 4px' }}
+          >✕</button>
+        </div>
+
+        <div style={{ fontSize: '0.75rem', color: '#cbd5e1', lineHeight: '1.4' }}>
+          {reingestHud.detail}
+        </div>
+
+        {reingestHud.status === 'running' && (
+          <div style={{ width: '100%', height: '3px', background: 'rgba(255,255,255,0.1)', borderRadius: '2px', overflow: 'hidden', marginTop: '2px' }}>
+            <div style={{
+              height: '100%',
+              width: '40%',
+              background: 'linear-gradient(90deg, #38bdf8, #818cf8)',
+              borderRadius: '2px',
+              animation: 'shimmerBar 1.2s infinite ease-in-out'
+            }} />
+          </div>
+        )}
       </div>
     )}
     </>

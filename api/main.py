@@ -1405,6 +1405,17 @@ def get_metadata(dest_dir: str):
                 patched = True
             else:
                 vid_path = c.get("ingested_path") or c.get("original_path")
+                if not vid_path or not os.path.exists(vid_path):
+                    cand1 = os.path.join(dest_dir, "ingested_raw", c_card, c_name)
+                    cand2 = os.path.join(dest_dir, "ingested_raw", c_name)
+                    if os.path.exists(cand1):
+                        vid_path = cand1
+                        c["ingested_path"] = cand1
+                        patched = True
+                    elif os.path.exists(cand2):
+                        vid_path = cand2
+                        c["ingested_path"] = cand2
+                        patched = True
                 if vid_path and os.path.exists(vid_path):
                     try:
                         os.makedirs(stills_card_dir, exist_ok=True)
