@@ -344,6 +344,11 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
       <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, color: isOrphan ? '#fb923c' : isQuarantine ? '#c084fc' : node.ext === '.mhl' ? '#34d399' : '#d4d4d8' }}>
         {nodeName}
       </span>
+      {isOrphan && (
+        <span style={{ fontSize: '0.52rem', background: '#ea580c', color: '#fff', padding: '1px 4px', borderRadius: '3px', fontWeight: 800, letterSpacing: '0.5px' }}>
+          ORPHAN
+        </span>
+      )}
       {nodeSize && <span style={{ fontSize: '0.58rem', color: '#71717a', marginRight: '2px' }}>{nodeSize}</span>}
       <div style={{ display: 'flex', gap: '2px' }} onClick={e => e.stopPropagation()}>
         {/* Restore quarantined file */}
@@ -357,6 +362,19 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
             onMouseLeave={e => e.target.style.transform = 'scale(1)'}
           >
             ↩️
+          </button>
+        )}
+        {/* Move orphan file to quarantine */}
+        {isOrphan && isVideoFile && onQuarantine && (
+          <button
+            type="button"
+            onClick={() => onQuarantine(node)}
+            title="Move this file to _quarantine"
+            style={{ background: 'none', border: 'none', color: '#a855f7', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
+            onMouseEnter={e => e.target.style.transform = 'scale(1.2)'}
+            onMouseLeave={e => e.target.style.transform = 'scale(1)'}
+          >
+            📦
           </button>
         )}
         {/* Reindex orphan file */}
@@ -2268,6 +2286,7 @@ function App() {
       }
       setIsShootListConfirmed(false);
       setHasUnconfirmedChanges(true);
+      fetchProjectTree(destDir);
     } catch (err) {
       await showAlert("Error deleting clip: " + err.message);
     }
