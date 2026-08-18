@@ -1349,6 +1349,77 @@ def get_metadata(dest_dir: str):
                             c[dict_field][k] = new_p
                             patched = True
 
+    # ─── AUTO-DEDUPLICATE CLIPS (Strict Single-Entry per on-disk file / card) ───
+    if data.get("clips"):
+        from cli.ingest import extract_quick_thumbnail
+        dedup_map = {}
+        cleaned_clips = []
+        for c in data["clips"]:
+            name = c.get("name", "").strip()
+            if not name: continue
+            
+            card = c.get("card", "").strip()
+            # If card is not set or is generic/ingested_raw, infer from ingested_path
+            if not card or card in ["ingested_raw", "_quarantine"]:
+                ip = str(c.get("ingested_path", "")).replace("\\", "/")
+                if "/ingested_raw/" in ip:
+                    card = ip.split("/ingested_raw/")[1].split("/")[0]
+                    c["card"] = card
+                elif dest_dir:
+                    card = os.path.basename(dest_dir)
+                    c["card"] = card
+                    
+            key = (card.lower(), name.lower())
+            
+            if key in dedup_map:
+                # Merge into existing entry (keep whichever had metadata notes or valid paths)
+                existing_entry = dedup_map[key]
+                for meta_key in ["scene", "shot", "take", "rating", "notes", "camera", "episode", "shoot_date", "description", "director_notes"]:
+                    if not existing_entry.get(meta_key) and c.get(meta_key):
+                        existing_entry[meta_key] = c[meta_key]
+                if (not existing_entry.get("still_path") or not os.path.exists(existing_entry.get("still_path", ""))) and c.get("still_path") and os.path.exists(c.get("still_path")):
+                    existing_entry["still_path"] = c["still_path"]
+                    existing_entry["ingest_still_path"] = c.get("ingest_still_path") or c["still_path"]
+                if not existing_entry.get("proxy_path") and c.get("proxy_path"):
+                    existing_entry["proxy_path"] = c["proxy_path"]
+                patched = True
+            else:
+                dedup_map[key] = c
+                cleaned_clips.append(c)
+                
+        # Auto-heal thumbnails for all cleaned clips
+        for c in cleaned_clips:
+            c_name = c.get("name", "")
+            c_card = c.get("card") or os.path.basename(dest_dir)
+            stills_card_dir = os.path.join(dest_dir, "stills", c_card)
+            base_name_no_ext = os.path.splitext(c_name)[0]
+            expected_still = os.path.join(stills_card_dir, f"{base_name_no_ext}_Still.jpg")
+            
+            curr_still = c.get("still_path") or c.get("ingest_still_path")
+            if curr_still and os.path.exists(curr_still) and os.path.getsize(curr_still) > 0:
+                c["still_path"] = curr_still
+                c["ingest_still_path"] = curr_still
+            elif os.path.exists(expected_still) and os.path.getsize(expected_still) > 0:
+                c["still_path"] = expected_still
+                c["ingest_still_path"] = expected_still
+                patched = True
+            else:
+                vid_path = c.get("ingested_path") or c.get("original_path")
+                if vid_path and os.path.exists(vid_path):
+                    try:
+                        os.makedirs(stills_card_dir, exist_ok=True)
+                        extract_quick_thumbnail(vid_path, expected_still, c.get("duration_seconds", 0.0), camera_brand=c.get("camera_brand"))
+                        if os.path.exists(expected_still) and os.path.getsize(expected_still) > 0:
+                            c["still_path"] = expected_still
+                            c["ingest_still_path"] = expected_still
+                            patched = True
+                    except Exception:
+                        pass
+                        
+        if len(cleaned_clips) != len(data["clips"]):
+            patched = True
+        data["clips"] = cleaned_clips
+
     if patched:
         try:
             with metadata_lock:

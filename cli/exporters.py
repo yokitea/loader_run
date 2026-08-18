@@ -145,31 +145,64 @@ def export_json(clips_data, output_path, project_metadata=None, preserve_backend
         except Exception:
             pass
             
-    # Use ID as primary key. Fallback to card + name for old legacy projects without IDs.
-    existing_names = {c.get("id") or f"{c.get('card', 'Unknown')}_{c['name']}": i for i, c in enumerate(existing_clips)}
-    
+    # Strict Deduplication: Match by (card.lower(), name.lower()) OR id OR ingested_path
+    def get_clip_lookup_keys(clip_obj):
+        keys = []
+        name = str(clip_obj.get("name", "")).strip().lower()
+        card = str(clip_obj.get("card", "Unknown")).strip().lower()
+        if name and card:
+            keys.append(f"cn:{card}_{name}")
+        if clip_obj.get("id"):
+            keys.append(f"id:{clip_obj['id']}")
+        ip = str(clip_obj.get("ingested_path", "")).strip()
+        if ip:
+            keys.append(f"ip:{os.path.normpath(ip).lower()}")
+        return keys
+
+    existing_lookup = {}
+    for i, c in enumerate(existing_clips):
+        for k in get_clip_lookup_keys(c):
+            if k not in existing_lookup:
+                existing_lookup[k] = i
+                
     for new_clip in clips_data:
-        clip_key = new_clip.get("id") or f"{new_clip.get('card', 'Unknown')}_{new_clip['name']}"
-        if clip_key in existing_names:
-            idx = existing_names[clip_key]
-            old_clip = existing_clips[idx]
-            
-            # Preserve user tags and proxy paths if omitted in new_clip
+        matched_idx = None
+        for k in get_clip_lookup_keys(new_clip):
+            if k in existing_lookup:
+                matched_idx = existing_lookup[k]
+                break
+                
+        if matched_idx is not None:
+            old_clip = existing_clips[matched_idx]
             preserved_keys = ["card", "scene", "shot", "take", "rating", "notes", "clip_id", "original_clip_name", "proxy_clip_name", "metadata"]
             if preserve_backend_paths:
-                # ingest_still_path is ALWAYS preserved — it's the permanent original RAW thumbnail
                 preserved_keys += ["proxy_path", "still_path", "still_paths", "ingested_path", "ingest_still_path"]
-            
             if new_clip.get("moved_to"):
                 preserved_keys = ["card", "scene", "shot", "take", "rating", "notes", "clip_id", "original_clip_name", "proxy_clip_name", "metadata"]
                 
-            for k in preserved_keys:
-                if k in old_clip and (k not in new_clip or new_clip[k] is None):
-                    new_clip[k] = old_clip[k]
-                    
+            for pk in preserved_keys:
+                if pk in old_clip and (pk not in new_clip or new_clip[pk] is None):
+                    new_clip[pk] = old_clip[pk]
             old_clip.update(new_clip)
         else:
             existing_clips.append(new_clip)
+            new_idx = len(existing_clips) - 1
+            for k in get_clip_lookup_keys(new_clip):
+                existing_lookup[k] = new_idx
+                
+    # Final pass: Guarantee strictly 1 entry per (card.lower(), name.lower())
+    deduped_final = []
+    seen_cards_names = set()
+    for c in existing_clips:
+        c_name = str(c.get("name", "")).strip().lower()
+        c_card = str(c.get("card", "Unknown")).strip().lower()
+        if not c_name: continue
+        unique_key = (c_card, c_name)
+        if unique_key not in seen_cards_names:
+            seen_cards_names.add(unique_key)
+            deduped_final.append(c)
+            
+    existing_clips = deduped_final
             
     # Ensure standard schema across all clips for NLE & SpeedFlow interoperability
     for c in existing_clips:
