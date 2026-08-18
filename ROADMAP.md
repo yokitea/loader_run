@@ -119,13 +119,18 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 ---
 
-## Phase 10: LoaderFlow Observer (Remote Live DIT Monitoring Portal)
-*Fokus: Web portal read-only interaktif untuk Sutradara, Produser, DoP, dan Post-Super di lokasi syuting.*
+## Phase 10: LoaderFlow Observer (Remote Live DIT Monitoring Portal & Cloudflare Live Stream)
+*Fokus: Web portal read-only interaktif untuk Sutradara, Produser, DoP, dan Klien di lokasi syuting.*
 
-- [ ] **QR Code / PIN Pairing**: Scan QR dari monitor DIT Cart untuk pairing instan ke smartphone / iPad.
+- [ ] **1-Click Live Tunnel & Local Wi-Fi Engine (Ala FarmFlow.AI)**:
+  - Tombol 1-klik "📡 Go Live Observer" yang otomatis membuka Cloudflare Tunnel aman + Local LAN hotspot server.
+- [ ] **QR Code / PIN Pairing**: Scan QR dari monitor DIT Cart untuk pairing instan ke smartphone / iPad kru di lokasi syuting.
+- [ ] **Cinema-Grade Gallery & Stills Feed (Pre-Graded Looks)**:
+  - Review visual still adegan per Scene/Shot/Take dengan warna yang sudah dinormalisasi Rec.709 & Show Look (bukan flat log abu-abu), memanjakan mata Sutradara & Produser secara real-time!
 - [ ] **Live DIT Status HUD**: Live progress transfer per card, speed, storage, dan MHL status.
-- [ ] **Set Footage Gallery & Stills Review**: Review visual still adegan per Scene/Shot/Take lengkap dengan *Director Notes*.
-- [ ] **On-Demand Web Proxy Stream Player**: Playback video proxy H.264/WebMP4 instan via Wi-Fi lokal.
+- [ ] **On-Demand Web Proxy Stream Player**: Playback video proxy H.264/WebMP4 instan langsung di browser HP/tablet tanpa menyentuh meja DIT.
+- [ ] **Director Remote Approval & Rating Sync**: Sutradara bisa tap tombol "OK / Good Take" & "Director Notes" dari HP, otomatis tersinkron ke database DIT Cart.
+- [ ] **PWA Mobile-First Client App**: Tampilan webapp gelap mewah berstandar iPad Pro & smartphone tanpa perlu install software tambahan di HP kru.
 
 ---
 
