@@ -140,6 +140,8 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [ ] **Export 3D LUT (.cube)**: Export grading menjadi file `.cube` 33x33x33 / 65x65x65.
 - [ ] **3-Point Marker Bridge ke SpeedFlow (Instant Rough-Cut)**: Poster frame (`P`), Mark In (`I`), Mark Out (`O`).
 - [ ] **NLE Pro Keyboard-First Navigation**: `J - K - L` Shuttle Playback, `Space`, Arrow frame-step.
+- [ ] **Broadcast Monitor Live Output (DeckLink / UltraStudio SDI & HDMI)**:
+  - Integrasi native Blackmagic Desktop Video API / DeckLink SDK untuk mengirimkan *clean video feed* 10-bit/12-bit uncompressed langsung ke broadcast monitor (Sony BVM, Flanders Scientific, SmallHD) via SDI/HDMI tanpa terpengaruh oleh *OS color management / ICC profiles*.
 
 ### 2. Multi-Theme Suite & Pro Slate Grey Mode
 - [ ] **Pro Slate Grey Theme (`#202023` / `#2a2a2e`)**: Standar abu-abu netral 18% (Resolve/Avid standard) anti-eye-fatigue.
