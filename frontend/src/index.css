@@ -172,11 +172,14 @@ label:has(input[type="checkbox"]:checked), label:has(input[type="radio"]:checked
 
 .sidebar {
   width: 280px;
+  min-width: 260px;
+  max-width: 480px;
   background-color: var(--sidebar-bg);
   border-right: 1px solid var(--border-color);
   display: flex;
   flex-direction: column;
   z-index: 10;
+  flex-shrink: 0;
 }
 
 .main-content {

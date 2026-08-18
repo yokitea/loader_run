@@ -643,18 +643,46 @@ function App() {
     }
   };
 
-  const revealInFinder = async (targetPath) => {
-    if (!targetPath) return;
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
     try {
-      await fetch('http://127.0.0.1:8000/api/system/reveal_in_finder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: targetPath })
-      });
-    } catch (err) {
-      console.error("Failed to reveal path in Finder:", err);
+      const stored = localStorage.getItem("sidebarWidth");
+      return stored ? Math.min(480, Math.max(260, parseInt(stored, 10))) : 280;
+    } catch {
+      return 280;
     }
+  });
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+
+  const startSidebarResize = (e) => {
+    e.preventDefault();
+    setIsResizingSidebar(true);
   };
+
+  useEffect(() => {
+    if (!isResizingSidebar) return;
+
+    const handleMouseMove = (e) => {
+      const newWidth = Math.min(480, Math.max(260, e.clientX));
+      setSidebarWidth(newWidth);
+    };
+
+    const handleMouseUp = () => {
+      setIsResizingSidebar(false);
+      localStorage.setItem("sidebarWidth", sidebarWidth.toString());
+    };
+
+    document.addEventListener("mousemove", handleMouseMove);
+    document.addEventListener("mouseup", handleMouseUp);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    return () => {
+      document.removeEventListener("mousemove", handleMouseMove);
+      document.removeEventListener("mouseup", handleMouseUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+  }, [isResizingSidebar, sidebarWidth]);
   
   useEffect(() => {
     fetch('http://127.0.0.1:8000/api/trial-status')
@@ -2510,7 +2538,8 @@ function App() {
       
 
 
-      <div className="app-container">      <div className="sidebar">
+      <div className="app-container">
+        <div className="sidebar" style={{ width: `${sidebarWidth}px`, minWidth: `${sidebarWidth}px`, maxWidth: `${sidebarWidth}px`, flexShrink: 0 }}>
         <div className="sidebar-header" style={{ padding: '2rem 1.5rem 1.5rem', borderBottom: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <img src="/logo_full.png" alt="LoaderFlow Data Protection Suite" style={{ width: '80px', height: 'auto' }} />
         </div>
@@ -2882,6 +2911,30 @@ function App() {
           </button>
         </div>
       </div>
+
+      {/* RESIZABLE SIDEBAR SPLITTER */}
+      <div
+        className="sidebar-resizer"
+        onMouseDown={startSidebarResize}
+        onDoubleClick={() => {
+          setSidebarWidth(280);
+          localStorage.setItem("sidebarWidth", "280");
+        }}
+        title="Drag to resize sidebar (Double-click to reset width)"
+        style={{
+          width: '5px',
+          cursor: 'col-resize',
+          background: isResizingSidebar ? '#e86a25' : 'transparent',
+          zIndex: 30,
+          flexShrink: 0,
+          marginRight: '-2px',
+          marginLeft: '-3px',
+          transition: 'background 0.15s ease',
+          position: 'relative'
+        }}
+        onMouseEnter={e => { if (!isResizingSidebar) e.currentTarget.style.background = 'rgba(232, 106, 37, 0.4)'; }}
+        onMouseLeave={e => { if (!isResizingSidebar) e.currentTarget.style.background = 'transparent'; }}
+      />
 
       <div className="main-content">
         {activeTab === 1 && (
