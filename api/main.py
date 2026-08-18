@@ -2393,12 +2393,17 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     
                     log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                     
+                    c_dur = float(c.get("duration_seconds") or 0.0)
+                    c_tc = c.get("start_tc") or c.get("timecode") or "00:00:00:00"
+                    c_fps = float(c.get("fps") or 24.0)
+                    c_name = c.get("name", "")
+
                     if is_proxy_graded:
                         # Proxy is already graded! A plain grab yields the LUT1 image.
                         lut1_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                         res_lut1 = grab_still_from_proxy(
-                            proxy_path=proxy_path, still_path=lut1_path, duration_seconds=c["duration_seconds"],
-                            start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                            proxy_path=proxy_path, still_path=lut1_path, duration_seconds=c_dur,
+                            start_tc=c_tc, fps=c_fps, clip_name=c_name,
                             scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                             notes=c.get("notes", ""), lut_path=None, output_suffix="LUT1"
                         )
@@ -2411,8 +2416,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     else:
                         # 1. Grab Log (No LUT)
                         res_log = grab_still_from_proxy(
-                            proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
-                            start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                            proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
+                            start_tc=c_tc, fps=c_fps, clip_name=c_name,
                             scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                             notes=c.get("notes", ""), lut_path=None, output_suffix="Log"
                         )
@@ -2421,8 +2426,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         # 2. Grab LUT 1
                         if clean_lut1:
                             res_lut1 = grab_still_from_proxy(
-                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
-                                start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
+                                start_tc=c_tc, fps=c_fps, clip_name=c_name,
                                 scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                                 notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1"
                             )
@@ -2431,8 +2436,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         # 3. Grab LUT 2
                         if clean_lut2:
                             res_lut2 = grab_still_from_proxy(
-                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
-                                start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
+                                start_tc=c_tc, fps=c_fps, clip_name=c_name,
                                 scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                                 notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
                             )
@@ -2671,12 +2676,17 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     stills = {}
                     update_state("running", 100, f"Grabbing stills for {clip_name}...")
                     
+                    c_dur = float(c.get("duration_seconds") or 0.0)
+                    c_tc = c.get("start_tc") or c.get("timecode") or "00:00:00:00"
+                    c_fps = float(c.get("fps") or 24.0)
+                    c_name = c.get("name", "")
+
                     if is_proxy_graded:
                         # Proxy is already graded! A plain grab yields the LUT1 image.
                         lut1_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                         res_lut1 = grab_still_from_proxy(
-                            proxy_path=proxy_path, still_path=lut1_path, duration_seconds=c["duration_seconds"],
-                            start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                            proxy_path=proxy_path, still_path=lut1_path, duration_seconds=c_dur,
+                            start_tc=c_tc, fps=c_fps, clip_name=c_name,
                             scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                             notes=c.get("notes", ""), lut_path=None, output_suffix="LUT1"
                         )
@@ -2690,8 +2700,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         # Proxy is Log (no LUT baked). A plain grab yields the Log image.
                         log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                         res_log = grab_still_from_proxy(
-                            proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
-                            start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                            proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
+                            start_tc=c_tc, fps=c_fps, clip_name=c_name,
                             scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                             notes=c.get("notes", ""), lut_path=None, output_suffix="Log"
                         )
@@ -2700,8 +2710,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         # If we want to grab LUT1/LUT2 from the Log proxy, we apply the LUTs now
                         if clean_lut1:
                             res_lut1 = grab_still_from_proxy(
-                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
-                                start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
+                                start_tc=c_tc, fps=c_fps, clip_name=c_name,
                                 scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                                 notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1"
                             )
@@ -2709,8 +2719,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             
                         if clean_lut2:
                             res_lut2 = grab_still_from_proxy(
-                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c["duration_seconds"],
-                                start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
+                                start_tc=c_tc, fps=c_fps, clip_name=c_name,
                                 scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                                 notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
                             )
@@ -3016,9 +3026,14 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                         is_image = True
                 except: pass
             
+            c_dur = float(c.get("duration_seconds") or 0.0)
+            c_tc = c.get("start_tc") or c.get("timecode") or "00:00:00:00"
+            c_fps = float(c.get("fps") or 24.0)
+            c_name = c.get("name", "")
+
             res_log = grab_still_from_proxy(
-                proxy_path=input_path, still_path=log_path, duration_seconds=c["duration_seconds"],
-                start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                proxy_path=input_path, still_path=log_path, duration_seconds=c_dur,
+                start_tc=c_tc, fps=c_fps, clip_name=c_name,
                 scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                 notes=c.get("notes", ""), lut_path=None, output_suffix="Log", is_image=is_image
             )
@@ -3034,8 +3049,8 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             clean_lut1 = clean_ffmpeg_lut(lut_to_use, dest_dir) if lut_to_use else None
             if clean_lut1:
                 res_lut1 = grab_still_from_proxy(
-                    proxy_path=input_path, still_path=log_path, duration_seconds=c["duration_seconds"],
-                    start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                    proxy_path=input_path, still_path=log_path, duration_seconds=c_dur,
+                    start_tc=c_tc, fps=c_fps, clip_name=c_name,
                     scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                     notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1", is_image=is_image
                 )
@@ -3047,8 +3062,8 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             clean_lut2 = clean_ffmpeg_lut(lut2, dest_dir) if lut2 else None
             if clean_lut2:
                 res_lut2 = grab_still_from_proxy(
-                    proxy_path=input_path, still_path=log_path, duration_seconds=c["duration_seconds"],
-                    start_tc=c["start_tc"], fps=c["fps"], clip_name=c["name"],
+                    proxy_path=input_path, still_path=log_path, duration_seconds=c_dur,
+                    start_tc=c_tc, fps=c_fps, clip_name=c_name,
                     scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                     notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2", is_image=is_image
                 )
