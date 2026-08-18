@@ -4591,6 +4591,23 @@ def restore_quarantine(req: FolderManageRequest):
         
     try:
         shutil.move(req.folder_path, target_path)
+        
+        # Auto-cleanup empty parent directories in _quarantine
+        try:
+            curr_dir = os.path.dirname(req.folder_path)
+            while curr_dir and os.path.exists(curr_dir) and curr_dir != dest_dir:
+                entries = [e for e in os.listdir(curr_dir) if e not in [".DS_Store", "Thumbs.db"]]
+                if not entries:
+                    shutil.rmtree(curr_dir, ignore_errors=True)
+                    curr_dir = os.path.dirname(curr_dir)
+                else:
+                    break
+            if os.path.exists(quarantine_dir):
+                q_entries = [e for e in os.listdir(quarantine_dir) if e not in [".DS_Store", "Thumbs.db"]]
+                if not q_entries:
+                    shutil.rmtree(quarantine_dir, ignore_errors=True)
+        except Exception:
+            pass
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to move out of quarantine: {e}")
         
@@ -4618,6 +4635,9 @@ def delete_folder(req: FolderManageRequest):
     if not req.folder_path or not os.path.exists(req.folder_path):
         raise HTTPException(status_code=404, detail="Folder not found")
         
+    dest_dir = req.dest_dir or os.path.dirname(os.path.dirname(req.folder_path))
+    quarantine_dir = os.path.join(dest_dir, "_quarantine")
+    
     try:
         if req.permanent:
             if os.path.isdir(req.folder_path):
@@ -4633,6 +4653,24 @@ def delete_folder(req: FolderManageRequest):
                     shutil.rmtree(req.folder_path)
                 else:
                     os.remove(req.folder_path)
+                    
+        # Auto-cleanup empty parent directories in _quarantine
+        try:
+            curr_dir = os.path.dirname(req.folder_path)
+            while curr_dir and os.path.exists(curr_dir) and curr_dir != dest_dir:
+                entries = [e for e in os.listdir(curr_dir) if e not in [".DS_Store", "Thumbs.db"]]
+                if not entries:
+                    shutil.rmtree(curr_dir, ignore_errors=True)
+                    curr_dir = os.path.dirname(curr_dir)
+                else:
+                    break
+            if os.path.exists(quarantine_dir):
+                q_entries = [e for e in os.listdir(quarantine_dir) if e not in [".DS_Store", "Thumbs.db"]]
+                if not q_entries:
+                    shutil.rmtree(quarantine_dir, ignore_errors=True)
+        except Exception:
+            pass
+            
         return {"status": "ok", "deleted": req.folder_path}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
