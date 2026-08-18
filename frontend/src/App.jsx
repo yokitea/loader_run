@@ -146,6 +146,7 @@ const getClipThumbnailUrl = (clip) => {
 
 // ─── Project Folder Tree Node Component ───
 function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDeleteFolder, onReindex }) {
+  // hooks MUST come before any conditional return (React Rules of Hooks)
   const isAutoExpanded = isRoot || (Boolean(node && node.name) && ['ingested_raw', 'proxies', 'stills', 'reports', 'mhl', '_quarantine', '_orphans'].includes(node.name));
   const [expanded, setExpanded] = useState(isAutoExpanded);
 
@@ -720,6 +721,20 @@ function App() {
       setFolderTree(null);
     } finally {
       setLoadingTree(false);
+    }
+  };
+
+  // ─── Reveal in Finder / Explorer ───
+  const revealInFinder = async (path) => {
+    if (!path) return;
+    try {
+      await fetch('http://127.0.0.1:8000/api/system/reveal_in_finder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path })
+      });
+    } catch (err) {
+      console.error('revealInFinder failed:', err);
     }
   };
 
