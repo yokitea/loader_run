@@ -826,6 +826,10 @@ function App() {
   };
 
   const handleReindexFolder = (node) => {
+    const defaultCard = node.is_dir ? node.name : (node.path.includes('/ingested_raw/') ? node.path.split('/ingested_raw/')[1].split('/')[0] : '');
+    setRestoreCardName(defaultCard || '');
+    setRestoreCameraTag('');
+    setRestoreEpisode('');
     setOrphanModal({ type: 'reindex', node });
   };
 
@@ -885,11 +889,17 @@ function App() {
         const res = await fetch('http://127.0.0.1:8000/api/project/reindex_folder', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ dest_dir: destDir, folder_path: node.path })
+          body: JSON.stringify({ 
+            dest_dir: destDir, 
+            folder_path: node.path,
+            target_card_name: restoreCardName.trim() || undefined,
+            camera: restoreCameraTag.trim() || undefined,
+            episode: restoreEpisode.trim() || undefined
+          })
         });
         const data = await res.json();
         if (res.ok) {
-          await showAlert(`Successfully re-indexed ${data.added_clips_count || 0} clips into Shoot List.`);
+          await showAlert(`Successfully re-indexed and registered clips into Shoot List.`);
           loadMetadata(destDir);
           fetchProjectTree(destDir);
         } else {
@@ -5885,11 +5895,60 @@ function App() {
 
               {orphanModal.type === 'reindex' && (
                 <div>
-                  <p style={{ margin: '0 0 8px' }}>
-                    LoaderFlow will scan all video files inside <strong>{orphanModal.node?.name}</strong> and register them back into your Project Shoot List.
+                  <p style={{ margin: '0 0 10px', color: '#38bdf8', fontWeight: 600 }}>
+                    🔄 Re-Ingest to Shoot List:
                   </p>
-                  <p style={{ margin: 0, color: '#a1a1aa', fontSize: '0.78rem' }}>
-                    Camera metadata, resolution, frame rate, and log gamma profiles will be automatically detected.
+                  
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', background: '#141416', padding: '12px', borderRadius: '8px', border: '1px solid #27272a', marginBottom: '10px' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.72rem', color: '#9ca3af', fontWeight: 700, marginBottom: '4px' }}>
+                        CARD NAME:
+                      </label>
+                      <input 
+                        type="text" 
+                        value={restoreCardName} 
+                        onChange={e => setRestoreCardName(e.target.value)}
+                        placeholder="e.g. PKM_Card_18"
+                        style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.85rem', background: '#09090b', border: '1px solid #3f3f46', borderRadius: '4px', color: '#fff', fontWeight: 'bold' }}
+                      />
+                      <span style={{ fontSize: '0.68rem', color: '#71717a', marginTop: '2px', display: 'block' }}>
+                        Clips will be assigned to Card: <code>{restoreCardName || 'CardName'}</code>
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: projectType === 'series' ? '1fr 1fr' : '1fr', gap: '8px' }}>
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.72rem', color: '#9ca3af', fontWeight: 700, marginBottom: '4px' }}>
+                          CAMERA TAG (OPTIONAL):
+                        </label>
+                        <input 
+                          type="text" 
+                          value={restoreCameraTag} 
+                          onChange={e => setRestoreCameraTag(e.target.value)}
+                          placeholder="e.g. CAM A / A"
+                          style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.82rem', background: '#09090b', border: '1px solid #3f3f46', borderRadius: '4px', color: '#38bdf8', fontFamily: 'monospace', fontWeight: 'bold' }}
+                        />
+                      </div>
+
+                      {projectType === 'series' && (
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.72rem', color: '#9ca3af', fontWeight: 700, marginBottom: '4px' }}>
+                            EPISODE (OPTIONAL):
+                          </label>
+                          <input 
+                            type="text" 
+                            value={restoreEpisode} 
+                            onChange={e => setRestoreEpisode(e.target.value)}
+                            placeholder="e.g. 01 / Episode 01"
+                            style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.82rem', background: '#09090b', border: '1px solid #3f3f46', borderRadius: '4px', color: '#e86a25', fontWeight: 'bold' }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <p style={{ margin: '0 0 4px', fontSize: '0.75rem', color: '#a1a1aa' }}>
+                    Clips will be automatically scanned, thumbnail stills generated, and registered in Shoot List.
                   </p>
                 </div>
               )}
@@ -5923,7 +5982,18 @@ function App() {
                   onClick={() => executeOrphanAction(false)} 
                   style={{ padding: '0.5rem 1.25rem', fontSize: '0.8rem', fontWeight: 700, background: '#059669', borderColor: '#059669' }}
                 >
-                  ↩️ Restore & Re-Index
+                  ↩️ Restore & Re-Ingest
+                </button>
+              )}
+
+              {orphanModal.type === 'reindex' && (
+                <button 
+                  type="button" 
+                  className="btn btn-primary" 
+                  onClick={() => executeOrphanAction(false)} 
+                  style={{ padding: '0.5rem 1.25rem', fontSize: '0.8rem', fontWeight: 700, background: '#0284c7', borderColor: '#0284c7' }}
+                >
+                  🔄 Re-Ingest to Shoot List
                 </button>
               )}
 
