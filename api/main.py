@@ -4314,7 +4314,26 @@ def format_byte_size(bytes_size: int) -> str:
     else:
         return f"{bytes_size / (1024 * 1024 * 1024):.2f} GB"
 
-def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0) -> Optional[dict]:
+def get_registered_project_info(dest_dir: str):
+    meta_file = os.path.join(dest_dir, "metadata.json")
+    registered_cards = set()
+    registered_clip_paths = set()
+    if os.path.exists(meta_file):
+        try:
+            with open(meta_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                for clip in data.get("clips", []):
+                    card = clip.get("card")
+                    if card:
+                        registered_cards.add(card)
+                    ingested_path = clip.get("ingested_path")
+                    if ingested_path:
+                        registered_clip_paths.add(os.path.normpath(os.path.abspath(ingested_path)))
+        except Exception:
+            pass
+    return registered_cards, registered_clip_paths
+
+def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0, registered_cards = None, registered_clip_paths = None, parent_name = None) -> Optional[dict]:
     if not os.path.exists(current_path):
         return None
     
@@ -4324,9 +4343,15 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
         return None
         
     name = os.path.basename(current_path) or current_path
+    norm_path = os.path.normpath(os.path.abspath(current_path))
     
     if os.path.isfile(current_path):
         ext = os.path.splitext(name)[1].lower()
+        is_orphan_file = False
+        if registered_clip_paths is not None and ext in ['.mp4', '.mov', '.braw', '.mxf', '.r3d', '.ari', '.arx', '.crm']:
+            if norm_path not in registered_clip_paths and not any(norm_path.startswith(p) for p in registered_clip_paths):
+                is_orphan_file = True
+
         return {
             "name": name,
             "path": current_path,
@@ -4334,6 +4359,7 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
             "size_bytes": stat.st_size,
             "size": format_byte_size(stat.st_size),
             "ext": ext,
+            "is_orphan": is_orphan_file,
             "modified": int(stat.st_mtime)
         }
         
@@ -4350,7 +4376,7 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
                     # Skip hidden system metadata
                     if entry.name.startswith(".") or entry.name in ["Thumbs.db", "$RECYCLE.BIN", "System Volume Information"]:
                         continue
-                    child_node = build_dir_tree(entry.path, max_depth, current_depth + 1)
+                    child_node = build_dir_tree(entry.path, max_depth, current_depth + 1, registered_cards, registered_clip_paths, parent_name=name)
                     if child_node:
                         children.append(child_node)
                         total_dir_size += child_node.get("size_bytes", 0)
@@ -4361,6 +4387,13 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
         except (PermissionError, FileNotFoundError):
             pass
 
+    is_orphan_dir = False
+    if parent_name == "ingested_raw" and registered_cards is not None:
+        if name not in registered_cards:
+            is_orphan_dir = True
+
+    is_quarantine_dir = name in ["_quarantine", "_orphans", "_inbox"]
+
     return {
         "name": name,
         "path": current_path,
@@ -4368,6 +4401,8 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
         "size_bytes": total_dir_size,
         "size": format_byte_size(total_dir_size),
         "file_count": total_files,
+        "is_orphan": is_orphan_dir,
+        "is_quarantine": is_quarantine_dir,
         "children": children
     }
 
@@ -4375,7 +4410,8 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
 def get_project_tree(dest_dir: str, max_depth: int = 5):
     if not dest_dir or not os.path.exists(dest_dir):
         raise HTTPException(status_code=404, detail="Project destination directory not found")
-    tree = build_dir_tree(dest_dir, max_depth=max_depth)
+    registered_cards, registered_clip_paths = get_registered_project_info(dest_dir)
+    tree = build_dir_tree(dest_dir, max_depth=max_depth, registered_cards=registered_cards, registered_clip_paths=registered_clip_paths)
     return {"status": "ok", "tree": tree}
 
 class RevealPathRequest(BaseModel):
@@ -4403,6 +4439,136 @@ def reveal_in_finder(req: RevealPathRequest):
         return {"status": "ok", "revealed": target_path}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+class FolderManageRequest(BaseModel):
+    dest_dir: str
+    folder_path: str
+    permanent: Optional[bool] = False
+
+@app.post("/api/project/quarantine_folder")
+def quarantine_folder(req: FolderManageRequest):
+    if not req.folder_path or not os.path.exists(req.folder_path):
+        raise HTTPException(status_code=404, detail="Folder not found")
+        
+    dest_dir = req.dest_dir or os.path.dirname(os.path.dirname(req.folder_path))
+    quarantine_dir = os.path.join(dest_dir, "_quarantine")
+    os.makedirs(quarantine_dir, exist_ok=True)
+    
+    folder_name = os.path.basename(req.folder_path)
+    target_path = os.path.join(quarantine_dir, folder_name)
+    
+    if os.path.exists(target_path):
+        import time
+        target_path = os.path.join(quarantine_dir, f"{folder_name}_{int(time.time())}")
+        
+    try:
+        shutil.move(req.folder_path, target_path)
+        return {"status": "ok", "new_path": target_path}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/project/delete_folder")
+def delete_folder(req: FolderManageRequest):
+    if not req.folder_path or not os.path.exists(req.folder_path):
+        raise HTTPException(status_code=404, detail="Folder not found")
+        
+    try:
+        if req.permanent:
+            if os.path.isdir(req.folder_path):
+                shutil.rmtree(req.folder_path)
+            else:
+                os.remove(req.folder_path)
+        else:
+            if sys.platform == "darwin":
+                cmd = f'tell application "Finder" to delete POSIX file "{os.path.abspath(req.folder_path)}"'
+                subprocess.run(["osascript", "-e", cmd], check=True)
+            else:
+                if os.path.isdir(req.folder_path):
+                    shutil.rmtree(req.folder_path)
+                else:
+                    os.remove(req.folder_path)
+        return {"status": "ok", "deleted": req.folder_path}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/project/reindex_folder")
+def reindex_folder(req: FolderManageRequest):
+    if not req.folder_path or not os.path.exists(req.folder_path):
+        raise HTTPException(status_code=404, detail="Folder not found")
+        
+    dest_dir = req.dest_dir
+    meta_file = os.path.join(dest_dir, "metadata.json")
+    if not os.path.exists(meta_file):
+        raise HTTPException(status_code=404, detail="metadata.json not found in project")
+        
+    with open(meta_file, "r", encoding="utf-8") as f:
+        meta_data = json.load(f)
+        
+    existing_clips = meta_data.get("clips", [])
+    existing_paths = {os.path.normpath(c.get("ingested_path", "")) for c in existing_clips if c.get("ingested_path")}
+    
+    card_name = os.path.basename(req.folder_path)
+    video_exts = ('.mp4', '.mov', '.braw', '.mxf', '.r3d', '.ari', '.arx', '.crm')
+    
+    new_clips = []
+    from cli.ingest import detect_camera_info, get_ffprobe_path
+    
+    for root, _, files in os.walk(req.folder_path):
+        for file in files:
+            if file.lower().endswith(video_exts) and not file.startswith('.'):
+                file_path = os.path.join(root, file)
+                if os.path.normpath(file_path) not in existing_paths:
+                    file_size_bytes = os.path.getsize(file_path)
+                    brand, profile = detect_camera_info(file_path)
+                    
+                    duration_sec = 0.0
+                    fps = 25.0
+                    resolution = "1920x1080"
+                    timecode = "00:00:00:00"
+                    
+                    try:
+                        ffprobe = get_ffprobe_path()
+                        r = subprocess.run([ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", file_path], capture_output=True, text=True, timeout=5)
+                        if r.stdout:
+                            probe_data = json.loads(r.stdout)
+                            duration_sec = float(probe_data.get("format", {}).get("duration", 0))
+                            for s in probe_data.get("streams", []):
+                                if s.get("codec_type") == "video":
+                                    resolution = f"{s.get('width', 1920)}x{s.get('height', 1080)}"
+                                    r_fps = s.get("r_frame_rate", "25/1")
+                                    if "/" in r_fps:
+                                        num, den = r_fps.split("/")
+                                        fps = float(num) / float(den) if float(den) > 0 else 25.0
+                                    break
+                    except Exception:
+                        pass
+                        
+                    clip_obj = {
+                        "name": file,
+                        "card": card_name,
+                        "ingested_path": file_path,
+                        "size_bytes": file_size_bytes,
+                        "size_mb": round(file_size_bytes / 1024 / 1024, 1),
+                        "duration_seconds": round(duration_sec, 2),
+                        "fps": round(fps, 3),
+                        "resolution": resolution,
+                        "timecode": timecode,
+                        "camera_brand": brand,
+                        "log_profile": profile,
+                        "scene": "",
+                        "shot": "",
+                        "take": "",
+                        "rating": "OK",
+                        "status": "ready"
+                    }
+                    new_clips.append(clip_obj)
+                    
+    if new_clips:
+        meta_data["clips"] = existing_clips + new_clips
+        with open(meta_file, "w", encoding="utf-8") as f:
+            json.dump(meta_data, f, indent=2)
+            
+    return {"status": "ok", "added_clips_count": len(new_clips)}
 
 frontend_dist = os.path.join(get_base_path(), "frontend", "dist")
 if os.path.exists(frontend_dist):

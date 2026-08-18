@@ -145,15 +145,16 @@ const getClipThumbnailUrl = (clip) => {
 };
 
 // ─── Project Folder Tree Node Component ───
-function FolderTreeNode({ node, isRoot = false, onReveal }) {
+function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDeleteFolder, onReindex }) {
   const [expanded, setExpanded] = useState(
-    isRoot || ['ingested_raw', 'proxies', 'stills', 'reports', 'mhl'].includes(node.name)
+    isRoot || ['ingested_raw', 'proxies', 'stills', 'reports', 'mhl', '_quarantine', '_orphans'].includes(node.name)
   );
 
   if (!node) return null;
 
   if (node.type === 'directory') {
-    const getFolderIcon = (name) => {
+    const getFolderIcon = (name, isQuarantine) => {
+      if (isQuarantine || name === '_quarantine' || name === '_orphans') return '📦';
       if (name === 'ingested_raw') return '📦';
       if (name === 'proxies') return '🎞️';
       if (name === 'stills') return '🖼️';
@@ -169,42 +170,103 @@ function FolderTreeNode({ node, isRoot = false, onReveal }) {
           style={{ 
             display: 'flex', 
             alignItems: 'center', 
-            gap: '5px', 
+            gap: '4px', 
             cursor: 'pointer', 
             padding: '3px 6px',
             borderRadius: '4px',
-            background: 'rgba(255,255,255,0.02)',
+            background: node.is_orphan ? 'rgba(234, 88, 12, 0.12)' : node.is_quarantine ? 'rgba(168, 85, 247, 0.1)' : 'rgba(255,255,255,0.02)',
+            border: node.is_orphan ? '1px dashed rgba(234, 88, 12, 0.4)' : node.is_quarantine ? '1px dashed rgba(168, 85, 247, 0.3)' : '1px solid transparent',
             color: '#e4e4e7',
             transition: 'background 0.1s'
           }}
-          onMouseEnter={e => e.currentTarget.style.background = 'rgba(255,255,255,0.06)'}
-          onMouseLeave={e => e.currentTarget.style.background = 'rgba(255,255,255,0.02)'}
+          onMouseEnter={e => e.currentTarget.style.background = node.is_orphan ? 'rgba(234, 88, 12, 0.2)' : 'rgba(255,255,255,0.06)'}
+          onMouseLeave={e => e.currentTarget.style.background = node.is_orphan ? 'rgba(234, 88, 12, 0.12)' : 'rgba(255,255,255,0.02)'}
           title={node.path}
         >
           <span style={{ fontSize: '0.62rem', color: '#71717a', width: '10px', textAlign: 'center' }}>{expanded ? '▼' : '▶'}</span>
-          <span style={{ fontSize: '0.8rem' }}>{getFolderIcon(node.name)}</span>
-          <span style={{ fontWeight: 600, color: '#f4f4f5', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, fontSize: '0.72rem' }}>
+          <span style={{ fontSize: '0.8rem' }}>{getFolderIcon(node.name, node.is_quarantine)}</span>
+          <span style={{ fontWeight: node.is_orphan ? 700 : 600, color: node.is_orphan ? '#fb923c' : node.is_quarantine ? '#c084fc' : '#f4f4f5', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, fontSize: '0.72rem' }}>
             {node.name}
           </span>
-          {node.size && <span style={{ fontSize: '0.6rem', color: '#71717a', marginRight: '3px' }}>{node.size}</span>}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onReveal(node.path);
-            }}
-            title="Open folder in Finder / Explorer"
-            style={{ background: 'none', border: 'none', color: '#71717a', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
-            onMouseEnter={e => e.target.style.color = '#38bdf8'}
-            onMouseLeave={e => e.target.style.color = '#71717a'}
-          >
-            🔍
-          </button>
+
+          {node.is_orphan && (
+            <span style={{ fontSize: '0.55rem', background: '#ea580c', color: '#fff', padding: '1px 4px', borderRadius: '3px', fontWeight: 800, letterSpacing: '0.5px' }}>
+              ORPHAN
+            </span>
+          )}
+
+          {node.is_quarantine && (
+            <span style={{ fontSize: '0.55rem', background: '#9333ea', color: '#fff', padding: '1px 4px', borderRadius: '3px', fontWeight: 800 }}>
+              QUARANTINE
+            </span>
+          )}
+
+          {node.size && <span style={{ fontSize: '0.6rem', color: '#71717a', marginRight: '2px' }}>{node.size}</span>}
+
+          <div style={{ display: 'flex', gap: '2px' }} onClick={e => e.stopPropagation()}>
+            {node.is_orphan && onQuarantine && (
+              <button
+                type="button"
+                onClick={() => onQuarantine(node)}
+                title="Move folder to _quarantine (Excludes from project & reports)"
+                style={{ background: 'none', border: 'none', color: '#a855f7', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
+                onMouseEnter={e => e.target.style.transform = 'scale(1.2)'}
+                onMouseLeave={e => e.target.style.transform = 'scale(1)'}
+              >
+                📦
+              </button>
+            )}
+
+            {node.is_orphan && onReindex && (
+              <button
+                type="button"
+                onClick={() => onReindex(node)}
+                title="Re-index clips in this folder back into Shoot List"
+                style={{ background: 'none', border: 'none', color: '#38bdf8', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
+                onMouseEnter={e => e.target.style.transform = 'scale(1.2)'}
+                onMouseLeave={e => e.target.style.transform = 'scale(1)'}
+              >
+                🔄
+              </button>
+            )}
+
+            {(node.is_orphan || node.is_quarantine) && onDeleteFolder && (
+              <button
+                type="button"
+                onClick={() => onDeleteFolder(node)}
+                title="Delete folder from disk / Move to Trash"
+                style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
+                onMouseEnter={e => e.target.style.transform = 'scale(1.2)'}
+                onMouseLeave={e => e.target.style.transform = 'scale(1)'}
+              >
+                🗑️
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => onReveal(node.path)}
+              title="Open folder in Finder / Explorer"
+              style={{ background: 'none', border: 'none', color: '#71717a', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
+              onMouseEnter={e => e.target.style.color = '#38bdf8'}
+              onMouseLeave={e => e.target.style.color = '#71717a'}
+            >
+              🔍
+            </button>
+          </div>
         </div>
         {expanded && node.children && node.children.length > 0 && (
           <div style={{ borderLeft: '1px solid rgba(255,255,255,0.08)', marginLeft: '7px', paddingLeft: '3px' }}>
             {node.children.map((child, idx) => (
-              <FolderTreeNode key={idx} node={child} isRoot={false} onReveal={onReveal} />
+              <FolderTreeNode 
+                key={idx} 
+                node={child} 
+                isRoot={false} 
+                onReveal={onReveal} 
+                onQuarantine={onQuarantine} 
+                onDeleteFolder={onDeleteFolder} 
+                onReindex={onReindex} 
+              />
             ))}
           </div>
         )}
@@ -231,19 +293,20 @@ function FolderTreeNode({ node, isRoot = false, onReveal }) {
         padding: '2px 5px', 
         display: 'flex', 
         alignItems: 'center', 
-        gap: '5px',
+        gap: '5px', 
         color: '#a1a1aa',
         borderRadius: '3px',
         fontSize: '0.68rem',
-        cursor: 'default'
+        cursor: 'default',
+        background: node.is_orphan ? 'rgba(234, 88, 12, 0.08)' : 'transparent'
       }}
-      onMouseEnter={e => e.currentTarget.style.background = 'rgba(255,255,255,0.04)'}
-      onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
+      onMouseEnter={e => e.currentTarget.style.background = node.is_orphan ? 'rgba(234, 88, 12, 0.15)' : 'rgba(255,255,255,0.04)'}
+      onMouseLeave={e => e.currentTarget.style.background = node.is_orphan ? 'rgba(234, 88, 12, 0.08)' : 'transparent'}
       onDoubleClick={() => onReveal(node.path)}
       title={`${node.path}\nDouble-click to reveal in Finder / Explorer`}
     >
       <span style={{ fontSize: '0.72rem' }}>{getFileIcon(node.ext)}</span>
-      <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, color: node.ext === '.mhl' ? '#34d399' : '#d4d4d8' }}>
+      <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, color: node.is_orphan ? '#fb923c' : node.ext === '.mhl' ? '#34d399' : '#d4d4d8' }}>
         {node.name}
       </span>
       {node.size && <span style={{ fontSize: '0.58rem', color: '#71717a', marginRight: '2px' }}>{node.size}</span>}
@@ -640,6 +703,72 @@ function App() {
       console.error("Failed to fetch project tree:", err);
     } finally {
       setLoadingTree(false);
+    }
+  };
+
+  const [orphanModal, setOrphanModal] = useState(null);
+
+  const handleQuarantineFolder = (node) => {
+    setOrphanModal({ type: 'quarantine', node });
+  };
+
+  const handleDeleteOrphanFolder = (node) => {
+    setOrphanModal({ type: 'delete', node });
+  };
+
+  const handleReindexFolder = (node) => {
+    setOrphanModal({ type: 'reindex', node });
+  };
+
+  const executeOrphanAction = async (permanent = false) => {
+    if (!orphanModal || !orphanModal.node) return;
+    const { type, node } = orphanModal;
+    setOrphanModal(null);
+
+    try {
+      if (type === 'quarantine') {
+        const res = await fetch('http://127.0.0.1:8000/api/project/quarantine_folder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dest_dir: destDir, folder_path: node.path })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          await showAlert(`Folder "${node.name}" successfully moved to _quarantine.`);
+          fetchProjectTree(destDir);
+        } else {
+          await showAlert(`Failed to quarantine folder: ${data.detail || 'Unknown error'}`);
+        }
+      } else if (type === 'delete') {
+        const res = await fetch('http://127.0.0.1:8000/api/project/delete_folder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dest_dir: destDir, folder_path: node.path, permanent })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          await showAlert(`Folder "${node.name}" deleted successfully.`);
+          fetchProjectTree(destDir);
+        } else {
+          await showAlert(`Failed to delete folder: ${data.detail || 'Unknown error'}`);
+        }
+      } else if (type === 'reindex') {
+        const res = await fetch('http://127.0.0.1:8000/api/project/reindex_folder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dest_dir: destDir, folder_path: node.path })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          await showAlert(`Successfully re-indexed ${data.added_clips_count || 0} clips into Shoot List.`);
+          loadMetadata(destDir);
+        } else {
+          await showAlert(`Failed to re-index folder: ${data.detail || 'Unknown error'}`);
+        }
+      }
+    } catch (err) {
+      console.error(err);
+      await showAlert(`Error executing ${type}: ${err.message}`);
     }
   };
 
@@ -2810,7 +2939,14 @@ function App() {
                     {loadingTree ? (
                       <div style={{ color: '#6b7280', padding: '8px', textAlign: 'center', fontStyle: 'italic', fontSize: '0.7rem' }}>Loading folder tree...</div>
                     ) : folderTree ? (
-                      <FolderTreeNode node={folderTree} isRoot={true} onReveal={revealInFinder} />
+                      <FolderTreeNode 
+                        node={folderTree} 
+                        isRoot={true} 
+                        onReveal={revealInFinder} 
+                        onQuarantine={handleQuarantineFolder} 
+                        onDeleteFolder={handleDeleteOrphanFolder} 
+                        onReindex={handleReindexFolder} 
+                      />
                     ) : (
                       <div style={{ color: '#6b7280', padding: '8px', textAlign: 'center', fontSize: '0.7rem' }}>No files found in folder</div>
                     )}
@@ -5463,6 +5599,132 @@ function App() {
           </div>
         </div>
       )}
+
+      {/* ORPHAN / QUARANTINE ACTION MODAL */}
+      {orphanModal && (
+        <div className="modal-overlay" onClick={() => setOrphanModal(null)}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '520px', background: '#18181b', border: '1px solid #3f3f46', borderRadius: '12px', boxShadow: '0 20px 40px rgba(0,0,0,0.7)' }}>
+            <div className="modal-header" style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid #27272a', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <span style={{ fontSize: '1.2rem' }}>
+                  {orphanModal.type === 'quarantine' ? '📦' : orphanModal.type === 'delete' ? '🗑️' : '🔄'}
+                </span>
+                <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#f4f4f5', fontWeight: 700 }}>
+                  {orphanModal.type === 'quarantine' && 'Move to Quarantine Vault'}
+                  {orphanModal.type === 'delete' && 'Confirm Folder Deletion'}
+                  {orphanModal.type === 'reindex' && 'Re-Index Clips to Shoot List'}
+                </h3>
+              </div>
+              <button className="close-button" onClick={() => setOrphanModal(null)} style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', fontSize: '1.2rem' }}>✕</button>
+            </div>
+
+            <div className="modal-body" style={{ padding: '1.25rem 1.5rem', color: '#d4d4d8', fontSize: '0.82rem', lineHeight: '1.5' }}>
+              <div style={{ padding: '10px 12px', background: '#121214', borderRadius: '6px', border: '1px solid #27272a', marginBottom: '1rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
+                  <span style={{ color: '#9ca3af', fontSize: '0.75rem', fontWeight: 600 }}>TARGET FOLDER:</span>
+                  <span style={{ color: '#e86a25', fontWeight: 700, fontSize: '0.75rem' }}>{orphanModal.node?.size || 'N/A'}</span>
+                </div>
+                <div style={{ fontWeight: 700, color: '#fff', fontSize: '0.88rem', wordBreak: 'break-all' }}>
+                  {orphanModal.node?.name}
+                </div>
+                <div style={{ fontSize: '0.68rem', color: '#6b7280', marginTop: '2px', wordBreak: 'break-all' }}>
+                  {orphanModal.node?.path}
+                </div>
+              </div>
+
+              {orphanModal.type === 'quarantine' && (
+                <div>
+                  <p style={{ margin: '0 0 8px' }}>
+                    This folder will be moved to <code>_quarantine/</code> inside your project directory.
+                  </p>
+                  <ul style={{ margin: 0, paddingLeft: '1.2rem', color: '#a1a1aa', fontSize: '0.78rem' }}>
+                    <li>The raw media files will remain safely preserved on your disk.</li>
+                    <li>The folder will be completely excluded from all 7 export reports and Shoot List.</li>
+                    <li>You can restore or delete it at any time.</li>
+                  </ul>
+                </div>
+              )}
+
+              {orphanModal.type === 'delete' && (
+                <div>
+                  <p style={{ margin: '0 0 8px', color: '#ef4444', fontWeight: 600 }}>
+                    ⚠️ Warning: You are about to delete this folder and all its contents ({orphanModal.node?.size}) from disk.
+                  </p>
+                  <p style={{ margin: 0, color: '#a1a1aa', fontSize: '0.78rem' }}>
+                    Choose <strong>"Move to OS Trash"</strong> to allow recovery from macOS Trash, or <strong>"Permanent Delete"</strong> to immediately reclaim disk space.
+                  </p>
+                </div>
+              )}
+
+              {orphanModal.type === 'reindex' && (
+                <div>
+                  <p style={{ margin: '0 0 8px' }}>
+                    LoaderFlow will scan all video files inside <strong>{orphanModal.node?.name}</strong> and register them back into your Project Shoot List.
+                  </p>
+                  <p style={{ margin: 0, color: '#a1a1aa', fontSize: '0.78rem' }}>
+                    Camera metadata, resolution, frame rate, and log gamma profiles will be automatically detected.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="modal-footer" style={{ padding: '1rem 1.5rem', borderTop: '1px solid #27272a', display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button 
+                type="button" 
+                className="btn btn-secondary" 
+                onClick={() => setOrphanModal(null)} 
+                style={{ padding: '0.5rem 1rem', fontSize: '0.8rem', background: '#27272a', color: '#d4d4d8', border: '1px solid #3f3f46' }}
+              >
+                Cancel
+              </button>
+
+              {orphanModal.type === 'quarantine' && (
+                <button 
+                  type="button" 
+                  className="btn btn-primary" 
+                  onClick={() => executeOrphanAction(false)} 
+                  style={{ padding: '0.5rem 1.25rem', fontSize: '0.8rem', fontWeight: 700, background: '#9333ea', borderColor: '#9333ea' }}
+                >
+                  📦 Move to _quarantine
+                </button>
+              )}
+
+              {orphanModal.type === 'delete' && (
+                <>
+                  <button 
+                    type="button" 
+                    className="btn" 
+                    onClick={() => executeOrphanAction(false)} 
+                    style={{ padding: '0.5rem 1rem', fontSize: '0.8rem', fontWeight: 600, background: '#374151', color: '#fff', border: '1px solid #4b5563' }}
+                  >
+                    🗑️ Move to OS Trash
+                  </button>
+                  <button 
+                    type="button" 
+                    className="btn btn-danger" 
+                    onClick={() => executeOrphanAction(true)} 
+                    style={{ padding: '0.5rem 1rem', fontSize: '0.8rem', fontWeight: 700, background: '#dc2626', borderColor: '#b91c1c' }}
+                  >
+                    💥 Permanent Delete
+                  </button>
+                </>
+              )}
+
+              {orphanModal.type === 'reindex' && (
+                <button 
+                  type="button" 
+                  className="btn btn-primary" 
+                  onClick={() => executeOrphanAction(false)} 
+                  style={{ padding: '0.5rem 1.25rem', fontSize: '0.8rem', fontWeight: 700, background: '#0284c7', borderColor: '#0284c7' }}
+                >
+                  🔄 Re-Index Clips
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {showNewProjectModal && (
         <div className="modal-overlay" onClick={() => setShowNewProjectModal(false)}>
           <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }}>
