@@ -258,6 +258,7 @@ function App() {
   const [dop, setDop] = useState(localStorage.getItem("dop") || "")
   const [loader, setLoader] = useState("") // Loader/Operator name
   const [phStudio, setPhStudio] = useState(localStorage.getItem("phStudio") || "") // PH/Studio/Produser
+  const [editor, setEditor] = useState(localStorage.getItem("editor") || "") // Editor / Post Supervisor
   const [systemLoaderName, setSystemLoaderName] = useState("")
   const [overrideLoaderName, setOverrideLoaderName] = useState(localStorage.getItem("overrideLoaderName") || "")
 
@@ -341,6 +342,11 @@ function App() {
   const handleBurnInChange = (val) => {
     setBurnInMetadata(val);
     localStorage.setItem('lf_burn_in', val ? 'true' : 'false');
+  }
+  const [embedSyncAudio, setEmbedSyncAudio] = useState(localStorage.getItem('lf_embed_sync_audio') === 'true')
+  const handleEmbedSyncAudioChange = (val) => {
+    setEmbedSyncAudio(val);
+    localStorage.setItem('lf_embed_sync_audio', val ? 'true' : 'false');
   }
   const [transcodeQuality, setTranscodeQuality] = useState('prores_proxy')
   const [transcodeResolution, setTranscodeResolution] = useState('1080p')
@@ -439,8 +445,6 @@ function App() {
     }
   }
 
-  const isConfirmingRef = useRef(false)
-  
   const handleCardLutChange = (card, field, value) => {
     setCardLutMap(prev => ({
       ...prev,
@@ -1045,11 +1049,6 @@ function App() {
       setSelectedPreviewCard(cardsArr[0])
     }
     
-    // Only reset confirm status if we are NOT in the middle of confirming metadata
-    if (!isConfirmingRef.current) {
-      setIsShootListConfirmed(false)
-    }
-    
     // Select all cards by default when a new directory is loaded
     setSelectedCards(cardsArr)
   }, [clips])
@@ -1073,14 +1072,14 @@ function App() {
 
   useEffect(() => {
     const sequence = [
-      { t: 500, msg: 'Loading UI components...' },
-      { t: 1500, msg: 'Scanning FFmpeg engine...' },
-      { t: 2500, msg: 'Verifying DaVinci Resolve APIs...' },
-      { t: 3500, msg: 'Ready.' }
+      { t: 400, msg: 'Loading UI components...' },
+      { t: 1200, msg: 'Scanning FFmpeg engine...' },
+      { t: 2000, msg: 'Verifying DaVinci Resolve APIs...' },
+      { t: 2800, msg: 'Ready.' }
     ]
     const timeouts = sequence.map(({ t, msg }) => setTimeout(() => setSplashText(msg), t))
-    const flyTimer = setTimeout(() => setSplashState('flying'), 4000)
-    const goneTimer = setTimeout(() => setSplashState('gone'), 4800)
+    const flyTimer = setTimeout(() => setSplashState('flying'), 3200)
+    const goneTimer = setTimeout(() => setSplashState('gone'), 3900)
     
     return () => {
       timeouts.forEach(clearTimeout)
@@ -1100,6 +1099,7 @@ function App() {
     localStorage.setItem("director", director)
     localStorage.setItem("dop", dop)
     localStorage.setItem("phStudio", phStudio)
+    localStorage.setItem("editor", editor)
     localStorage.setItem("location", location)
     localStorage.setItem("projectRoot", projectRoot)
     localStorage.setItem("projectCode", projectCode)
@@ -1108,7 +1108,7 @@ function App() {
     localStorage.setItem("stillsStructure", stillsStructure)
     localStorage.setItem("additionalDestDirs", JSON.stringify(additionalDestDirs))
     localStorage.setItem("cardBackupDirs", JSON.stringify(cardBackupDirs))
-  }, [srcDir, destDir, projectTitle, projectPrefix, director, dop, phStudio, location, projectRoot, projectType, episode, projectCode, ingestType, proxyStructure, stillsStructure, additionalDestDirs, cardBackupDirs])
+  }, [srcDir, destDir, projectTitle, projectPrefix, director, dop, phStudio, editor, location, projectRoot, projectType, episode, projectCode, ingestType, proxyStructure, stillsStructure, additionalDestDirs, cardBackupDirs])
 
   // Load initial metadata if destDir exists in localStorage on startup
   useEffect(() => {
@@ -1546,6 +1546,7 @@ function App() {
           setDirector(data.project_metadata.director || '')
           setDop(data.project_metadata.dop || '')
           setPhStudio(data.project_metadata.ph_studio || '')
+          setEditor(data.project_metadata.editor || '')
           setLoader(data.project_metadata.loader || '')
           // Only set shoot_date if the backend has one stored; don't override user's existing date with today
           if (data.project_metadata.shoot_date) {
@@ -1566,6 +1567,8 @@ function App() {
         if (data.has_reports) {
           setReportsAvailable(true)
           setReportCacheBuster(Date.now())
+          setIsShootListConfirmed(true)
+          setHasUnconfirmedChanges(false)
         }
       } else {
         setClips([])
@@ -1625,6 +1628,7 @@ function App() {
           director: director,
           dop: dop,
           ph_studio: phStudio,
+          editor: editor,
           loader: getEffectiveLoaderName(),
           shoot_date: shootDate,
           location: location,
@@ -1816,7 +1820,8 @@ function App() {
           resolution: transcodeResolution,
           rename_proxy: renameProxy,
           rename_template: localStorage.getItem('loaderflow_rename_template') || "{prefix}_{basename}_SC{scene}_SH{shot}",
-          burn_in_metadata: burnInMetadata
+          burn_in_metadata: burnInMetadata,
+          embed_sync_audio: embedSyncAudio
         })
       });
       const data = await res.json();
@@ -1878,6 +1883,7 @@ function App() {
         director: director,
         dop: dop,
         ph_studio: phStudio,
+        editor: editor,
         loader: getEffectiveLoaderName(),
         shoot_date: shootDate,
         location: location,
@@ -1892,7 +1898,8 @@ function App() {
         selected_cards: selectedCards,
         card_lut_map: cardLutMap,
         episode: projectType === 'series' ? episode : '',
-        burn_in_metadata: burnInMetadata
+        burn_in_metadata: burnInMetadata,
+        embed_sync_audio: embedSyncAudio
       })
     })
     let data;
@@ -2046,6 +2053,7 @@ function App() {
         director: director,
         dop: dop,
         ph_studio: phStudio,
+        editor: editor,
         loader: getEffectiveLoaderName(),
         shoot_date: shootDate,
         location: location,
@@ -2057,7 +2065,6 @@ function App() {
     if (res.ok) {
       const jobId = data.job_id
       setJobId(jobId)
-      isConfirmingRef.current = true // Suppress reset in useEffect([clips])
       
       const pollProgress = async () => {
         try {
@@ -2068,7 +2075,9 @@ function App() {
             setJobId(null)
             // Call loadMetadata to get the new moved paths (stills, proxies)
             await loadMetadata(destDir)
+            setIsShootListConfirmed(true)
             setHasUnconfirmedChanges(false)
+            setReportsAvailable(true)
             // Regenerate Gallery Report to immediately reflect confirmed metadata & moved stills
             try {
               await fetch('http://127.0.0.1:8000/api/reports/generate_html', {
@@ -2084,13 +2093,10 @@ function App() {
             } catch (e) {
               console.error('Failed to regenerate gallery report after confirm:', e);
             }
-            // Restore normal behavior after state has updated
-            setTimeout(() => { isConfirmingRef.current = false }, 100)
             clearTrackedTimeout(pollKey)
             return
           } else if (pState.status === 'error' || pState.overall_status === 'error') {
             setJobId(null)
-            isConfirmingRef.current = false
             clearTrackedTimeout(pollKey)
             await showAlert("Metadata Confirm Error: " + pState.description)
             return
@@ -2119,6 +2125,7 @@ function App() {
         director: director,
         dop: dop,
         ph_studio: phStudio,
+        editor: editor,
         loader: getEffectiveLoaderName(),
         shoot_date: shootDate,
         location: location,
@@ -2647,6 +2654,8 @@ function App() {
                     const val = e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '');
                     setProjectPrefix(val);
                     localStorage.setItem("projectPrefix", val);
+                    setHasUnconfirmedChanges(true);
+                    setIsShootListConfirmed(false);
                   }} 
                   placeholder={getProjectCode(projectTitle) || "e.g. PPK"} 
                 />
@@ -2654,15 +2663,19 @@ function App() {
               {/* Episode field REMOVED from Metadata tab — now managed per-clip in Shoot List for Series */}
               <div className="form-group">
                 <label>Director / Sutradara</label>
-                <input type="text" autoComplete="off" spellCheck="false" value={director} onChange={e => setDirector(e.target.value)} placeholder="Director Name" />
+                <input type="text" autoComplete="off" spellCheck="false" value={director} onChange={e => { setDirector(e.target.value); setHasUnconfirmedChanges(true); setIsShootListConfirmed(false); }} placeholder="Director Name" />
               </div>
               <div className="form-group">
                 <label>DoP</label>
-                <input type="text" autoComplete="off" spellCheck="false" value={dop} onChange={e => setDop(e.target.value)} placeholder="DoP Name" />
+                <input type="text" autoComplete="off" spellCheck="false" value={dop} onChange={e => { setDop(e.target.value); setHasUnconfirmedChanges(true); setIsShootListConfirmed(false); }} placeholder="DoP Name" />
               </div>
               <div className="form-group">
                 <label>PH / Studio / Produser</label>
-                <input type="text" autoComplete="off" spellCheck="false" value={phStudio} onChange={e => setPhStudio(e.target.value)} placeholder="Production House or Studio Name" />
+                <input type="text" autoComplete="off" spellCheck="false" value={phStudio} onChange={e => { setPhStudio(e.target.value); setHasUnconfirmedChanges(true); setIsShootListConfirmed(false); }} placeholder="Production House or Studio Name" />
+              </div>
+              <div className="form-group">
+                <label>Editor / Supervisor</label>
+                <input type="text" autoComplete="off" spellCheck="false" value={editor} onChange={e => { setEditor(e.target.value); setHasUnconfirmedChanges(true); setIsShootListConfirmed(false); }} placeholder="Editor or Post Supervisor Name" />
               </div>
               <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1.5rem' }}>
                 <div className="form-group" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', marginBottom: 0 }}>
@@ -2700,7 +2713,7 @@ function App() {
               <button 
                 className={hasUnconfirmedChanges ? "btn" : (isShootListConfirmed ? "btn btn-success" : "btn btn-primary")}
                 style={hasUnconfirmedChanges ? { background: 'var(--accent)', color: '#000', fontWeight: 'bold' } : {}}
-                onClick={() => { handleMetadataUpdate(); setIsShootListConfirmed(true); setHasUnconfirmedChanges(false); }}
+                onClick={() => { handleMetadataUpdate(); }}
               >
                 {isShootListConfirmed && !hasUnconfirmedChanges 
                   ? <><ShieldCheck size={16} style={{marginRight:'0.5rem'}}/> METADATA CONFIRMED</>
@@ -3299,6 +3312,14 @@ function App() {
                       />
                       <span>🔥 Burn-in Metadata</span>
                     </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: embedSyncAudio ? '#10b981' : 'inherit' }} title="Embed Synchronized Audio directly into Proxy Video (Default Unchecked: Keeps WAV audio separate for NLE XML Conform)">
+                      <input 
+                        type="checkbox" 
+                        checked={embedSyncAudio} 
+                        onChange={(e) => handleEmbedSyncAudioChange(e.target.checked)} 
+                      />
+                      <span>🎙️ Embed Sync Audio</span>
+                    </label>
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', alignItems: 'flex-end', marginTop: '1.5rem' }}>
@@ -3385,6 +3406,14 @@ function App() {
                       onChange={(e) => handleBurnInChange(e.target.checked)} 
                     />
                     <span>🔥 Burn-in Metadata</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: embedSyncAudio ? '#10b981' : 'inherit' }} title="Embed Synchronized Audio directly into Proxy Video (Default Unchecked: Keeps WAV audio separate for NLE XML Conform)">
+                    <input 
+                      type="checkbox" 
+                      checked={embedSyncAudio} 
+                      onChange={(e) => handleEmbedSyncAudioChange(e.target.checked)} 
+                    />
+                    <span>🎙️ Embed Sync Audio</span>
                   </label>
                 </div>
 
@@ -5043,7 +5072,7 @@ function App() {
                     project_title: newProjectTitle,
                     project_prefix: newCode,
                     episode: '',
-                    director: '', dop: '', loader: '', location: '', shoot_date: ''
+                    director: '', dop: '', ph_studio: '', editor: '', loader: '', location: '', shoot_date: ''
                   };
                   
                   const initRes = await fetch("http://127.0.0.1:8000/api/project/init", {
@@ -5956,66 +5985,99 @@ function App() {
         gap: '0.75rem',
         animation: 'fadeIn 0.2s ease-out'
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <span style={{ fontSize: '1.3rem' }}>
-              {(progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync')) ? '⏳' : '🛡️'}
-            </span>
-            <div>
-              <div style={{
-                fontWeight: 800,
-                fontSize: '0.85rem',
-                letterSpacing: '0.8px',
-                color: (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync')) ? '#22d3ee' : '#fb923c'
-              }}>
-                {(progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
-                  ? 'FLUSHING HARDWARE CACHE...'
-                  : 'HARDWARE WRITE PROTECTION ACTIVE'}
-              </div>
-              <div style={{ fontSize: '0.68rem', color: '#94a3b8', fontWeight: 500 }}>
-                LoaderFlow Cinema Master Guard
-              </div>
-            </div>
-          </div>
-          <span style={{
-            fontSize: '0.9rem',
-            fontWeight: 800,
-            color: '#f8fafc',
-            background: 'rgba(255,255,255,0.08)',
-            padding: '3px 10px',
-            borderRadius: '6px',
-            fontFamily: 'monospace',
-            border: '1px solid rgba(255,255,255,0.1)'
-          }}>
-            {Math.round(progressState?.progress || (deliveryProgress ? deliveryProgress.progress : 0))}%
-          </span>
-        </div>
-        
-        <div style={{
-          fontSize: '0.78rem',
-          color: '#e2e8f0',
-          lineHeight: 1.4,
-          fontWeight: 500
-        }}>
-          {progressState?.description || (deliveryProgress ? deliveryProgress.description : 'Synchronizing master storage safely...')}
-        </div>
+        {(() => {
+          let curProgress = 0;
+          let curDesc = 'Synchronizing master storage safely...';
 
-        <div style={{
-          width: '100%',
-          height: '6px',
-          background: 'rgba(255,255,255,0.08)',
-          borderRadius: '3px',
-          overflow: 'hidden'
-        }}>
-          <div style={{
-            width: `${progressState?.progress || (deliveryProgress ? deliveryProgress.progress : 0)}%`,
-            height: '100%',
-            background: (progressState?.description?.toLowerCase().includes('flush') || progressState?.description?.toLowerCase().includes('sync'))
-              ? 'linear-gradient(90deg, #06b6d4, #3b82f6)'
-              : 'linear-gradient(90deg, #f97316, #fbbf24)',
-            transition: 'width 0.3s ease'
-          }}></div>
-        </div>
+          if (deliveryProgress) {
+            curProgress = Math.round(deliveryProgress.progress || 0);
+            curDesc = deliveryProgress.description || 'Exporting...';
+          } else if (progressState) {
+            if (progressState.progress !== undefined && progressState.progress !== null) {
+              curProgress = Math.round(progressState.progress);
+            } else if (progressState.destinations) {
+              const dests = Object.values(progressState.destinations);
+              if (dests.length > 0) {
+                const avg = dests.reduce((acc, d) => acc + (d.progress || 0), 0) / dests.length;
+                curProgress = Math.round(avg);
+              }
+            }
+            if (progressState.description) {
+              curDesc = progressState.description;
+            } else if (progressState.destinations) {
+              const dests = Object.values(progressState.destinations);
+              const active = dests.find(d => d.status === 'running') || dests[0];
+              if (active && active.description) curDesc = active.description;
+            }
+          }
+
+          const isFlushing = curDesc.toLowerCase().includes('flush') || curDesc.toLowerCase().includes('sync');
+
+          return (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <span style={{ fontSize: '1.3rem' }}>
+                    {isFlushing ? '⏳' : '🛡️'}
+                  </span>
+                  <div>
+                    <div style={{
+                      fontWeight: 800,
+                      fontSize: '0.85rem',
+                      letterSpacing: '0.8px',
+                      color: isFlushing ? '#22d3ee' : '#fb923c'
+                    }}>
+                      {isFlushing
+                        ? 'FLUSHING HARDWARE CACHE...'
+                        : 'HARDWARE WRITE PROTECTION ACTIVE'}
+                    </div>
+                    <div style={{ fontSize: '0.68rem', color: '#94a3b8', fontWeight: 500 }}>
+                      LoaderFlow Cinema Master Guard
+                    </div>
+                  </div>
+                </div>
+                <span style={{
+                  fontSize: '0.9rem',
+                  fontWeight: 800,
+                  color: '#f8fafc',
+                  background: 'rgba(255,255,255,0.08)',
+                  padding: '3px 10px',
+                  borderRadius: '6px',
+                  fontFamily: 'monospace',
+                  border: '1px solid rgba(255,255,255,0.1)'
+                }}>
+                  {curProgress}%
+                </span>
+              </div>
+              
+              <div style={{
+                fontSize: '0.78rem',
+                color: '#e2e8f0',
+                lineHeight: 1.4,
+                fontWeight: 500
+              }}>
+                {curDesc}
+              </div>
+
+              <div style={{
+                width: '100%',
+                height: '6px',
+                background: 'rgba(255,255,255,0.08)',
+                borderRadius: '3px',
+                overflow: 'hidden'
+              }}>
+                <div style={{
+                  width: `${curProgress}%`,
+                  height: '100%',
+                  background: isFlushing
+                    ? 'linear-gradient(90deg, #06b6d4, #3b82f6)'
+                    : 'linear-gradient(90deg, #f97316, #fbbf24)',
+                  transition: 'width 0.3s ease'
+                }}></div>
+              </div>
+            </>
+          );
+        })()}
 
         <div style={{
           fontSize: '0.7rem',

@@ -112,7 +112,8 @@ def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template=None):
       {episode}  - episode number, for series (must be injected as _episode)
       {prefix}   - project prefix/code (must be injected as _project_prefix)
     """
-    import re
+    if isinstance(clip, str):
+        clip = {"name": clip}
     
     raw_base, _ = os.path.splitext(clip.get("name", ""))
     base_name = sanitize_filename(raw_base)
@@ -198,7 +199,7 @@ def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template=None):
     return f"{result}{suffix}"
 
 
-def clean_ffmpeg_lut(lut_path, dest_dir):
+def clean_ffmpeg_lut(lut_path, dest_dir=None):
     if not lut_path or not os.path.exists(lut_path):
         return None
     try:

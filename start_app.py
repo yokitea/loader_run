@@ -71,9 +71,13 @@ def show_splash():
         _splash_window = root
         _alpha = [1.0]  # mutable container for alpha value
 
+        # Record splash start time as soon as root window is created
+        global _splash_start_time
+        _splash_start_time = time.time()
+
         def _do_fade_step():
             """One step of the fade-out animation, scheduled on the tkinter event loop."""
-            _alpha[0] -= 1.0 / 30  # 30 steps — smooth, cinematic fade-out (~900ms)
+            _alpha[0] -= 1.0 / 30  # smooth, cinematic fade-out (~900ms)
             if _alpha[0] <= 0:
                 root.destroy()
                 return
@@ -90,10 +94,6 @@ def show_splash():
                 _do_fade_step()
             else:
                 root.after(100, _poll_done)
-
-        # Record splash start time for minimum display enforcement
-        global _splash_start_time
-        _splash_start_time = time.time()
 
         try:
             root.attributes("-alpha", 1.0)
@@ -295,13 +295,17 @@ def main():
     def _wait_for_server():
         import urllib.request as _req
         print("Waiting for server to start...")
-        for _ in range(30):
+        for _ in range(60):
             try:
                 _req.urlopen("http://127.0.0.1:8000/", timeout=1)
                 break
             except Exception:
-                time.sleep(0.5)
+                time.sleep(0.2)
         # Enforce minimum splash display time before signalling fade-out
+        # Wait until splash screen has actually started rendering on the main thread
+        while _splash_start_time <= 0.0:
+            time.sleep(0.05)
+
         elapsed = time.time() - _splash_start_time
         remaining = SPLASH_MIN_SECONDS - elapsed
         if remaining > 0:

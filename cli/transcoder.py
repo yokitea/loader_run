@@ -177,9 +177,23 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             cmd.extend(['-ignore_editlist', '1'])
         cmd.extend(["-i", input_path])
         
-    has_sync = bool(sync_audio_path and os.path.exists(sync_audio_path))
+    has_sync = bool(sync_audio_path and os.path.exists(sync_audio_path) and os.path.getsize(sync_audio_path) > 0)
     if has_sync:
-        cmd.extend(["-i", sync_audio_path])
+        # Validate audio duration to prevent atrim trimming past end of file (which causes FFmpeg exit code 1)
+        audio_dur = 0.0
+        try:
+            with wave.open(sync_audio_path, 'rb') as wf:
+                fr = wf.getframerate()
+                if fr > 0:
+                    audio_dur = wf.getnframes() / fr
+        except Exception:
+            pass
+
+        if audio_dur > 0 and sync_offset < 0 and abs(sync_offset) >= audio_dur:
+            print(f"[Warning] Sync audio offset {sync_offset:.2f}s exceeds audio duration {audio_dur:.2f}s for {input_path}. Falling back to source audio.", file=sys.stderr)
+            has_sync = False
+        else:
+            cmd.extend(["-i", sync_audio_path])
     
     vf_filters = []
     
@@ -250,6 +264,8 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             
         cmd.extend(["-filter_complex", ";".join(complex_filters)])
         map_args.extend(["-map", "[aout]"])
+        # Ensure encoding ends when video finishes (prevents audio tail overhang and progress jumping)
+        cmd.extend(["-shortest"])
     else:
         map_args = ["-map", "0:v:0", "-map", "0:a?"]
         if vf_filters:

@@ -83,10 +83,23 @@ def read_bwav_timecode(wav_path):
     return None, None
 
 
+def get_wav_duration(wav_path):
+    """Quickly read WAV duration from header without decoding."""
+    try:
+        with wave.open(wav_path, 'rb') as wf:
+            framerate = wf.getframerate()
+            nframes = wf.getnframes()
+            if framerate > 0:
+                return nframes / framerate
+    except Exception:
+        pass
+    return 0.0
+
+
 def read_video_timecode(video_path):
     """
-    Uses ffprobe to extract start timecode and fps from a video file.
-    Returns (timecode_string, fps) or (None, None).
+    Uses ffprobe to extract start timecode, fps, and duration from a video file.
+    Returns (timecode_string, fps, duration_seconds) or (None, None, 0.0).
     """
     try:
         from api.config_manager import get_ffprobe_path
@@ -97,18 +110,22 @@ def read_video_timecode(video_path):
         ]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
         if result.returncode != 0:
-            return None, None
+            return None, None, 0.0
 
         data = json.loads(result.stdout)
 
+        duration = float(data.get("format", {}).get("duration", 0.0))
         fps = 25.0
         for stream in data.get("streams", []):
-            r = stream.get("r_frame_rate", "")
-            if r and "/" in r:
-                num, den = r.split("/")
-                if int(den) > 0:
-                    fps = int(num) / int(den)
-                    break
+            if stream.get("codec_type") == "video":
+                r = stream.get("r_frame_rate", "")
+                if r and "/" in r:
+                    num, den = r.split("/")
+                    if int(den) > 0:
+                        fps = int(num) / int(den)
+                if duration == 0.0 and stream.get("duration"):
+                    duration = float(stream.get("duration", 0.0))
+                break
 
         tc_str = None
         tags_sources = [data.get("format", {}).get("tags", {})]
@@ -123,13 +140,12 @@ def read_video_timecode(video_path):
             if tc_str:
                 break
 
-        if tc_str:
-            return tc_str, fps
+        return tc_str, fps, duration
 
     except Exception as e:
         print(f"Video TC read error [{video_path}]: {e}")
 
-    return None, None
+    return None, None, 0.0
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -138,8 +154,9 @@ def read_video_timecode(video_path):
 
 def extract_audio_for_sync(video_path, output_wav_path, sample_rate=8000):
     """Extracts a mono, downsampled wav for fast cross-correlation."""
+    from api.config_manager import get_ffmpeg_path
     cmd = [
-        "ffmpeg", "-y", "-i", video_path,
+        get_ffmpeg_path(), "-y", "-i", video_path,
         "-ac", "1", "-ar", str(sample_rate),
         "-vn", "-c:a", "pcm_s16le",
         output_wav_path
@@ -147,7 +164,8 @@ def extract_audio_for_sync(video_path, output_wav_path, sample_rate=8000):
     try:
         subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         return True
-    except subprocess.CalledProcessError:
+    except (subprocess.CalledProcessError, FileNotFoundError, Exception) as e:
+        print(f"Audio extract error [{video_path}]: {e}")
         return False
 
 
@@ -155,7 +173,7 @@ def read_wav(file_path):
     try:
         import numpy as np
     except Exception as e:
-        raise RuntimeError(f"NumPy C-extension loading failed: {e}")
+        raise RuntimeError(f"NumPy loading failed: {e}")
 
     with wave.open(file_path, 'rb') as wf:
         sampwidth = wf.getsampwidth()
@@ -173,26 +191,40 @@ def read_wav(file_path):
             raise ValueError(f"Unsupported sample width: {sampwidth}")
 
         signal_array = np.frombuffer(data, dtype=dtype).astype(np.float32)
-        if np.max(np.abs(signal_array)) > 0:
+        if len(signal_array) > 0 and np.max(np.abs(signal_array)) > 0:
             signal_array /= np.max(np.abs(signal_array))
         return signal_array, framerate
 
 
+def _np_fftconvolve(in1, in2):
+    """Fast 1D convolution using NumPy FFT without scipy C-extension decompression dependencies."""
+    import numpy as np
+    n = len(in1) + len(in2) - 1
+    # Next power of 2 for fast FFT computation
+    n_fft = 1 << (n - 1).bit_length()
+    f1 = np.fft.rfft(in1, n_fft)
+    f2 = np.fft.rfft(in2, n_fft)
+    res = np.fft.irfft(f1 * f2, n_fft)
+    return res[:n]
+
+
 def find_audio_offset(ref_wav_path, target_wav_path):
-    """FFT cross-correlation between two WAV files. Returns (offset_seconds, confidence)."""
+    """FFT cross-correlation between two WAV files using NumPy. Returns (offset_seconds, confidence)."""
     try:
         import numpy as np
-        from scipy import signal
     except Exception as e:
-        raise RuntimeError(f"SciPy/NumPy signal library not available on this macOS version: {e}")
+        raise RuntimeError(f"NumPy library not available: {e}")
 
     ref_sig, sr1 = read_wav(ref_wav_path)
     tgt_sig, sr2 = read_wav(target_wav_path)
 
+    if len(ref_sig) == 0 or len(tgt_sig) == 0:
+        return 0.0, 0.0
+
     if sr1 != sr2:
         raise ValueError("Sample rates do not match")
 
-    correlation = signal.fftconvolve(ref_sig, tgt_sig[::-1], mode='full')
+    correlation = _np_fftconvolve(ref_sig, tgt_sig[::-1])
     lag = np.argmax(correlation)
     confidence = float(np.max(correlation))
     offset_seconds = (lag - (len(tgt_sig) - 1)) / sr1
@@ -209,7 +241,7 @@ def sync_clip(video_path, audio_path, tmp_dir):
     Sync a video clip against an audio WAV file.
 
     Strategy:
-      1. Timecode Match  — reads BWAV bext chunk (TC) vs video ffprobe TC.
+      1. Timecode Match  — reads BWAV bext chunk (TC) vs video ffprobe TC with overlap verification.
                            Frame-accurate, near-instant. No audio extraction needed.
       2. Correlation     — FFT waveform cross-correlation (fallback for non-TC setups).
 
@@ -221,23 +253,33 @@ def sync_clip(video_path, audio_path, tmp_dir):
 
     # ── Strategy 1: Timecode ────────────────────────────────────────────────
     _, wav_tc_seconds = read_bwav_timecode(audio_path)
-    vid_tc_str, vid_fps = read_video_timecode(video_path)
+    vid_tc_str, vid_fps, vid_dur = read_video_timecode(video_path)
+    wav_dur = get_wav_duration(audio_path)
 
     if wav_tc_seconds is not None and vid_tc_str is not None and vid_fps:
         vid_tc_seconds = tc_string_to_seconds(vid_tc_str, vid_fps)
         if vid_tc_seconds is not None:
-            offset = wav_tc_seconds - vid_tc_seconds
+            # Check overlap between [vid_tc_seconds, vid_tc_seconds + vid_dur] and [wav_tc_seconds, wav_tc_seconds + wav_dur]
+            vid_end = vid_tc_seconds + (vid_dur if vid_dur > 0 else 1.0)
+            wav_end = wav_tc_seconds + (wav_dur if wav_dur > 0 else 1.0)
             
-            # Reject absurd offsets (e.g., > 10 minutes) because they are likely mismatched time-of-day timecodes.
-            # Padding a proxy file with 10 hours of silence will create a huge file and crash playback.
-            if abs(offset) > 600:
-                print(f"[TC] {os.path.basename(video_path)} ↔ {os.path.basename(audio_path)} | "
-                      f"Offset={offset:.4f}s (REJECTED: Offset > 10 mins)")
+            overlap_start = max(vid_tc_seconds, wav_tc_seconds)
+            overlap_end = min(vid_end, wav_end)
+            overlap_duration = overlap_end - overlap_start
+
+            # Valid TC match requires actual temporal overlap
+            if overlap_duration > 0.05:
+                offset = wav_tc_seconds - vid_tc_seconds
+                if abs(offset) <= 600:
+                    print(f"[TC] {os.path.basename(video_path)} ↔ {os.path.basename(audio_path)} | "
+                          f"Offset={offset:.4f}s | Overlap={overlap_duration:.2f}s")
+                    return offset, 1.0, "timecode"
+                else:
+                    print(f"[TC] {os.path.basename(video_path)} ↔ {os.path.basename(audio_path)} | "
+                          f"Offset={offset:.4f}s (REJECTED: Offset > 10 mins)")
             else:
                 print(f"[TC] {os.path.basename(video_path)} ↔ {os.path.basename(audio_path)} | "
-                      f"Offset={offset:.4f}s")
-                # Confidence 1.0 = perfect TC match
-                return offset, 1.0, "timecode"
+                      f"No TC overlap (Video dur={vid_dur:.1f}s, Audio dur={wav_dur:.1f}s)")
 
     # ── Strategy 2: Waveform Correlation ────────────────────────────────────
     vname = os.path.splitext(os.path.basename(video_path))[0]

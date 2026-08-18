@@ -96,16 +96,22 @@ def detect_camera_info(file_path, ffprobe_data=None):
             if "ARRI"       in make_combined: return "ARRI", "LOGC"
             if "RED"        in make_combined: return "RED", "LOG3G10"
 
-        # Generic QuickTime 'make' / EXIF-style tags embedded in MP4
-        for tag_key in ["make", "Make", "MAKE", "manufacturer", "Producer"]:
-            make_val = format_tags.get(tag_key, "").upper()
-            if "DJI"       in make_val: return "DJI", "DLOG"
-            if "GOPRO"     in make_val: return "GOPRO", "PROTUNE"
-            if "SONY"      in make_val: return "SONY", "SLOG3"
-            if "PANASONIC" in make_val: return "PANASONIC", "VLOG"
-            if "NIKON"     in make_val: return "NIKON", "NLOG"
-            if "CANON"     in make_val: return "CANON", "CLOG2"
-            if "FUJI"      in make_val: return "FUJIFILM", "FLOG2"
+        # Check all tags comprehensively for camera brand & model keywords
+        all_tags_str = " ".join([str(k) + ":" + str(v) for k, v in format_tags.items()]).upper()
+        if "ARRI" in all_tags_str or "ALEXA" in all_tags_str or "AMIRA" in all_tags_str:
+            return "ARRI", "LOGC4" if "35" in all_tags_str or "LOGC4" in all_tags_str else "LOGC"
+        if "SONY" in all_tags_str or "ILCE" in all_tags_str or "VENICE" in all_tags_str or "FX3" in all_tags_str or "FX6" in all_tags_str or "FX9" in all_tags_str:
+            return "SONY", "SLOG3"
+        if "RED" in all_tags_str or "KOMODO" in all_tags_str or "V-RAPTOR" in all_tags_str or "HELIUM" in all_tags_str:
+            return "RED", "LOG3G10"
+        if "CANON" in all_tags_str or "EOS C" in all_tags_str or "C70" in all_tags_str or "C300" in all_tags_str or "C500" in all_tags_str:
+            return "CANON", "CLOG2"
+        if "PANASONIC" in all_tags_str or "LUMIX" in all_tags_str or "VARICAM" in all_tags_str:
+            return "PANASONIC", "VLOG"
+        if "BLACKMAGIC" in all_tags_str or "URSA" in all_tags_str or "POCKET CINEMA" in all_tags_str or "BMPCC" in all_tags_str:
+            return "BLACKMAGIC", "BMDFILM"
+        if "DJI" in all_tags_str or "RONIN 4D" in all_tags_str or "MAVIC" in all_tags_str or "OSMO" in all_tags_str:
+            return "DJI", "DLOG"
 
         # Codec-level detection from video stream
         for stream in ffprobe_data.get("streams", []):
@@ -253,6 +259,64 @@ def extract_metadata(file_path, ingest_type="camera"):
         "log_profile": log_profile
     }
 
+def _single_copy_and_verify(src, dest, expected_hash, hash_type="xxhash", progress_callback=None, base_dest=None, filename="", file_idx=0, total_files=0):
+    """Helper to copy a single file cleanly with flush/fsync and verify against expected_hash."""
+    try:
+        if os.path.exists(dest):
+            try:
+                os.remove(dest)
+            except Exception:
+                pass
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        total_size = os.path.getsize(src)
+        bytes_copied = 0
+        with open(src, "rb") as fs, open(dest, "wb") as fd:
+            while True:
+                buf = fs.read(4 * 1024 * 1024)
+                if not buf:
+                    break
+                fd.write(buf)
+                bytes_copied += len(buf)
+                if progress_callback and total_size > 0:
+                    cb_percent = (bytes_copied / total_size) * 100
+                    cancel = progress_callback(base_dest or dest, filename, file_idx, total_files, "copying", cb_percent)
+                    if cancel is False:
+                        raise IngestCancelledException("Ingest Cancelled")
+            try:
+                fd.flush()
+                os.fsync(fd.fileno())
+            except Exception:
+                pass
+        
+        # Verify pass
+        if hash_type == "xxhash":
+            import xxhash
+            h = xxhash.xxh64()
+        else:
+            import hashlib
+            h = hashlib.md5()
+            
+        bytes_verified = 0
+        with open(dest, "rb") as fd:
+            while True:
+                buf = fd.read(4 * 1024 * 1024)
+                if not buf:
+                    break
+                h.update(buf)
+                bytes_verified += len(buf)
+                if progress_callback and total_size > 0:
+                    cb_percent = (bytes_verified / total_size) * 100
+                    cancel = progress_callback(base_dest or dest, filename, file_idx, total_files, "verifying", cb_percent)
+                    if cancel is False:
+                        raise IngestCancelledException("Ingest Cancelled")
+                        
+        return h.hexdigest() == expected_hash
+    except IngestCancelledException:
+        raise
+    except Exception as e:
+        print(f"Warning: Single copy-verify recovery failed for {dest}: {e}", file=sys.stderr)
+        return False
+
 # --- Copy & Verification ---
 
 def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=None, filename="", file_idx=0, total_files=0, quick_mode=False, force_overwrite=False):
@@ -357,6 +421,11 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
         finally:
             for fdest in dest_files:
                 try:
+                    fdest.flush()
+                    os.fsync(fdest.fileno())
+                except:
+                    pass
+                try:
                     fdest.close()
                 except:
                     pass
@@ -404,8 +473,22 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
             dest_hash = dest_hash_obj.hexdigest()
             if src_hash != dest_hash:
                 print(f"Warning: Checksum mismatch for {filename} on drive {dp}! (Src: {src_hash}, Dest: {dest_hash})", file=sys.stderr)
-                os.remove(dp)
                 verification_failed = True
+                
+                # Check if this destination was skipped or encountered write buffer delay
+                is_skipped = any(dp == s_dp for s_dp, _ in skipped_dests)
+                retry_reason = "Existing file mismatch" if is_skipped else "Write buffer mismatch"
+                print(f"Notice: Attempting automatic re-copy recovery for {filename} on {dp} ({retry_reason})...", file=sys.stderr)
+                
+                if _single_copy_and_verify(src_path, dp, src_hash, hash_name, progress_callback, base_dest, filename, file_idx, total_files):
+                    print(f"Success: Auto-recovery verified cleanly for {filename} on {dp}!", file=sys.stderr)
+                    verification_failed = False
+                else:
+                    try:
+                        if os.path.exists(dp):
+                            os.remove(dp)
+                    except Exception:
+                        pass
         except IngestCancelledException:
             raise
         except Exception as e:
@@ -614,8 +697,19 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
     and returns a list of clip metadata dictionaries.
     If quick_mode or copy_card_structure and backup_dir are provided, it performs a 1:1 exact copy of the SD card to backup_dir.
     """
-    supported_extensions = (".mov", ".mxf", ".mp4", ".r3d", ".braw") if ingest_type == "camera" else (".wav", ".mp3", ".aif")
+    supported_extensions = (
+        ".mov", ".mxf", ".mp4", ".r3d", ".braw", ".avi", ".mkv", ".m4v"
+    ) if ingest_type == "camera" else (
+        ".wav", ".mp3", ".aif", ".aiff", ".m4a", ".aac", ".flac", ".ogg", ".wma", ".mov", ".mp4", ".mxf"
+    )
     ingested_clips = []
+
+    # Safe default hash_name to prevent UnboundLocalError
+    hash_name = "xxhash"
+    try:
+        import xxhash
+    except ImportError:
+        hash_name = "md5"
 
     if not os.path.exists(src_dir):
         raise FileNotFoundError(f"Source path '{src_dir}' does not exist.")
@@ -634,8 +728,8 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
     
     if is_single_file:
         all_files.append(original_src_dir)
-        if original_src_dir.lower().endswith(supported_extensions):
-            video_files_set.add(original_src_dir)
+        # When user explicitly selects a single file, always include it
+        video_files_set.add(original_src_dir)
         src_dir = os.path.dirname(original_src_dir) # Adjust src_dir for relative path calculations below
     else:
         for root, dirs, files in os.walk(src_dir):
@@ -826,16 +920,16 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
         }
         ingested_clips.append(clip_data)
 
-    if not quick_mode:
+    if not quick_mode and ingested_clips:
         # Generate MHL report in project root
         for dest_dir in dest_dirs:
             project_root = dest_dir
             curr = dest_dir
             while curr and curr != "/" and curr != os.path.dirname(curr):
-                if os.path.basename(curr) in ["_inbox", "ingested_raw"]:
+                if os.path.basename(curr) in ["_inbox", "ingested_raw", "ingested_audio"]:
                     project_root = os.path.dirname(curr)
                     break
-                if os.path.exists(os.path.join(curr, "metadata.json")):
+                if os.path.exists(os.path.join(curr, "metadata.json")) or os.path.exists(os.path.join(curr, "audio_metadata.json")):
                     project_root = curr
                     break
                 curr = os.path.dirname(curr)

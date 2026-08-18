@@ -41,3 +41,13 @@
 - **Core Value**: Menjamin pengalaman instalasi zero-friction untuk pengguna lapangan (DIT/Editor). Menghindari kepanikan user akibat Gatekeeper quarantine block ("App is damaged") pada file .app mentah atau Drag-and-Drop DMG standar.
 - **Actionable**: Output installer resmi macOS **WAJIB** berupa Apple Native Package (`.pkg`) atau DMG berisi `.pkg` yang dibuild menggunakan `pkgbuild` + `productbuild` (via `build_mac.command`). Script `postinstall` wajib menyertakan pembersihan karantina (`xattr -cr /Applications/LoaderFlow.app`) dan perbaikan permission (`chmod -R 755 /Applications/LoaderFlow.app`) secara otomatis tanpa memaksa user membuka Terminal atau menjalankan command manual.
 
+### Respect Stabilized UX & Zero Backtracking (Learn Rule)
+- **Core Value**: Menjaga integritas fitur dan alur interaksi yang sudah matang agar tidak pernah mengalami kemunduran (*backtracking / regression*). Optimasi teknis di balik layar TIDAK BOLEH mengorbankan atau merusak esensi pengalaman visual pengguna (UX).
+- **Hard Boundaries**:
+  1. **macOS Installer Standard**: Standar rilis mutlak adalah **Apple Native PKG 1-Click Installer** (`LoaderFlow.pkg`). Jangan pernah kembali menawarkan atau mengandalkan Drag-and-Drop DMG mentah sebagai solusi utama.
+  2. **Dual-Stage Splash & Opening Sequence**: Alur pembukaan aplikasi terdiri dari 2 tahap utuh yang saling melengkapi:
+     - **Tahap 1 (Native Tkinter)**: 5.0 detik gambar cinema `Splash_Screen.png` + 900ms smooth fade-out.
+     - **Tahap 2 (React Main Window)**: Logo berdenyut (*heartrate pulse*), verifikasi engine berputar (*Loading UI -> FFmpeg -> Resolve -> Ready*), lalu animasi *flyToCorner* mengecil ke logo kiri atas sidebar. JANGAN PERNAH memotong durasi atau membuat jalan pintas (*bypass*) pada alur ini.
+  3. **Preserve User Intent**: Kodingan boleh dirapikan/dioptimasi performanya, namun esensi fitur, rasa profesionalitas, dan kestabilan yang sudah mapan DILARANG diubah ke titik awal tanpa persetujuan eksplisit pengguna.
+
+

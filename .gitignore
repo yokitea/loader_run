@@ -25,3 +25,5 @@ scratch/
 *.dylib
 *.a
 *.lib
+node_modules/
+venv_pdf/

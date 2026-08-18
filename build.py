@@ -240,13 +240,25 @@ def main():
     subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], cwd=root_dir, check=True)
     subprocess.run([sys.executable, "-m", "pip", "install", "pyinstaller"], check=True)
     
-    print("\n3.5 Running Automated Regression Test Suite...")
+    print("\n3.5 Running Comprehensive E2E Full Pipeline Audit Suite...")
     try:
-        from test_reports_suite import run_pre_build_suite
-        if not run_pre_build_suite():
-            raise RuntimeError("Pre-build regression tests failed. Aborting build.")
+        from test_full_pipeline_audit import (
+            test_ingest_pipeline,
+            test_websocket_payload,
+            test_metadata_and_timecode,
+            test_transcode_and_stills,
+            test_7_exporters,
+            test_frontend_scope_integrity
+        )
+        test_ingest_pipeline()
+        test_websocket_payload()
+        test_metadata_and_timecode()
+        test_transcode_and_stills()
+        test_7_exporters()
+        test_frontend_scope_integrity()
+        print("\n🎉 ALL 6 E2E AUDIT MODULES PASSED 100%!")
     except Exception as te:
-        raise RuntimeError(f"Pre-build regression test suite error: {te}")
+        raise RuntimeError(f"E2E Full Pipeline Audit failed: {te}. Aborting build.")
     
     print("\n4. Packaging with PyInstaller...")
     
@@ -309,6 +321,10 @@ def main():
         "--hidden-import", "fastapi",
         "--hidden-import", "starlette",
         "--hidden-import", "fpdf",
+        "--hidden-import", "api.sync_engine",
+        "--hidden-import", "numpy",
+        "--hidden-import", "numpy.core",
+        "--hidden-import", "numpy.fft",
     ]
     
     if sys.platform.startswith("darwin"):

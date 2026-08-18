@@ -73,7 +73,9 @@ def run_pre_build_suite():
             "project_title": "Audit Project",
             "project_type": "series",
             "director": "Director Test",
-            "dop": "DOP Test"
+            "dop": "DOP Test",
+            "ph_studio": "Studio Test",
+            "editor": "Editor Test"
         }
         
         # 1. HTML DIT Report
@@ -82,7 +84,8 @@ def run_pre_build_suite():
         with open(html_dit) as f: html_dit_text = f.read()
         assert "PKM_Card_10 - CAM A" in html_dit_text, "FAILED: CAM A missing in HTML DIT Report"
         assert "PKM_Card_11 - CAM B" in html_dit_text, "FAILED: CAM B missing in HTML DIT Report"
-        print("  ✅ [1/7] HTML DIT Report Camera Labels: PASS")
+        assert "Editor Test" in html_dit_text, "FAILED: Editor name missing in HTML DIT Report"
+        print("  ✅ [1/7] HTML DIT Report Camera Labels & Editor: PASS")
         
         # 2. HTML Editor Scene Report
         html_editor = os.path.join(test_dir, "shoot_list_report_editor.html")
@@ -90,7 +93,8 @@ def run_pre_build_suite():
         with open(html_editor) as f: html_editor_text = f.read()
         assert "PKM_Card_10 - CAM A" in html_editor_text, "FAILED: CAM A missing in HTML Editor Scene Report"
         assert "PKM_Card_11 - CAM B" in html_editor_text, "FAILED: CAM B missing in HTML Editor Scene Report"
-        print("  ✅ [2/7] HTML Editor Scene Report Camera Labels: PASS")
+        assert "Editor Test" in html_editor_text, "FAILED: Editor name missing in HTML Editor Scene Report"
+        print("  ✅ [2/7] HTML Editor Scene Report Camera Labels & Editor: PASS")
         
         # 3. HTML Gallery Report
         html_gallery = os.path.join(test_dir, "gallery_report.html")
@@ -98,7 +102,8 @@ def run_pre_build_suite():
         with open(html_gallery) as f: html_gallery_text = f.read()
         assert "CAM A" in html_gallery_text or "currentClip.camera" in html_gallery_text, "FAILED: Camera logic missing in Gallery Report"
         assert "PKM_Card_10" in html_gallery_text and "PKM_Card_11" in html_gallery_text, "FAILED: Cards missing in Gallery Report"
-        print("  ✅ [3/7] HTML Gallery Report Camera Labels: PASS")
+        assert "Editor Test" in html_gallery_text, "FAILED: Editor name missing in Gallery Report"
+        print("  ✅ [3/7] HTML Gallery Report Camera Labels & Editor: PASS")
         
         # 4. PDF DIT Report
         pdf_dit = os.path.join(test_dir, "DIT_Report.pdf")

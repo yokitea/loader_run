@@ -196,10 +196,22 @@ def export_json(clips_data, output_path, project_metadata=None, preserve_backend
     if project_metadata is not None:
         data["project_metadata"] = project_metadata
         
-    # Atomic write: write to temp file then rename to prevent corrupt JSON if process crashes mid-write
+    # Atomic write: backup existing, write to temp file with fsync, then rename
+    if os.path.exists(output_path):
+        try:
+            import shutil
+            shutil.copy2(output_path, output_path + ".bak")
+        except Exception:
+            pass
+
     tmp_path = output_path + ".tmp"
-    with open(tmp_path, "w") as f:
-        json.dump(data, f, indent=4)
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=4, ensure_ascii=False)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except Exception:
+            pass
     os.replace(tmp_path, output_path)
     print(f"Exported JSON metadata to: {output_path}")
 
@@ -350,6 +362,7 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
         if project_metadata.get("director"): project_details_html += f'<div>DIR:<strong>{html_escape(str(project_metadata["director"]))}</strong></div>'
         if project_metadata.get("dop"): project_details_html += f'<div>DOP:<strong>{html_escape(str(project_metadata["dop"]))}</strong></div>'
         if project_metadata.get("ph_studio"): project_details_html += f'<div>PH / STUDIO:<strong>{html_escape(str(project_metadata["ph_studio"]))}</strong></div>'
+        if project_metadata.get("editor"): project_details_html += f'<div>EDITOR:<strong>{html_escape(str(project_metadata["editor"]))}</strong></div>'
         if project_metadata.get("loader"): project_details_html += f'<div>LOADER:<strong>{html_escape(str(project_metadata["loader"]))}</strong></div>'
         project_details_html += '</div>'
         
@@ -863,6 +876,7 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
         if project_metadata.get("director"): project_details_html += f'<div>DIR:<strong>{html_escape(str(project_metadata["director"]))}</strong></div>'
         if project_metadata.get("dop"): project_details_html += f'<div>DOP:<strong>{html_escape(str(project_metadata["dop"]))}</strong></div>'
         if project_metadata.get("ph_studio"): project_details_html += f'<div>PH / STUDIO:<strong>{html_escape(str(project_metadata["ph_studio"]))}</strong></div>'
+        if project_metadata.get("editor"): project_details_html += f'<div>EDITOR:<strong>{html_escape(str(project_metadata["editor"]))}</strong></div>'
         if project_metadata.get("loader"): project_details_html += f'<div>LOADER:<strong>{html_escape(str(project_metadata["loader"]))}</strong></div>'
         if project_metadata.get("shoot_date"): project_details_html += f'<div>DATE:<strong>{html_escape(str(project_metadata["shoot_date"]))}</strong></div>'
         project_details_html += '</div>'
@@ -1054,6 +1068,11 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
         pdf.cell(20, 6, "PH/Studio:", ln=False)
         pdf.set_font("helvetica", "", 10)
         pdf.cell(70, 6, str(project_metadata.get('ph_studio', '-')), ln=False)
+        
+        pdf.set_font("helvetica", "B", 10)
+        pdf.cell(20, 6, "Editor:", ln=False)
+        pdf.set_font("helvetica", "", 10)
+        pdf.cell(70, 6, str(project_metadata.get('editor', '-')), ln=True)
         
         pdf.set_font("helvetica", "B", 10)
         pdf.cell(20, 6, "Loader:", ln=False)
@@ -1287,6 +1306,10 @@ def _pdf_header_info(pdf, project_metadata, extra_title_line=None):
         pdf.set_font("helvetica", "", 10)
         pdf.cell(70, 6, str(pm.get('ph_studio', '-')), ln=True)
 
+        pdf.set_font("helvetica", "B", 10)
+        pdf.cell(20, 6, "Editor:", ln=False)
+        pdf.set_font("helvetica", "", 10)
+        pdf.cell(70, 6, str(pm.get('editor', '-')), ln=False)
         pdf.set_font("helvetica", "B", 10)
         pdf.cell(20, 6, "Loader:", ln=False)
         pdf.set_font("helvetica", "", 10)
@@ -1784,6 +1807,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         if project_metadata.get("director"): project_details_html += f'<div>DIR:<strong>{project_metadata["director"]}</strong></div>'
         if project_metadata.get("dop"): project_details_html += f'<div>DOP:<strong>{project_metadata["dop"]}</strong></div>'
         if project_metadata.get("ph_studio"): project_details_html += f'<div>PH / STUDIO:<strong>{project_metadata["ph_studio"]}</strong></div>'
+        if project_metadata.get("editor"): project_details_html += f'<div>EDITOR:<strong>{project_metadata["editor"]}</strong></div>'
         if project_metadata.get("loader"): project_details_html += f'<div>LOADER:<strong>{project_metadata["loader"]}</strong></div>'
         if project_metadata.get("shoot_date"): project_details_html += f'<div>DATE:<strong>{project_metadata["shoot_date"]}</strong></div>'
         if project_metadata.get("location"): project_details_html += f'<div>LOC:<strong>{project_metadata["location"]}</strong></div>'

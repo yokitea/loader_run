@@ -833,13 +833,13 @@ input[type="radio"]:checked::before {
 .splash-logo {
   width: 200px;
   height: auto;
-  animation: pulse 2s infinite ease-in-out;
+  animation: pulse 1.8s infinite cubic-bezier(0.4, 0, 0.6, 1);
 }
 
 @keyframes pulse {
-  0% { transform: scale(0.95); opacity: 0.8; }
-  50% { transform: scale(1.05); opacity: 1; }
-  100% { transform: scale(0.95); opacity: 0.8; }
+  0% { transform: scale(0.96); opacity: 0.85; filter: drop-shadow(0 0 12px rgba(249, 115, 22, 0.25)); }
+  50% { transform: scale(1.04); opacity: 1; filter: drop-shadow(0 0 28px rgba(249, 115, 22, 0.65)); }
+  100% { transform: scale(0.96); opacity: 0.85; filter: drop-shadow(0 0 12px rgba(249, 115, 22, 0.25)); }
 }
 
 .splash-status {
