@@ -56,6 +56,10 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [ ] **SpeedFlow (SF) Integration**: Integrasi *seamless* dengan ekosistem SpeedFlow (hanya tersedia di versi **Studio**).
   - **3 Frame Grab Still**: Mengekstrak 3 frame penting (Clapper, *In point*, *Out point*) secara otomatis **setelah** proses *transcode*. Tiga frame penanda ini akan dikirim ke SpeedFlow sehingga langsung menjadi *rough cut offline* yang akurat.
 - [ ] **Broadcast Monitor Output (DeckLink / Blackmagic Desktop Video API)**: Memungkinkan video *playback* diarahkan secara native ke DeckLink Card/SDI monitor untuk referensi akurasi warna bertaraf profesional.
+- [ ] **Live Multi-Camera SDI/HDMI Ingest & Auto-Sync (DeckLink / Blackmagic SDK)**:
+  - Merekam stream live langsung dari kamera via SDI (DeckLink Quad 2 / UltraStudio) menjadi instant proxy edit (ProRes / H.264).
+  - Membaca sinyal VANC / SMPTE RP188 Timecode, Reel ID, dan Camera REC Trigger flag (ARRI/Sony/RED/BMD) secara otomatis.
+  - **Auto-Pairing ke Master Card**: Saat kartu kamera di-offload nanti, LoaderFlow otomatis mencocokkan rentang Timecode & Camera Tag untuk menautkan file RAW master ke metadata & rating live yang sudah dibuat saat syuting.
 - [ ] **DaVinci Resolve API 2.0 Automation**: Otomatisasi pembuatan *Timeline* dan me-link proxy secara otomatis di DaVinci Resolve Studio.
 
 ---
