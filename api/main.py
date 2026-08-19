@@ -4447,10 +4447,13 @@ def format_byte_size(bytes_size: int) -> str:
         return f"{bytes_size / (1024 * 1024 * 1024):.2f} GB"
 
 def get_registered_project_info(dest_dir: str):
-    meta_file = os.path.join(dest_dir, "metadata.json")
     registered_cards = set()
     registered_clip_paths = set()
     registered_clip_keys = set()
+    registered_basenames = set()
+    
+    # 1. Video metadata.json
+    meta_file = os.path.join(dest_dir, "metadata.json")
     if os.path.exists(meta_file):
         try:
             with open(meta_file, "r", encoding="utf-8") as f:
@@ -4458,8 +4461,34 @@ def get_registered_project_info(dest_dir: str):
                 for clip in data.get("clips", []):
                     card = str(clip.get("card", "")).strip()
                     name = str(clip.get("name", "")).strip()
+                    base = os.path.splitext(name)[0]
                     if card:
                         registered_cards.add(card)
+                        registered_cards.add(card.lower())
+                    if card and name:
+                        registered_clip_keys.add((card.lower(), name.lower()))
+                    if base:
+                        registered_basenames.add(base.lower())
+                    
+                    for p_key in ("ingested_path", "proxy_path", "proxy_path_symlink", "still_path", "ingest_still_path", "preview_still_path"):
+                        p_val = clip.get(p_key)
+                        if p_val:
+                            registered_clip_paths.add(os.path.normpath(os.path.abspath(p_val)).lower())
+        except Exception:
+            pass
+
+    # 2. Audio audio_metadata.json
+    audio_meta_file = os.path.join(dest_dir, "audio_metadata.json")
+    if os.path.exists(audio_meta_file):
+        try:
+            with open(audio_meta_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                for clip in data.get("clips", []):
+                    card = str(clip.get("card", "")).strip()
+                    name = str(clip.get("name", "")).strip()
+                    if card:
+                        registered_cards.add(card)
+                        registered_cards.add(card.lower())
                     if card and name:
                         registered_clip_keys.add((card.lower(), name.lower()))
                     ingested_path = clip.get("ingested_path")
@@ -4467,9 +4496,10 @@ def get_registered_project_info(dest_dir: str):
                         registered_clip_paths.add(os.path.normpath(os.path.abspath(ingested_path)).lower())
         except Exception:
             pass
-    return registered_cards, registered_clip_paths, registered_clip_keys
 
-def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0, registered_cards: set = None, registered_clip_paths: set = None, registered_clip_keys: set = None, parent_name: str = "", is_in_quarantine: bool = False) -> Optional[dict]:
+    return registered_cards, registered_clip_paths, registered_clip_keys, registered_basenames
+
+def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0, registered_cards: set = None, registered_clip_paths: set = None, registered_clip_keys: set = None, registered_basenames: set = None, parent_name: str = "", is_in_quarantine: bool = False, root_path: str = "") -> Optional[dict]:
     try:
         stat = os.stat(current_path)
     except Exception:
@@ -4477,6 +4507,7 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
         
     name = os.path.basename(current_path) or current_path
     norm_path = os.path.normpath(os.path.abspath(current_path))
+    actual_root = root_path or current_path
     
     is_current_quarantine_root = name in ["_quarantine", "_orphans", "_inbox"]
     is_current_quarantine = is_in_quarantine or is_current_quarantine_root
@@ -4484,11 +4515,28 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
     if os.path.isfile(current_path):
         ext = os.path.splitext(name)[1].lower()
         is_orphan_file = False
-        if not is_current_quarantine and registered_clip_paths is not None and ext in ['.mp4', '.mov', '.braw', '.mxf', '.r3d', '.ari', '.arx', '.crm']:
-            norm_lower = norm_path.lower()
-            key = (parent_name.lower(), name.lower())
-            if norm_lower not in registered_clip_paths and key not in (registered_clip_keys or set()):
-                is_orphan_file = True
+        if not is_current_quarantine:
+            rel_proj = os.path.relpath(current_path, actual_root).replace("\\", "/")
+            top_dir = rel_proj.split("/")[0] if "/" in rel_proj else ""
+            
+            # System root files and standard report/project files are NEVER orphan
+            if not top_dir and (name.endswith(('.mhl', '.json', '.bak', '.drp', '.xml', '.fcpxml', '.csv', '.html', '.pdf')) or name.startswith('.')):
+                is_orphan_file = False
+            elif top_dir in ["reports", "davinci_project"]:
+                is_orphan_file = False
+            elif ext in ['.mp4', '.mov', '.braw', '.mxf', '.r3d', '.ari', '.arx', '.crm', '.wav', '.jpg', '.jpeg', '.png']:
+                norm_lower = norm_path.lower()
+                key = (parent_name.lower(), name.lower())
+                name_base = os.path.splitext(name)[0].lower()
+                
+                if registered_clip_paths and norm_lower in registered_clip_paths:
+                    is_orphan_file = False
+                elif registered_clip_keys and key in registered_clip_keys:
+                    is_orphan_file = False
+                elif registered_basenames and any(base in name_base for base in registered_basenames):
+                    is_orphan_file = False
+                else:
+                    is_orphan_file = True
 
         return {
             "name": name,
@@ -4516,7 +4564,7 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
                     # Skip hidden system metadata
                     if entry.name.startswith(".") or entry.name in ["Thumbs.db", "$RECYCLE.BIN", "System Volume Information"]:
                         continue
-                    child_node = build_dir_tree(entry.path, max_depth, current_depth + 1, registered_cards, registered_clip_paths, registered_clip_keys, parent_name=name, is_in_quarantine=is_current_quarantine)
+                    child_node = build_dir_tree(entry.path, max_depth, current_depth + 1, registered_cards, registered_clip_paths, registered_clip_keys, registered_basenames, parent_name=name, is_in_quarantine=is_current_quarantine, root_path=actual_root)
                     if child_node:
                         children.append(child_node)
                         total_dir_size += child_node.get("size_bytes", 0)
@@ -4528,8 +4576,8 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
             pass
 
     is_orphan_dir = False
-    if not is_current_quarantine and parent_name == "ingested_raw" and registered_cards is not None:
-        if name not in registered_cards:
+    if not is_current_quarantine and parent_name in ["ingested_raw", "ingested_audio"] and registered_cards is not None:
+        if name not in registered_cards and name.lower() not in registered_cards:
             is_orphan_dir = True
 
     return {
@@ -4549,8 +4597,8 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
 def get_project_tree(dest_dir: str, max_depth: int = 5):
     if not dest_dir or not os.path.exists(dest_dir):
         raise HTTPException(status_code=404, detail="Project destination directory not found")
-    registered_cards, registered_clip_paths, registered_clip_keys = get_registered_project_info(dest_dir)
-    tree = build_dir_tree(dest_dir, max_depth=max_depth, registered_cards=registered_cards, registered_clip_paths=registered_clip_paths, registered_clip_keys=registered_clip_keys)
+    registered_cards, registered_clip_paths, registered_clip_keys, registered_basenames = get_registered_project_info(dest_dir)
+    tree = build_dir_tree(dest_dir, max_depth=max_depth, registered_cards=registered_cards, registered_clip_paths=registered_clip_paths, registered_clip_keys=registered_clip_keys, registered_basenames=registered_basenames, root_path=dest_dir)
     return {"status": "ok", "tree": tree}
 
 class RevealPathRequest(BaseModel):
