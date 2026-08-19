@@ -138,18 +138,27 @@ def get_engine_path(engine_name):
                 "/Applications/ARRI Reference Tool.app/Contents/MacOS/art-cmd",
                 "/Applications/ARRI/ARRI Reference Tool/ARRI Reference Tool.app/Contents/MacOS/art-cmd",
                 "/Applications/ARRI/ARRI Reference Tool/art-cmd",
+                "/Applications/art-cmd",
+                "/usr/local/bin/art-cmd",
+                "/opt/homebrew/bin/art-cmd",
+                os.path.expanduser("~/Applications/ARRI Reference Tool.app/Contents/MacOS/art-cmd"),
                 os.path.join(mac_system_dir, "arri", "art-cmd"),
-                os.path.join(mac_user_dir, "arri", "art-cmd")
+                os.path.join(mac_user_dir, "arri", "art-cmd"),
+                os.path.join(mac_user_dir, "arri", "bin", "art-cmd"),
+                os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "ARRI", "art-cmd_1.0.0_macos_universal", "bin", "art-cmd")),
+                os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_1.0.0_macos_universal", "bin", "art-cmd"))
             ]
         elif engine_name == "red":
             paths = [
                 os.path.join(mac_system_dir, "red", "red_transcoder"),
-                os.path.join(mac_user_dir, "red", "red_transcoder")
+                os.path.join(mac_user_dir, "red", "red_transcoder"),
+                os.path.join(mac_user_dir, "red", "bin", "red_transcoder")
             ]
         elif engine_name == "braw":
             paths = [
                 os.path.join(mac_system_dir, "braw", "braw_transcoder"),
-                os.path.join(mac_user_dir, "braw", "braw_transcoder")
+                os.path.join(mac_user_dir, "braw", "braw_transcoder"),
+                os.path.join(mac_user_dir, "braw", "bin", "braw_transcoder")
             ]
         else:
             paths = []
@@ -324,13 +333,34 @@ async def autodetect_engine(engine_name: str):
                 return {"status": "success", "engine": "red", "path": target_bin}
 
     elif engine_name == "arri":
-        mac_path = "/Applications/ARRI Reference Tool.app/Contents/MacOS/art-cmd"
-        if sys.platform.startswith("darwin") and os.path.exists(mac_path):
-            config["engines"]["arri"] = mac_path
-            save_config(config)
-            return {"status": "success", "engine": "arri", "path": mac_path}
+        arri_paths = [
+            "/Applications/ARRI Reference Tool.app/Contents/MacOS/art-cmd",
+            "/Applications/ARRI/ARRI Reference Tool/ARRI Reference Tool.app/Contents/MacOS/art-cmd",
+            "/Applications/ARRI/ARRI Reference Tool/art-cmd",
+            "/Applications/art-cmd",
+            "/usr/local/bin/art-cmd",
+            "/opt/homebrew/bin/art-cmd",
+            os.path.expanduser("~/Applications/ARRI Reference Tool.app/Contents/MacOS/art-cmd"),
+            os.path.expanduser("~/Library/Application Support/LoaderFlow/engines/arri/art-cmd"),
+            os.path.expanduser("~/Library/Application Support/LoaderFlow/engines/arri/bin/art-cmd"),
+            "/Library/Application Support/LoaderFlow/SDKs/arri/art-cmd",
+            os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "ARRI", "art-cmd_1.0.0_macos_universal", "bin", "art-cmd")),
+            os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_1.0.0_macos_universal", "bin", "art-cmd")),
+        ] if sys.platform.startswith("darwin") else [
+            os.path.expandvars(r"%ProgramFiles%\ARRI\ARRI Reference Tool\art-cmd.exe"),
+            os.path.expandvars(r"%LocalAppData%\LoaderFlow\engines\arri\art-cmd.exe"),
+            os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "ARRI", "art-cmd_windows", "bin", "art-cmd.exe")),
+            os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_windows", "bin", "art-cmd.exe")),
+        ]
+        for p in arri_paths:
+            if os.path.exists(p):
+                config = get_config()
+                if "engines" not in config: config["engines"] = {}
+                config["engines"]["arri"] = p
+                save_config(config)
+                return {"status": "success", "engine": "arri", "path": p}
             
-    raise HTTPException(status_code=404, detail="SDK not found on system. Please install it first.")
+    raise HTTPException(status_code=404, detail=f"SDK {engine_name} not found on system. Please install it or locate it manually.")
 
 def _process_extracted_engine(engine_name: str, engine_dir: str):
     # Find required files
@@ -420,27 +450,39 @@ def _process_extracted_engine(engine_name: str, engine_dir: str):
 
 @router.post("/api/engines/pick_and_install")
 def pick_and_install_engine(engine_name: str):
-    import webview
-    if not webview.windows:
-        raise HTTPException(status_code=400, detail="No window available to open file picker")
-    window = webview.windows[0]
+    from cli.utils import native_choose_file
     
     if engine_name not in ["arri", "red", "braw"]:
         raise HTTPException(status_code=400, detail="Unknown engine")
         
-    result = window.create_file_dialog(
-        webview.OPEN_DIALOG,
-        file_types=("Archive Files (*.zip;*.tar.gz;*.tgz;*.tar)", "All Files (*.*)")
+    zip_path = native_choose_file(
+        prompt=f"Select {engine_name.upper()} SDK Archive, App, or Executable",
+        allowed_extensions=["zip", "tar.gz", "tgz", "tar", "app", "exe", "dll", "dylib"]
     )
     
-    if not result or len(result) == 0:
+    if not zip_path or zip_path == "CANCELLED":
         return {"status": "cancelled", "message": "No file selected"}
         
-    zip_path = result[0]
-    
     app_dir = get_app_dir()
     engine_dir = os.path.join(app_dir, "engines", engine_name)
     
+    # If user selected an .app directly (e.g. ARRI Reference Tool.app) or a folder/executable
+    if zip_path.endswith(".app") or os.path.isdir(zip_path):
+        target = "art-cmd" if engine_name == "arri" else f"{engine_name}_transcoder"
+        found_target = None
+        for root, dirs, files in os.walk(zip_path):
+            if target in files or f"{target}.exe" in files:
+                found_target = os.path.join(root, target if target in files else f"{target}.exe")
+                break
+        if found_target:
+            if not sys.platform.startswith("win"):
+                os.chmod(found_target, 0o755)
+            config = get_config()
+            if "engines" not in config: config["engines"] = {}
+            config["engines"][engine_name] = found_target
+            save_config(config)
+            return {"status": "success", "engine": engine_name, "path": found_target}
+            
     # Wipe old installation
     if os.path.exists(engine_dir):
         shutil.rmtree(engine_dir)
@@ -449,7 +491,6 @@ def pick_and_install_engine(engine_name: str):
     # Extract
     try:
         if sys.platform.startswith("win"):
-            # On Windows we assume zip for now (tar isn't natively guaranteed, though modern win10 has tar)
             if zip_path.lower().endswith((".tar.gz", ".tgz", ".tar")):
                 import tarfile
                 with tarfile.open(zip_path, "r:*") as tar_ref:

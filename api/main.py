@@ -360,16 +360,12 @@ def api_license_activate(req: LicenseActivateRequest):
 
 @app.post("/api/license/pick_and_activate")
 def api_license_pick_and_activate():
-    import webview
-    if not webview.windows:
-        raise HTTPException(status_code=400, detail="No window available to open file picker")
-    window = webview.windows[0]
-    result = window.create_file_dialog(
-        webview.OPEN_DIALOG,
-        file_types=("License Files (*.lic)", "All Files (*.*)")
+    from cli.utils import native_choose_file
+    lic_path = native_choose_file(
+        prompt="Select LoaderFlow License File (.lic)",
+        allowed_extensions=["lic"]
     )
-    if result and len(result) > 0:
-        lic_path = result[0]
+    if lic_path:
         success, msg = install_license(lic_path)
         if not success:
             raise HTTPException(status_code=400, detail=msg)
@@ -4320,7 +4316,7 @@ def get_trial_status():
 def get_lut_status():
     base_dir = get_lut_library_dir()
     if not os.path.exists(base_dir):
-        return {"status": "missing_base_dir", "path": base_dir}
+        init_lut_directories()
     
     status = {}
     for brand in ["ARRI", "BLACKMAGIC", "RED", "SONY", "Custom"]:
@@ -4354,33 +4350,27 @@ def open_lut_folder():
 
 @app.post("/api/settings/pick_lut_dir")
 def pick_lut_dir():
-    import webview
-    if not webview.windows:
-        return {"error": "No window"}
-    window = webview.windows[0]
-    result = window.create_file_dialog(webview.FOLDER_DIALOG)
-    if result and len(result) > 0:
+    from cli.utils import native_choose_folder
+    chosen = native_choose_folder(prompt="Select LUT Directory")
+    if chosen:
         try:
             config = get_config()
-            config["lut_dir"] = result[0]
+            config["lut_dir"] = chosen
             save_config(config)
         except Exception:
             pass
-        return {"path": result[0]}
+        return {"path": chosen}
     return {"path": None}
 
 @app.post("/api/settings/pick_lut_file")
 def pick_lut_file():
-    import webview
-    if not webview.windows:
-        return {"error": "No window"}
-    window = webview.windows[0]
-    result = window.create_file_dialog(
-        webview.OPEN_DIALOG,
-        file_types=("LUT Files (*.cube *.dat *.3dl)", "All Files (*.*)")
+    from cli.utils import native_choose_file
+    chosen = native_choose_file(
+        prompt="Select 3D LUT File",
+        allowed_extensions=["cube", "dat", "3dl"]
     )
-    if result and len(result) > 0:
-        return {"path": result[0]}
+    if chosen:
+        return {"path": chosen}
     return {"path": None}
 
 

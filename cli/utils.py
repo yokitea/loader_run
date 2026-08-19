@@ -227,3 +227,111 @@ def setup_uuid_for_clips(clips):
     for clip in clips:
         if not clip.get('id'):
             clip['id'] = str(uuid.uuid4())
+
+
+def native_choose_file(prompt="Select File", allowed_extensions=None):
+    """
+    Opens a native OS file dialog safely from any thread.
+    On macOS: uses osascript (AppleScript) which runs out-of-process and never crashes Cocoa main loop.
+    On Windows: uses PowerShell OpenFileDialog.
+    Fallback: pywebview create_file_dialog or None.
+    """
+    if sys.platform.startswith("darwin"):
+        try:
+            type_clause = ""
+            if allowed_extensions:
+                types_str = ", ".join([f'"{ext.lstrip(".")}"' for ext in allowed_extensions])
+                type_clause = f'of type {{{types_str}}}'
+            script = f'''
+            tell application "System Events"
+                activate
+                try
+                    set chosenFile to choose file with prompt "{prompt}" {type_clause}
+                    return POSIX path of chosenFile
+                on error number -128
+                    return ""
+                end try
+            end tell
+            '''
+            res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=180)
+            if res.returncode == 0:
+                out = res.stdout.strip()
+                if out:
+                    return out
+                return None  # User cancelled
+        except Exception as e:
+            print(f"[native_choose_file] osascript error: {e}")
+
+    elif sys.platform.startswith("win"):
+        try:
+            filter_str = "All files (*.*)|*.*"
+            if allowed_extensions:
+                ext_patterns = ";".join([f"*.{ext.lstrip('.')}" for ext in allowed_extensions])
+                filter_str = f"Supported Files ({ext_patterns})|{ext_patterns}|All files (*.*)|*.*"
+            ps_cmd = f'[System.Reflection.Assembly]::LoadWithPartialName("System.windows.forms") | Out-Null; $f = New-Object System.Windows.Forms.OpenFileDialog; $f.Title = "{prompt}"; $f.Filter = "{filter_str}"; if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ $f.FileName }}'
+            res = subprocess.run(["powershell", "-Command", ps_cmd], capture_output=True, text=True, timeout=180)
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout.strip()
+            return None
+        except Exception as e:
+            print(f"[native_choose_file] powershell error: {e}")
+
+    # Fallback to pywebview if available
+    try:
+        import webview
+        if webview.windows:
+            win = webview.windows[0]
+            res = win.create_file_dialog(webview.OPEN_DIALOG)
+            if res and len(res) > 0:
+                return res[0]
+    except Exception:
+        pass
+    return None
+
+
+def native_choose_folder(prompt="Select Folder"):
+    """
+    Opens a native OS folder dialog safely from any thread.
+    """
+    if sys.platform.startswith("darwin"):
+        try:
+            script = f'''
+            tell application "System Events"
+                activate
+                try
+                    set chosenFolder to choose folder with prompt "{prompt}"
+                    return POSIX path of chosenFolder
+                on error number -128
+                    return ""
+                end try
+            end tell
+            '''
+            res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=180)
+            if res.returncode == 0:
+                out = res.stdout.strip()
+                if out:
+                    return out
+                return None
+        except Exception as e:
+            print(f"[native_choose_folder] osascript error: {e}")
+
+    elif sys.platform.startswith("win"):
+        try:
+            ps_cmd = f'[System.Reflection.Assembly]::LoadWithPartialName("System.windows.forms") | Out-Null; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = "{prompt}"; if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ $f.SelectedPath }}'
+            res = subprocess.run(["powershell", "-Command", ps_cmd], capture_output=True, text=True, timeout=180)
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout.strip()
+            return None
+        except Exception as e:
+            print(f"[native_choose_folder] powershell error: {e}")
+
+    try:
+        import webview
+        if webview.windows:
+            win = webview.windows[0]
+            res = win.create_file_dialog(webview.FOLDER_DIALOG)
+            if res and len(res) > 0:
+                return res[0]
+    except Exception:
+        pass
+    return None

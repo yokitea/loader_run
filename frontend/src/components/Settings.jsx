@@ -95,15 +95,15 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.detail || "Failed to install engine from zip");
+        throw new Error(data.detail || "Failed to install engine from file");
       }
       if (data.status === "cancelled") {
         return;
       }
       await fetchEngines();
     } catch (err) {
+      console.error(err);
       setError(err.message);
-      alert(err.message);
     } finally {
       setInstalling(null);
       setActiveUploadEngine(null);
@@ -123,6 +123,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
       }
       await fetchEngines();
     } catch (err) {
+      console.error(err);
       setError(err.message);
     } finally {
       setInstalling(null);
@@ -196,15 +197,24 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
                     <span style={{color: '#f87171'}}>Not Installed</span>}
                 </div>
               </div>
-              <div style={styles.engineAction}>
+              <div style={{...styles.engineAction, display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end'}}>
                 {!engines?.arri?.installed ? (
-                  <button 
-                    style={installing === 'arri' ? styles.btnDisabled : styles.btnSecondary} 
-                    onClick={() => triggerFileUpload('arri')}
-                    disabled={installing === 'arri'}
-                  >
-                    {installing === 'arri' ? 'Installing...' : 'Locate SDK Archive'}
-                  </button>
+                  <>
+                    <button 
+                      style={installing === 'arri_auto' ? styles.btnDisabled : styles.btnInstall} 
+                      onClick={() => handleAutoDetect('arri')}
+                      disabled={installing === 'arri_auto'}
+                    >
+                      {installing === 'arri_auto' ? 'Detecting...' : 'Auto-Detect'}
+                    </button>
+                    <button 
+                      style={installing === 'arri' ? styles.btnDisabled : styles.btnSecondary} 
+                      onClick={() => triggerFileUpload('arri')}
+                      disabled={installing === 'arri'}
+                    >
+                      {installing === 'arri' ? 'Locating...' : 'Locate SDK/App'}
+                    </button>
+                  </>
                 ) : (
                   <button style={styles.btnSuccess} disabled>Ready</button>
                 )}
@@ -224,8 +234,9 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
                     <span style={{color: '#f87171'}}>Not Installed</span>}
                 </div>
               </div>
-              <div style={styles.engineAction}>
+              <div style={{...styles.engineAction, display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end'}}>
                  {!engines?.braw?.installed ? (
+                   <>
                     <button 
                       style={installing === 'braw_auto' ? styles.btnDisabled : styles.btnInstall} 
                       onClick={() => handleAutoDetect('braw')}
@@ -233,6 +244,14 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
                     >
                       {installing === 'braw_auto' ? 'Detecting...' : 'Auto-Detect'}
                     </button>
+                    <button 
+                      style={installing === 'braw' ? styles.btnDisabled : styles.btnSecondary} 
+                      onClick={() => triggerFileUpload('braw')}
+                      disabled={installing === 'braw'}
+                    >
+                      {installing === 'braw' ? 'Locating...' : 'Locate SDK ZIP'}
+                    </button>
+                   </>
                 ) : (
                   <button style={styles.btnSuccess} disabled>Ready</button>
                 )}
@@ -252,15 +271,24 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
                     <span style={{color: '#f87171'}}>Not Installed</span>}
                 </div>
               </div>
-              <div style={styles.engineAction}>
+              <div style={{...styles.engineAction, display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end'}}>
                 {!engines?.red?.installed ? (
+                  <>
+                    <button 
+                      style={installing === 'red_auto' ? styles.btnDisabled : styles.btnInstall} 
+                      onClick={() => handleAutoDetect('red')}
+                      disabled={installing === 'red_auto'}
+                    >
+                      {installing === 'red_auto' ? 'Detecting...' : 'Auto-Detect'}
+                    </button>
                     <button 
                       style={installing === 'red' ? styles.btnDisabled : styles.btnSecondary} 
                       onClick={() => triggerFileUpload('red')}
                       disabled={installing === 'red'}
                     >
-                      {installing === 'red' ? 'Installing...' : 'Locate SDK ZIP'}
+                      {installing === 'red' ? 'Locating...' : 'Locate SDK ZIP'}
                     </button>
+                  </>
                 ) : (
                   <button style={styles.btnSuccess} disabled>Ready</button>
                 )}
