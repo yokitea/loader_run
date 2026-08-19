@@ -6463,10 +6463,10 @@ function App() {
     )}
 
     {showDeliveryModal && (
-      <div className="modal-overlay" style={{ zIndex: 1050 }}>
-        <div className="modal-content" style={{ maxWidth: '980px', width: '94vw', padding: 0, overflow: 'hidden', border: '1px solid #1e3a5f' }}>
+      <div className="modal-overlay" style={{ zIndex: 1050, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div className="modal-content" style={{ maxWidth: '980px', width: '94vw', maxHeight: '90vh', display: 'flex', flexDirection: 'column', padding: 0, overflow: 'hidden', border: '1px solid #1e3a5f', borderRadius: '12px', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.85)' }}>
           {/* Header */}
-          <div style={{ padding: '1.25rem 1.5rem', background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)', borderBottom: '1px solid #1e3a5f', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <div style={{ padding: '1rem 1.5rem', background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)', borderBottom: '1px solid #1e3a5f', display: 'flex', alignItems: 'center', gap: '0.75rem', flexShrink: 0 }}>
             <Share2 size={22} style={{ color: '#f97316' }} />
             <div>
               <div style={{ fontWeight: 700, fontSize: '1.05rem', color: '#f8fafc' }}>Export Files</div>
@@ -6474,9 +6474,10 @@ function App() {
             </div>
           </div>
 
-          <div style={{ padding: '1.25rem 1.5rem' }}>
+          {/* Scrollable Body */}
+          <div style={{ padding: '1.25rem 1.5rem', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             {/* Active Filter info box */}
-            <div style={{ marginBottom: '1.25rem', padding: '0.85rem 1rem', background: 'rgba(249,115,22,0.08)', border: '1px solid rgba(249,115,22,0.3)', borderRadius: '6px', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+            <div style={{ padding: '0.75rem 1rem', background: 'rgba(249,115,22,0.08)', border: '1px solid rgba(249,115,22,0.3)', borderRadius: '6px', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
               <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#f97316', flexShrink: 0, boxShadow: '0 0 6px #f97316' }} />
               <div>
                 <div style={{ fontSize: '0.68rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 1, marginBottom: '0.15rem' }}>Active Filter</div>
@@ -6489,8 +6490,8 @@ function App() {
             </div>
 
             {/* Destination */}
-            <div style={{ marginBottom: '1.25rem' }}>
-              <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: 1, marginBottom: '0.5rem' }}>Folder Tujuan (Shuttle Drive)</label>
+            <div>
+              <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: 1, marginBottom: '0.4rem' }}>Folder Tujuan (Shuttle Drive)</label>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
                 <input 
                   type="text" 
@@ -6507,7 +6508,7 @@ function App() {
             </div>
 
             {/* Copy options */}
-            <div style={{ marginBottom: '1.5rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', padding: '0.5rem 0.85rem', background: deliveryCopyRaw ? 'rgba(249,115,22,0.12)' : '#1e293b', border: `1px solid ${deliveryCopyRaw ? 'rgba(249,115,22,0.4)' : '#334155'}`, borderRadius: '6px', fontSize: '0.82rem', color: deliveryCopyRaw ? '#f97316' : '#94a3b8', fontWeight: deliveryCopyRaw ? 700 : 400, transition: 'all 0.2s' }}>
                   <input type="checkbox" checked={deliveryCopyRaw} onChange={e => setDeliveryCopyRaw(e.target.checked)} style={{ accentColor: '#f97316' }} />
@@ -6541,7 +6542,7 @@ function App() {
             </div>
 
             {/* Folder structure preview */}
-            <div style={{ padding: '0.75rem 1rem', background: '#0f172a', border: '1px solid #1e293b', borderRadius: '6px', fontFamily: 'monospace', fontSize: '0.72rem', color: '#64748b', lineHeight: 1.8, marginBottom: '1.25rem' }}>
+            <div style={{ padding: '0.75rem 1rem', background: '#0f172a', border: '1px solid #1e293b', borderRadius: '6px', fontFamily: 'monospace', fontSize: '0.72rem', color: '#64748b', lineHeight: 1.8 }}>
               <div style={{ color: '#f97316', fontWeight: 700, marginBottom: '0.25rem' }}>📁 Preview Struktur Folder Delivery Handoff:</div>
               {reportPreviewType === 'editor' ? (
                 <>
@@ -6580,11 +6581,11 @@ function App() {
             </div>
           </div>
 
-          {/* Footer */}
-          <div style={{ padding: '1rem 1.5rem', background: '#0f172a', borderTop: '1px solid #1e293b', display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
+          {/* Sticky Fixed Footer */}
+          <div style={{ padding: '0.85rem 1.5rem', background: '#0f172a', borderTop: '1px solid #1e293b', display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', alignItems: 'center', flexShrink: 0 }}>
             <button style={{ padding: '0.6rem 1.25rem', background: 'transparent', border: '1px solid #334155', color: '#94a3b8', borderRadius: '6px', cursor: 'pointer', fontWeight: 600 }} onClick={() => setShowDeliveryModal(false)}>Cancel</button>
             <button 
-              style={{ padding: '0.6rem 1.5rem', background: deliveryTarget ? 'linear-gradient(135deg, #f97316, #ea580c)' : '#374151', border: 'none', color: deliveryTarget ? '#fff' : '#9ca3af', borderRadius: '6px', cursor: deliveryTarget ? 'pointer' : 'not-allowed', fontWeight: 700, fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+              style={{ padding: '0.65rem 1.6rem', background: deliveryTarget ? 'linear-gradient(135deg, #f97316, #ea580c)' : '#374151', border: 'none', color: deliveryTarget ? '#fff' : '#9ca3af', borderRadius: '6px', cursor: deliveryTarget ? 'pointer' : 'not-allowed', fontWeight: 700, fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.5rem', boxShadow: deliveryTarget ? '0 4px 12px rgba(249,115,22,0.3)' : 'none' }}
               onClick={handleDeliveryExport}
               disabled={!deliveryTarget}
             >
