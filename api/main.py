@@ -3520,29 +3520,7 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
         delivery_root = os.path.join(req.target_dir, delivery_root_name)
         os.makedirs(delivery_root, exist_ok=True)
         
-        # 1. Generate the PDF Report at the root of the delivery folder
         from cli.exporters import export_pdf_report, export_pdf_editor_report, export_pdf_daily_report, export_fcpxml, export_premiere_xml, get_best_still
-        try:
-            pdf_filename = f"{delivery_root_name}.pdf"
-            pdf_path = os.path.join(delivery_root, pdf_filename)
-            if req.report_type == 'daily':
-                export_pdf_daily_report(date_clips, pdf_path, pm, target_date)
-            elif req.report_type == 'editor':
-                export_pdf_editor_report(date_clips, pdf_path, pm)
-            else:
-                export_pdf_report(date_clips, pdf_path, pm)
-        except Exception as e:
-            print(f"Failed to generate delivery report PDF: {e}")
-
-        # 2. Generate NLE Conforming XMLs inside NLE_Timeline/
-        if req.copy_nle:
-            try:
-                nle_dir = os.path.join(delivery_root, "NLE_Timeline")
-                os.makedirs(nle_dir, exist_ok=True)
-                export_fcpxml(date_clips, os.path.join(nle_dir, f"{delivery_root_name}.fcpxml"), False)
-                export_premiere_xml(date_clips, os.path.join(nle_dir, f"{delivery_root_name}.xml"), False)
-            except Exception as e:
-                print(f"Failed to generate NLE conforming timelines: {e}")
                 
         def _heal_path(p):
             if not p: return ""
@@ -3610,11 +3588,15 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                                         stills_found.append(cand)
             return stills_found
 
-        for c in date_clips:
+        import copy
+        report_clips = copy.deepcopy(date_clips)
+
+        for idx, c in enumerate(date_clips):
             processed_clips += 1
-            progress = 10 + int((processed_clips / total_clips) * 85)
+            progress = 10 + int((processed_clips / total_clips) * 75)
             job_progress[job_id] = {"status": "running", "progress": progress, "description": f"Copying {processed_clips}/{total_clips}..."}
             
+            rep_clip = report_clips[idx]
             ep = c.get("episode", "")
             sc = c.get("scene", "")
             sh = c.get("shot", "")
@@ -3638,7 +3620,7 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
             else:
                 sub_parts.append("No_Scene")
 
-            # 3. Copy RAW
+            # 1. Copy RAW
             if req.copy_raw:
                 raw_candidate = c.get("path") or c.get("ingested_path") or c.get("original_path")
                 src_raw = _heal_path(raw_candidate)
@@ -3655,7 +3637,7 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                     except Exception as e:
                         print(f"Failed to copy raw {src_raw}: {e}")
 
-            # 4. Copy PROXY (with auto-rename support and subfolder structure)
+            # 2. Copy PROXY (with auto-rename support and subfolder structure)
             if req.copy_proxy:
                 src_proxy = _find_proxy_file(c, req.dest_dir)
                 if src_proxy and os.path.exists(src_proxy):
@@ -3671,8 +3653,12 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                             new_proxy_basename = generate_proxy_filename(c, True, suffix="", template=template)
                             ext = os.path.splitext(src_proxy)[1]
                             dest_proxy = os.path.join(proxy_folder, f"{new_proxy_basename}{ext}")
+                            rep_clip["renamed_to"] = f"{new_proxy_basename}{ext}"
+                            rep_clip["proxy_filename"] = f"{new_proxy_basename}{ext}"
                         else:
                             dest_proxy = os.path.join(proxy_folder, os.path.basename(src_proxy))
+                            
+                        rep_clip["proxy_path"] = dest_proxy
                             
                         # Clean up stale proxy for this clip in target destination
                         raw_clip_base = os.path.splitext(c.get("name", ""))[0]
@@ -3695,7 +3681,7 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                     except Exception as e:
                         print(f"Failed to copy proxy {src_proxy}: {e}")
 
-            # 5. Copy STILLS (with auto-rename descriptor support)
+            # 3. Copy STILLS (with auto-rename descriptor support)
             if req.copy_stills:
                 stills_files = _find_stills_files(c, req.dest_dir)
                 if stills_files:
@@ -3703,6 +3689,7 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                         stills_folder = os.path.join(dest_folder, "STILLS", *sub_parts)
                         os.makedirs(stills_folder, exist_ok=True)
                         
+                        first_dest_still = None
                         for s_src in stills_files:
                             if req.rename_proxy:
                                 c["_project_title"] = pm.get("project_title") or ""
@@ -3721,8 +3708,38 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                                 dest_still = os.path.join(stills_folder, os.path.basename(s_src))
                                 
                             shutil.copy2(s_src, dest_still)
+                            if not first_dest_still:
+                                first_dest_still = dest_still
+                                
+                        if first_dest_still:
+                            rep_clip["still_path"] = first_dest_still
+                            rep_clip["ingest_still_path"] = first_dest_still
                     except Exception as se:
                         print(f"Failed to copy stills for {c.get('name')}: {se}")
+
+        # 4. Generate the PDF Report at the root of the delivery folder with renamed clip names!
+        job_progress[job_id] = {"status": "running", "progress": 90, "description": "Generating Delivery Report PDF..."}
+        try:
+            pdf_filename = f"{delivery_root_name}.pdf"
+            pdf_path = os.path.join(delivery_root, pdf_filename)
+            if req.report_type == 'daily':
+                export_pdf_daily_report(report_clips, pdf_path, pm, target_date)
+            elif req.report_type == 'editor':
+                export_pdf_editor_report(report_clips, pdf_path, pm)
+            else:
+                export_pdf_report(report_clips, pdf_path, pm)
+        except Exception as e:
+            print(f"Failed to generate delivery report PDF: {e}")
+
+        # 5. Generate NLE Conforming XMLs inside NLE_Timeline/ with renamed clip names!
+        if req.copy_nle:
+            try:
+                nle_dir = os.path.join(delivery_root, "NLE_Timeline")
+                os.makedirs(nle_dir, exist_ok=True)
+                export_fcpxml(report_clips, os.path.join(nle_dir, f"{delivery_root_name}.fcpxml"), False)
+                export_premiere_xml(report_clips, os.path.join(nle_dir, f"{delivery_root_name}.xml"), False)
+            except Exception as e:
+                print(f"Failed to generate NLE conforming timelines: {e}")
             
         job_progress[job_id] = {"status": "completed", "progress": 100, "description": "Delivery Export completed!"}
     except Exception as e:
