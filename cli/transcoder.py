@@ -172,7 +172,22 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         if input_path.lower().endswith('.mxf') and clip_info and clip_info.get("resolution") == "Unknown":
             print(f"Skipping MXF file {input_path} with unknown video resolution (likely Sony RAW/X-OCN). Use DaVinci Engine for X-OCN.", file=sys.stderr)
             return False
-        # Removed -hwaccel videotoolbox for decoding because it causes pink/green chroma corruption on 10-bit H.264 drone files on macOS
+        # Detect codec to enable hwaccel selectively.
+        # -hwaccel videotoolbox was removed globally due to pink/green chroma corruption on 10-bit H.264 drone files.
+        # H.265/HEVC (FX3, A7S3, FX6, etc.) is safe and benefits significantly from HW decode.
+        _input_codec = ""
+        try:
+            import json as _json
+            _probe_cmd = [get_ffmpeg_path().replace("ffmpeg", "ffprobe"), "-v", "quiet", "-select_streams", "v:0",
+                          "-show_entries", "stream=codec_name", "-of", "json", input_path]
+            _probe_result = subprocess.run(_probe_cmd, capture_output=True, text=True, timeout=5)
+            _probe_data = _json.loads(_probe_result.stdout)
+            _input_codec = _probe_data.get("streams", [{}])[0].get("codec_name", "").lower()
+        except Exception:
+            pass
+        if _input_codec in ("hevc", "h265", "vp9", "av1") and sys.platform.startswith("darwin"):
+            # HW-accelerated decode safe for these codecs on macOS
+            cmd.extend(["-hwaccel", "videotoolbox"])
         if input_path.lower().endswith(('.mp4', '.mov', '.m4v')):
             cmd.extend(['-ignore_editlist', '1'])
         cmd.extend(["-i", input_path])
@@ -319,7 +334,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                 "-c:v", "prores_videotoolbox",
                 "-allow_sw", "1",
                 "-profile:v", profile,
-                "-pix_fmt", "p210le" if profile != "4" else "p410le",
+                "-pix_fmt", "yuv422p10le" if profile != "4" else "yuv444p10le",
                 "-color_primaries", "bt709",
                 "-color_trc", "bt709",
                 "-colorspace", "bt709",
