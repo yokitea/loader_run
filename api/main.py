@@ -2071,6 +2071,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
         update_state("running", 0, f"Starting transcode using {engine}...")
         
         data = load_metadata_safe(dest_dir, "metadata.json")
+        metadata_path = os.path.join(dest_dir, "metadata.json")
             
         clips = data.get("clips", [])
         if not clips:
