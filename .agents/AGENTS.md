@@ -58,5 +58,15 @@
   3. **No Looping Card Folders**: Struktur folder `by_card` pada stills atau proxies dilarang menduplikasi nama card di dalam subfolder episode (`stills/[CARD]/[EPISODE]/` ✅ vs `stills/[CARD]/[EPISODE]/[CARD]/` ❌).
   4. **Strict Reference**: Setiap kali menambah fitur, tweaking, atau refactoring, SELALU rujuk dan patuhi skema di [loaderflow_canonical_architecture.md](file:///Volumes/krupuk/loader_run/loaderflow_canonical_architecture.md). Jika ada deviasi, langsung kembalikan ke struktur baku ini.
 
+### Canonical Report Sorting Standard (LoaderFlow Rule)
+- **Core Value**: Menjaga konsistensi dan integritas urutan pelaporan di seluruh 7 output exporter serta antarmuka (UI). Dilarang keras ada deviasi urutan sorting antara HTML, PDF, CSV, Gallery, dan NLE conforming.
+- **Hard Boundaries**:
+  1. **Global By Card Sort**: `Date ➔ Card ➔ Cam Label ➔ File Name ➔ Episode ➔ Scene ➔ Shot ➔ Take`
+  2. **Editor By Scene Sort**: `Episode ➔ Scene ➔ Shot ➔ Take ➔ Card ➔ Cam Label ➔ File Name`
+  3. **Daily Report By Date Sort**: `Date ➔ Card ➔ Cam Label ➔ File Name ➔ Episode ➔ Scene ➔ Shot ➔ Take`
+  4. **Movie Adaptation**: Pada proyek Movie, hirarki sorting tetap sama persis dengan aturan di atas (hanya elemen `Episode` otomatis dilewati).
+  5. **The Two Golden Pillars**: (1) **Struktur Folder Kanonikal** dan (2) **Standar Urutan Sorting Laporan** adalah 2 elemen pilar mutlak yang tidak boleh dilanggar. Seluruh fitur, proses, transcode, dan modifikasi metadata in-between wajib menyesuaikan ke dua pilar ini.
+
+
 
 

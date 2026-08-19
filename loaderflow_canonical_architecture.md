@@ -164,3 +164,26 @@ Sistem pembersih otomatis (`prune_empty_directories` & `repair_project_structure
 | **NLE Timeline XML** | `reports/NLE/` | `.../PKM_Pendekar/reports/NLE/test.fcpxml` |
 | **Master Metadata DB** | Root Proyek | `.../PKM_Pendekar/metadata.json` |
 | **Master Checksum MHL** | Root Proyek | `.../PKM_Pendekar/LoaderFlow_2026-08-19T095009Z.mhl` |
+
+---
+
+## 5. 🏛️ The Two Golden Pillars (Dua Hukum Tertinggi LoaderFlow)
+
+Seluruh pengembangan, penambahan fitur, tweaking, maupun refactoring **WAJIB** tunduk pada dua hukum emas ini. Semua proses *in-between* harus menyesuaikan ke dua pilar ini:
+
+### Pilar 1: Struktur Folder Kanonikal (Strict Folder Hierarchy)
+1. **Zero Root Pollution**: Media RAW dilarang berada di root. Wajib di `ingested_raw/[CARD]/` atau `ingested_audio/[CARD]/`.
+2. **Zero Parent Escape**: Folder `stills/`, `proxies/`, `reports/` mutlak berada di dalam folder proyek.
+3. **No Looping Card Folders**: Dilarang membuat folder Card looping di dalam subfolder Episode (`stills/[CARD]/[EPISODE]/` ✅ vs `stills/[CARD]/[EPISODE]/[CARD]/` ❌).
+
+### Pilar 2: Standar Urutan Sorting Laporan (Canonical Report Sorting Standard)
+Konsistensi urutan pelaporan mutlak seragam di seluruh 7 exporter (HTML, PDF, CSV, Gallery, XML conforming):
+1. **1. Global Report (By Card)**:
+   `Date ➔ Card ➔ Cam Label ➔ File Name ➔ Episode ➔ Scene ➔ Shot ➔ Take`
+2. **2. Editor Report (By Scene)**:
+   `Episode ➔ Scene ➔ Shot ➔ Take ➔ Card ➔ Cam Label ➔ File Name`
+3. **3. Daily Report (By Date)**:
+   `Date ➔ Card ➔ Cam Label ➔ File Name ➔ Episode ➔ Scene ➔ Shot ➔ Take`
+
+*(Untuk format Movie, field Episode otomatis dilewati dan alur sorting lainnya identik 100%.)*
+
