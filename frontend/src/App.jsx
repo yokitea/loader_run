@@ -1916,6 +1916,12 @@ function App() {
     if (pickerTarget === 'src2') setSrcDir2(path)
     if (pickerTarget === 'dest') {
       setDestDir(path);
+      if (!projectTitle || projectTitle.trim() === '') {
+        const defaultTitle = path.split(/[/\\]/).filter(Boolean).pop() || '';
+        if (defaultTitle) {
+          setProjectTitle(defaultTitle);
+        }
+      }
     }
     if (pickerTarget === 'standalone_transcode') setStandaloneTranscodeSrc(path);
     if (pickerTarget === 'standalone_lut') setStandaloneLut(path);
@@ -2153,18 +2159,28 @@ function App() {
   }
 
   const handleIngest = async (isEmergency = false) => {
-    if ((!srcDir && !srcDir2) || !destDir) return
+    if (!srcDir && !srcDir2) {
+      await showAlert("Please select at least one Source Directory (src 1) before starting ingestion.")
+      return
+    }
+    if (!destDir) {
+      await showAlert("Please select a Primary Ingest Destination directory.")
+      return
+    }
     if (!cardName || cardName.trim() === '') {
-      await showAlert("Please enter a Source Card Name for Source 1 before starting ingestion.")
+      await showAlert("Please enter a Source Card Name (e.g. A001) for Source 1 before starting ingestion.")
       return
     }
     if (srcDir2 && (!cardName2 || cardName2.trim() === '')) {
-      await showAlert("Please enter a Source Card Name for Source 2 before starting ingestion.")
+      await showAlert("Please enter a Source Card Name (e.g. B001) for Source 2 before starting ingestion.")
       return
     }
-    if (!projectTitle || projectTitle.trim() === '') {
-      await showAlert("Please enter a Project Title (Metadata tab) before starting ingestion.")
-      return
+    
+    let activeTitle = projectTitle
+    if (!activeTitle || activeTitle.trim() === '') {
+      const fallbackTitle = destDir.split(/[/\\]/).filter(Boolean).pop() || 'Untitled_Project'
+      activeTitle = fallbackTitle
+      setProjectTitle(fallbackTitle)
     }
     
     const validAdditionalDirs = additionalDestDirs.filter(d => d.trim() !== '')
@@ -3410,9 +3426,19 @@ function App() {
                 </div>
                 <div className="form-group" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', marginBottom: 0 }}>
                   <label>Project Start Date</label>
-                  <div style={{ padding: '0.75rem', background: 'var(--panel-bg)', borderRadius: '4px', border: '1px solid var(--border-color)', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', minHeight: '38px', fontSize: '0.9rem' }}>
-                    📅 {formatNiceDate(shootDate)}
-                  </div>
+                  <input 
+                    type="date" 
+                    autoComplete="off" 
+                    spellCheck="false" 
+                    value={shootDate || ""} 
+                    onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
+                    onChange={e => { 
+                      setShootDate(e.target.value); 
+                      setHasUnconfirmedChanges(true); 
+                      setIsShootListConfirmed(false); 
+                    }} 
+                    style={{ colorScheme: 'dark', cursor: 'pointer' }}
+                  />
                 </div>
                 <div className="form-group" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', marginBottom: 0 }}>
                   <label>Project Last Modified</label>
@@ -3453,6 +3479,55 @@ function App() {
                     <ShieldCheck size={24} className="panel-header-icon" />
                     <h2>Workspace Setup</h2>
                   </div>
+
+                  {/* Project & Date Quick Strip */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px 180px', gap: '1rem', marginBottom: '1.25rem', background: 'rgba(255,255,255,0.03)', padding: '0.75rem 1rem', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column' }}>
+                      <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.25rem' }}>Project Title</label>
+                      <div style={{ display: 'flex', alignItems: 'stretch' }}>
+                        {projectCode && (
+                          <div style={{ padding: '0 0.5rem', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRight: 'none', borderRadius: '4px 0 0 4px', color: 'var(--accent)', display: 'flex', alignItems: 'center', fontSize: '0.85rem', fontFamily: 'var(--font-mono)' }}>
+                            {projectCode}_
+                          </div>
+                        )}
+                        <input 
+                          type="text" 
+                          autoComplete="off" 
+                          spellCheck="false" 
+                          placeholder="Enter Project Title..." 
+                          value={projectTitle} 
+                          onChange={e => { setProjectTitle(e.target.value); setHasUnconfirmedChanges(true); }}
+                          style={{ borderRadius: projectCode ? '0 4px 4px 0' : '4px', flex: 1, minWidth: 0, padding: '0.35rem 0.5rem', fontSize: '0.85rem' }} 
+                        />
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column' }}>
+                      <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.25rem' }}>Project Type</label>
+                      <select 
+                        value={projectType} 
+                        onChange={e => { setProjectType(e.target.value); setHasUnconfirmedChanges(true); }}
+                        style={{ padding: '0.35rem 0.5rem', fontSize: '0.85rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px' }}
+                      >
+                        <option value="movie">🎬 Movie</option>
+                        <option value="series">📺 Series</option>
+                      </select>
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column' }}>
+                      <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.25rem' }}>Shoot Date</label>
+                      <input 
+                        type="date" 
+                        autoComplete="off" 
+                        spellCheck="false" 
+                        value={shootDate || ""} 
+                        onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
+                        onChange={e => { setShootDate(e.target.value); setHasUnconfirmedChanges(true); }}
+                        style={{ colorScheme: 'dark', cursor: 'pointer', padding: '0.35rem 0.5rem', fontSize: '0.85rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px' }}
+                      />
+                    </div>
+                  </div>
+
             <div className="form-group">
               <label>Ingest Type</label>
               <div className="input-row" style={{ gap: '1rem' }}>
@@ -3649,7 +3724,7 @@ function App() {
               <button 
                 className="btn btn-primary" 
                 onClick={() => handleIngest(false)} 
-                disabled={(!srcDir && !srcDir2) || !destDir || !cardName || (progressState && progressState.status === 'running')}
+                disabled={progressState && (progressState.overall_status === 'running' || progressState.status === 'running')}
                 style={{ flex: 1 }}
               >
                 🚀 Start Ingestion
@@ -3663,7 +3738,7 @@ function App() {
                         handleIngest(true);
                     }
                 }}
-                disabled={(!srcDir && !srcDir2) || !destDir || !cardName || (progressState && progressState.status === 'running')}
+                disabled={progressState && (progressState.overall_status === 'running' || progressState.status === 'running')}
               >
                 ⚡ Quick Ingest (No Hash)
               </button>
