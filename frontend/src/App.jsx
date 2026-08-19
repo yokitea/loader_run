@@ -499,6 +499,8 @@ function App() {
   const [deliveryTarget, setDeliveryTarget] = useState('')
   const [deliveryCopyRaw, setDeliveryCopyRaw] = useState(true)
   const [deliveryCopyProxy, setDeliveryCopyProxy] = useState(true)
+  const [deliveryCopyStills, setDeliveryCopyStills] = useState(true)
+  const [deliveryCopyNle, setDeliveryCopyNle] = useState(true)
   const [deliveryProgress, setDeliveryProgress] = useState(null) // { progress, description }
   const [cardName2, setCardName2] = useState("")
   const [isSingleFileSrc1, setIsSingleFileSrc1] = useState(false)
@@ -2764,6 +2766,8 @@ function App() {
         episode_filter: (projectType === 'series' && dailyReportEpisode) ? dailyReportEpisode : null,
         copy_raw: deliveryCopyRaw,
         copy_proxy: deliveryCopyProxy,
+        copy_stills: deliveryCopyStills,
+        copy_nle: deliveryCopyNle,
         rename_proxy: deliveryRenameProxy,
         rename_template: localStorage.getItem('loaderflow_rename_template') || '{prefix}_{basename}_SC{scene}_SH{shot}'
       })
@@ -6504,7 +6508,7 @@ function App() {
 
             {/* Copy options */}
             <div style={{ marginBottom: '1.5rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              <div style={{ display: 'flex', gap: '1rem' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', padding: '0.5rem 0.85rem', background: deliveryCopyRaw ? 'rgba(249,115,22,0.12)' : '#1e293b', border: `1px solid ${deliveryCopyRaw ? 'rgba(249,115,22,0.4)' : '#334155'}`, borderRadius: '6px', fontSize: '0.82rem', color: deliveryCopyRaw ? '#f97316' : '#94a3b8', fontWeight: deliveryCopyRaw ? 700 : 400, transition: 'all 0.2s' }}>
                   <input type="checkbox" checked={deliveryCopyRaw} onChange={e => setDeliveryCopyRaw(e.target.checked)} style={{ accentColor: '#f97316' }} />
                   🎞️ Copy RAW
@@ -6513,10 +6517,18 @@ function App() {
                   <input type="checkbox" checked={deliveryCopyProxy} onChange={e => setDeliveryCopyProxy(e.target.checked)} style={{ accentColor: '#3b82f6' }} />
                   🎬 Copy Proxy
                 </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', padding: '0.5rem 0.85rem', background: deliveryCopyStills ? 'rgba(16,185,129,0.12)' : '#1e293b', border: `1px solid ${deliveryCopyStills ? 'rgba(16,185,129,0.4)' : '#334155'}`, borderRadius: '6px', fontSize: '0.82rem', color: deliveryCopyStills ? '#10b981' : '#94a3b8', fontWeight: deliveryCopyStills ? 700 : 400, transition: 'all 0.2s' }}>
+                  <input type="checkbox" checked={deliveryCopyStills} onChange={e => setDeliveryCopyStills(e.target.checked)} style={{ accentColor: '#10b981' }} />
+                  🖼️ Copy Stills
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', padding: '0.5rem 0.85rem', background: deliveryCopyNle ? 'rgba(139,92,246,0.12)' : '#1e293b', border: `1px solid ${deliveryCopyNle ? 'rgba(139,92,246,0.4)' : '#334155'}`, borderRadius: '6px', fontSize: '0.82rem', color: deliveryCopyNle ? '#a78bfa' : '#94a3b8', fontWeight: deliveryCopyNle ? 700 : 400, transition: 'all 0.2s' }}>
+                  <input type="checkbox" checked={deliveryCopyNle} onChange={e => setDeliveryCopyNle(e.target.checked)} style={{ accentColor: '#8b5cf6' }} />
+                  ⚡ NLE XMLs
+                </label>
                 {deliveryCopyProxy && (
                   <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', padding: '0.5rem 0.85rem', background: deliveryRenameProxy ? 'rgba(234, 88, 12, 0.12)' : '#1e293b', border: `1px solid ${deliveryRenameProxy ? 'rgba(234, 88, 12, 0.4)' : '#334155'}`, borderRadius: '6px', fontSize: '0.82rem', color: deliveryRenameProxy ? '#ea580c' : '#94a3b8', fontWeight: deliveryRenameProxy ? 700 : 400, transition: 'all 0.2s' }}>
                     <input type="checkbox" checked={deliveryRenameProxy} onChange={e => setDeliveryRenameProxy(e.target.checked)} style={{ accentColor: '#ea580c' }} />
-                    ✨ Auto-Rename Proxy
+                    ✨ Auto-Rename
                   </label>
                 )}
               </div>
@@ -6530,31 +6542,38 @@ function App() {
 
             {/* Folder structure preview */}
             <div style={{ padding: '0.75rem 1rem', background: '#0f172a', border: '1px solid #1e293b', borderRadius: '6px', fontFamily: 'monospace', fontSize: '0.72rem', color: '#64748b', lineHeight: 1.8, marginBottom: '1.25rem' }}>
-              <div style={{ color: '#f97316', fontWeight: 700, marginBottom: '0.25rem' }}>📁 Preview Struktur Folder:</div>
+              <div style={{ color: '#f97316', fontWeight: 700, marginBottom: '0.25rem' }}>📁 Preview Struktur Folder Delivery Handoff:</div>
               {reportPreviewType === 'editor' ? (
                 <>
                   <div>└─ 📁 Editor_Scene_Report/</div>
-                  <div>&nbsp;&nbsp;&nbsp;├─ 📁 {projectType === 'series' ? 'Eps_XX / ' : ''}Scene_XX / Shot_XX/</div>
-                  {deliveryCopyRaw && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;├─ 📁 <span style={{ color: '#f97316' }}>ingest_raw/</span> ← file .braw / .r3d</div>}
-                  {deliveryCopyProxy && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;└─ 📁 <span style={{ color: '#60a5fa' }}>proxy/</span> ← file _Proxy.mov</div>}
+                  <div>&nbsp;&nbsp;&nbsp;├─ 📁 Card_Name/</div>
+                  <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;└─ 📁 {projectType === 'series' ? 'Episode_XX / ' : ''}Scene_XX/</div>
+                  {deliveryCopyRaw && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ 📁 <span style={{ color: '#f97316' }}>RAW/</span> ← file master media</div>}
+                  {deliveryCopyProxy && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ 📁 <span style={{ color: '#60a5fa' }}>PROXY/</span> ← file proxy edit</div>}
+                  {deliveryCopyStills && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└─ 📁 <span style={{ color: '#10b981' }}>STILLS/</span> ← file preview stills / LUTs</div>}
+                  {deliveryCopyNle && <div>&nbsp;&nbsp;&nbsp;├─ 📁 <span style={{ color: '#a78bfa' }}>NLE_Timeline/</span> ← file .fcpxml & .xml</div>}
                   <div style={{ marginTop: '0.25rem', color: '#475569' }}>&nbsp;&nbsp;&nbsp;└─ 📄 Editor_Scene_Report.pdf</div>
                 </>
               ) : reportPreviewType === 'daily' ? (
                 <>
                   <div>└─ 📁 DIT_Daily_Report_YYYY-MM-DD/</div>
                   <div>&nbsp;&nbsp;&nbsp;├─ 📁 Card_Name/</div>
-                  <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;└─ 📁 {projectType === 'series' ? 'Eps_XX / ' : ''}Scene_XX / Shot_XX/</div>
-                  {deliveryCopyRaw && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ 📁 <span style={{ color: '#f97316' }}>ingest_raw/</span> ← file .braw / .r3d</div>}
-                  {deliveryCopyProxy && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└─ 📁 <span style={{ color: '#60a5fa' }}>proxy/</span> ← file _Proxy.mov</div>}
+                  <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;└─ 📁 {projectType === 'series' ? 'Episode_XX / ' : ''}Scene_XX/</div>
+                  {deliveryCopyRaw && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ 📁 <span style={{ color: '#f97316' }}>RAW/</span> ← file master media</div>}
+                  {deliveryCopyProxy && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ 📁 <span style={{ color: '#60a5fa' }}>PROXY/</span> ← file proxy edit</div>}
+                  {deliveryCopyStills && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└─ 📁 <span style={{ color: '#10b981' }}>STILLS/</span> ← file preview stills / LUTs</div>}
+                  {deliveryCopyNle && <div>&nbsp;&nbsp;&nbsp;├─ 📁 <span style={{ color: '#a78bfa' }}>NLE_Timeline/</span> ← file .fcpxml & .xml</div>}
                   <div style={{ marginTop: '0.25rem', color: '#475569' }}>&nbsp;&nbsp;&nbsp;└─ 📄 DIT_Daily_Report_YYYY-MM-DD.pdf</div>
                 </>
               ) : (
                 <>
                   <div>└─ 📁 DIT_Report_Global/</div>
                   <div>&nbsp;&nbsp;&nbsp;├─ 📁 Card_Name/</div>
-                  <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;└─ 📁 {projectType === 'series' ? 'Eps_XX / ' : ''}Scene_XX / Shot_XX/</div>
-                  {deliveryCopyRaw && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ 📁 <span style={{ color: '#f97316' }}>ingest_raw/</span> ← file .braw / .r3d</div>}
-                  {deliveryCopyProxy && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└─ 📁 <span style={{ color: '#60a5fa' }}>proxy/</span> ← file _Proxy.mov</div>}
+                  <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;└─ 📁 {projectType === 'series' ? 'Episode_XX / ' : ''}Scene_XX/</div>
+                  {deliveryCopyRaw && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ 📁 <span style={{ color: '#f97316' }}>RAW/</span> ← file master media</div>}
+                  {deliveryCopyProxy && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ 📁 <span style={{ color: '#60a5fa' }}>PROXY/</span> ← file proxy edit</div>}
+                  {deliveryCopyStills && <div>&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└─ 📁 <span style={{ color: '#10b981' }}>STILLS/</span> ← file preview stills / LUTs</div>}
+                  {deliveryCopyNle && <div>&nbsp;&nbsp;&nbsp;├─ 📁 <span style={{ color: '#a78bfa' }}>NLE_Timeline/</span> ← file .fcpxml & .xml</div>}
                   <div style={{ marginTop: '0.25rem', color: '#475569' }}>&nbsp;&nbsp;&nbsp;└─ 📄 DIT_Report_Global.pdf</div>
                 </>
               )}
