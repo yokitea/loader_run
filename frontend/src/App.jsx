@@ -5278,31 +5278,30 @@ function App() {
                 );
               })()}
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', padding: '0.75rem', background: 'var(--panel-bg)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+              {/* Sleek Single-Line Preview Report Control Bar */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', padding: '0.5rem 1rem', background: 'var(--panel-bg)', borderRadius: '8px', border: '1px solid var(--border-color)', flexWrap: 'nowrap', gap: '0.75rem', overflowX: 'auto' }}>
                 
-                {/* Left: Preview Selector */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                  <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: 1 }}>Preview Report:</span>
+                {/* Left: Preview Selector & Quick Filters */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexShrink: 0 }}>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: 0.5, whiteSpace: 'nowrap' }}>Preview:</span>
                   <select 
                     value={reportPreviewType} 
                     onChange={(e) => setReportPreviewType(e.target.value)}
-                    style={{ padding: '0.5rem', borderRadius: '4px', background: '#1c1c1e', border: '1px solid var(--border-color)', color: 'var(--text-main)', minWidth: '220px' }}
+                    style={{ padding: '0.38rem 0.65rem', borderRadius: '4px', background: '#1c1c1e', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem', fontWeight: 600 }}
                   >
-                    <option value="global">Global Report (By Card)</option>
-                    <option value="editor">Editor Report (By Scene)</option>
-                    <option value="daily">Daily Report (By Date)</option>
+                    <option value="global">1. Global Report (By Card)</option>
+                    <option value="editor">2. Editor Report (By Scene)</option>
+                    <option value="daily">3. Daily Report (By Date)</option>
                   </select>
 
                   {reportPreviewType === 'daily' && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                      <input
-                        type="date"
-                        value={dailyReportDate}
-                        onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
-                        onChange={e => setDailyReportDate(e.target.value)}
-                        style={{ background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.45rem', colorScheme: 'dark' }}
-                      />
-                    </div>
+                    <input
+                      type="date"
+                      value={dailyReportDate}
+                      onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
+                      onChange={e => setDailyReportDate(e.target.value)}
+                      style={{ background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.38rem 0.5rem', fontSize: '0.82rem', colorScheme: 'dark' }}
+                    />
                   )}
                   
                   {projectType === 'series' && (() => {
@@ -5311,11 +5310,11 @@ function App() {
                       <select
                         value={dailyReportEpisode}
                         onChange={e => setDailyReportEpisode(e.target.value)}
-                        style={{ background: '#1c1c1e', color: dailyReportEpisode ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${dailyReportEpisode ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.45rem', fontWeight: dailyReportEpisode ? 700 : 400 }}
+                        style={{ background: '#1c1c1e', color: dailyReportEpisode ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${dailyReportEpisode ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.38rem 0.5rem', fontSize: '0.82rem', fontWeight: dailyReportEpisode ? 700 : 400 }}
                       >
                         <option value="">All Episodes</option>
                         {allEpisodes.map(ep => (
-                          <option key={ep} value={ep}>📺 Episode {ep}</option>
+                          <option key={ep} value={ep}>📺 Ep {ep}</option>
                         ))}
                       </select>
                     );
@@ -5325,15 +5324,15 @@ function App() {
                     className="btn btn-primary"
                     onClick={handleGenerateReportPDF}
                     disabled={dailyReportLoading || (reportPreviewType === 'daily' && !dailyReportDate)}
-                    style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600, padding: '0.5rem 1.5rem', background: 'var(--accent)', color: '#000', whiteSpace: 'nowrap' }}
+                    style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700, padding: '0.4rem 1rem', background: 'var(--accent)', color: '#000', fontSize: '0.82rem', whiteSpace: 'nowrap' }}
                   >
-                    <FileText size={18} />
+                    <FileText size={15} />
                     {dailyReportLoading ? 'Generating...' : 'CREATE PDF'}
                   </button>
                 </div>
 
                 {/* Right: Actions */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
                   <select 
                     onChange={(e) => {
                       const val = e.target.value;
@@ -5349,7 +5348,7 @@ function App() {
                       else if (val === 'mnc_delivery') setShowDeliveryModal(true);
                       e.target.value = '';
                     }}
-                    style={{ padding: '0.5rem', borderRadius: '4px', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-main)' }}
+                    style={{ padding: '0.38rem 0.65rem', borderRadius: '4px', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem' }}
                   >
                     <option value="">⚙️ Export Metadata...</option>
                     <option value="mnc_delivery">Export Files (Follow Active Report)</option>

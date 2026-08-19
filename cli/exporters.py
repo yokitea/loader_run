@@ -26,6 +26,88 @@ def natural_keys(text):
     """Sort strings with embedded numbers naturally (e.g. Card 2 before Card 10)."""
     return [int(c) if c.isdigit() else str(c).lower() for c in re.split(r'(\d+)', str(text or ''))]
 
+def _resolve_shooting_date_sort(clip, project_metadata=None):
+    """Returns a normalized ISO YYYY-MM-DD date string for reliable natural/chronological sorting."""
+    from datetime import datetime, timedelta
+    global_date = (project_metadata or {}).get('shoot_date', '')
+    per_clip    = clip.get('shoot_date', '')
+    is_ot       = clip.get('is_ot', False)
+    
+    date_candidate = per_clip or global_date
+    if date_candidate:
+        for fmt in ("%Y-%m-%d", "%d %B %Y", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"):
+            try:
+                dt = datetime.strptime(str(date_candidate).strip(), fmt)
+                if is_ot and per_clip:
+                    dt = dt - timedelta(days=1)
+                return dt.strftime("%Y-%m-%d")
+            except Exception:
+                continue
+        return str(date_candidate)
+        
+    raw_path = clip.get('path') or clip.get('ingested_path') or clip.get('original_path')
+    if raw_path and os.path.exists(raw_path):
+        try:
+            dt = datetime.fromtimestamp(os.path.getmtime(raw_path))
+            if is_ot:
+                dt = dt - timedelta(days=1)
+            return dt.strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    return '9999-99-99'
+
+def get_global_by_card_sort_key(clip, project_metadata=None):
+    """1. Global By Card Sort: Date -> Card -> Cam Label -> File Name -> Episode -> Scene -> Shot -> Take"""
+    if project_metadata is None: project_metadata = {}
+    is_series = project_metadata.get("project_type") == "series"
+    
+    shoot_date_sort = _resolve_shooting_date_sort(clip, project_metadata)
+    card = str(clip.get("card") or clip.get("camera_brand") or "").strip()
+    cam_label = str(clip.get("cam_label") or clip.get("camera_label") or clip.get("camera") or "").strip()
+    file_name = str(clip.get("name") or "").strip()
+    ep = str(clip.get("episode") or "").strip() if is_series else ""
+    scene = str(clip.get("scene") or "").strip()
+    shot = str(clip.get("shot") or "").strip()
+    take = str(clip.get("take") or "").strip()
+    
+    return (
+        natural_keys(shoot_date_sort),
+        natural_keys(card),
+        natural_keys(cam_label),
+        natural_keys(file_name),
+        natural_keys(ep),
+        natural_keys(scene),
+        natural_keys(shot),
+        natural_keys(take)
+    )
+
+def get_editor_by_scene_sort_key(clip, project_metadata=None):
+    """2. Editor By Scene Sort: Episode -> Scene -> Shot -> Take -> Card -> Cam Label -> File Name"""
+    if project_metadata is None: project_metadata = {}
+    is_series = project_metadata.get("project_type") == "series"
+    
+    ep = str(clip.get("episode") or "").strip() if is_series else ""
+    scene = str(clip.get("scene") or "").strip()
+    shot = str(clip.get("shot") or "").strip()
+    take = str(clip.get("take") or "").strip()
+    card = str(clip.get("card") or clip.get("camera_brand") or "").strip()
+    cam_label = str(clip.get("cam_label") or clip.get("camera_label") or clip.get("camera") or "").strip()
+    file_name = str(clip.get("name") or "").strip()
+    
+    return (
+        natural_keys(ep),
+        natural_keys(scene),
+        natural_keys(shot),
+        natural_keys(take),
+        natural_keys(card),
+        natural_keys(cam_label),
+        natural_keys(file_name)
+    )
+
+def get_daily_by_date_sort_key(clip, project_metadata=None):
+    """3. Daily Report By Date Sort: Date -> Card -> Cam Label -> File Name -> Episode -> Scene -> Shot -> Take"""
+    return get_global_by_card_sort_key(clip, project_metadata)
+
 def resolve_still(p, project_dir=None, card=None, episode=None):
     """Helper to prioritize existing still files, otherwise fallback to other extensions and search project_dir/stills.
     STRICT CARD ISOLATION: When card is known, NEVER search other cards' folders to avoid cross-card thumbnail collision!
@@ -418,13 +500,8 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
         
     for (ep, scene) in sorted_group_keys:
         scene_clips = grouped_clips[(ep, scene)]
-        # Sort by Shot -> Take -> Clip Name -> Card
-        scene_clips.sort(key=lambda x: (
-            natural_keys(x.get('shot') or ''),
-            natural_keys(x.get('take') or ''),
-            natural_keys(x.get('name') or ''),
-            natural_keys(x.get('card') or x.get('camera_brand') or '')
-        ))
+        # Sort by Shot -> Take -> Card -> Cam Label -> File Name
+        scene_clips.sort(key=lambda x: get_editor_by_scene_sort_key(x, project_metadata))
         
         scene_title = f"Episode {ep} / SCENE: {scene}" if is_series and ep else f"SCENE: {scene}"
         html += f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>{scene_title}</h2></div>\n"
@@ -707,8 +784,8 @@ def export_csv(clips_data, output_path, project_metadata=None):
     
     with open(output_path, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
-        writer.writerow(headers)
-        for c in clips_data:
+        sorted_clips = sorted(clips_data, key=lambda c: get_global_by_card_sort_key(c, project_metadata))
+        for c in sorted_clips:
             writer.writerow([
                 c.get("card") or c.get("camera_brand") or "",
                 c.get("name") or "",
@@ -944,10 +1021,8 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
                 shooting_date = dt.strftime("%d %B %Y")
                 shooting_date_sort = dt.strftime("%Y-%m-%d")
                 
-        if is_daily:
-            group_key = (shooting_date_sort, card, shooting_date)
-        else:
-            group_key = (card, shooting_date_sort, shooting_date)
+        # Group by (Date, Card)
+        group_key = (shooting_date_sort, card, shooting_date)
         
         if group_key not in grouped_clips:
             grouped_clips[group_key] = {"card": card, "date": shooting_date, "clips": []}
@@ -960,24 +1035,8 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
         card = group_data["card"]
         card_shoot_date = group_data["date"]
         card_clips = group_data["clips"]
-        if is_daily:
-            # Report by Date: Nama Card (Date) -> Nama Clip -> Episode -> Sc -> Sh -> Tk
-            card_clips.sort(key=lambda x: (
-                natural_keys(x.get('name') or ''),
-                natural_keys(x.get('episode') or ''),
-                natural_keys(x.get('scene') or ''),
-                natural_keys(x.get('shot') or ''),
-                natural_keys(x.get('take') or '')
-            ))
-        else:
-            # Report by Card: Nama Card (Date) -> Episode -> Nama Clip -> Sc -> Sh -> Tk
-            card_clips.sort(key=lambda x: (
-                natural_keys(x.get('episode') or ''),
-                natural_keys(x.get('name') or ''),
-                natural_keys(x.get('scene') or ''),
-                natural_keys(x.get('shot') or ''),
-                natural_keys(x.get('take') or '')
-            ))
+        # Global & Daily Sort: Date -> Card -> Cam Label -> File Name -> Episode -> Scene -> Shot -> Take
+        card_clips.sort(key=lambda x: get_global_by_card_sort_key(x, project_metadata))
         
         card_display = format_card_name(card, card_clips)
         date_html = f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card_display} <span style='color: #a8a8b3; font-size: 16px; margin-left: 12px; font-weight: normal;'>{card_shoot_date}</span></h2></div>\n" if card_shoot_date else f"<div style='margin-top: 40px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #29292e;'><h2 style='margin: 0; color: #04d361; font-size: 24px; display: flex; align-items: baseline;'>Card: {card_display}</h2></div>\n"
@@ -1150,7 +1209,8 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
         clip["_is_ot"] = is_ot
         clip["_time_str"] = clip_time_str
         
-        group_key = (card, shooting_date_sort, shooting_date)
+        # Group by (Date, Card)
+        group_key = (shooting_date_sort, card, shooting_date)
         
         if group_key not in grouped_clips:
             grouped_clips[group_key] = {"card": card, "date": shooting_date, "clips": []}
@@ -1162,14 +1222,8 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
         card = group_data["card"]
         s_date = group_data["date"]
         card_clips = group_data["clips"]
-        # Report by Card: Nama Card (Date) -> Episode -> Nama Clip -> Sc -> Sh -> Tk
-        card_clips.sort(key=lambda x: (
-            natural_keys(x.get('episode') or ''),
-            natural_keys(x.get('name') or ''),
-            natural_keys(x.get('scene') or ''),
-            natural_keys(x.get('shot') or ''),
-            natural_keys(x.get('take') or '')
-        ))
+        # Global By Card Sort: Date -> Card -> Cam Label -> File Name -> Episode -> Scene -> Shot -> Take
+        card_clips.sort(key=lambda x: get_global_by_card_sort_key(x, project_metadata))
         
         card_display = format_card_name(card, card_clips)
         pdf.set_font("helvetica", "B", 14)
@@ -1587,13 +1641,8 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
             pdf.set_text_color(0, 0, 0)
             pdf.ln(3)
             project_dir = os.path.dirname(os.path.dirname(output_path))
-            card_clips.sort(key=lambda x: (
-                natural_keys(x.get('name') or ''),
-                natural_keys(x.get('episode') or ''),
-                natural_keys(x.get('scene') or ''),
-                natural_keys(x.get('shot') or ''),
-                natural_keys(x.get('take') or '')
-            ))
+            # Daily Sort: Date -> Card -> Cam Label -> File Name -> Episode -> Scene -> Shot -> Take
+            card_clips.sort(key=lambda x: get_daily_by_date_sort_key(x, project_metadata))
             
             for clip in card_clips:
                 _pdf_clip_row(pdf, clip, show_path=False, project_dir=project_dir)
@@ -1675,13 +1724,8 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None):
 
         project_dir = os.path.dirname(os.path.dirname(output_path))
         
-        # Sort by Shot -> Take -> Clip Name -> Card
-        scene_clips.sort(key=lambda x: (
-            natural_keys(x.get('shot') or ''),
-            natural_keys(x.get('take') or ''),
-            natural_keys(x.get('name') or ''),
-            natural_keys(x.get('card') or x.get('camera_brand') or '')
-        ))
+        # Sort by Shot -> Take -> Card -> Cam Label -> File Name
+        scene_clips.sort(key=lambda x: get_editor_by_scene_sort_key(x, project_metadata))
 
         for clip in scene_clips:
             _pdf_clip_row(pdf, clip, show_path=True, project_dir=project_dir)
@@ -1851,17 +1895,8 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
     import copy
     report_clips = copy.deepcopy(clips_data)
     
-    # Sort clips: card → episode → name → scene → shot → take
-
-    def sort_key(c):
-        card = str(c.get('card') or 'z')
-        ep = str(c.get('episode') or '')
-        name = str(c.get('name') or '')
-        scene = str(c.get('scene') or '')
-        shot = str(c.get('shot') or '')
-        take = str(c.get('take') or '')
-        return (natural_keys(card), natural_keys(ep), natural_keys(name), natural_keys(scene), natural_keys(shot), natural_keys(take))
-    report_clips.sort(key=sort_key)
+    # Sort clips: Date -> Card -> Cam Label -> File Name -> Episode -> Scene -> Shot -> Take
+    report_clips.sort(key=lambda c: get_global_by_card_sort_key(c, project_metadata))
     
     project_dir = os.path.dirname(os.path.dirname(os.path.abspath(output_path)))
     
