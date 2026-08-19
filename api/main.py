@@ -737,29 +737,45 @@ def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, c
                     return candidate
             return next(iter(registered), dest)
 
-        def on_progress(p, cur, total, speed, dest, status_override=None, current_file=None):
+        _ingest_start_time = [time.time()]
+        _ingest_bytes_last = [0]
+
+        def on_progress(dest, filename, file_idx, total_files, status, percent):
             dest_key = resolve_dest_key(dest)
-            mapped_p = int(p * 0.98)
+
+            # Guard: percent can be a string (e.g. hash value from "verified_log" callback) — skip in that case
+            try:
+                mapped_p = int(float(percent) * 0.98)
+            except (TypeError, ValueError):
+                mapped_p = 0
+
             current_p = job_progress[job_id]["destinations"].get(dest_key, {}).get("progress", 0)
             target_p = max(current_p, mapped_p)
-            
-            desc = f"{target_p}% ({cur}/{total} files, {speed:.1f} MB/s)"
-            if current_file:
-                desc += f" - {current_file}"
-            if status_override:
-                desc = status_override
-                
+
+            # Estimate speed (MB/s) based on bytes copied so far
+            elapsed = max(time.time() - _ingest_start_time[0], 0.001)
+            try:
+                total_size_est = os.path.getsize(dest) if os.path.exists(dest) else 0
+            except Exception:
+                total_size_est = 0
+            speed_est = (total_size_est / elapsed / 1024 / 1024) if total_size_est > 0 else 0.0
+
+            desc = f"{target_p}% ({file_idx}/{total_files} files)"
+            if filename:
+                desc += f" — {filename}"
+
             job_progress[job_id]["destinations"][dest_key] = {
                 "status": "running",
                 "progress": target_p,
                 "description": desc,
-                "current_file": current_file or "",
-                "speed": speed
+                "current_file": filename or "",
+                "speed": speed_est
             }
-            
+
             all_progs = [d_info.get("progress", 0) for d_info in job_progress[job_id]["destinations"].values()]
             avg_p = int(sum(all_progs) / len(all_progs)) if all_progs else target_p
-            update_global_io("running", "Ingest", f"Ingesting: {target_p}% ({speed:.1f} MB/s)", avg_p)
+            update_global_io("running", "Ingest", f"Ingesting: {target_p}% — {filename or ''}", avg_p)
+            return None  # Never cancel from progress (cancel is handled via cancel_callback)
 
         all_clips = []
         is_cancelled = False
