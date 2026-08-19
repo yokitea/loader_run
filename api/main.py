@@ -4956,7 +4956,14 @@ def regenerate_stills(req: FolderManageRequest):
     with open(meta_file, "w", encoding="utf-8") as f:
         json.dump(meta_data, f, indent=2)
         
-    return {"status": "ok", "fixed_stills_count": fixed_stills_count, "total_clips": len(cleaned_clips)}
+@app.post("/api/project/repair_structure")
+def api_repair_project_structure(req: FolderManageRequest):
+    """Automatically scans for loose media files in project root or orphan stills in parent dir and restores them."""
+    from tools.repair_project_structure import repair_project_structure
+    res = repair_project_structure(req.dest_dir)
+    if res.get("status") == "error":
+        raise HTTPException(status_code=400, detail=res.get("message"))
+    return res
 
 frontend_dist = os.path.join(get_base_path(), "frontend", "dist")
 if os.path.exists(frontend_dist):
