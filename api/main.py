@@ -775,7 +775,11 @@ def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, c
             all_progs = [d_info.get("progress", 0) for d_info in job_progress[job_id]["destinations"].values()]
             avg_p = int(sum(all_progs) / len(all_progs)) if all_progs else target_p
             update_global_io("running", "Ingest", f"Ingesting: {target_p}% — {filename or ''}", avg_p)
-            return None  # Never cancel from progress (cancel is handled via cancel_callback)
+            # Signal cancel to the copy loop inside ingest.py.
+            # ingest.py checks: if cancel is False → raise IngestCancelledException
+            if job_progress.get(job_id, {}).get("cancel_requested", False):
+                return False
+            return None  # None = continue
 
         all_clips = []
         is_cancelled = False
