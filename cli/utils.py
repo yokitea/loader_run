@@ -207,12 +207,15 @@ def clean_ffmpeg_lut(lut_path, dest_dir=None):
     try:
         import uuid
         import tempfile
-        clean_path = os.path.join(tempfile.gettempdir(), f"temp_lut_{uuid.uuid4().hex[:8]}.cube")
+        ext = os.path.splitext(lut_path)[1].lower()
+        if not ext:
+            ext = ".cube"
+        clean_path = os.path.join(tempfile.gettempdir(), f"temp_lut_{uuid.uuid4().hex[:8]}{ext}")
         with open(lut_path, 'r', encoding='utf-8', errors='ignore') as f_in:
             with open(clean_path, 'w', encoding='utf-8') as f_out:
                 for line in f_in:
-                    # FFmpeg lut3d chokes on these headers exported by DaVinci Resolve
-                    if line.startswith("LUT_3D_INPUT_RANGE") or line.startswith("TITLE") or line.startswith("LUT_1D"):
+                    # FFmpeg lut3d chokes on these headers exported by DaVinci Resolve in .cube files
+                    if ext == ".cube" and (line.startswith("LUT_3D_INPUT_RANGE") or line.startswith("TITLE") or line.startswith("LUT_1D")):
                         f_out.write(f"# {line}")
                     else:
                         f_out.write(line)

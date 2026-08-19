@@ -318,7 +318,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
     if quality.startswith("dnxhr"):
         # DNxHR Profiles
         profile = quality  # e.g., 'dnxhr_lb'
-        if clip_info and clip_info.get("start_tc"):
+        if clip_info and clip_info.get("start_tc") and not is_arri:
             cmd.extend(["-timecode", clip_info.get("start_tc")])
         cmd.extend([
             *map_args,
@@ -345,11 +345,11 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             "prores_4444": "4"
         }
         profile = prores_map.get(quality, "0")
-        if clip_info and clip_info.get("start_tc"):
+        if clip_info and clip_info.get("start_tc") and not is_arri:
             cmd.extend(["-timecode", clip_info.get("start_tc")])
             
         is_mac = sys.platform.startswith("darwin")
-        if is_mac:
+        if is_mac and not is_arri:
             cmd.extend([
                 *map_args,
                 "-c:v", "prores_videotoolbox",
@@ -429,8 +429,10 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             
             import queue
             import threading
+            import collections
             
             q = queue.Queue()
+            recent_lines = collections.deque(maxlen=40)
             
             def reader(stream, q):
                 try:
@@ -457,6 +459,8 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                         if proc.poll() is not None:
                             break
                         continue
+                    
+                    recent_lines.append(line)
                     
                     # Update progress timer since we received output
                     last_progress_time = time.time()
@@ -512,7 +516,8 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             return False
             
         if proc.returncode != 0:
-            print(f"Error transcoding {input_path}: ffmpeg exit code {proc.returncode}", file=sys.stderr)
+            err_msg = "".join(list(recent_lines)) if 'recent_lines' in locals() else ""
+            print(f"Error transcoding {input_path}: ffmpeg exit code {proc.returncode}. Details: {err_msg}", file=sys.stderr)
             if os.path.exists(temp_output_path):
                 try:
                     os.remove(temp_output_path)

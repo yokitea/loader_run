@@ -183,10 +183,7 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
         raise FileNotFoundError("ARRI art-cmd not found. Please ensure ARRI Reference Tool is installed.")
 
     # art-cmd output argument is a basepath. For MXF it creates a folder with that basepath and puts the file inside.
-    output_dir = os.path.dirname(output_proxy_path)
-    os.makedirs(output_dir, exist_ok=True)
-    base_name = f"arri_tmp_{uuid.uuid4().hex}"
-    intermediate_base = os.path.join(output_dir, base_name)
+    intermediate_base = f"/tmp/arri_tmp_{uuid.uuid4().hex}"
     
     # The actual file generated will be inside the intermediate_base directory, using the original filename
     orig_name = os.path.splitext(os.path.basename(input_path))[0]
@@ -210,36 +207,21 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
     # Check if a custom ARRI look file (.aml, .alf4, .alf4c) was provided directly
     if lut_path and str(lut_path).lower().endswith(('.aml', '.alf4', '.alf4c')) and os.path.exists(lut_path):
         cmd.extend(["--arri-look-file", str(lut_path)])
-    elif not lut_path or auto_cst:
-        # Default or Auto-CST: Apply camera's embedded look (Rec709 / Look LUT)
-        cmd.append("--embedded-look")
 
     print(f"[ARRI Wrapper] Running art-cmd: {' '.join(cmd)}")
     
-    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    
-    # Simple progress update based on checking if process is still running
-    # art-cmd stderr output can be parsed for progress, but it's simpler for now to just wait
-    # since art-cmd is reasonably fast on M-series macs.
-    import time
-    while True:
-        ret = process.poll()
-        if ret is not None:
-            break
-        if progress_callback:
-            # We don't have accurate percentage without complex stderr parsing of art-cmd
-            # So we just ping the callback to keep the UI from timing out, maybe fake 10%
-            # Or we can just let it be, but art-cmd might take a minute.
-            pass
-        time.sleep(1.0)
-        
-    stdout, stderr = process.communicate()
+    res = subprocess.run(cmd, capture_output=True, text=True)
 
-    if process.returncode != 0:
-        raise RuntimeError(f"art-cmd failed with code {process.returncode}:\n{stderr}")
+    if res.returncode != 0:
+        raise RuntimeError(f"art-cmd failed with code {res.returncode}:\n{res.stderr}")
 
     if not os.path.exists(intermediate_file):
-        raise FileNotFoundError(f"art-cmd succeeded but output file not found at {intermediate_file}")
+        if os.path.exists(intermediate_base):
+            found_files = [os.path.join(intermediate_base, f) for f in os.listdir(intermediate_base) if f.lower().endswith(('.mxf', '.mov', '.mp4'))]
+            if found_files:
+                intermediate_file = found_files[0]
+        if not os.path.exists(intermediate_file):
+            raise FileNotFoundError(f"art-cmd succeeded but output file not found in {intermediate_base}")
 
     # Move the file out of the folder and delete the folder to make cleanup easier
     final_intermediate = intermediate_base + "_final.mxf"

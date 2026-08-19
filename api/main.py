@@ -2381,6 +2381,14 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 sync_audio_path = c.get("sync_audio_path") if embed_sync_audio else None
                 sync_offset = c.get("sync_offset", 0.0) if embed_sync_audio else 0.0
                 
+                # Guard: check source file
+                input_path = c.get("ingested_path", "")
+                if not input_path or not os.path.exists(input_path):
+                    print(f"Warning: Clip '{clip_name}' has no valid ingested_path ('{input_path}'), skipping transcode.")
+                    failed_count += 1
+                    transcode_log.append({"clip": clip_name, "status": "error", "reason": "missing_source"})
+                    continue
+
                 # Determine Embedded LUT
                 embedded_lut_path = None
                 c_lut = None
@@ -2414,14 +2422,6 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     embedded_lut_path = None
                     
                 is_proxy_graded = bool(embedded_lut_path or (c_lut.get("mode") == "auto" if card_lut_map and card and c_lut else False) or (lut and not lut2))
-
-                # Guard: skip clips with missing or inaccessible source file
-                input_path = c.get("ingested_path", "")
-                if not input_path or not os.path.exists(input_path):
-                    print(f"Warning: Clip '{clip_name}' has no valid ingested_path ('{input_path}'), skipping transcode.")
-                    failed_count += 1
-                    transcode_log.append({"clip": clip_name, "status": "error", "reason": "missing_source"})
-                    continue
 
                 success = transcode_video(
                     input_path=input_path,
@@ -2474,13 +2474,43 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         if raw_thumb and os.path.exists(raw_thumb):
                             stills["log"] = raw_thumb
                         else:
-                            # Fallback: grab Log still from original RAW clip
+                            # Fallback: grab Log still from original RAW clip using camera-aware tools
+                            mid_frame = int(c.get("duration_frames", 0)) // 2 if c.get("duration_frames") else 0
+                            from cli.transcoders.arri_wrapper import is_arri_file, extract_arri_still
+                            from cli.transcoders.braw_wrapper import is_braw_file, extract_single_frame as extract_braw_frame
+                            from cli.transcoders.red_wrapper import is_red_file, extract_single_frame as extract_red_frame
+                            
+                            is_raw_img = False
+                            raw_temp = os.path.join(still_base_path, f"{proxy_basename}_raw_temp.jpg")
+                            raw_src = input_path
+                            if is_arri_file(input_path):
+                                if extract_arri_still(input_path, mid_frame, raw_temp):
+                                    raw_src = raw_temp
+                                    is_raw_img = True
+                            elif is_braw_file(input_path):
+                                try:
+                                    extract_braw_frame(input_path, raw_temp, mid_frame)
+                                    if os.path.exists(raw_temp):
+                                        raw_src = raw_temp
+                                        is_raw_img = True
+                                except: pass
+                            elif is_red_file(input_path):
+                                try:
+                                    extract_red_frame(input_path, raw_temp, mid_frame)
+                                    if os.path.exists(raw_temp):
+                                        raw_src = raw_temp
+                                        is_raw_img = True
+                                except: pass
+                                
                             res_log = grab_still_from_proxy(
-                                proxy_path=input_path, still_path=log_path, duration_seconds=c_dur,
+                                proxy_path=raw_src, still_path=log_path, duration_seconds=c_dur,
                                 start_tc=c_tc, fps=c_fps, clip_name=c_name,
                                 scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                notes=c.get("notes", ""), lut_path=None, output_suffix="Log"
+                                notes=c.get("notes", ""), lut_path=None, output_suffix="Log", is_image=is_raw_img
                             )
+                            if is_raw_img and os.path.exists(raw_temp):
+                                try: os.remove(raw_temp)
+                                except: pass
                             if res_log:
                                 stills["log"] = res_log
                                 c["ingest_still_path"] = res_log
