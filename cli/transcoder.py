@@ -172,22 +172,32 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         if input_path.lower().endswith('.mxf') and clip_info and clip_info.get("resolution") == "Unknown":
             print(f"Skipping MXF file {input_path} with unknown video resolution (likely Sony RAW/X-OCN). Use DaVinci Engine for X-OCN.", file=sys.stderr)
             return False
-        # Detect codec to enable hwaccel selectively.
-        # -hwaccel videotoolbox was removed globally due to pink/green chroma corruption on 10-bit H.264 drone files.
-        # H.265/HEVC (FX3, A7S3, FX6, etc.) is safe and benefits significantly from HW decode.
+        # Detect codec and pixel format to enable hwaccel selectively and safely.
         _input_codec = ""
+        _input_pix_fmt = ""
         try:
             import json as _json
             _probe_cmd = [get_ffmpeg_path().replace("ffmpeg", "ffprobe"), "-v", "quiet", "-select_streams", "v:0",
-                          "-show_entries", "stream=codec_name", "-of", "json", input_path]
+                          "-show_entries", "stream=codec_name,pix_fmt", "-of", "json", input_path]
             _probe_result = subprocess.run(_probe_cmd, capture_output=True, text=True, timeout=5)
             _probe_data = _json.loads(_probe_result.stdout)
-            _input_codec = _probe_data.get("streams", [{}])[0].get("codec_name", "").lower()
+            _streams = _probe_data.get("streams", [{}])
+            if _streams:
+                _input_codec = _streams[0].get("codec_name", "").lower()
+                _input_pix_fmt = _streams[0].get("pix_fmt", "").lower()
         except Exception:
             pass
-        if _input_codec in ("hevc", "h265", "vp9", "av1") and sys.platform.startswith("darwin"):
-            # HW-accelerated decode safe for these codecs on macOS
-            cmd.extend(["-hwaccel", "videotoolbox"])
+
+        # VideoToolbox Hardware Decode Logic on macOS:
+        # 1. HEVC/H.265 (8-bit and 10-bit FX3 XAVC HS), VP9, AV1 are always hardware-accelerated.
+        # 2. H.264 is hardware-accelerated for 8-bit. 10-bit H.264 (drone D-Log M) uses multi-threaded CPU decode to avoid chroma distortion.
+        if sys.platform.startswith("darwin"):
+            if _input_codec in ("hevc", "h265", "vp9", "av1"):
+                cmd.extend(["-hwaccel", "videotoolbox"])
+            elif _input_codec in ("h264", "avc1") and "10" not in _input_pix_fmt:
+                cmd.extend(["-hwaccel", "videotoolbox"])
+
+        cmd.extend(["-threads", "0"])
         if input_path.lower().endswith(('.mp4', '.mov', '.m4v')):
             cmd.extend(['-ignore_editlist', '1'])
         cmd.extend(["-i", input_path])
@@ -212,15 +222,10 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
     
     vf_filters = []
     
-    if lut_path and os.path.exists(lut_path):
-        escaped_lut = escape_ffmpeg_path(lut_path)
-        vf_filters.append(f"lut3d='{escaped_lut}'")
-    elif auto_cst and not (is_r3d or is_braw or is_arri):
-        brand = clip_info.get("camera_brand", "") if clip_info else ""
-        print(f"WARNING: No official LUT found for {brand}. Using inaccurate generic curve fallback. Please add official LUTs to LoaderFlow_LUTs folder.", file=sys.stderr)
-        # Fallback pseudo-log to rec709 curve (use curves=m which correctly forces RGB conversion and avoids YUV chroma distortion that curves=all or eq causes on 10-bit DJI footage)
-        vf_filters.append("curves=m='0/0.05 0.2/0.1 0.4/0.3 0.6/0.6 0.8/0.85 1/1'")
-            
+    # 1. Reset video PTS to 0 to fix HTML5 playback black screen issues on Safari
+    vf_filters.append("setpts=PTS-STARTPTS")
+
+    # 2. SCALE FIRST! (Massive 4x performance boost: downscaling 4K -> 1080p proxy BEFORE LUT/effects means 75% fewer pixels to grade/process)
     if resolution != "same":
         scale_map = {
             "720p": "scale=-2:720",
@@ -231,7 +236,17 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         if resolution in scale_map:
             vf_filters.append(scale_map[resolution])
 
-    # (lut_path handled above)
+    # 3. Apply 3D LUT / Color Conversion curve on scaled proxy frames
+    if lut_path and os.path.exists(lut_path):
+        escaped_lut = escape_ffmpeg_path(lut_path)
+        vf_filters.append(f"lut3d='{escaped_lut}'")
+    elif auto_cst and not (is_r3d or is_braw or is_arri):
+        brand = clip_info.get("camera_brand", "") if clip_info else ""
+        print(f"WARNING: No official LUT found for {brand}. Using inaccurate generic curve fallback. Please add official LUTs to LoaderFlow_LUTs folder.", file=sys.stderr)
+        # Fallback pseudo-log to rec709 curve (use curves=m which correctly forces RGB conversion and avoids YUV chroma distortion that curves=all or eq causes on 10-bit DJI footage)
+        vf_filters.append("curves=m='0/0.05 0.2/0.1 0.4/0.3 0.6/0.6 0.8/0.85 1/1'")
+
+    # 4. Burn-in metadata (if requested)
     if burn_in_metadata and clip_info and has_drawtext():
         font_path = get_font_file()
         font_prefix = f"fontfile='{escape_ffmpeg_path(font_path)}':" if font_path else ""
@@ -258,9 +273,6 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             f"drawtext={font_prefix}timecode='{start_tc_escaped}':rate={fps_str}:x=w-tw-20:y=20:fontsize={fontsize}:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4"
         ]
         vf_filters.extend(drawtext_filters)
-        
-    # Reset video PTS to 0 to fix HTML5 playback black screen issues on Safari
-    vf_filters.insert(0, "setpts=PTS-STARTPTS")
         
     if has_sync:
         map_args = ["-map", "0:v:0"]
@@ -311,6 +323,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             "-c:a", "pcm_s16le",
             "-ac", "2",
             "-movflags", "+faststart",
+            "-threads", "0",
             "-f", "mov",
             temp_output_path
         ])
@@ -334,13 +347,14 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                 "-c:v", "prores_videotoolbox",
                 "-allow_sw", "1",
                 "-profile:v", profile,
-                "-pix_fmt", "yuv422p10le" if profile != "4" else "yuv444p10le",
+                "-pix_fmt", "p210le" if profile != "4" else "p410le",
                 "-color_primaries", "bt709",
                 "-color_trc", "bt709",
                 "-colorspace", "bt709",
                 "-c:a", "pcm_s16le",
                 "-ac", "2",
                 "-movflags", "+faststart",
+                "-threads", "0",
                 "-f", "mov",
                 temp_output_path
             ])
