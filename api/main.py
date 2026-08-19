@@ -261,16 +261,16 @@ def init_lut_directories():
 
 init_lut_directories()
 
-def find_auto_cst_lut(camera_brand: str, log_profile: str) -> Optional[str]:
+def find_auto_cst_lut(camera_brand: str, log_profile: str = "") -> Optional[str]:
     if sys.platform == "darwin":
         base_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs")
     else:
         base_dir = os.path.expanduser("~/Videos/LoaderFlow_LUTs")
-    if not camera_brand or not log_profile:
+    if not camera_brand:
         return None
     
-    brand = camera_brand.upper()
-    log = log_profile.upper()
+    brand = str(camera_brand).upper()
+    log = str(log_profile or "").upper()
     
     target_dir = None
     if "ARRI" in brand: target_dir = os.path.join(base_dir, "ARRI")
@@ -290,13 +290,15 @@ def find_auto_cst_lut(camera_brand: str, log_profile: str) -> Optional[str]:
     # Support standard FFmpeg lut3d extensions
     allowed_exts = (".cube", ".dat", ".3dl")
     luts = [f for f in os.listdir(target_dir) if f.lower().endswith(allowed_exts)]
+    
+    # 1. Match with log profile if available
     for lut in luts:
         lut_lower = lut.lower()
         if "SONY" in brand and "SLOG3" in log:
             if "slog3" in lut_lower and ("sgamut3cine" in lut_lower or "sgamut3.cine" in lut_lower or "sgamut3" in lut_lower):
                 return os.path.join(target_dir, lut)
-        elif "ARRI" in brand and ("LOGC3" in log or "LOGC" in log or "LOGC4" in log):
-            if "logc" in lut_lower or "arrilogc" in lut_lower:
+        elif "ARRI" in brand:
+            if "logc" in lut_lower or "arrilogc" in lut_lower or "alexa" in lut_lower or "rec709" in lut_lower:
                 return os.path.join(target_dir, lut)
         elif "BLACKMAGIC" in brand or "BRAW" in brand:
             if "film" in lut_lower or "video" in lut_lower or "gen5" in lut_lower or "gen4" in lut_lower:
@@ -323,6 +325,10 @@ def find_auto_cst_lut(camera_brand: str, log_profile: str) -> Optional[str]:
             if "gopro" in lut_lower or "flat" in lut_lower or "protune" in lut_lower:
                 return os.path.join(target_dir, lut)
                 
+    # 2. Fallback to first valid LUT in the brand folder
+    if luts:
+        return os.path.join(target_dir, luts[0])
+        
     return None
 
 # Models
@@ -2381,14 +2387,25 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 if card_lut_map and card:
                     c_lut = card_lut_map.get(card)
                     if c_lut:
-                        if c_lut.get("mode") in ["manual", "selected", "custom"]:
+                        if c_lut.get("mode") in ["manual", "selected", "custom"] and c_lut.get("path"):
                             embedded_lut_path = c_lut.get("path")
                         elif c_lut.get("mode") == "auto":
-                            embedded_lut_path = find_auto_cst_lut(c.get("camera_brand"), c.get("log_profile"))
+                            embedded_lut_path = find_auto_cst_lut(c.get("camera_brand") or "ARRI", c.get("log_profile"))
                             
-                # Fallback to global LUT 1 if card-level LUT is not explicitly set
+                # Fallback 1: global LUT 1 if card-level LUT is not explicitly set
                 if not embedded_lut_path and clean_lut1:
                     embedded_lut_path = clean_lut1
+
+                # Fallback 2: Auto-detect LUT from camera brand if mode is not explicitly 'none' or for ARRI
+                if not embedded_lut_path:
+                    from cli.transcoders.arri_wrapper import is_arri_file
+                    c_brand = c.get("camera_brand")
+                    c_log = c.get("log_profile")
+                    if not c_brand and input_path and is_arri_file(input_path):
+                        c_brand = "ARRI"
+                        c_log = "LOGC4"
+                    if c_brand:
+                        embedded_lut_path = find_auto_cst_lut(c_brand, c_log)
 
                 # Fix path for ffmpeg if needed
                 if embedded_lut_path and os.path.exists(embedded_lut_path):

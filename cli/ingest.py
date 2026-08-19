@@ -163,7 +163,76 @@ def get_ffprobe_path():
     return str(ffprobe_bin)
 
 def extract_metadata(file_path, ingest_type="camera"):
-    """Uses ffprobe to extract media metadata: duration, framerate, resolution, timecode."""
+    """Uses ffprobe / vendor SDKs to extract media metadata: duration, framerate, resolution, timecode, camera brand."""
+    # Check ARRI RAW / MXF
+    from cli.transcoders.arri_wrapper import is_arri_file
+    if is_arri_file(file_path):
+        try:
+            from cli.transcoders.arri_wrapper import get_arri_info
+            a_info = get_arri_info(file_path)
+            dur_frames = a_info.get("duration_frames", 0)
+            fps = a_info.get("framerate", 24)
+            dur = dur_frames / max(fps, 1) if dur_frames else 0.0
+            start_tc = a_info.get("start_tc", "00:00:00:00")
+            end_tc = calculate_end_tc(start_tc, dur, fps)
+            return {
+                "duration_seconds": dur,
+                "duration_frames": dur_frames,
+                "resolution": f"{a_info.get('width', 1920)}x{a_info.get('height', 1080)}",
+                "fps": fps,
+                "fps_str": f"{fps}/1",
+                "start_tc": start_tc,
+                "end_tc": end_tc,
+                "camera_brand": "ARRI",
+                "log_profile": "LOGC4"
+            }
+        except Exception as e:
+            print(f"Warning: ARRI metadata fallback: {e}", file=sys.stderr)
+
+    # Check BRAW
+    if file_path.lower().endswith(".braw"):
+        try:
+            from cli.transcoders.braw_wrapper import get_braw_info
+            b_info = get_braw_info(file_path)
+            fps = b_info.get("framerate", 24)
+            start_tc = b_info.get("start_tc", "00:00:00:00")
+            dur = b_info.get("duration_seconds", 0.0)
+            end_tc = calculate_end_tc(start_tc, dur, fps)
+            return {
+                "duration_seconds": dur,
+                "resolution": f"{b_info.get('width', 1920)}x{b_info.get('height', 1080)}",
+                "fps": fps,
+                "fps_str": f"{fps}/1",
+                "start_tc": start_tc,
+                "end_tc": end_tc,
+                "camera_brand": "BLACKMAGIC",
+                "log_profile": "BMDFILM"
+            }
+        except Exception as e:
+            print(f"Warning: BRAW metadata fallback: {e}", file=sys.stderr)
+
+    # Check RED R3D
+    if file_path.lower().endswith(".r3d"):
+        try:
+            from cli.transcoders.red_wrapper import get_r3d_info
+            r_info = get_r3d_info(file_path)
+            fps = float(r_info.get("framerate", 24))
+            dur = float(r_info.get("duration_seconds", 0.0))
+            start_tc = r_info.get("start_tc", "00:00:00:00")
+            end_tc = calculate_end_tc(start_tc, dur, fps)
+            return {
+                "duration_seconds": dur,
+                "resolution": f"{r_info.get('width', 1920)}x{r_info.get('height', 1080)}",
+                "fps": fps,
+                "fps_str": f"{fps}/1",
+                "start_tc": start_tc,
+                "end_tc": end_tc,
+                "camera_brand": "RED",
+                "log_profile": "LOG3G10"
+            }
+        except Exception as e:
+            print(f"Warning: RED metadata fallback: {e}", file=sys.stderr)
+
     cmd = [
         get_ffprobe_path(),
         "-v", "error",
