@@ -272,7 +272,7 @@ def _single_copy_and_verify(src, dest, expected_hash, hash_type="xxhash", progre
         bytes_copied = 0
         with open(src, "rb") as fs, open(dest, "wb") as fd:
             while True:
-                buf = fs.read(4 * 1024 * 1024)
+                buf = fs.read(8 * 1024 * 1024)
                 if not buf:
                     break
                 fd.write(buf)
@@ -299,7 +299,7 @@ def _single_copy_and_verify(src, dest, expected_hash, hash_type="xxhash", progre
         bytes_verified = 0
         with open(dest, "rb") as fd:
             while True:
-                buf = fd.read(4 * 1024 * 1024)
+                buf = fd.read(8 * 1024 * 1024)
                 if not buf:
                     break
                 h.update(buf)
@@ -339,6 +339,7 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
             print(f"Warning: Failed to create directory for {dp}: {e}", file=sys.stderr)
 
     total_size = os.path.getsize(src_path)
+    BUFFER_SIZE = 8 * 1024 * 1024  # 8MB sweet spot for Mac Intel / UNIX syscalls
 
     # PASS 1: Copy and hash source (reading once, writing to all)
     bytes_copied = 0
@@ -372,7 +373,7 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
                             raise IngestCancelledException("Ingest Cancelled")
             else:
                 while True:
-                    buf = fsrc.read(4 * 1024 * 1024)
+                    buf = fsrc.read(BUFFER_SIZE)
                     if not buf:
                         break
                     
@@ -442,8 +443,6 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
 
     # Pass 2: Verify all destinations
     successful_dests = []
-    # We only verify active_dests since skipped_dests might just be skipped for speed, but ideally we should verify them too. 
-    # For now, we will verify skipped dests to ensure they actually match the hash!
     for dp, base_dest in active_dests + skipped_dests:
         bytes_verified = 0
         dest_hash_obj = dest_hash_objs[dp] if dp in dest_hash_objs else None
@@ -459,7 +458,7 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
         try:
             with open(dp, "rb") as fdest:
                 while True:
-                    buf = fdest.read(4 * 1024 * 1024)
+                    buf = fdest.read(BUFFER_SIZE)
                     if not buf:
                         break
                     dest_hash_obj.update(buf)
@@ -504,6 +503,106 @@ def copy_file_with_checksum(src_path, dest_paths, dest_dirs, progress_callback=N
         raise ValueError(f"Checksum verification failed for all destinations for {filename}")
 
     return src_hash, hash_name
+
+def mirror_file_with_checksum(primary_src_path, dest_paths, dest_dirs, progress_callback=None, filename="", file_idx=0, total_files=0, expected_hash="", hash_name="xxhash", quick_mode=False, force_overwrite=False):
+    """
+    Duplicates an already-verified file from Primary Master SSD to Backup Drive(s) with 8MB buffer and fsync.
+    Eliminates load on the camera card reader and prevents shared USB controller bus contention.
+    """
+    total_size = os.path.getsize(primary_src_path)
+    BUFFER_SIZE = 8 * 1024 * 1024
+    
+    for dp in dest_paths:
+        try:
+            os.makedirs(os.path.dirname(dp), exist_ok=True)
+        except Exception:
+            pass
+
+    dest_files = []
+    active_dests = []
+    skipped_dests = []
+    
+    with open(primary_src_path, "rb") as fsrc:
+        for dp, base_dest in zip(dest_paths, dest_dirs):
+            try:
+                if not force_overwrite and os.path.exists(dp) and os.path.getsize(dp) == total_size:
+                    skipped_dests.append((dp, base_dest))
+                    continue
+                dest_files.append(open(dp, "wb"))
+                active_dests.append((dp, base_dest))
+            except Exception as e:
+                print(f"Warning: Failed opening backup {dp} for writing: {e}", file=sys.stderr)
+                
+        if not dest_files and not skipped_dests:
+            raise ValueError(f"Failed opening any backup destinations for {filename}")
+            
+        try:
+            bytes_copied = 0
+            while True:
+                buf = fsrc.read(BUFFER_SIZE)
+                if not buf:
+                    break
+                for fdest in dest_files:
+                    fdest.write(buf)
+                bytes_copied += len(buf)
+                if progress_callback and total_size > 0:
+                    cb_percent = (bytes_copied / total_size) * 100
+                    for _, base_dest in active_dests + skipped_dests:
+                        cancel = progress_callback(base_dest, filename, file_idx, total_files, "copying", cb_percent)
+                        if cancel is False:
+                            raise IngestCancelledException("Ingest Cancelled")
+        except IngestCancelledException:
+            for fdest in dest_files:
+                try: fdest.close()
+                except: pass
+            for dp, _ in active_dests:
+                try:
+                    if os.path.exists(dp): os.remove(dp)
+                except: pass
+            raise
+        finally:
+            for fdest in dest_files:
+                try:
+                    fdest.flush()
+                    os.fsync(fdest.fileno())
+                except: pass
+                try: fdest.close()
+                except: pass
+                    
+    # Verification pass on backups
+    if quick_mode:
+        if progress_callback:
+            for _, base_dest in active_dests + skipped_dests:
+                progress_callback(base_dest, filename, file_idx, total_files, "verified_log", expected_hash or "EMERGENCY_NO_HASH")
+        return expected_hash, hash_name
+        
+    for dp, base_dest in active_dests + skipped_dests:
+        if hash_name == "xxhash":
+            import xxhash
+            h = xxhash.xxh64()
+        else:
+            import hashlib
+            h = hashlib.md5()
+            
+        bytes_verified = 0
+        with open(dp, "rb") as fdest:
+            while True:
+                buf = fdest.read(BUFFER_SIZE)
+                if not buf:
+                    break
+                h.update(buf)
+                bytes_verified += len(buf)
+                if progress_callback and total_size > 0:
+                    cb_percent = (bytes_verified / total_size) * 100
+                    cancel = progress_callback(base_dest, filename, file_idx, total_files, "verifying", cb_percent)
+                    if cancel is False:
+                        raise IngestCancelledException("Ingest Cancelled")
+        if expected_hash and h.hexdigest() != expected_hash:
+            raise ValueError(f"Backup verification mismatch for {filename} on {dp} (Expected: {expected_hash}, Got: {h.hexdigest()})")
+        if progress_callback:
+            progress_callback(base_dest, filename, file_idx, total_files, "verified_log", h.hexdigest())
+            
+    return expected_hash, hash_name
 
 def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fps, clip_name, scene, take, rating, notes, lut_path=None, output_suffix=None):
     """
@@ -766,6 +865,16 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
     print(f"Found {len(all_files)} total files ({len(video_files)} video files) to ingest. Base source directory: {src_dir}")
     
     # Ingest each file
+    # Check Hardware Bus Topology & Contention
+    try:
+        from cli.hardware_guard import analyze_ingest_topology
+        topology = analyze_ingest_topology(original_src_dir, list(dest_dirs) + list(backup_dirs or []))
+        is_cascading = (topology.get("strategy") == "CASCADING_SEQUENTIAL") and bool(backup_dirs) and bool(dest_dirs)
+        if is_cascading:
+            print(f"[Hardware Guard] {topology.get('recommendation')}", file=sys.stderr)
+    except Exception as e:
+        is_cascading = False
+
     for idx, src_file in enumerate(all_files):
         # Check for user-requested cancellation at the start of each file
         if cancel_callback and cancel_callback():
@@ -774,16 +883,18 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
 
         is_video = src_file in video_files_set
         
-        current_dest_files = []
-        current_dest_dirs = []
+        primary_dest_files = []
+        primary_dest_dirs = []
+        backup_dest_files = []
+        backup_dest_dirs = []
 
         if is_video:
             if is_rdc_direct:
                 rel_path = os.path.join(os.path.basename(original_src_dir), os.path.relpath(src_file, original_src_dir))
             else:
                 rel_path = os.path.relpath(src_file, src_dir)
-            current_dest_files.extend([os.path.join(dest_dir, rel_path) for dest_dir in dest_dirs])
-            current_dest_dirs.extend(dest_dirs)
+            primary_dest_files.extend([os.path.join(dest_dir, rel_path) for dest_dir in dest_dirs])
+            primary_dest_dirs.extend(dest_dirs)
             
         if copy_card_structure and backup_dirs:
             # Backup keeps the exact relative path from original_src_dir to preserve DCIM/ etc.
@@ -794,21 +905,44 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
             else:
                 backup_rel = os.path.relpath(src_file, original_src_dir)
             for b_dir in backup_dirs:
-                current_dest_files.append(os.path.join(b_dir, backup_rel))
-                current_dest_dirs.append(b_dir)  # Map progress to each backup's own bar
+                backup_dest_files.append(os.path.join(b_dir, backup_rel))
+                backup_dest_dirs.append(b_dir)  # Map progress to each backup's own bar
             
-        if not current_dest_files:
+        if not primary_dest_files and not backup_dest_files:
             continue
 
         filename = os.path.basename(src_file)
 
-        if progress_callback:
-            for d in current_dest_dirs:
-                progress_callback(d, filename, idx + 1, len(all_files), "copying", 0)
-
-        # Copy & get checksum (parallel write, individual verify)
+        # Copy & get checksum (Smart Cascading vs Parallel)
         try:
-            checksum, hash_name = copy_file_with_checksum(src_file, current_dest_files, current_dest_dirs, progress_callback, filename, idx + 1, len(all_files), quick_mode=quick_mode, force_overwrite=force_overwrite)
+            if is_cascading and primary_dest_files and backup_dest_files:
+                # Phase 1: Card -> Primary Master SSD (Fastest card release)
+                if progress_callback:
+                    for d in primary_dest_dirs:
+                        progress_callback(d, filename, idx + 1, len(all_files), "copying", 0)
+                checksum, hash_name = copy_file_with_checksum(
+                    src_file, primary_dest_files, primary_dest_dirs, progress_callback, filename, idx + 1, len(all_files),
+                    quick_mode=quick_mode, force_overwrite=force_overwrite
+                )
+                # Phase 2: Primary Master SSD -> Backup Drive(s) (Zero card bus contention)
+                if progress_callback:
+                    for d in backup_dest_dirs:
+                        progress_callback(d, filename, idx + 1, len(all_files), "copying", 0)
+                mirror_file_with_checksum(
+                    primary_dest_files[0], backup_dest_files, backup_dest_dirs, progress_callback, filename, idx + 1, len(all_files),
+                    expected_hash=checksum, hash_name=hash_name, quick_mode=quick_mode, force_overwrite=force_overwrite
+                )
+                current_dest_files = primary_dest_files + backup_dest_files
+            else:
+                current_dest_files = primary_dest_files + backup_dest_files
+                current_dest_dirs = primary_dest_dirs + backup_dest_dirs
+                if progress_callback:
+                    for d in current_dest_dirs:
+                        progress_callback(d, filename, idx + 1, len(all_files), "copying", 0)
+                checksum, hash_name = copy_file_with_checksum(
+                    src_file, current_dest_files, current_dest_dirs, progress_callback, filename, idx + 1, len(all_files),
+                    quick_mode=quick_mode, force_overwrite=force_overwrite
+                )
         except IngestCancelledException:
             print(f"Ingest cancelled by user during {filename}", file=sys.stderr)
             break

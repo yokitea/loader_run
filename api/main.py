@@ -952,12 +952,17 @@ async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
 def get_system_io_status():
     return global_io_state
 
-@app.get("/api/status/{job_id}")
-def get_job_status(job_id: str):
-    state = job_progress.get(job_id)
-    if state is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-    return state
+@app.get("/api/inspect_drive_bus")
+def inspect_drive_bus(path: str):
+    from cli.hardware_guard import get_drive_bus_info
+    return get_drive_bus_info(path)
+
+@app.post("/api/inspect_ingest_topology")
+def inspect_ingest_topology_endpoint(payload: dict):
+    from cli.hardware_guard import analyze_ingest_topology
+    src = payload.get("src_path", "")
+    dests = payload.get("dest_paths", [])
+    return analyze_ingest_topology(src, dests)
 
 @app.get("/api/clip/raw_metadata")
 def get_clip_raw_metadata(path: str, dest_dir: Optional[str] = None, clip_name: Optional[str] = None):

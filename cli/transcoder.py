@@ -230,10 +230,10 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
     # 2. SCALE FIRST! (Massive 4x performance boost: downscaling 4K -> 1080p proxy BEFORE LUT/effects means 75% fewer pixels to grade/process)
     if resolution != "same":
         scale_map = {
-            "720p": "scale=-2:720",
-            "1080p": "scale=-2:1080",
-            "2k": "scale=-2:1152",
-            "4k": "scale=-2:2160"
+            "720p": "scale=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1280:720:(ow-iw)/2:(oh-ih)/2:black",
+            "1080p": "scale=w=1920:h=1080:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black",
+            "2k": "scale=w=2048:h=1080:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=2048:1080:(ow-iw)/2:(oh-ih)/2:black",
+            "4k": "scale=w=3840:h=2160:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=3840:2160:(ow-iw)/2:(oh-ih)/2:black"
         }
         if resolution in scale_map:
             vf_filters.append(scale_map[resolution])

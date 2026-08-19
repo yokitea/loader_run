@@ -510,11 +510,69 @@ function App() {
   const [standaloneTranscodeSrc, setStandaloneTranscodeSrc] = useState("")
   const [standaloneTranscodeCard, setStandaloneTranscodeCard] = useState("")
   const [standaloneCardFiles, setStandaloneCardFiles] = useState([])
-  const [standaloneLut, setStandaloneLut] = useState("")
   const [isStandaloneFilesLoading, setIsStandaloneFilesLoading] = useState(false)
+  const [driveBusMap, setDriveBusMap] = useState({})
 
+  const fetchDriveBusInfo = async (path) => {
+    if (!path || driveBusMap[path]) return
+    try {
+      const res = await fetch(`http://127.0.0.1:8000/api/inspect_drive_bus?path=${encodeURIComponent(path)}`)
+      if (res.ok) {
+        const data = await res.json()
+        setDriveBusMap(prev => ({ ...prev, [path]: data }))
+      }
+    } catch (e) {
+      // Ignore background fetch error
+    }
+  }
 
-  
+  const renderBusBadge = (path) => {
+    if (!path) return null
+    const info = driveBusMap[path]
+    if (!info || !info.protocol || info.protocol === 'Unknown') return null
+    
+    let color = '#38bdf8'
+    let bg = 'rgba(56, 189, 248, 0.12)'
+    let border = 'rgba(56, 189, 248, 0.3)'
+    let icon = '⚡'
+    
+    if (info.protocol === 'USB') {
+      color = '#fbbf24'
+      bg = 'rgba(251, 191, 36, 0.12)'
+      border = 'rgba(251, 191, 36, 0.3)'
+      icon = '🔌'
+    } else if (info.protocol === 'SATA' || info.is_internal) {
+      color = '#34d399'
+      bg = 'rgba(52, 211, 153, 0.12)'
+      border = 'rgba(52, 211, 153, 0.3)'
+      icon = '💾'
+    } else if (info.protocol === 'Network') {
+      color = '#a78bfa'
+      bg = 'rgba(167, 139, 250, 0.12)'
+      border = 'rgba(167, 139, 250, 0.3)'
+      icon = '🌐'
+    }
+    
+    return (
+      <span style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '4px',
+        padding: '2px 6px',
+        borderRadius: '4px',
+        fontSize: '0.72rem',
+        fontWeight: 600,
+        fontFamily: 'var(--font-mono)',
+        color: color,
+        background: bg,
+        border: `1px solid ${border}`,
+        marginLeft: '6px'
+      }} title={`${info.media_name || 'Storage'} (${info.protocol})`}>
+        <span>{icon}</span> {info.protocol}
+      </span>
+    )
+  }
+
   const [projectTitle, setProjectTitle] = useState(localStorage.getItem("projectTitle") || "")
   const [projectPrefix, setProjectPrefix] = useState(localStorage.getItem("projectPrefix") || "")
   const [projectType, setProjectType] = useState(localStorage.getItem("projectType") || "movie")
@@ -1673,6 +1731,19 @@ function App() {
     localStorage.setItem("additionalDestDirs", JSON.stringify(additionalDestDirs))
     localStorage.setItem("cardBackupDirs", JSON.stringify(cardBackupDirs))
   }, [srcDir, destDir, projectTitle, projectPrefix, director, dop, phStudio, editor, location, projectRoot, projectType, episode, projectCode, ingestType, proxyStructure, stillsStructure, additionalDestDirs, cardBackupDirs])
+
+  // Fetch hardware bus topology info for selected drives
+  useEffect(() => {
+    if (srcDir) fetchDriveBusInfo(srcDir)
+    if (srcDir2) fetchDriveBusInfo(srcDir2)
+    if (destDir) fetchDriveBusInfo(destDir)
+    if (Array.isArray(additionalDestDirs)) {
+      additionalDestDirs.forEach(d => { if (d) fetchDriveBusInfo(d) })
+    }
+    if (Array.isArray(cardBackupDirs)) {
+      cardBackupDirs.forEach(d => { if (d) fetchDriveBusInfo(d) })
+    }
+  }, [srcDir, srcDir2, destDir, additionalDestDirs, cardBackupDirs])
 
   // Load initial metadata if destDir exists in localStorage on startup
   useEffect(() => {
@@ -3528,7 +3599,10 @@ function App() {
             <div className="form-group" style={{ display: 'grid', gridTemplateColumns: '1fr 300px', gap: '1rem' }}>
               <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                  <label style={{ margin: 0 }}>{ingestType === 'camera' ? 'Source Camera Card 1 (src 1)' : 'Source Sound Card 1 (src 1)'}</label>
+                  <label style={{ margin: 0, display: 'flex', alignItems: 'center' }}>
+                    {ingestType === 'camera' ? 'Source Camera Card 1 (src 1)' : 'Source Sound Card 1 (src 1)'}
+                    {renderBusBadge(srcDir)}
+                  </label>
                   <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
                     <input type="checkbox" checked={isSingleFileSrc1} onChange={(e) => setIsSingleFileSrc1(e.target.checked)} />
                     Select Single File
@@ -3556,7 +3630,10 @@ function App() {
             <div className="form-group" style={{ display: 'grid', gridTemplateColumns: '1fr 300px', gap: '1rem' }}>
               <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                  <label style={{ margin: 0 }}>{ingestType === 'camera' ? 'Source Camera Card 2 (src 2 - Optional)' : 'Source Sound Card 2 (src 2 - Optional)'}</label>
+                  <label style={{ margin: 0, display: 'flex', alignItems: 'center' }}>
+                    {ingestType === 'camera' ? 'Source Camera Card 2 (src 2 - Optional)' : 'Source Sound Card 2 (src 2 - Optional)'}
+                    {renderBusBadge(srcDir2)}
+                  </label>
                   <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
                     <input type="checkbox" checked={isSingleFileSrc2} onChange={(e) => setIsSingleFileSrc2(e.target.checked)} />
                     Select Single File
@@ -3582,7 +3659,10 @@ function App() {
             </div>
             
             <div className="form-group">
-              <label>Primary Ingest Destination (dest 1)</label>
+              <label style={{ display: 'flex', alignItems: 'center' }}>
+                Primary Ingest Destination (dest 1)
+                {renderBusBadge(destDir)}
+              </label>
               <div className="input-row">
                 <input type="text" autoComplete="off" spellCheck="false" value={destDir} readOnly placeholder="Select destination directory..." />
                 <button className="btn btn-secondary" onClick={() => openPicker('dest')}>Browse</button>
@@ -3643,7 +3723,9 @@ function App() {
               
               {additionalDestDirs.map((dir, idx) => (
                 <div className="input-row" style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }} key={`proj_${idx}`}>
-                  <span style={{ fontSize: '0.65rem', padding: '4px 8px', background: 'rgba(59, 130, 246, 0.15)', color: '#93c5fd', borderRadius: '4px', fontWeight: 700, whiteSpace: 'nowrap', border: '1px solid rgba(59, 130, 246, 0.3)' }}>PROJECT BACKUP</span>
+                  <span style={{ fontSize: '0.65rem', padding: '4px 8px', background: 'rgba(59, 130, 246, 0.15)', color: '#93c5fd', borderRadius: '4px', fontWeight: 700, whiteSpace: 'nowrap', border: '1px solid rgba(59, 130, 246, 0.3)', display: 'inline-flex', alignItems: 'center' }}>
+                    PROJECT BACKUP {renderBusBadge(dir)}
+                  </span>
                   <input type="text" autoComplete="off" spellCheck="false" value={dir} readOnly placeholder={`Select project backup destination ${idx + 2}...`} style={{ flex: 1 }} />
                   <button className="btn btn-secondary" onClick={() => openPicker(`add_dest_${idx}`)}>Browse</button>
                   <button 
@@ -3658,7 +3740,9 @@ function App() {
 
               {cardBackupDirs.map((dir, idx) => (
                 <div className="input-row" style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }} key={`card_${idx}`}>
-                  <span style={{ fontSize: '0.65rem', padding: '4px 8px', background: 'rgba(234, 179, 8, 0.15)', color: '#fde047', borderRadius: '4px', fontWeight: 700, whiteSpace: 'nowrap', border: '1px solid rgba(234, 179, 8, 0.3)' }}>1:1 CARD BACKUP</span>
+                  <span style={{ fontSize: '0.65rem', padding: '4px 8px', background: 'rgba(234, 179, 8, 0.15)', color: '#fde047', borderRadius: '4px', fontWeight: 700, whiteSpace: 'nowrap', border: '1px solid rgba(234, 179, 8, 0.3)', display: 'inline-flex', alignItems: 'center' }}>
+                    1:1 CARD BACKUP {renderBusBadge(dir)}
+                  </span>
                   <input type="text" autoComplete="off" spellCheck="false" value={dir} readOnly placeholder={`Select card 1:1 backup destination ${idx + 1}...`} style={{ flex: 1 }} />
                   <button className="btn btn-secondary" onClick={() => openPicker(`add_card_dest_${idx}`)}>Browse</button>
                   <button 
