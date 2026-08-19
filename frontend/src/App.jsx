@@ -5871,8 +5871,8 @@ function App() {
                     }}>
                       <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '140px', height: 'auto', marginBottom: '10px', filter: 'drop-shadow(0px 8px 16px rgba(0,0,0,0.8))' }} />
                       <div style={{ fontSize: '0.8rem', letterSpacing: '3px', color: '#e86a25', fontWeight: 800 }}>DATA PROTECTION & DIT SUITE</div>
-                      <div style={{ marginTop: '8px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.95rem' }}>Version 1.0.0 (Field Edition Golden Master) &bull; v2.0 Studio Ready</div>
-                      <div style={{ fontSize: '0.75rem', color: '#e4e4e7', marginTop: '4px', fontWeight: 600 }}>Apple Native PKG &bull; macOS / Windows / Linux</div>
+                      <div style={{ marginTop: '8px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.95rem' }}>Version 1.1.0-RC1 (Hardware-Aware Edition)</div>
+                      <div style={{ fontSize: '0.75rem', color: '#38bdf8', marginTop: '4px', fontWeight: 600 }}>⚡ 8MB Buffer &bull; 10ms Bus Inspector &bull; Cascading Ingest &bull; ARRI Scope Pad</div>
                     </div>
                   </div>
 

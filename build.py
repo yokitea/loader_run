@@ -394,10 +394,10 @@ def main():
                 pl = plistlib.load(fp)
             pl["CFBundleName"] = "LoaderFlow Pro"
             pl["CFBundleDisplayName"] = "LoaderFlow Pro"
-            pl["CFBundleShortVersionString"] = "1.0.0 (Release Candidate 1)"
-            pl["CFBundleVersion"] = "1.0.0-RC1"
+            pl["CFBundleShortVersionString"] = "1.1.0 (Hardware-Aware RC1)"
+            pl["CFBundleVersion"] = "1.1.0-RC1"
             pl["NSHumanReadableCopyright"] = "Copyright © 2026 yokitea — CBUS Multimedia. Designed for DITs & Data Wranglers."
-            pl["CFBundleGetInfoString"] = "LoaderFlow Pro v1.0.0-RC1 Cinema Data Protection Suite"
+            pl["CFBundleGetInfoString"] = "LoaderFlow Pro v1.1.0-RC1 Hardware-Aware Edition"
             # macOS Privacy Prompts for File Access
             pl["NSDocumentsFolderUsageDescription"] = "LoaderFlow needs access to your Documents folder to load LUTs and project files."
             pl["NSDesktopFolderUsageDescription"] = "LoaderFlow needs access to your Desktop to save files and logs."
