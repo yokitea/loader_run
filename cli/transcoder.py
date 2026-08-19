@@ -163,7 +163,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             return False
     elif is_arri:
         try:
-            arri_intermediate = transcode_arri(input_path, output_path, quality, auto_cst=auto_cst, progress_callback=progress_callback)
+            arri_intermediate = transcode_arri(input_path, output_path, quality, auto_cst=auto_cst, lut_path=lut_path, progress_callback=progress_callback)
             cmd.extend(["-i", arri_intermediate])
         except Exception as e:
             print(f"Failed to transcode ARRIRAW for {input_path}: {e}", file=sys.stderr)

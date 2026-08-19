@@ -172,10 +172,10 @@ def extract_arri_still(file_path, frame_number, output_jpg):
         
     return False
 
-def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=False, progress_callback=None):
+def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=False, lut_path=None, progress_callback=None):
     """
     Uses ARRI art-cmd to decode ARRIRAW to ProRes 422 LT.
-    art-cmd will automatically apply the embedded look (LogC3/4 to Rec709) if auto_cst is True.
+    art-cmd will automatically apply the embedded look (LogC3/4 to Rec709) and desqueeze/deflip.
     Returns the path to the intermediate proxy file.
     """
     art_cmd = get_art_cmd_path()
@@ -202,11 +202,17 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
         "--input", input_path,
         "--output", intermediate_base,
         "--video-codec", codec,
-        "--letterbox-size", "1920x1080"
+        "--letterbox-size", "1920x1080",
+        "--desqueeze",
+        "--deflip"
     ]
     
-    if auto_cst:
-        cmd.extend(["--target-colorspace", "Rec.709/D65/BT.1886"])
+    # Check if a custom ARRI look file (.aml, .alf4, .alf4c) was provided directly
+    if lut_path and str(lut_path).lower().endswith(('.aml', '.alf4', '.alf4c')) and os.path.exists(lut_path):
+        cmd.extend(["--arri-look-file", str(lut_path)])
+    elif not lut_path or auto_cst:
+        # Default or Auto-CST: Apply camera's embedded look (Rec709 / Look LUT)
+        cmd.append("--embedded-look")
 
     print(f"[ARRI Wrapper] Running art-cmd: {' '.join(cmd)}")
     

@@ -2386,13 +2386,17 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         elif c_lut.get("mode") == "auto":
                             embedded_lut_path = find_auto_cst_lut(c.get("camera_brand"), c.get("log_profile"))
                             
+                # Fallback to global LUT 1 if card-level LUT is not explicitly set
+                if not embedded_lut_path and clean_lut1:
+                    embedded_lut_path = clean_lut1
+
                 # Fix path for ffmpeg if needed
                 if embedded_lut_path and os.path.exists(embedded_lut_path):
                     embedded_lut_path = clean_ffmpeg_lut(embedded_lut_path, dest_dir)
                 else:
                     embedded_lut_path = None
                     
-                is_proxy_graded = bool(embedded_lut_path or (c_lut.get("mode") == "auto" if card_lut_map and card and c_lut else False))
+                is_proxy_graded = bool(embedded_lut_path or (c_lut.get("mode") == "auto" if card_lut_map and card and c_lut else False) or (lut and not lut2))
 
                 # Guard: skip clips with missing or inaccessible source file
                 input_path = c.get("ingested_path", "")
@@ -2409,7 +2413,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     resolution=resolution,
                     thermal_safe=thermal_safe,
                     lut_path=embedded_lut_path,
-                    auto_cst=(c_lut.get("mode") == "auto" if c_lut else False),
+                    auto_cst=(c_lut.get("mode") == "auto" if c_lut else True),
                     clip_info=c,
                     progress_callback=update_progress,
                     sync_audio_path=sync_audio_path,
@@ -2452,6 +2456,32 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         raw_thumb = c.get("ingest_still_path") or ""
                         if raw_thumb and os.path.exists(raw_thumb):
                             stills["log"] = raw_thumb
+                        else:
+                            # Fallback: grab Log still from original RAW clip
+                            res_log = grab_still_from_proxy(
+                                proxy_path=input_path, still_path=log_path, duration_seconds=c_dur,
+                                start_tc=c_tc, fps=c_fps, clip_name=c_name,
+                                scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
+                                notes=c.get("notes", ""), lut_path=None, output_suffix="Log"
+                            )
+                            if res_log:
+                                stills["log"] = res_log
+                                c["ingest_still_path"] = res_log
+
+                        # Preserve or generate LUT2 so Gallery Compare (Split) is never lost
+                        prev_stills = c.get("preview_still_paths") or c.get("still_paths") or {}
+                        if isinstance(prev_stills, dict) and prev_stills.get("lut2") and os.path.exists(prev_stills["lut2"]):
+                            stills["lut2"] = prev_stills["lut2"]
+                        elif clean_lut2:
+                            src_for_still = stills.get("log") or input_path
+                            is_img = bool(stills.get("log") and os.path.exists(stills["log"]))
+                            res_lut2 = grab_still_from_proxy(
+                                proxy_path=src_for_still, still_path=log_path, duration_seconds=c_dur,
+                                start_tc=c_tc, fps=c_fps, clip_name=c_name,
+                                scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
+                                notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2", is_image=is_img
+                            )
+                            if res_lut2: stills["lut2"] = res_lut2
                     else:
                         # 1. Grab Log (No LUT)
                         res_log = grab_still_from_proxy(
@@ -2472,8 +2502,11 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             )
                             if res_lut1: stills["lut1"] = res_lut1
                             
-                        # 3. Grab LUT 2
-                        if clean_lut2:
+                        # 3. Grab / Preserve LUT 2
+                        prev_stills = c.get("preview_still_paths") or c.get("still_paths") or {}
+                        if isinstance(prev_stills, dict) and prev_stills.get("lut2") and os.path.exists(prev_stills["lut2"]):
+                            stills["lut2"] = prev_stills["lut2"]
+                        elif clean_lut2:
                             res_lut2 = grab_still_from_proxy(
                                 proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
                                 start_tc=c_tc, fps=c_fps, clip_name=c_name,
@@ -2484,13 +2517,19 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         
                     if stills:
                         existing_stills = c.get("still_paths", {})
-                        if isinstance(existing_stills, dict):
-                            for k, v in stills.items():
-                                existing_stills[k] = v
-                            c["still_paths"] = existing_stills
-                        else:
-                            c["still_paths"] = stills
-                        c["still_path"] = c["still_paths"].get("lut1") or c["still_paths"].get("log") or log_path
+                        if not isinstance(existing_stills, dict): existing_stills = {}
+                        existing_preview = c.get("preview_still_paths", {})
+                        if isinstance(existing_preview, dict):
+                            for k, v in existing_preview.items():
+                                if k not in stills and v and os.path.exists(v):
+                                    existing_stills[k] = v
+                                    stills[k] = v
+                        for k, v in stills.items():
+                            existing_stills[k] = v
+                        c["still_paths"] = existing_stills
+                        c["preview_still_paths"] = existing_stills
+                        c["still_path"] = existing_stills.get("lut1") or existing_stills.get("log") or log_path
+                        c["preview_still_path"] = c["still_path"]
                         
                     lut1_source = embedded_lut_path or lut
                     if lut1_source:
