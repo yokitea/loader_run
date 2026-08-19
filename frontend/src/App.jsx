@@ -3475,57 +3475,17 @@ function App() {
             <div style={{ flex: 1, overflowY: 'auto' }}>
               {workspaceSubTab === 'ingest' && (
                 <div className="panel" style={{ borderTop: 'none', borderRadius: 0, minHeight: '100%' }}>
-                  <div className="panel-header">
-                    <ShieldCheck size={24} className="panel-header-icon" />
-                    <h2>Workspace Setup</h2>
-                  </div>
-
-                  {/* Project & Date Quick Strip */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px 180px', gap: '1rem', marginBottom: '1.25rem', background: 'rgba(255,255,255,0.03)', padding: '0.75rem 1rem', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
-                    <div style={{ display: 'flex', flexDirection: 'column' }}>
-                      <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.25rem' }}>Project Title</label>
-                      <div style={{ display: 'flex', alignItems: 'stretch' }}>
-                        {projectCode && (
-                          <div style={{ padding: '0 0.5rem', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRight: 'none', borderRadius: '4px 0 0 4px', color: 'var(--accent)', display: 'flex', alignItems: 'center', fontSize: '0.85rem', fontFamily: 'var(--font-mono)' }}>
-                            {projectCode}_
-                          </div>
-                        )}
-                        <input 
-                          type="text" 
-                          autoComplete="off" 
-                          spellCheck="false" 
-                          placeholder="Enter Project Title..." 
-                          value={projectTitle} 
-                          onChange={e => { setProjectTitle(e.target.value); setHasUnconfirmedChanges(true); }}
-                          style={{ borderRadius: projectCode ? '0 4px 4px 0' : '4px', flex: 1, minWidth: 0, padding: '0.35rem 0.5rem', fontSize: '0.85rem' }} 
-                        />
+                  <div className="panel-header" style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <ShieldCheck size={24} className="panel-header-icon" />
+                      <h2 style={{ margin: 0 }}>Ingest Setup</h2>
+                    </div>
+                    {projectTitle && (
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', background: 'rgba(255,255,255,0.05)', padding: '0.25rem 0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                        <span style={{ color: 'var(--accent)', fontWeight: 600 }}>{projectCode ? `${projectCode}_` : ''}{projectTitle}</span>
+                        <span style={{ opacity: 0.6 }}>• {projectType === 'series' ? '📺 Series' : '🎬 Movie'}</span>
                       </div>
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column' }}>
-                      <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.25rem' }}>Project Type</label>
-                      <select 
-                        value={projectType} 
-                        onChange={e => { setProjectType(e.target.value); setHasUnconfirmedChanges(true); }}
-                        style={{ padding: '0.35rem 0.5rem', fontSize: '0.85rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px' }}
-                      >
-                        <option value="movie">🎬 Movie</option>
-                        <option value="series">📺 Series</option>
-                      </select>
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column' }}>
-                      <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.25rem' }}>Shoot Date</label>
-                      <input 
-                        type="date" 
-                        autoComplete="off" 
-                        spellCheck="false" 
-                        value={shootDate || ""} 
-                        onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
-                        onChange={e => { setShootDate(e.target.value); setHasUnconfirmedChanges(true); }}
-                        style={{ colorScheme: 'dark', cursor: 'pointer', padding: '0.35rem 0.5rem', fontSize: '0.85rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px' }}
-                      />
-                    </div>
+                    )}
                   </div>
 
             <div className="form-group">
