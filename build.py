@@ -392,8 +392,9 @@ def main():
             import plistlib
             with open(plist_path, "rb") as fp:
                 pl = plistlib.load(fp)
-            pl["CFBundleName"] = "LoaderFlow Pro"
-            pl["CFBundleDisplayName"] = "LoaderFlow Pro"
+            pl["CFBundleName"] = "LoaderFlow v1.1"
+            pl["CFBundleDisplayName"] = "LoaderFlow v1.1"
+            pl["CFBundleIdentifier"] = "com.cbus.loaderflow.v11"
             pl["CFBundleShortVersionString"] = "1.1.0 (Hardware-Aware RC1)"
             pl["CFBundleVersion"] = "1.1.0-RC1"
             pl["NSHumanReadableCopyright"] = "Copyright © 2026 yokitea — CBUS Multimedia. Designed for DITs & Data Wranglers."
