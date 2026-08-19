@@ -123,60 +123,95 @@ def get_arri_info(file_path):
 
 def extract_arri_still(file_path, frame_number, output_jpg):
     """
-    Extracts a single frame from ARRI RAW and saves it as a JPG.
+    Extracts a single frame from ARRI RAW as a scaled 1920x1080 JPG for the Gallery Log view.
+    Intentionally does NOT pass --embedded-look so the output is the true flat LogC4/LogC3
+    footage (no color conversion). This is correct: Log view should show ungraded footage.
+    The proxy pipeline uses --embedded-look separately to produce Rec709 baseline for playback.
     """
     art_cmd = get_art_cmd_path()
     if not art_cmd:
         return False
-        
+
     out_dir = f"/tmp/arri_still_{uuid.uuid4().hex}"
     os.makedirs(out_dir, exist_ok=True)
-    out_exr = os.path.join(out_dir, "frame.exr")
-    
+
+    # art-cmd output is a basepath; it creates a folder and puts a .mxf inside
+    out_mxf_base = os.path.join(out_dir, "frame")
+    orig_name = os.path.splitext(os.path.basename(file_path))[0]
+    out_mxf_expected = os.path.join(out_dir, "frame", orig_name + ".mxf")
+
     cmd = [
         art_cmd, "process",
         "--input", file_path,
-        "--output", out_exr,
+        "--output", out_mxf_base,
+        "--video-codec", "prores422lt",
         "--start", str(int(frame_number)),
         "--duration", "1"
+        # NOTE: No --letterbox-size, --desqueeze, --deflip here.
+        # FFmpeg scale_map handles the resize+pad to 1920x1080 (same as proxy pipeline).
     ]
-    
+
     try:
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
-            print(f"art-cmd failed to extract still: {res.stderr}")
+            print(f"art-cmd failed to extract still: {res.stderr[-500:]}")
             return False
-            
-        if not os.path.exists(out_exr):
+
+        # Locate the generated MXF (may be in a subfolder)
+        mxf_file = None
+        if os.path.exists(out_mxf_expected):
+            mxf_file = out_mxf_expected
+        else:
+            for root, _, files in os.walk(out_dir):
+                for f in files:
+                    if f.lower().endswith(".mxf"):
+                        mxf_file = os.path.join(root, f)
+                        break
+                if mxf_file:
+                    break
+
+        if not mxf_file or not os.path.exists(mxf_file):
+            print(f"art-cmd succeeded but no MXF found in {out_dir}")
             return False
-            
-        # Convert EXR to JPG using ffmpeg
+
+        # Convert ProRes MXF to JPG using FFmpeg with same scale/pad as proxy pipeline
         from api.config_manager import get_engine_path
         ffmpeg_path = get_engine_path("ffmpeg") or "ffmpeg"
-        
+
+        # Same scale+pad logic as transcoder.py scale_map["1080p"]
+        scale_filter = (
+            "scale=w=1920:h=1080:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black"
+        )
+
         ffmpeg_cmd = [
             ffmpeg_path, "-y",
-            "-i", out_exr,
-            "-update", "1",
+            "-i", mxf_file,
+            "-vframes", "1",
+            "-vf", scale_filter,
+            "-q:v", "2",
             output_jpg
         ]
         res_ff = subprocess.run(ffmpeg_cmd, capture_output=True, text=True)
         if res_ff.returncode == 0 and os.path.exists(output_jpg):
             return True
-            
+        print(f"FFmpeg still conversion failed: {res_ff.stderr[-300:]}")
+
     except Exception as e:
         print(f"Error extracting ARRI still: {e}")
     finally:
         if os.path.exists(out_dir):
             shutil.rmtree(out_dir)
-        
+
     return False
 
 def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=False, lut_path=None, progress_callback=None):
     """
-    Uses ARRI art-cmd to decode ARRIRAW to ProRes 422 LT.
-    art-cmd will automatically apply the embedded look (LogC3/4 to Rec709) and desqueeze/deflip.
-    Returns the path to the intermediate proxy file.
+    Uses ARRI art-cmd to decode ARRIRAW to a native-resolution ProRes MXF intermediate.
+    Applies the embedded ARRI look (LogC3/4 → Rec709 base conversion) via --embedded-look so that
+    the intermediate is in Rec709 color space. FFmpeg (in transcoder.py) then scales/pads and
+    applies any external artistic 3D LUT on top of the Rec709 baseline.
+    Returns the path to the intermediate MXF file in /tmp.
     """
     art_cmd = get_art_cmd_path()
     if not art_cmd:
@@ -199,9 +234,13 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
         "--input", input_path,
         "--output", intermediate_base,
         "--video-codec", codec,
-        "--letterbox-size", "1920x1080",
-        "--desqueeze",
-        "--deflip"
+        # Apply the embedded ARRI look (LogC3/4 → Rec709 technical conversion) so the
+        # intermediate is in Rec709 color space. The user's artistic 3D LUT is then
+        # applied on top by FFmpeg in transcoder.py — correct layering order.
+        "--embedded-look"
+        # NOTE: No --letterbox-size: FFmpeg scale_map handles resize+pad uniformly.
+        # NOTE: No --desqueeze / --deflip: only valid for genuine anamorphic footage;
+        #       applying to spherical clips corrupts SAR (non-square pixels, green bars).
     ]
     
     # Check if a custom ARRI look file (.aml, .alf4, .alf4c) was provided directly
@@ -256,8 +295,8 @@ def extract_single_frame(input_path, output_jpg_path, frame_index):
         "--output", temp_mxf,
         "--video-codec", "prores422lt",
         "--start", str(frame_index),
-        "--duration", "1",
-        "--letterbox-size", "1024x576"
+        "--duration", "1"
+        # No --letterbox-size: caller (ingest thumbnail pipeline) applies its own scaling
     ]
     
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)

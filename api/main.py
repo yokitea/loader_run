@@ -2520,13 +2520,17 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         if isinstance(prev_stills, dict) and prev_stills.get("lut2") and os.path.exists(prev_stills["lut2"]):
                             stills["lut2"] = prev_stills["lut2"]
                         elif clean_lut2:
-                            src_for_still = stills.get("log") or input_path
-                            is_img = bool(stills.get("log") and os.path.exists(stills["log"]))
+                            # ARRI GRADED PATH: LUT2 must grab from proxy_path (already graded by
+                            # art-cmd embedded look: LogC4→Rec709), NOT from the ungraded log still
+                            # (which is pure LogC4 linear). Using the log still as source causes the
+                            # user LUT to be applied on top of raw log data, producing a different
+                            # result than LUT1 (where user LUT is applied on top of art-cmd look).
+                            # Both LUT1 and LUT2 must share the same graded intermediate as source.
                             res_lut2 = grab_still_from_proxy(
-                                proxy_path=src_for_still, still_path=log_path, duration_seconds=c_dur,
+                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
                                 start_tc=c_tc, fps=c_fps, clip_name=c_name,
                                 scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2", is_image=is_img
+                                notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
                             )
                             if res_lut2: stills["lut2"] = res_lut2
                     else:
@@ -3129,11 +3133,27 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             temp_jpg = os.path.join(still_base_path, f"{basename}_temp.jpg")
             mid_frame = c.get("duration_frames", 0) // 2
             
+            # For ARRI: extract raw (ungraded) still for Log view, but use proxy for graded stills.
+            # The proxy already has art-cmd embedded look (LogC4→Rec709) applied, so LUT1/LUT2
+            # stills must come from proxy_path to match what the user sees in playback.
+            arri_log_src = None  # source for log still (ungraded ARRI raw frame)
+            existing_proxy = c.get("proxy_path") or c.get("proxy_path_symlink")
+            if existing_proxy and not os.path.exists(str(existing_proxy)):
+                existing_proxy = None
+            
             if is_arri:
                 from cli.transcoders.arri_wrapper import extract_arri_still
                 if extract_arri_still(input_path, mid_frame, temp_jpg):
-                    input_path = temp_jpg
-                    is_image = True
+                    arri_log_src = temp_jpg  # raw ungraded LogC4 frame for Log view
+                    if existing_proxy:
+                        # Use proxy for LUT stills (already graded by art-cmd embedded look)
+                        input_path = existing_proxy
+                        is_image = False
+                    else:
+                        # No proxy yet – fall back to raw frame (LUT stills won't perfectly match
+                        # playback, but this is the best we can do without re-transcoding)
+                        input_path = temp_jpg
+                        is_image = True
             elif is_braw:
                 from cli.transcoders.braw_wrapper import extract_single_frame
                 try:
@@ -3157,10 +3177,14 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             c_name = c.get("name", "")
 
             res_log = grab_still_from_proxy(
-                proxy_path=input_path, still_path=log_path, duration_seconds=c_dur,
+                # For ARRI: log still must come from ungraded raw frame (arri_log_src), not from
+                # the graded proxy. For all other cameras arri_log_src is None so input_path is used.
+                proxy_path=arri_log_src if arri_log_src else input_path,
+                still_path=log_path, duration_seconds=c_dur,
                 start_tc=c_tc, fps=c_fps, clip_name=c_name,
                 scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                notes=c.get("notes", ""), lut_path=None, output_suffix="Log", is_image=is_image
+                notes=c.get("notes", ""), lut_path=None, output_suffix="Log",
+                is_image=True if arri_log_src else is_image
             )
             if res_log: stills["log"] = res_log
             

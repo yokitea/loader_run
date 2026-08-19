@@ -91,7 +91,19 @@
   1. **Isolated Delivery Tree**: Saat fitur *Export Delivery* dijalankan, folder output tersusun baku: `Proxies/`, `Stills/`, `Reports/`, `NLE_Timeline/` (mengikuti filter laporan aktif: Global / Episode / Date).
   2. **Zero Ingest Clutter**: Media yang diekspor untuk handoff tidak boleh tercampur dengan file kerja internal atau database mentah yang tidak dibutuhkan penerima.
 
-
-
-
+### ARRI Color Pipeline: art-cmd Flag Standard (LoaderFlow Rule)
+- **Core Value**: Menjamin konsistensi warna antara Proxy playback, LUT still, dan Log still untuk footage ARRI (ARRIRAW, ALEXA 35, ALEXA Mini LF, dsb). Kesalahan flag `art-cmd` menyebabkan LUT applied ke LogC4 flat (bukan Rec709) sehingga hasil grading proxy ≠ still.
+- **Hard Boundaries**:
+  1. **Proxy transcode (`transcode_arri`)**: WAJIB pakai `--embedded-look`. Flag ini mengkonversi LogC3/4 → Rec709 baseline di level intermediate MXF. User artistic LUT (LUT1, LUT2) kemudian diapply oleh FFmpeg di atas Rec709. Layering yang benar: `LogC4 → [art-cmd --embedded-look] → Rec709 → [FFmpeg lut3d] → Graded Proxy`.
+  2. **Log Still (`extract_arri_still`)**: DILARANG pakai `--embedded-look`. Tujuannya adalah mendapatkan frame LogC4 flat (ungraded) sebagai referensi Log view di Gallery. Hasilnya memang terlihat flat/natural tanpa artistic grade — itu yang benar.
+  3. **DILARANG KERAS flag berikut** di `transcode_arri` dan `extract_arri_still`:
+     - `--desqueeze` / `--deflip`: hanya valid untuk footage anamorphic asli. Jika diapply ke footage spherical ALEXA 35, SAR korup → pixel tidak square → muncul green bar di playback.
+     - `--letterbox-size`: jangan double-letterbox. FFmpeg `scale_map` di `transcoder.py` yang menangani resize + pad ke 1920x1080 secara uniform. Biarkan art-cmd output native resolution.
+  4. **Source konsistensi LUT Still**: LUT1 dan LUT2 stills HARUS diambil dari `proxy_path` (yang sudah graded = Rec709 + embedded look) tanpa apply LUT tambahan (LUT1 still = grab dari proxy as-is). Bukan dari LogC4 raw frame. Ini menjamin LUT1 still pixel-identical dengan Play Proxy.
+  5. **art-cmd default behavior** (tanpa flag apapun): output dalam LogC4-encoded — bukan Rec709! Jangan berasumsi art-cmd otomatis convert ke Rec709 tanpa `--embedded-look`.
+- **Checklist sebelum modifikasi `arri_wrapper.py`**:
+  - [ ] `transcode_arri` → ada `--embedded-look` di `cmd[]`?
+  - [ ] `extract_arri_still` → tidak ada `--embedded-look`?
+  - [ ] Tidak ada `--desqueeze`, `--deflip`, `--letterbox-size`?
+  - [ ] LUT stills di `main.py` grab dari `proxy_path`, bukan dari raw still?
 
