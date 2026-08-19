@@ -102,7 +102,32 @@ def repair_project_structure(project_dir: str) -> dict:
         except Exception:
             pass
 
-    # 3. Synchronize still paths in metadata
+    # 3. Un-nest any looping card folders inside stills/ (e.g. stills/PKM_Card_18/Episode_5/PKM_Card_18 -> stills/PKM_Card_18/Episode_5)
+    project_stills = os.path.join(project_dir, "stills")
+    if os.path.exists(project_stills):
+        for root, dirs, files in list(os.walk(project_stills, topdown=False)):
+            folder_name = os.path.basename(root)
+            parent_path = os.path.dirname(root)
+            # Check if this folder name already appears earlier in the path
+            rel_to_stills = os.path.relpath(root, project_stills)
+            parts = rel_to_stills.replace("\\", "/").split("/")
+            if parts.count(folder_name) > 1:
+                # This is a duplicated nested folder! Move its files up to parent_path
+                print(f"🔄 Un-nesting looping folder: {root} -> {parent_path}")
+                for sfile in files:
+                    src_f = os.path.join(root, sfile)
+                    dst_f = os.path.join(parent_path, sfile)
+                    try:
+                        shutil.move(src_f, dst_f)
+                        stills_moved += 1
+                    except Exception:
+                        pass
+                try:
+                    os.rmdir(root)
+                except Exception:
+                    pass
+
+    # 4. Synchronize still paths in metadata
     for c in clips:
         card = c.get("card", "Card_1")
         safe_card = f"{prefix}_{card}" if prefix and not card.startswith(prefix) else card
@@ -110,12 +135,18 @@ def repair_project_structure(project_dir: str) -> dict:
         sp = c.get("still_path", "")
         if sp:
             base_s = os.path.basename(sp)
-            expected_still = os.path.join(project_dir, "stills", safe_card, base_s)
-            if os.path.exists(expected_still):
-                c["still_path"] = expected_still
-                c["ingest_still_path"] = expected_still
+            # Search for the still anywhere under project_dir/stills/
+            found_path = None
+            if os.path.exists(project_stills):
+                for root, _, files in os.walk(project_stills):
+                    if base_s in files:
+                        found_path = os.path.join(root, base_s)
+                        break
+            if found_path:
+                c["still_path"] = found_path
+                c["ingest_still_path"] = found_path
 
-    # 4. Save metadata.json
+    # 5. Save metadata.json
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(meta_data, f, indent=2)
 

@@ -2248,9 +2248,9 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     
                 if stills_structure == "by_card":
                     if scene_folder_name:
-                        still_base_path = os.path.join(curr_stills_dir, card_folder, scene_folder_name)
+                        still_base_path = os.path.join(curr_stills_dir, scene_folder_name)
                     else:
-                        still_base_path = os.path.join(curr_stills_dir, card_folder)
+                        still_base_path = curr_stills_dir
                 elif stills_structure == "by_scene_take":
                     if scene_folder_name:
                         if take_folder_name:
@@ -2688,9 +2688,9 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         
                 if stills_structure == "by_card":
                     if scene_folder_name:
-                        still_base_path = os.path.join(curr_stills_dir, card_folder, scene_folder_name)
+                        still_base_path = os.path.join(curr_stills_dir, scene_folder_name)
                     else:
-                        still_base_path = os.path.join(curr_stills_dir, card_folder)
+                        still_base_path = curr_stills_dir
                 elif stills_structure == "by_scene_take":
                     if scene_folder_name:
                         if take_folder_name:
