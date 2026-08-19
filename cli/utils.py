@@ -1,5 +1,7 @@
 import os
 import sys
+import re
+import shutil
 import subprocess
 
 def add_ffmpeg_to_path():

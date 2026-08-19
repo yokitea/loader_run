@@ -1,6 +1,7 @@
 import os
 import sys
 import re
+import wave
 import subprocess
 import time
 import queue

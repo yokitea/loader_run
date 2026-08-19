@@ -30,6 +30,7 @@ logging.basicConfig(
         logging.StreamHandler(sys.stdout)
     ]
 )
+logger = logging.getLogger("loaderflow")
 
 class LoggerWriter:
     def __init__(self, level):
@@ -1526,7 +1527,7 @@ def scan_database(project_root: str):
                     
                     all_clips.append(clip)
             except Exception as e:
-                print(f"Failed to read metadata at {metadata_path}: {e}")
+                print(f"Failed to read metadata at {root_dir}: {e}")
                 
     return {"clips": all_clips}
 
