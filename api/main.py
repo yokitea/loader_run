@@ -1,5 +1,7 @@
 import os
 import sys
+import re
+import shutil
 
 if sys.platform.startswith("linux"):
     os.environ["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"
