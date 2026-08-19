@@ -10,6 +10,10 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [x] **Data Integrity (Checksum)**: Menambahkan verifikasi *hash* (xxHash/MD5) saat *copy* file (Ingest) untuk memastikan 100% data bit-for-bit sama antara Card dan Master Drive.
 - [x] **Thermal & Transcode Optimization**: Memantau laporan *overheating* atau performa GPU yang *stuck* saat FFmpeg melakukan proses transcode di Mac Intel tua. *(Note: Untuk Mac dengan prosesor Apple Silicon / M-Series, default setting akan diubah menjadi full GPU acceleration tanpa batasan thermal, karena arsitektur M-Series jauh lebih efisien).*
 - [x] **UX/UI Polish & Assets**: Merapikan UI, implementasi ikon baru, *Splash Screen*, dan tata letak tombol Transcode.
+- [ ] **Hardware-Aware Bus Topology & Adaptive Ingest Engine (Public Release Candidate)**:
+  - Deteksi otomatis bus interface (USB, Thunderbolt, PCIe NVMe, SATA) via 10ms native plist inspection.
+  - **Shared USB Bus Safety Switcher**: Deteksi otomatis bottleneck controller USB saat beberapa drive berbagi bus USB yang sama (misal di iMac 2015 / USB Hub).
+  - **Smart Segregated / Parallel Dynamic Ingest**: Memilih otomatis mode copy optimal untuk mencegah controller crash/disconnect dan drop speed pada Mac lama.
 
 ---
 
