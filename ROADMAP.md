@@ -64,6 +64,45 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 ---
 
+## 🏛️ The Tri-Pillar Production Ecosystem (Studio Architecture)
+*Pola arsitektur komputasi terdistribusi untuk post-house dan set syuting profesional, memisahkan beban kerja ke mesin yang tepat tanpa bottleneck.*
+
+```text
+                  ┌─────────────────────────────────┐
+                  │   HIGH-SPEED SHARED STORAGE     │
+                  │   (10GbE NAS / Thunderbolt RAID)│
+                  │   [Canonical Project Structure] │
+                  └──────────────┬──────────────────┘
+                                 │
+         ┌───────────────────────┼───────────────────────┐
+         │                       │                       │
+         ▼                       ▼                       ▼
+┌──────────────────┐    ┌──────────────────┐    ┌──────────────────┐
+│  MESIN 1: DIT    │    │ MESIN 2: EDITOR  │    │ DEVICE 3: MOBILE │
+│   (LoaderFlow)   │    │   (SpeedFlow)    │    │ (LF Observer)    │
+│                  │    │                  │    │                  │
+│ • Offload Card   │    │ • Story Telling  │    │ • Sutradara/DoP  │
+│ • Checksum MHL   │    │ • Keyboard-First │    │ • iPad / Tablet  │
+│ • Transcode CST  │    │ • 60fps Realtime │    │ • Split LUT & Log│
+│ • Audio Sync     │    │ • Instant Rough  │    │ • Live Rating OK │
+│ • Delivery Pack  │    │   Cut Assembly   │    │ • Proxy Review   │
+└──────────────────┘    └──────────────────┘    └──────────────────┘
+```
+
+### 1. Dedicated Hardware Separation (Anti-Bottleneck)
+- **Mesin 1 (DIT Station - LoaderFlow)**: Bekerja mandiri menghandle komputasi berat (Ingest paralel, hashing xxHash, multi-threaded transcode 4K/8K, audio sync FFT) tanpa mengganggu kelancaran playback editor.
+- **Mesin 2 (Editor Station - SpeedFlow)**: Bekerja mandiri menghandle timeline NLE ultra-ringan 60fps realtime, keyboard-first storytelling, tanpa terbebani background rendering DIT.
+- **Device 3 (Video Village - Observer Web Portal)**: Sutradara, DoP, Produser, Script Supervisor mengakses webapp responsif di iPad/HP via Wi-Fi lokal untuk review still split-screen LUT, rating take, dan proxy stream.
+
+### 2. Single Source of Truth via Shared Storage (NAS / SAN / DAS)
+- Seluruh aplikasi merujuk ke **Struktur Proyek Kanonikal LoaderFlow** yang sama (`ingested_raw`, `proxies`, `stills`, `metadata.json`).
+- Begitu DIT selesai meng-ingest Card baru di LoaderFlow, klip langsung otomatis muncul di bin SpeedFlow editor secara live.
+
+### 3. Seamless Companion Bridge Protocol
+- LoaderFlow menyediakan tombol 1-klik **`🎬 Open in SpeedFlow`** dan **`⚡ Send to SpeedFlow Rough-Cut`** untuk menembakkan manifes klip dan 3-point markers (Clapper, In, Out) ke SpeedFlow secara instan.
+
+---
+
 ## Phase 5: Studio-Grade & Netflix Compliance
 *Fokus: Mengakomodir standar sertifikasi Netflix dan industri layar lebar internasional.*
 
