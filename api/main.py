@@ -783,16 +783,26 @@ def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, c
 
         all_clips = []
         is_cancelled = False
+        base_folder = "ingested_audio" if ingest_type == "sound" else "ingested_raw"
+        prefix = project_metadata.get("project_prefix") or project_metadata.get("project_code", "") if project_metadata else ""
+
         for i, src in enumerate(src_dirs):
             if job_progress.get(job_id, {}).get("cancel_requested"):
                 is_cancelled = True
                 break
                 
             card = card_names[i] if i < len(card_names) else f"Card_{i+1}"
+            safe_card = f"{prefix}_{card}" if prefix and not card.startswith(prefix) else card
+            safe_card = safe_card.replace(" ", "_")
+
+            card_dest_dirs = [os.path.join(d, base_folder, safe_card) for d in dest_dirs]
+            for c_dest in card_dest_dirs:
+                os.makedirs(c_dest, exist_ok=True)
+
             clips = scan_and_ingest(
-                src, dest_dirs, 
+                src, card_dest_dirs, 
                 ingest_type=ingest_type, 
-                card_name=card, 
+                card_name=safe_card, 
                 progress_callback=on_progress,
                 quick_mode=quick_mode,
                 cancel_callback=lambda: job_progress.get(job_id, {}).get("cancel_requested", False),
