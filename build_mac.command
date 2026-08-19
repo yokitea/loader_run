@@ -26,11 +26,11 @@ if [ -d "/tmp/loaderflow_dist/LoaderFlow.app" ]; then
     echo "Fixing permissions via /tmp staging for exFAT compatibility..."
     rm -rf /tmp/loaderflow_staging
     mkdir -p /tmp/loaderflow_staging
-    ditto "/tmp/loaderflow_dist/LoaderFlow.app" "/tmp/loaderflow_staging/LoaderFlow.app"
-    chmod -R 755 "/tmp/loaderflow_staging/LoaderFlow.app"
+    ditto "/tmp/loaderflow_dist/LoaderFlow.app" "/tmp/loaderflow_staging/LoaderFlow v1.1.app"
+    chmod -R 755 "/tmp/loaderflow_staging/LoaderFlow v1.1.app"
 
-    echo "Running pkgbuild in /tmp to prevent exFAT infinite loops..."
-    pkgbuild --component "/tmp/loaderflow_staging/LoaderFlow.app" --install-location "/Applications" --scripts build_scripts/pkg_scripts "/tmp/loaderflow_staging/LoaderFlow_component.pkg"
+    echo "Running pkgbuild in /tmp for LoaderFlow v1.1..."
+    pkgbuild --component "/tmp/loaderflow_staging/LoaderFlow v1.1.app" --install-location "/Applications" --scripts build_scripts/pkg_scripts "/tmp/loaderflow_staging/LoaderFlow_component.pkg"
     
     echo "Adding Custom Background to Installer..."
     productbuild --synthesize --package "/tmp/loaderflow_staging/LoaderFlow_component.pkg" "/tmp/loaderflow_staging/Distribution.xml"
@@ -49,7 +49,7 @@ import xml.etree.ElementTree as ET
 tree = ET.parse('/tmp/loaderflow_staging/Distribution.xml')
 root = tree.getroot()
 title = ET.Element('title')
-title.text = 'LoaderFlow'
+title.text = 'LoaderFlow v1.1 (Hardware-Aware Edition)'
 bg = ET.Element('background', file='background.png', alignment='topleft', scaling='tofit')
 bg.set('mime-type', 'image/png')
 bg_dark = ET.Element('background-darkAqua', file='background.png', alignment='topleft', scaling='tofit')
