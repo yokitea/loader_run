@@ -691,7 +691,7 @@ def generate_mhl(dest_dir, hash_name, clips):
         f.write("\n".join(xml_lines))
 
 
-def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None, ingest_type="camera", card_name=None, quick_mode=False, backup_dirs=None, force_overwrite=False, copy_card_structure=False):
+def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None, ingest_type="camera", card_name=None, quick_mode=False, backup_dirs=None, force_overwrite=False, copy_card_structure=False, cancel_callback=None):
     """
     Recursively scans src_dir for video/audio clips, copies them to dest_dirs preserving folder structure relative to src_dir,
     and returns a list of clip metadata dictionaries.
@@ -767,6 +767,11 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
     
     # Ingest each file
     for idx, src_file in enumerate(all_files):
+        # Check for user-requested cancellation at the start of each file
+        if cancel_callback and cancel_callback():
+            print("Ingest cancelled by user (cancel_callback).", file=sys.stderr)
+            break
+
         is_video = src_file in video_files_set
         
         current_dest_files = []
