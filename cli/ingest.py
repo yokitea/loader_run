@@ -883,7 +883,15 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
         still_path = ""
         if ingest_type == "camera":
             base_name, _ = os.path.splitext(filename)
-            actual_stills_dir = stills_dir if stills_dir else os.path.join(os.path.dirname(dest_dirs[0]), "stills")
+            if stills_dir:
+                actual_stills_dir = stills_dir
+            else:
+                p = dest_dirs[0]
+                for marker in ("ingested_raw", "ingested_audio"):
+                    if marker in p:
+                        p = p.split(marker)[0].rstrip("/\\")
+                        break
+                actual_stills_dir = os.path.join(p, "stills")
             if card_name and not (card_name in actual_stills_dir.replace("\\", "/").split("/")):
                 actual_stills_dir = os.path.join(actual_stills_dir, card_name)
             os.makedirs(actual_stills_dir, exist_ok=True)

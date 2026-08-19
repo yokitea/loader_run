@@ -799,8 +799,10 @@ def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, c
             for c_dest in card_dest_dirs:
                 os.makedirs(c_dest, exist_ok=True)
 
+            stills_target = os.path.join(dest_dirs[0], "stills") if dest_dirs else None
             clips = scan_and_ingest(
                 src, card_dest_dirs, 
+                stills_dir=stills_target,
                 ingest_type=ingest_type, 
                 card_name=safe_card, 
                 progress_callback=on_progress,
