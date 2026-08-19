@@ -50,4 +50,13 @@
      - **Tahap 2 (React Main Window)**: Logo berdenyut (*heartrate pulse*), verifikasi engine berputar (*Loading UI -> FFmpeg -> Resolve -> Ready*), lalu animasi *flyToCorner* mengecil ke logo kiri atas sidebar. JANGAN PERNAH memotong durasi atau membuat jalan pintas (*bypass*) pada alur ini.
   3. **Preserve User Intent**: Kodingan boleh dirapikan/dioptimasi performanya, namun esensi fitur, rasa profesionalitas, dan kestabilan yang sudah mapan DILARANG diubah ke titik awal tanpa persetujuan eksplisit pengguna.
 
+### Canonical Project Architecture & Strict Folder Hierarchy (LoaderFlow Rule)
+- **Core Value**: Menjaga integritas struktur folder proyek LoaderFlow agar kebal regresi, tidak ada file media tercecer di root, tidak ada stills liar di luar proyek, dan tidak ada looping card folder.
+- **Hard Boundaries**:
+  1. **Zero Root Pollution**: Tidak boleh ada file media (`.mov`, `.mxf`, `.mp4`, `.r3d`, `.braw`, `.wav`) yang tersimpan di level root proyek. Wajib masuk ke `ingested_raw/[CARD]/` atau `ingested_audio/[CARD]/`.
+  2. **Zero Parent Escape**: Folder `stills/`, `proxies/`, `reports/` mutlak berada di dalam folder proyek. DILARANG KERAS tercipta di direktori luar/parent.
+  3. **No Looping Card Folders**: Struktur folder `by_card` pada stills atau proxies dilarang menduplikasi nama card di dalam subfolder episode (`stills/[CARD]/[EPISODE]/` ✅ vs `stills/[CARD]/[EPISODE]/[CARD]/` ❌).
+  4. **Strict Reference**: Setiap kali menambah fitur, tweaking, atau refactoring, SELALU rujuk dan patuhi skema di [loaderflow_canonical_architecture.md](file:///Volumes/krupuk/loader_run/loaderflow_canonical_architecture.md). Jika ada deviasi, langsung kembalikan ke struktur baku ini.
+
+
 
