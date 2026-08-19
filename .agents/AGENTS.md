@@ -67,6 +67,31 @@
   4. **Movie Adaptation**: Pada proyek Movie, hirarki sorting tetap sama persis dengan aturan di atas (hanya elemen `Episode` otomatis dilewati).
   5. **The Two Golden Pillars**: (1) **Struktur Folder Kanonikal** dan (2) **Standar Urutan Sorting Laporan** adalah 2 elemen pilar mutlak yang tidak boleh dilanggar. Seluruh fitur, proses, transcode, dan modifikasi metadata in-between wajib menyesuaikan ke dua pilar ini.
 
+### Volume-Agnostic Metadata & Cross-Drive Portability (LoaderFlow Rule)
+- **Core Value**: Menjamin proyek LoaderFlow dapat dipindah antar-drive (SSD eksternal, RAID, Flashdisk, PC/Mac) tanpa mengalami *Broken Media / Offline Link*.
+- **Hard Boundaries**:
+  1. **Relative Path Fallback**: Seluruh path file di `metadata.json` dan `audio_metadata.json` wajib memiliki resolusi fallback relatif terhadap root proyek aktif.
+  2. **Dynamic Project Root**: Saat project dibuka di lokasi/mount point baru, LoaderFlow otomatis mendeteksi dan memetakan root baru tanpa merusak database metadata.
+
+### NLE Conform Audio & Channel Mapping Standard (LoaderFlow Rule)
+- **Core Value**: Menjamin editor dapat mengedit dengan kontrol audio penuh (Lavalier & Boom terpisah) dan conforming 1-klik di DaVinci Resolve / Premiere / Final Cut Pro.
+- **Hard Boundaries**:
+  1. **1:1 Channel Preservation**: Transcode proxy wajib mempertahankan seluruh track/channel audio asli dari file master (atau hasil sync WAV eksternal) tanpa downmix paksa.
+  2. **Timecode & Reel Match**: Proxy video wajib mempertahankan Timecode Start/End dan Reel ID yang identik 100% dengan file RAW master.
+
+### Zero Modification on Source & Checksum Integrity (LoaderFlow Rule)
+- **Core Value**: Menjamin keamanan mutlak media kamera di lapangan. Kartu memori kamera adalah aset vital produksi.
+- **Hard Boundaries**:
+  1. **Read-Only Master Source**: Kartu memori kamera diperlakukan mutlak sebagai *Read-Only*. Dilarang menulis file temp atau memodifikasi file di dalam kartu sumber.
+  2. **MHL Verification**: Setiap ingest menghasilkan verifikasi *Read-after-Write* berbasis hash (xxHash64/MD5) dan mencatat segel manifes `.mhl` di root proyek.
+
+### Handoff & Delivery Packaging Standard (LoaderFlow Rule)
+- **Core Value**: Menjamin paket serah terima data (ke Editor, Sutradara, PH, Post-House) selalu rapi, terisolasi, dan langsung siap pakai.
+- **Hard Boundaries**:
+  1. **Isolated Delivery Tree**: Saat fitur *Export Delivery* dijalankan, folder output tersusun baku: `Proxies/`, `Stills/`, `Reports/`, `NLE_Timeline/` (mengikuti filter laporan aktif: Global / Episode / Date).
+  2. **Zero Ingest Clutter**: Media yang diekspor untuk handoff tidak boleh tercampur dengan file kerja internal atau database mentah yang tidak dibutuhkan penerima.
+
+
 
 
 

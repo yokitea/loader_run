@@ -187,3 +187,30 @@ Konsistensi urutan pelaporan mutlak seragam di seluruh 7 exporter (HTML, PDF, CS
 
 *(Untuk format Movie, field Episode otomatis dilewati dan alur sorting lainnya identik 100%.)*
 
+---
+
+## 6. 🛡️ Standar Keamanan Data, Portabilitas & NLE Conforming
+
+### A. Portabilitas Lintas Drive (Volume-Agnostic Database)
+* Seluruh path yang tersimpan di `metadata.json` dan `audio_metadata.json` memiliki mekanisme fallback relatif terhadap folder root proyek yang sedang dibuka.
+* Memindahkan folder proyek ke SSD lain, storage server (NAS/SAN), atau membuka proyek di komputer lain tidak akan merusak relasi file (*Zero Broken Links*).
+
+### B. Standardisasi Audio & NLE Conforming
+* **1:1 Channel Preservation:** Transcode proxy mempertahankan seluruh track audio asli (Lavalier, Boom, Stereo mix) tanpa downmix paksa.
+* **Exact Timecode & Reel:** Timecode In/Out dan Reel ID pada proxy video dipastikan presisi 100% dengan file RAW master untuk menjamin conforming 1-klik di DaVinci Resolve, Premiere Pro, dan Final Cut Pro.
+
+### C. Keamanan Kartu Kamera & Segel Checksum
+* **Read-Only Master Source:** Kartu memori kamera diperlakukan sebagai media baca murni. Sistem dilarang menulis file sampah/temp ke dalam kartu kamera.
+* **Checksum Verification:** Setiap copy RAW diverifikasi menggunakan hash (xxHash64/MD5) dan disegel dengan manifes `.mhl` di root proyek.
+
+### D. Standar Struktur Paket Delivery (Handoff)
+Saat fungsi *Export Files (Follow Active Report)* dijalankan, paket handoff dikemas dalam struktur mandiri:
+```
+[DELIVERY_FOLDER]
+  ├── 📁 Proxies/       (Sesuai filter report aktif: Global / Episode / Date)
+  ├── 📁 Stills/        (Graded preview visual)
+  ├── 📁 Reports/       (PDF DIT, PDF Scene, HTML Gallery, CSV)
+  └── 📁 NLE_Timeline/  (FCPXML / Premiere XML)
+```
+
+
