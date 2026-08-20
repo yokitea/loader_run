@@ -532,10 +532,23 @@ def main():
                                     if 'toggletabbar' in action_str.lower() or 'tab bar' in title_str:
                                         submenu.removeItemAtIndex_(i)
                                         
-                # Disable native macOS Window Tabs
-                for win in app.windows():
-                    if hasattr(win, 'setTabbingMode_'):
-                        win.setTabbingMode_(2) # NSWindowTabbingModeDisallowed = 2
+                # Enforce dark background on native macOS NSWindow and WKWebView
+                try:
+                    from AppKit import NSColor
+                    dark_ns_color = NSColor.colorWithCalibratedRed_green_blue_alpha_(18/255.0, 18/255.0, 20/255.0, 1.0)
+                    for win in app.windows():
+                        if hasattr(win, 'setBackgroundColor_'):
+                            win.setBackgroundColor_(dark_ns_color)
+                        if hasattr(win, 'setTabbingMode_'):
+                            win.setTabbingMode_(2) # NSWindowTabbingModeDisallowed = 2
+                        c_view = win.contentView() if hasattr(win, 'contentView') else None
+                        if c_view:
+                            if hasattr(c_view, 'setValue_forKey_'):
+                                c_view.setValue_forKey_(False, "drawsBackground")
+                            if hasattr(c_view, 'setUnderPageBackgroundColor_'):
+                                c_view.setUnderPageBackgroundColor_(dark_ns_color)
+                except Exception:
+                    pass
                         
                 # We do not return immediately, we keep looping a few more times 
                 # to catch lazy-loaded menus injected by macOS WindowServer

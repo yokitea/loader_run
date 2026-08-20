@@ -418,9 +418,10 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     
     html = """<!DOCTYPE html>
-<html lang="en">
+<html lang="en" style="background-color: #121214; color-scheme: dark;">
 <head>
     <meta charset="UTF-8">
+    <meta name="color-scheme" content="dark">
     <title>LoaderFlow - Editor Scene Report</title>
     <style>
         html { background-color: #121214; color-scheme: dark; }
@@ -820,9 +821,10 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     
     html = """<!DOCTYPE html>
-<html lang="en">
+<html lang="en" style="background-color: #121214; color-scheme: dark;">
 <head>
     <meta charset="UTF-8">
+    <meta name="color-scheme" content="dark">
     <title>LoaderFlow - Shoot List Report</title>
     <style>
         html { background-color: #121214; color-scheme: dark; }
@@ -1964,9 +1966,10 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
     clips_json = json.dumps(report_clips)
     
     html = '''<!DOCTYPE html>
-<html lang="en">
+<html lang="en" style="background-color: #121214; color-scheme: dark;">
 <head>
     <meta charset="UTF-8">
+    <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>LoaderFlow Gallery Report</title>
     <style>

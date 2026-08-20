@@ -5416,7 +5416,10 @@ function App() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexShrink: 0 }}>
                   <select 
                     value={currentPreviewFile} 
-                    onChange={(e) => setCurrentPreviewFile(e.target.value)}
+                    onChange={(e) => {
+                      setReportIframeLoaded(false);
+                      setCurrentPreviewFile(e.target.value);
+                    }}
                     style={{ padding: '0.38rem 0.65rem', borderRadius: '4px', background: '#1c1c1e', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem', fontWeight: 600 }}
                   >
                     <optgroup label="📋 HTML Reports">
@@ -5435,6 +5438,7 @@ function App() {
                       value={dailyReportEpisode}
                       onChange={e => {
                         const ep = e.target.value;
+                        setReportIframeLoaded(false);
                         setDailyReportEpisode(ep);
                         handleEpisodeReportFilter(ep);
                       }}
