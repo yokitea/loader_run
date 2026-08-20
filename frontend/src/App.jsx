@@ -6849,7 +6849,16 @@ function App() {
                   {hasLog && (
                     <button
                       onClick={() => handleViewToggle('log')}
-                      title="Log [2]"
+                      title={(() => {
+                        const brand = (previewStillModalClip.camera_brand || '').toLowerCase();
+                        if (brand.includes('red') || (previewStillModalClip.name || '').toLowerCase().endsWith('.r3d'))
+                          return 'Log [2]: RWG / Log3G10 — Pure RAW Log, No Color Compensation';
+                        if (brand.includes('arri') || brand.includes('alexa'))
+                          return 'Log [2]: LogC4 / LogC3 — Pure RAW Log, No Color Compensation';
+                        if (brand.includes('blackmagic') || brand.includes('braw'))
+                          return 'Log [2]: BRAW Log — Pure RAW Log, No Color Compensation';
+                        return 'Log [2]: Pure RAW Log — No Color Compensation';
+                      })()}
                       style={{
                         padding: '0.4rem 0.9rem',
                         fontSize: '0.85rem',
@@ -6985,7 +6994,16 @@ function App() {
                        (lut2Dir ? lut2Dir.split(/[\\/]/).pop().replace(/\.[^/.]+$/, '') : '') ||
                        'LUT 2';
               }
-              return 'LOG';
+              // LOG: derive color space label from camera brand / clip name
+              const brand = (previewStillModalClip.camera_brand || '').toLowerCase();
+              const clipName = (previewStillModalClip.name || '').toLowerCase();
+              if (brand.includes('red') || clipName.endsWith('.r3d'))
+                return 'RWG/Log3G10 \u2013 No Color Comp';
+              if (brand.includes('arri') || brand.includes('alexa'))
+                return 'LogC4/LogC3 \u2013 No Color Comp';
+              if (brand.includes('blackmagic') || brand.includes('braw') || clipName.endsWith('.braw'))
+                return 'BRAW Log \u2013 No Color Comp';
+              return 'LOG \u2013 No Color Comp';
             };
 
             if (!previewStillSplitActive || sortedViews.length < 2) {
@@ -7014,10 +7032,10 @@ function App() {
                       left: '20px',
                       bottom: '20px',
                       padding: '6px 14px',
-                      background: 'rgba(0,0,0,0.75)',
-                      border: '1px solid rgba(255,255,255,0.1)',
-                      color: '#ffffff',
-                      fontSize: '13px',
+                      background: singleKey === 'log' ? 'rgba(0,40,40,0.85)' : 'rgba(0,0,0,0.75)',
+                      border: singleKey === 'log' ? '1px solid rgba(0,220,180,0.45)' : '1px solid rgba(255,255,255,0.1)',
+                      color: singleKey === 'log' ? '#00e5c0' : '#ffffff',
+                      fontSize: '12px',
                       fontWeight: 'bold',
                       borderRadius: '4px',
                       zIndex: 25,
@@ -7152,10 +7170,10 @@ function App() {
                     left: '20px',
                     bottom: '20px',
                     padding: '6px 14px',
-                    background: 'rgba(0,0,0,0.75)',
-                    border: '1px solid rgba(255,255,255,0.1)',
-                    color: '#ffffff',
-                    fontSize: '13px',
+                    background: leftKey === 'log' ? 'rgba(0,40,40,0.85)' : 'rgba(0,0,0,0.75)',
+                    border: leftKey === 'log' ? '1px solid rgba(0,220,180,0.45)' : '1px solid rgba(255,255,255,0.1)',
+                    color: leftKey === 'log' ? '#00e5c0' : '#ffffff',
+                    fontSize: '12px',
                     fontWeight: 'bold',
                     borderRadius: '4px',
                     zIndex: 25,
@@ -7173,10 +7191,10 @@ function App() {
                     right: '20px',
                     bottom: '20px',
                     padding: '6px 14px',
-                    background: 'rgba(0,0,0,0.75)',
-                    border: '1px solid rgba(255,255,255,0.1)',
-                    color: '#ffffff',
-                    fontSize: '13px',
+                    background: rightKey === 'log' ? 'rgba(0,40,40,0.85)' : 'rgba(0,0,0,0.75)',
+                    border: rightKey === 'log' ? '1px solid rgba(0,220,180,0.45)' : '1px solid rgba(255,255,255,0.1)',
+                    color: rightKey === 'log' ? '#00e5c0' : '#ffffff',
+                    fontSize: '12px',
                     fontWeight: 'bold',
                     borderRadius: '4px',
                     zIndex: 25,
