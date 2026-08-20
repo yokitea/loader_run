@@ -53,9 +53,8 @@ def repair_project_structure(project_dir: str) -> dict:
                     clip_match = c
                     break
 
-            card = clip_match.get("card") if clip_match else "Card_1"
-            safe_card = f"{prefix}_{card}" if prefix and not card.startswith(prefix) else card
-            safe_card = safe_card.replace(" ", "_")
+            card = (clip_match.get("card") if clip_match else "Card_1") or "Card_1"
+            safe_card = card.replace(" ", "_")
 
             target_dir = os.path.join(project_dir, base_folder, safe_card)
             os.makedirs(target_dir, exist_ok=True)
