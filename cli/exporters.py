@@ -2218,7 +2218,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             position: absolute;
             bottom: 14px;
             padding: 4px 10px;
-            background: rgba(0, 0, 0, 0.6);
+            background: rgba(0, 0, 0, 0.75);
             color: var(--text-main);
             font-size: 12px;
             font-weight: bold;
@@ -2228,6 +2228,13 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             text-transform: uppercase;
             letter-spacing: 0.05em;
             display: none;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .split-label.is-log {
+            background: rgba(0, 40, 40, 0.85);
+            border: 1px solid rgba(0, 220, 180, 0.45);
+            color: #00e5c0;
+            text-transform: none;
         }
         .split-label-left {
             left: 14px;
@@ -2684,14 +2691,35 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             });
             
             const btnLut1 = document.querySelector('[data-view="lut1"]');
+            const btnLog = document.querySelector('[data-view="log"]');
             const btnLut2 = document.querySelector('[data-view="lut2"]');
             if (btnLut1) btnLut1.title = currentClip.lut1_name || 'LUT 1';
             if (btnLut2) btnLut2.title = currentClip.lut2_name || 'LUT 2';
+            if (btnLog) {
+                const brand = (currentClip.camera_brand || currentClip.camera || '').toLowerCase();
+                const clipName = (currentClip.name || '').toLowerCase();
+                if (brand.includes('red') || clipName.endsWith('.r3d'))
+                    btnLog.title = 'Log [2]: RWG / Log3G10 \u2014 Pure RAW Log, No Color Compensation';
+                else if (brand.includes('arri') || brand.includes('alexa'))
+                    btnLog.title = 'Log [2]: LogC4 / LogC3 \u2014 Pure RAW Log, No Color Compensation';
+                else if (brand.includes('blackmagic') || brand.includes('braw') || clipName.endsWith('.braw'))
+                    btnLog.title = 'Log [2]: BMDFilm / BRAW Log \u2014 Pure RAW Log, No Color Compensation';
+                else
+                    btnLog.title = 'Log [2]: Pure RAW Log \u2014 No Color Compensation';
+            }
             
             const getName = (viewType) => {
                 if (viewType === 'lut1') return currentClip.lut1_name || 'LUT 1';
                 if (viewType === 'lut2') return currentClip.lut2_name || 'LUT 2';
-                return 'LOG';
+                const brand = (currentClip.camera_brand || currentClip.camera || '').toLowerCase();
+                const clipName = (currentClip.name || '').toLowerCase();
+                if (brand.includes('red') || clipName.endsWith('.r3d'))
+                    return 'RWG/Log3G10 \u2013 No Color Comp';
+                if (brand.includes('arri') || brand.includes('alexa'))
+                    return 'LogC4/LogC3 \u2013 No Color Comp';
+                if (brand.includes('blackmagic') || brand.includes('braw') || clipName.endsWith('.braw'))
+                    return 'BMDFilm / Log \u2013 No Color Comp';
+                return 'LOG \u2013 No Color Comp';
             };
             
             const singleLabel = document.getElementById('single-view-label');
@@ -2715,6 +2743,8 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 }
                 if (singleLabel && view !== 'proxy') {
                     singleLabel.textContent = getName(view);
+                    if (view === 'log') singleLabel.classList.add('is-log');
+                    else singleLabel.classList.remove('is-log');
                     singleLabel.style.display = 'block';
                 } else if (singleLabel) {
                     singleLabel.style.display = 'none';
@@ -2734,7 +2764,13 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 const lblRight = document.getElementById('split-label-right');
                 if (lblLeft && lblRight) {
                     lblLeft.textContent = getName(leftView);
+                    if (leftView === 'log') lblLeft.classList.add('is-log');
+                    else lblLeft.classList.remove('is-log');
+                    
                     lblRight.textContent = getName(rightView);
+                    if (rightView === 'log') lblRight.classList.add('is-log');
+                    else lblRight.classList.remove('is-log');
+                    
                     lblLeft.style.display = 'block';
                     lblRight.style.display = 'block';
                 }
