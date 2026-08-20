@@ -2589,198 +2589,43 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             c["proxy_path_symlink"] = symlink_path
                         except Exception as e:
                             print(f"Warning: Failed to create symlink: {e}")
-                    update_state("running", base_prog + (100/len(clips)*0.5), f"Grabbing stills for {clip_name}...")
+                    update_state("running", base_prog + (100/len(clips)*0.5), f"Grabbing thumbnail for {clip_name}...")
                     
-                    stills = {}
-                    
-                    log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
-                    
+                    # ── TRANSCODE THUMBNAIL (Shoot List / Report Table only) ──────────────────
+                    # Generate ONE small thumbnail from the proxy — NO LUT applied.
+                    # This thumbnail is ONLY for the Shoot List table and Report Table display.
+                    # It does NOT enter the Gallery LUT parade (LUT1 / Log / LUT2).
+                    # Gallery stills are exclusively managed by run_preview_stills
+                    # (/api/transcode/preview_stills). NEVER touch preview_still_paths here.
+                    thumb_path = os.path.join(still_base_path, f"{proxy_basename}_Thumb.jpg")
                     c_dur = float(c.get("duration_seconds") or 0.0)
-                    c_tc = c.get("start_tc") or c.get("timecode") or "00:00:00:00"
+                    c_tc  = c.get("start_tc") or c.get("timecode") or "00:00:00:00"
                     c_fps = float(c.get("fps") or 24.0)
                     c_name = c.get("name", "")
-
-                    if is_proxy_graded:
-                        # Proxy is already graded! A plain grab yields the LUT1 image.
-                        lut1_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
-                        res_lut1 = grab_still_from_proxy(
-                            proxy_path=proxy_path, still_path=lut1_path, duration_seconds=c_dur,
-                            start_tc=c_tc, fps=c_fps, clip_name=c_name,
-                            scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                            notes=c.get("notes", ""), lut_path=None, output_suffix="LUT1"
-                        )
-                        if res_lut1: stills["lut1"] = res_lut1
-                        
-                        # Log still = ALWAYS the original RAW unmanaged camera frame (never from graded proxy)
-                        raw_thumb = c.get("ingest_still_path") or ""
-                        if raw_thumb and os.path.exists(raw_thumb) and not raw_thumb.endswith(("_LUT1.jpg", "_LUT2.jpg")) and ("_Still_Log.jpg" in raw_thumb or "_Still.jpg" in raw_thumb):
-                            stills["log"] = raw_thumb
-                        else:
-                            # Extract fresh Log still from original RAW clip using camera-aware tools
-                            mid_frame = int(c.get("duration_frames", 0)) // 2 if c.get("duration_frames") else 0
-                            is_raw_img = False
-                            raw_temp = os.path.join(still_base_path, f"{proxy_basename}_raw_temp.jpg")
-                            raw_src = input_path
-                            if is_arri_file(input_path):
-                                if extract_arri_still(input_path, mid_frame, raw_temp):
-                                    raw_src = raw_temp
-                                    is_raw_img = True
-                            elif is_braw_file(input_path):
-                                try:
-                                    extract_braw_frame(input_path, raw_temp, mid_frame, auto_cst=False)
-                                    if os.path.exists(raw_temp):
-                                        raw_src = raw_temp
-                                        is_raw_img = True
-                                except: pass
-                            elif is_red_file(input_path):
-                                try:
-                                    extract_red_frame(input_path, raw_temp, mid_frame, use_cst=False)
-                                    if os.path.exists(raw_temp):
-                                        raw_src = raw_temp
-                                        is_raw_img = True
-                                except: pass
-                                
-                            res_log = grab_still_from_proxy(
-                                proxy_path=raw_src, still_path=log_path, duration_seconds=c_dur,
-                                start_tc=c_tc, fps=c_fps, clip_name=c_name,
-                                scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                notes=c.get("notes", ""), lut_path=None, output_suffix="Log", is_image=is_raw_img
-                            )
-                            if is_raw_img and os.path.exists(raw_temp):
-                                try: os.remove(raw_temp)
-                                except: pass
-                            if res_log:
-                                stills["log"] = res_log
-                                c["ingest_still_path"] = res_log
-
-                        # LUT2 Generation: ALWAYS regenerate if clean_lut2 is set.
-                        # NEVER stale-preserve from prev_stills — user may have changed LUT2 or removed it.
-                        if clean_lut2:
-                            lut2_still_base = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
-                            res_lut2 = None
-                            if is_red_file(input_path):
-                                # RED GRADED PATH: LUT2 must be applied to a *clean* Rec709 baseline
-                                # frame (IPP2 Full Graded, no artistic LUT baked), not to the
-                                # already-LUT1-graded proxy.
-                                _mid_f = int(c.get("duration_frames", 0)) // 2 if c.get("duration_frames") else 0
-                                _r3d_baseline_temp = os.path.join(still_base_path, f"{proxy_basename}_r3d_baseline_temp.jpg")
-                                try:
-                                    from cli.transcoders.red_wrapper import extract_single_frame as _extract_r3d_baseline
-                                    _extract_r3d_baseline(input_path, _r3d_baseline_temp, _mid_f, use_cst=True)
-                                    if os.path.exists(_r3d_baseline_temp):
-                                        res_lut2 = grab_still_from_proxy(
-                                            proxy_path=_r3d_baseline_temp, still_path=lut2_still_base, duration_seconds=c_dur,
-                                            start_tc=c_tc, fps=c_fps, clip_name=c_name,
-                                            scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                            notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2",
-                                            is_image=True
-                                        )
-                                except Exception as _lut2_err:
-                                    print(f"Warning: RED Rec709 baseline extraction for LUT2 failed: {_lut2_err}", file=sys.stderr)
-                                finally:
-                                    if os.path.exists(_r3d_baseline_temp):
-                                        try: os.remove(_r3d_baseline_temp)
-                                        except: pass
-                            elif is_braw_file(input_path):
-                                # BRAW GRADED PATH: LUT2 must be applied to a *clean* Rec709 baseline frame
-                                # (Blackmagic RAW auto_cst=True), ensuring LUT2 is an independent alternative look.
-                                _mid_f = int(c.get("duration_frames", 0)) // 2 if c.get("duration_frames") else 0
-                                _braw_baseline_temp = os.path.join(still_base_path, f"{proxy_basename}_braw_baseline_temp.jpg")
-                                try:
-                                    from cli.transcoders.braw_wrapper import extract_single_frame as _extract_braw_baseline
-                                    _extract_braw_baseline(input_path, _braw_baseline_temp, _mid_f, auto_cst=True)
-                                    if os.path.exists(_braw_baseline_temp):
-                                        res_lut2 = grab_still_from_proxy(
-                                            proxy_path=_braw_baseline_temp, still_path=lut2_still_base, duration_seconds=c_dur,
-                                            start_tc=c_tc, fps=c_fps, clip_name=c_name,
-                                            scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                            notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2",
-                                            is_image=True
-                                        )
-                                except Exception as _lut2_err:
-                                    print(f"Warning: BRAW Rec709 baseline extraction for LUT2 failed: {_lut2_err}", file=sys.stderr)
-                                finally:
-                                    if os.path.exists(_braw_baseline_temp):
-                                        try: os.remove(_braw_baseline_temp)
-                                        except: pass
-                            elif is_arri_file(input_path):
-                                # ARRI: proxy_path holds the graded look; grab still
-                                res_lut2 = grab_still_from_proxy(
-                                    proxy_path=proxy_path, still_path=lut2_still_base, duration_seconds=c_dur,
-                                    start_tc=c_tc, fps=c_fps, clip_name=c_name,
-                                    scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                    notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
-                                )
-                            else:
-                                # Standard video (Sony, Canon, Panasonic, DJI, etc.):
-                                # Extract LUT2 directly from original input_path to ensure LUT2 is an
-                                # independent alternative look, NEVER stacked on top of LUT1-graded proxy.
-                                res_lut2 = grab_still_from_proxy(
-                                    proxy_path=input_path, still_path=lut2_still_base, duration_seconds=c_dur,
-                                    start_tc=c_tc, fps=c_fps, clip_name=c_name,
-                                    scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                    notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
-                                )
-                            if res_lut2:
-                                stills["lut2"] = res_lut2
-                            # else: LUT2 generation failed — do NOT fall back to stale file
-                    else:
-                        # 1. Grab Log (No LUT)
-                        res_log = grab_still_from_proxy(
-                            proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
-                            start_tc=c_tc, fps=c_fps, clip_name=c_name,
-                            scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                            notes=c.get("notes", ""), lut_path=None, output_suffix="Log"
-                        )
-                        if res_log: stills["log"] = res_log
-                        
-                        # 2. Grab LUT 1
-                        if clean_lut1:
-                            res_lut1 = grab_still_from_proxy(
-                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
-                                start_tc=c_tc, fps=c_fps, clip_name=c_name,
-                                scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1"
-                            )
-                            if res_lut1: stills["lut1"] = res_lut1
-                            
-                        # 3. Grab LUT 2 (ALWAYS regenerate — never stale-preserve)
-                        if clean_lut2:
-                            lut2_still_base_ng = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
-                            res_lut2 = grab_still_from_proxy(
-                                proxy_path=proxy_path, still_path=lut2_still_base_ng, duration_seconds=c_dur,
-                                start_tc=c_tc, fps=c_fps, clip_name=c_name,
-                                scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
-                            )
-                            if res_lut2:
-                                stills["lut2"] = res_lut2
-                        
-                    if stills:
-                        existing_stills = c.get("still_paths", {})
-                        if not isinstance(existing_stills, dict): existing_stills = {}
-                        existing_preview = c.get("preview_still_paths", {})
-                        if isinstance(existing_preview, dict):
-                            for k, v in existing_preview.items():
-                                # Only inherit keys that were NOT actively processed this run.
-                                # IMPORTANT: Never inherit 'lut2' from prev stills — it causes
-                                # ghost LUT2 to persist even when user removes LUT2 selector.
-                                if k == "lut2":
-                                    continue
-                                if k not in stills and v and os.path.exists(v):
-                                    existing_stills[k] = v
-                                    stills[k] = v
-                        for k, v in stills.items():
-                            existing_stills[k] = v
-                        # Actively purge lut2 from metadata if clean_lut2 was not set this run
-                        if not clean_lut2:
-                            existing_stills.pop("lut2", None)
-                            stills.pop("lut2", None)
-                        c["still_paths"] = existing_stills
-                        c["preview_still_paths"] = existing_stills
-                        c["still_path"] = existing_stills.get("lut1") or existing_stills.get("log") or log_path
-                        c["preview_still_path"] = c["still_path"]
-                        
+                    
+                    thumb_result = grab_still_from_proxy(
+                        proxy_path=proxy_path,
+                        still_path=thumb_path,
+                        duration_seconds=c_dur,
+                        start_tc=c_tc,
+                        fps=c_fps,
+                        clip_name=c_name,
+                        scene=c.get("scene", ""),
+                        take=c.get("take", ""),
+                        rating=c.get("rating", ""),
+                        notes=c.get("notes", ""),
+                        lut_path=None,      # No LUT — raw proxy frame only
+                        output_suffix=None  # No suffix — just _Thumb.jpg
+                    )
+                    
+                    if thumb_result:
+                        # Update table thumbnail — only if not already set from ingest
+                        c["still_path"] = thumb_result
+                        c["preview_still_path"] = thumb_result
+                        if not c.get("ingest_still_path"):
+                            c["ingest_still_path"] = thumb_result
+                    
+                    # ── Record embedded LUT name (metadata only, not related to Gallery) ───
                     lut1_source = raw_lut1_source or lut
                     if lut1_source:
                         base = os.path.splitext(os.path.basename(lut1_source))[0]
@@ -2797,6 +2642,10 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             base2 = base2[9:]
                         c["lut2_name"] = base2
                         
+
+
+
+
                     # ── ATOMIC PER-CLIP IMMEDIATE METADATA SAVE ──
                     export_json(clips, metadata_path, data.get("project_metadata"), preserve_backend_paths=False)
                     
