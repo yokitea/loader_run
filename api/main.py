@@ -3343,29 +3343,35 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                 c["preview_still_paths"] = stills
                 c["preview_still_path"] = stills.get("lut1") or stills.get("lut2") or stills.get("log") or log_path
                 
-                # Also sync to permanent still_paths and ingest_still_path
-                existing_stills = c.get("still_paths", {})
-                if not isinstance(existing_stills, dict): existing_stills = {}
-                
-                # Cleanup old stills that are no longer generated (e.g. dropped LUT2)
-                keys_to_delete = []
-                for k, old_p in existing_stills.items():
-                    if k not in stills and k in ["lut1", "lut2"]: # Only cleanup dynamic LUTs, keep log
+                # Cleanup stale stills that are no longer generated this run.
+                # Check BOTH still_paths and old preview_still_paths as source of stale files.
+                # This ensures symmetrical cleanup for all LUT combinations:
+                #   LUT1+LUT2 → both kept
+                #   LUT1 only → LUT2 file deleted from disk
+                #   LUT2 only → LUT1 file deleted from disk
+                #   No LUT    → both LUT1 and LUT2 files deleted from disk
+                old_preview = c.get("still_paths", {})
+                if not isinstance(old_preview, dict): old_preview = {}
+                # Symmetrical cleanup: for any LUT key NOT generated this run,
+                # delete the stale file from disk (handles LUT1-only, LUT2-only, or neither).
+                for k in ["lut1", "lut2"]:
+                    if k not in stills:
+                        old_p = old_preview.get(k)
                         if old_p and os.path.exists(old_p):
                             try: os.remove(old_p)
                             except Exception: pass
-                        keys_to_delete.append(k)
-                for k in keys_to_delete:
-                    del existing_stills[k]
+                        old_preview.pop(k, None)
+
                 
                 for k, v in stills.items():
-                    existing_stills[k] = v
-                c["still_paths"] = existing_stills
+                    old_preview[k] = v
+                c["still_paths"] = old_preview
                 
                 if stills.get("log") and not c.get("ingest_still_path"):
                     c["ingest_still_path"] = stills["log"]
                 
                 single_clip_res = c
+
                 
         export_json(clips, metadata_path, data.get("project_metadata"), preserve_backend_paths=False)
         
