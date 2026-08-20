@@ -2061,9 +2061,13 @@ function App() {
             body: JSON.stringify({ source_dir: destDir, target_dir: targetDir, clip_ids: selectedClips })
           });
           if (moveRes.ok) {
+            const data = await moveRes.json();
+            const movedCount = data.moved_count || selectedClips.length;
+            const targetTitle = targetDir.split(/[/\\]/).filter(Boolean).pop();
             setSelectedClips([]); 
             loadMetadata(destDir); 
-            await showAlert("Clips successfully moved to " + targetDir);
+            fetchProjectTree(destDir);
+            await showAlert(`Successfully moved ${movedCount} clip(s) to "${targetTitle}".`);
           } else {
             const err = await moveRes.json().catch(() => ({}));
             await showAlert("Failed to move clips: " + (err.detail || moveRes.statusText));
@@ -6332,8 +6336,14 @@ function App() {
                       body: JSON.stringify({ source_dir: destDir, target_dir: targetDir, clip_ids: selectedClips })
                     });
                     if (moveRes.ok) {
-                      setSelectedClips([]); loadMetadata(destDir); await showAlert("Clips successfully moved to " + targetDir);
+                      const data = await moveRes.json();
+                      const movedCount = data.moved_count || selectedClips.length;
+                      setSelectedClips([]);
+                      setDestDir(targetDir);
+                      loadMetadata(targetDir);
+                      fetchProjectTree(targetDir);
                       setShowNewProjectModal(false);
+                      await showAlert(`Project "${newProjectTitle}" created and ${movedCount} clip(s) moved successfully!`);
                     } else {
                       const err = await moveRes.json().catch(() => ({}));
                       await showAlert("Failed to move clips: " + (err.detail || moveRes.statusText));

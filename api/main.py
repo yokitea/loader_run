@@ -1748,12 +1748,10 @@ def move_clips(req: MoveClipRequest):
     if os.path.exists(tgt_meta_path):
         tgt_data = load_metadata_safe(req.target_dir, "metadata.json")
     else:
-        # Create minimal metadata
         tgt_data = {
             "project_metadata": src_data.get("project_metadata", {}).copy(),
             "clips": []
         }
-        # Update episode number in target if needed, but the frontend passes it for series so let's just keep it
         os.makedirs(req.target_dir, exist_ok=True)
         
     src_clips = src_data.get("clips", [])
@@ -1763,98 +1761,166 @@ def move_clips(req: MoveClipRequest):
     remaining_clips = []
     
     from cli.ingest import generate_mhl
+    from cli.utils import prune_empty_directories
+    from cli.exporters import export_gallery_report
+    import datetime
     
+    src_proj_title = src_data.get("project_metadata", {}).get("project_title") or os.path.basename(req.source_dir)
+    tgt_proj_title = tgt_data.get("project_metadata", {}).get("project_title") or os.path.basename(req.target_dir)
+
     for c in src_clips:
-        # Check by id first, fallback to name for old projects
-        if c.get("id") in req.clip_ids or c["name"] in req.clip_ids or (c.get("card", "") + "|" + c["name"]) in req.clip_ids:
+        # Check by id, name, or card|name
+        is_selected = (
+            c.get("id") in req.clip_ids or 
+            c.get("name") in req.clip_ids or 
+            (c.get("card", "") + "|" + c.get("name", "")) in req.clip_ids
+        )
+        
+        if is_selected:
             try:
-                import copy
-                src_placeholder = copy.deepcopy(c)
+                card_name = c.get("card") or "CAM_A"
+                ep_dir = c.get("episode") or "_inbox"
                 
-                # Move ingested_path
-                if c.get("ingested_path") and os.path.exists(c["ingested_path"]):
-                    rel_path = os.path.relpath(c["ingested_path"], req.source_dir)
-                    new_path = os.path.join(req.target_dir, rel_path)
-                    os.makedirs(os.path.dirname(new_path), exist_ok=True)
-                    shutil.move(c["ingested_path"], new_path)
-                    c["ingested_path"] = new_path
+                # 1. Move RAW Media Canonical
+                src_raw = c.get("ingested_path") or c.get("original_path")
+                if src_raw and not os.path.isabs(src_raw):
+                    src_raw = os.path.join(req.source_dir, src_raw)
                 
-                # Move proxy_path
-                if c.get("proxy_path") and os.path.exists(c["proxy_path"]):
-                    rel_path = os.path.relpath(c["proxy_path"], req.source_dir)
-                    new_path = os.path.join(req.target_dir, rel_path)
-                    os.makedirs(os.path.dirname(new_path), exist_ok=True)
-                    shutil.move(c["proxy_path"], new_path)
-                    c["proxy_path"] = new_path
-                    
-                # Move single image paths
-                for k_path in ["still_path", "ingest_still_path", "preview_still_path"]:
-                    if c.get(k_path) and os.path.exists(c[k_path]):
-                        rel_path = os.path.relpath(c[k_path], req.source_dir)
-                        new_path = os.path.join(req.target_dir, rel_path)
-                        os.makedirs(os.path.dirname(new_path), exist_ok=True)
-                        shutil.move(c[k_path], new_path)
-                        c[k_path] = new_path
-                    
-                # Move still dictionaries (lut1, lut2, log)
+                if src_raw and os.path.exists(src_raw):
+                    src_raw_parent = os.path.dirname(src_raw)
+                    if src_raw_parent.lower().endswith(".rdc"):
+                        rdc_name = os.path.basename(src_raw_parent)
+                        tgt_rdc_dir = os.path.join(req.target_dir, "ingested_raw", card_name, rdc_name)
+                        os.makedirs(os.path.dirname(tgt_rdc_dir), exist_ok=True)
+                        if os.path.exists(tgt_rdc_dir):
+                            for item in os.listdir(src_raw_parent):
+                                s_f = os.path.join(src_raw_parent, item)
+                                d_f = os.path.join(tgt_rdc_dir, item)
+                                shutil.move(s_f, d_f)
+                            shutil.rmtree(src_raw_parent, ignore_errors=True)
+                        else:
+                            shutil.move(src_raw_parent, tgt_rdc_dir)
+                        c["ingested_path"] = os.path.join(tgt_rdc_dir, os.path.basename(src_raw))
+                    else:
+                        tgt_raw_file = os.path.join(req.target_dir, "ingested_raw", card_name, os.path.basename(src_raw))
+                        os.makedirs(os.path.dirname(tgt_raw_file), exist_ok=True)
+                        shutil.move(src_raw, tgt_raw_file)
+                        c["ingested_path"] = tgt_raw_file
+
+                # 2. Move Proxy File Canonical
+                src_proxy = c.get("proxy_path")
+                if src_proxy and not os.path.isabs(src_proxy):
+                    src_proxy = os.path.join(req.source_dir, src_proxy)
+                if src_proxy and os.path.exists(src_proxy):
+                    tgt_proxy_file = os.path.join(req.target_dir, "proxies", card_name, ep_dir, os.path.basename(src_proxy))
+                    os.makedirs(os.path.dirname(tgt_proxy_file), exist_ok=True)
+                    shutil.move(src_proxy, tgt_proxy_file)
+                    c["proxy_path"] = tgt_proxy_file
+
+                # 3. Move Single Stills
+                for k_still in ["still_path", "ingest_still_path", "preview_still_path"]:
+                    src_st = c.get(k_still)
+                    if src_st and not os.path.isabs(src_st):
+                        src_st = os.path.join(req.source_dir, src_st)
+                    if src_st and os.path.exists(src_st):
+                        tgt_st_file = os.path.join(req.target_dir, "stills", card_name, ep_dir, os.path.basename(src_st))
+                        os.makedirs(os.path.dirname(tgt_st_file), exist_ok=True)
+                        shutil.move(src_st, tgt_st_file)
+                        c[k_still] = tgt_st_file
+
+                # 4. Move Still Dictionaries (lut1, lut2, log)
                 for dict_key in ["still_paths", "preview_still_paths"]:
                     if c.get(dict_key) and isinstance(c[dict_key], dict):
-                        for key, path in list(c[dict_key].items()):
-                            if path and os.path.exists(path):
-                                rel_path = os.path.relpath(path, req.source_dir)
-                                new_path = os.path.join(req.target_dir, rel_path)
-                                os.makedirs(os.path.dirname(new_path), exist_ok=True)
-                                shutil.move(path, new_path)
-                                c[dict_key][key] = new_path
-                                
-                # Store original prefix if not already present
+                        for slot, st_path in list(c[dict_key].items()):
+                            if st_path:
+                                abs_st = st_path if os.path.isabs(st_path) else os.path.join(req.source_dir, st_path)
+                                if os.path.exists(abs_st):
+                                    tgt_dict_st = os.path.join(req.target_dir, "stills", card_name, ep_dir, os.path.basename(abs_st))
+                                    os.makedirs(os.path.dirname(tgt_dict_st), exist_ok=True)
+                                    shutil.move(abs_st, tgt_dict_st)
+                                    c[dict_key][slot] = tgt_dict_st
+
+                # 5. Move Synced Audio (if attached)
+                src_audio = c.get("synced_audio_path") or c.get("audio_path")
+                if src_audio:
+                    abs_aud = src_audio if os.path.isabs(src_audio) else os.path.join(req.source_dir, src_audio)
+                    if os.path.exists(abs_aud):
+                        tgt_aud_file = os.path.join(req.target_dir, "ingested_audio", card_name, os.path.basename(abs_aud))
+                        os.makedirs(os.path.dirname(tgt_aud_file), exist_ok=True)
+                        shutil.move(abs_aud, tgt_aud_file)
+                        if "synced_audio_path" in c:
+                            c["synced_audio_path"] = tgt_aud_file
+                        if "audio_path" in c:
+                            c["audio_path"] = tgt_aud_file
+
+                # Store original prefix if not present
                 if "original_prefix" not in c:
                     src_prefix = src_data.get("project_metadata", {}).get("project_prefix", "")
                     if src_prefix:
                         c["original_prefix"] = src_prefix
                     
-                # Update history in target clip
+                # Update history & ownership in target clip
                 history = c.get("move_history", [])
-                history.append(os.path.basename(req.source_dir))
+                history.append(src_proj_title)
                 c["move_history"] = history
-                # Ensure moved_to is cleared if it's moving back
+                c["project_title"] = tgt_proj_title
+                c["transferred_from"] = src_proj_title
+                c["transferred_at"] = datetime.datetime.now().isoformat()
                 if "moved_to" in c:
                     del c["moved_to"]
-                clips_to_move.append(c)
                 
-                # Setup source placeholder
-                src_placeholder["moved_to"] = os.path.basename(req.target_dir)
-                src_placeholder["ingested_path"] = ""
-                src_placeholder["proxy_path"] = ""
-                for k_path in ["still_path", "ingest_still_path", "preview_still_path"]:
-                    src_placeholder[k_path] = ""
-                for dict_key in ["still_paths", "preview_still_paths"]:
-                    src_placeholder[dict_key] = {}
-                remaining_clips.append(src_placeholder)
+                clips_to_move.append(c)
             except Exception as e:
                 clip_label = c.get("name") or c.get("id", "unknown")
-                print(f"Failed to move {clip_label}: {e}")
+                print(f"[MoveClips Error] Failed to move {clip_label}: {e}")
                 remaining_clips.append(c)
         else:
             remaining_clips.append(c)
-            
+
     if not clips_to_move:
-        raise HTTPException(status_code=400, detail="No matching clips found")
-        
-    # Append to target and remove from source
-    tgt_clips.extend(clips_to_move)
+        raise HTTPException(status_code=400, detail="No matching clips found to move")
+
+    # 1. Update Source Project: Clean Purge
     src_data["clips"] = remaining_clips
-    tgt_data["clips"] = tgt_clips
+    export_json(src_data["clips"], src_meta_path, src_data.get("project_metadata"), preserve_backend_paths=False, overwrite=True)
     
-    export_json(src_data["clips"], src_meta_path, src_data.get("project_metadata"), preserve_backend_paths=False)
-    export_json(tgt_data["clips"], tgt_meta_path, tgt_data.get("project_metadata"), preserve_backend_paths=False)
-    
-    # Generate new MHL for the moved clips in the new project
+    # Prune empty directories in Source Project
     try:
-        generate_mhl(req.target_dir, "xxhash64", clips_to_move)
-    except Exception as e:
-        print(f"Failed to generate MHL: {e}")
-    
+        prune_empty_directories(os.path.join(req.source_dir, "ingested_raw"))
+        prune_empty_directories(os.path.join(req.source_dir, "proxies"))
+        prune_empty_directories(os.path.join(req.source_dir, "stills"))
+        prune_empty_directories(os.path.join(req.source_dir, "ingested_audio"))
+        prune_empty_directories(req.source_dir, protected_names={"ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project", "export_xml", "_inbox"})
+    except Exception as pe:
+        print(f"Notice: Source prune on move: {pe}")
+
+    try:
+        src_gallery_html = os.path.join(req.source_dir, "reports", "gallery_report.html")
+        if os.path.exists(os.path.dirname(src_gallery_html)):
+            export_gallery_report(src_data["clips"], src_gallery_html, src_data.get("project_metadata"))
+    except Exception:
+        pass
+
+    # 2. Update Target Project
+    tgt_clips.extend(clips_to_move)
+    tgt_data["clips"] = tgt_clips
+    export_json(tgt_data["clips"], tgt_meta_path, tgt_data.get("project_metadata"), preserve_backend_paths=False, overwrite=True)
+
+    try:
+        tgt_gallery_html = os.path.join(req.target_dir, "reports", "gallery_report.html")
+        os.makedirs(os.path.dirname(tgt_gallery_html), exist_ok=True)
+        export_gallery_report(tgt_data["clips"], tgt_gallery_html, tgt_data.get("project_metadata"))
+    except Exception:
+        pass
+
+    # Generate MHL manifest for moved clips in target project
+    try:
+        valid_mhl_clips = [c for c in clips_to_move if c.get("checksum")]
+        if valid_mhl_clips:
+            generate_mhl(req.target_dir, "xxhash64", valid_mhl_clips)
+    except Exception as me:
+        print(f"Notice: MHL generation on move: {me}")
+
     return {"status": "success", "moved_count": len(clips_to_move)}
 
 @app.post("/api/project/init")

@@ -212,7 +212,7 @@ def resolve_clip_display_name(clip):
             return base
     return clip.get("name", "")
 
-def export_json(clips_data, output_path, project_metadata=None, preserve_backend_paths=True):
+def export_json(clips_data, output_path, project_metadata=None, preserve_backend_paths=True, overwrite=False):
     """Saves the clips metadata list to a JSON file."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     existing_clips = []
@@ -222,7 +222,8 @@ def export_json(clips_data, output_path, project_metadata=None, preserve_backend
         try:
             with open(output_path, "r") as f:
                 old_data = json.load(f)
-                existing_clips = old_data.get("clips", [])
+                if not overwrite:
+                    existing_clips = old_data.get("clips", [])
                 data = old_data
         except Exception:
             pass
