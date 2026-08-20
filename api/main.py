@@ -2117,6 +2117,9 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
         
         failed_count = 0
         speed_profiles = {}
+        from cli.transcoders.arri_wrapper import is_arri_file, extract_arri_still
+        from cli.transcoders.red_wrapper import is_red_file, extract_single_frame as extract_red_frame
+        from cli.transcoders.braw_wrapper import is_braw_file, extract_single_frame as extract_braw_frame
         if engine == "ffmpeg":
             for idx, c in enumerate(clips):
                 if cancel_event.is_set():
@@ -2413,7 +2416,6 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
 
                 # Fallback 2: Auto-detect LUT from camera brand if mode is not explicitly 'none' or for ARRI
                 if not embedded_lut_path:
-                    from cli.transcoders.arri_wrapper import is_arri_file
                     c_brand = c.get("camera_brand")
                     c_log = c.get("log_profile")
                     if not c_brand and input_path and is_arri_file(input_path):
@@ -2483,10 +2485,6 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         else:
                             # Fallback: grab Log still from original RAW clip using camera-aware tools
                             mid_frame = int(c.get("duration_frames", 0)) // 2 if c.get("duration_frames") else 0
-                            from cli.transcoders.arri_wrapper import is_arri_file, extract_arri_still
-                            from cli.transcoders.braw_wrapper import is_braw_file, extract_single_frame as extract_braw_frame
-                            from cli.transcoders.red_wrapper import is_red_file, extract_single_frame as extract_red_frame
-                            
                             is_raw_img = False
                             raw_temp = os.path.join(still_base_path, f"{proxy_basename}_raw_temp.jpg")
                             raw_src = input_path
@@ -2528,10 +2526,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             stills["lut2"] = prev_stills["lut2"]
                         elif clean_lut2:
                             res_lut2 = None
-                            from cli.transcoders.red_wrapper import is_red_file as _is_r3d_lut2
-                            from cli.transcoders.braw_wrapper import is_braw_file as _is_braw_lut2
-                            
-                            if _is_r3d_lut2(input_path):
+                            if is_red_file(input_path):
                                 # RED GRADED PATH: LUT2 must be applied to a *clean* Rec709 baseline
                                 # frame (IPP2 Full Graded, no artistic LUT baked), not to the
                                 # already-LUT1-graded proxy.
@@ -2554,7 +2549,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                                     if os.path.exists(_r3d_baseline_temp):
                                         try: os.remove(_r3d_baseline_temp)
                                         except: pass
-                            elif _is_braw_lut2(input_path):
+                            elif is_braw_file(input_path):
                                 # BRAW GRADED PATH: LUT2 must be applied to a *clean* Rec709 baseline frame
                                 # (Blackmagic RAW auto_cst=True), ensuring LUT2 is an independent alternative look.
                                 _mid_f = int(c.get("duration_frames", 0)) // 2 if c.get("duration_frames") else 0
@@ -3060,6 +3055,10 @@ async def start_transcode_single(req: TranscodeSingleRequest, background_tasks: 
 def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_type: str, stills_structure: str, selected_cards: list, card_lut_map: dict, skip_existing: bool, clip_name: Optional[str] = None):
     PowerAssertionGuard.acquire(f"Preview Stills {job_id}")
     try:
+        from cli.transcoders.arri_wrapper import is_arri_file, extract_arri_still
+        from cli.transcoders.red_wrapper import is_red_file, extract_single_frame as extract_red_frame
+        from cli.transcoders.braw_wrapper import is_braw_file, extract_single_frame as extract_braw_frame
+
         metadata_path = os.path.join(dest_dir, "metadata.json")
         data = load_metadata_safe(dest_dir, "metadata.json")
             
