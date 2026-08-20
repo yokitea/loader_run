@@ -793,29 +793,39 @@ def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, c
             return next(iter(registered), dest)
 
         _ingest_start_time = [time.time()]
-        _ingest_bytes_last = [0]
 
         def on_progress(dest, filename, file_idx, total_files, status, percent):
             dest_key = resolve_dest_key(dest)
 
-            # Guard: percent can be a string (e.g. hash value from "verified_log" callback) — skip in that case
+            # Guard: percent can be a string (e.g. hash value from "verified_log" callback)
             try:
-                mapped_p = int(float(percent) * 0.98)
+                file_p = float(percent)
+                file_p_clamped = max(0.0, min(100.0, file_p))
             except (TypeError, ValueError):
-                mapped_p = 0
+                file_p_clamped = 0.0
 
-            current_p = job_progress[job_id]["destinations"].get(dest_key, {}).get("progress", 0)
-            target_p = max(current_p, mapped_p)
+            # Calculate overall batch progress across all files (0% -> 98%)
+            if total_files > 0:
+                completed_files_fraction = max(0, file_idx - 1) / float(total_files)
+                current_file_fraction = (file_p_clamped / 100.0) / float(total_files)
+                batch_p = int(round((completed_files_fraction + current_file_fraction) * 98.0))
+            else:
+                batch_p = int(file_p_clamped * 0.98)
 
-            # Estimate speed (MB/s) based on bytes copied so far
-            elapsed = max(time.time() - _ingest_start_time[0], 0.001)
-            try:
-                total_size_est = os.path.getsize(dest) if os.path.exists(dest) else 0
-            except Exception:
-                total_size_est = 0
-            speed_est = (total_size_est / elapsed / 1024 / 1024) if total_size_est > 0 else 0.0
+            target_p = max(0, min(98, batch_p))
 
-            desc = f"{target_p}% ({file_idx}/{total_files} files)"
+            # Build descriptive status message
+            status_lower = str(status).lower()
+            if status_lower == "verifying":
+                phase_label = f"🔍 Verifying ({int(file_p_clamped)}%)"
+            elif status_lower == "copying":
+                phase_label = f"📥 Copying ({int(file_p_clamped)}%)"
+            elif status_lower == "verified_log":
+                phase_label = "✅ Verified"
+            else:
+                phase_label = f"{int(file_p_clamped)}%"
+
+            desc = f"{target_p}% ({file_idx}/{total_files} files) — {phase_label}"
             if filename:
                 desc += f" — {filename}"
 
@@ -824,14 +834,15 @@ def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, c
                 "progress": target_p,
                 "description": desc,
                 "current_file": filename or "",
-                "speed": speed_est
+                "file_percent": int(file_p_clamped),
+                "phase": status_lower
             }
 
             all_progs = [d_info.get("progress", 0) for d_info in job_progress[job_id]["destinations"].values()]
             avg_p = int(sum(all_progs) / len(all_progs)) if all_progs else target_p
-            update_global_io("running", "Ingest", f"Ingesting: {target_p}% — {filename or ''}", avg_p)
+            update_global_io("running", "Ingest", f"{phase_label}: {filename or ''}", avg_p)
+
             # Signal cancel to the copy loop inside ingest.py.
-            # ingest.py checks: if cancel is False → raise IngestCancelledException
             if job_progress.get(job_id, {}).get("cancel_requested", False):
                 return False
             return None  # None = continue

@@ -161,7 +161,14 @@ def analyze_ingest_topology(src_path: str, dest_paths: List[str]) -> Dict[str, A
     if len(dest_paths) <= 1:
         strategy = "DIRECT_STREAM"
         recommendation = "Single destination stream. Full bandwidth allocated."
-    elif is_contention:
+    elif same_physical_dest:
+        strategy = "CASCADING_SEQUENTIAL"
+        recommendation = (
+            "⚠️ Shared disk contention detected (multiple backups targeting same physical drive). "
+            "Auto-activating Cascading Ingest: Stage 1 (Card -> Primary SSD), Stage 2 (Primary SSD -> Backup Drive) "
+            "to prevent disk head thrashing."
+        )
+    elif usb_drives_count >= 2:
         strategy = "CASCADING_SEQUENTIAL"
         recommendation = (
             "⚠️ Shared USB controller contention detected. Auto-activating Cascading Ingest: "
