@@ -709,7 +709,9 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     
     if lut_path and os.path.exists(lut_path):
         lut_path_esc = lut_path.replace('\\', '/').replace(':', '\\\\:')
-        filters.append(f"lut3d='{lut_path_esc}'")
+        from cli.utils import is_1d_lut
+        lut_filter_name = "lut1d" if is_1d_lut(lut_path) else "lut3d"
+        filters.append(f"{lut_filter_name}='{lut_path_esc}'")
         
     # Bottom Bar Background
     filters.append("drawbox=y=ih-80:color=black@0.7:width=iw:height=80:t=fill")

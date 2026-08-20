@@ -263,10 +263,12 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         if resolution in scale_map:
             vf_filters.append(scale_map[resolution])
 
-    # 3. Apply 3D LUT / Color Conversion curve on scaled proxy frames
+    # 3. Apply 1D/3D LUT / Color Conversion curve on scaled proxy frames
     if lut_path and os.path.exists(lut_path):
         escaped_lut = escape_ffmpeg_path(lut_path)
-        vf_filters.append(f"lut3d='{escaped_lut}'")
+        from cli.utils import is_1d_lut
+        lut_filter_name = "lut1d" if is_1d_lut(lut_path) else "lut3d"
+        vf_filters.append(f"{lut_filter_name}='{escaped_lut}'")
     elif auto_cst and not (is_r3d or is_braw or is_arri):
         brand = clip_info.get("camera_brand", "") if clip_info else ""
         print(f"WARNING: No official LUT found for {brand}. Using inaccurate generic curve fallback. Please add official LUTs to LoaderFlow_LUTs folder.", file=sys.stderr)
@@ -609,7 +611,9 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     lut_filter = None
     if lut_path and os.path.exists(lut_path):
         escaped_lut = escape_ffmpeg_path(lut_path)
-        lut_filter = f"lut3d='{escaped_lut}'"
+        from cli.utils import is_1d_lut
+        lut_filter_name = "lut1d" if is_1d_lut(lut_path) else "lut3d"
+        lut_filter = f"{lut_filter_name}='{escaped_lut}'"
     
     middle_tc_escaped = middle_tc.replace(':', '\\:')
     drawtext_filters = [

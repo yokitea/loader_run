@@ -201,6 +201,28 @@ def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template=None):
     return f"{result}{suffix}"
 
 
+def is_1d_lut(lut_path):
+    """
+    Detects if a given LUT file is a 1D LUT (e.g. LUT_1D_SIZE in .cube).
+    """
+    if not lut_path or not os.path.exists(lut_path):
+        return False
+    try:
+        with open(lut_path, 'r', encoding='utf-8', errors='ignore') as f:
+            for _ in range(50):
+                line = f.readline()
+                if not line:
+                    break
+                stripped = line.strip().upper()
+                if stripped.startswith("LUT_1D_SIZE"):
+                    return True
+                if stripped.startswith("LUT_3D_SIZE"):
+                    return False
+    except Exception:
+        pass
+    return False
+
+
 def clean_ffmpeg_lut(lut_path, dest_dir=None):
     if not lut_path:
         return None
@@ -230,8 +252,10 @@ def clean_ffmpeg_lut(lut_path, dest_dir=None):
         with open(lut_path, 'r', encoding='utf-8', errors='ignore') as f_in:
             with open(clean_path, 'w', encoding='utf-8') as f_out:
                 for line in f_in:
-                    # FFmpeg lut3d chokes on these headers exported by DaVinci Resolve in .cube files
-                    if ext == ".cube" and (line.startswith("LUT_3D_INPUT_RANGE") or line.startswith("TITLE") or line.startswith("LUT_1D")):
+                    # FFmpeg lut3d / lut1d chokes on these headers exported by DaVinci Resolve in .cube files
+                    # Keep LUT_3D_SIZE and LUT_1D_SIZE intact!
+                    stripped = line.strip()
+                    if ext == ".cube" and (stripped.startswith("LUT_3D_INPUT_RANGE") or stripped.startswith("LUT_1D_INPUT_RANGE") or stripped.startswith("TITLE")):
                         f_out.write(f"# {line}")
                     else:
                         f_out.write(line)
