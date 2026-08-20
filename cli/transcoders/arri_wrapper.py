@@ -229,6 +229,7 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
     if quality == "high":
         codec = "prores422hq"
 
+    # 1. Attempt with --embedded-look (applies custom in-camera look if present)
     cmd = [
         art_cmd, "process",
         "--input", input_path,
@@ -251,8 +252,41 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
     
     res = subprocess.run(cmd, capture_output=True, text=True)
 
-    if res.returncode != 0:
-        raise RuntimeError(f"art-cmd failed with code {res.returncode}:\n{res.stderr}")
+    # If --embedded-look fails because clip has no embedded look in metadata, fallback to standard Rec709 target colorspace
+    needs_fallback = False
+    if res.returncode != 0 or "no valid embedded look" in (res.stderr or "").lower() or "no valid embedded look" in (res.stdout or "").lower():
+        needs_fallback = True
+    elif not os.path.exists(intermediate_file):
+        found = False
+        if os.path.exists(intermediate_base):
+            found_files = [os.path.join(intermediate_base, f) for f in os.listdir(intermediate_base) if f.lower().endswith(('.mxf', '.mov', '.mp4'))]
+            if found_files:
+                found = True
+        if not found:
+            needs_fallback = True
+
+    if needs_fallback:
+        print(f"[ARRI Wrapper] No embedded look found in metadata. Retrying with standard Rec.709/BT.1886 baseline...")
+        if os.path.exists(intermediate_base):
+            try:
+                shutil.rmtree(intermediate_base)
+            except:
+                pass
+        
+        fallback_cmd = [
+            art_cmd, "process",
+            "--input", input_path,
+            "--output", intermediate_base,
+            "--video-codec", codec,
+            "--target-colorspace", "Rec.709/D65/BT.1886"
+        ]
+        if lut_path and str(lut_path).lower().endswith(('.aml', '.alf4', '.alf4c')) and os.path.exists(lut_path):
+            fallback_cmd.extend(["--arri-look-file", str(lut_path)])
+            
+        print(f"[ARRI Wrapper] Running fallback art-cmd: {' '.join(fallback_cmd)}")
+        res_fb = subprocess.run(fallback_cmd, capture_output=True, text=True)
+        if res_fb.returncode != 0 and not os.path.exists(intermediate_file):
+            raise RuntimeError(f"art-cmd failed with code {res_fb.returncode}:\n{res_fb.stderr}")
 
     if not os.path.exists(intermediate_file):
         if os.path.exists(intermediate_base):
@@ -264,7 +298,6 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
 
     # Move the file out of the folder and delete the folder to make cleanup easier
     final_intermediate = intermediate_base + "_final.mxf"
-    import shutil
     shutil.move(intermediate_file, final_intermediate)
     try:
         shutil.rmtree(intermediate_base)
