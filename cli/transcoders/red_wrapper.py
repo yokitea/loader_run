@@ -202,58 +202,93 @@ def transcode_r3d_to_prores(r3d_path: str, output_path: str, resolution="half"):
         
     print(f"Successfully transcoded {r3d_path} to {output_path}")
 
-def extract_single_frame(r3d_path: str, output_jpg_path: str, frame_index: int):
+def extract_single_frame(r3d_path: str, output_jpg_path: str, frame_index: int, use_cst: bool = False):
     """
-    Extracts a single frame from an R3D file and saves it as a JPEG using ffmpeg.
+    Extracts a single frame from an R3D file and saves it as a 1920x1080 JPEG.
+
+    Args:
+        r3d_path:        Absolute path to the source .r3d file.
+        output_jpg_path: Destination JPEG path.
+        frame_index:     Zero-based frame number to extract. The red_transcoder
+                         ``--frame N`` flag is used so only that one frame is
+                         decoded — much faster than streaming the whole clip.
+        use_cst:         If False (default), the decoder outputs
+                         RWG/Log3G10 — the ungraded log signal used for the
+                         Gallery *Log* reference view.
+                         If True, the decoder applies IPP2 "Full Graded"
+                         (Rec709/BT.1886) — the clean technical baseline used
+                         as the source for the Gallery *LUT2* still so that
+                         LUT2 is applied to the same Rec709 domain as LUT1,
+                         not stacked on top of the already-LUT1-baked proxy.
     """
     transcoder_path = get_red_transcoder_path()
     info = get_r3d_info(r3d_path)
-    
-    # Use eighth resolution for fast thumbnail extraction
-    width, height = info["width"] // 8, info["height"] // 8
-    fps = info["framerate"]
-    
+
+    # Use eighth resolution for fast single-frame extraction
+    width  = info["width"]  // 8
+    height = info["height"] // 8
+    fps    = info["framerate"]
+
     lib_path = _find_r3d_lib_path(transcoder_path)
-    
+
+    # --frame N: decode only the target frame (binary stops after one fwrite)
     decode_cmd = [
-        str(transcoder_path), 
-        "--decode", r3d_path, 
-        "--res", "eighth",
-        "--libpath", str(lib_path)
+        str(transcoder_path),
+        "--decode", r3d_path,
+        "--res",    "eighth",
+        "--libpath", str(lib_path),
+        "--frame",  str(frame_index),
     ]
-    
-    decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    
+    if use_cst:
+        # IPP2 Full Graded → Rec709/BT.1886 (clean baseline for LUT2)
+        decode_cmd.append("--cst")
+
+    env = os.environ.copy()
+    env["DYLD_LIBRARY_PATH"] = str(lib_path) + ":" + env.get("DYLD_LIBRARY_PATH", "")
+
+    decoder = subprocess.Popen(
+        decode_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+
+    # Scale + letterbox to 1920×1080 (matches proxy pipeline sizing)
+    scale_filter = (
+        "scale=w=1920:h=1080:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+        "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black"
+    )
+
     ffmpeg_cmd = [
         get_ffmpeg_path(), "-y",
-        "-f", "rawvideo",
-        "-pix_fmt", "rgb48le",
-        "-s", f"{width}x{height}",
-        "-r", str(fps),
-        "-i", "pipe:0",
-        "-vframes", "1",
-        "-vf", "scale=640:-1",
-        "-q:v", "5",
-        output_jpg_path
+        "-f",        "rawvideo",
+        "-pix_fmt",  "rgb48le",
+        "-s",        f"{width}x{height}",
+        "-r",        str(fps),
+        "-i",        "pipe:0",
+        "-vframes",  "1",
+        "-vf",       scale_filter,
+        "-q:v",      "2",
+        output_jpg_path,
     ]
-    
+
     encoder = subprocess.Popen(
         ffmpeg_cmd,
         stdin=decoder.stdout,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE
+        stderr=subprocess.PIPE,
     )
-    
+
     if decoder.stdout:
         decoder.stdout.close()
-        
+
     _, stderr_data = encoder.communicate()
     decoder.wait()
-    
+
     if encoder.returncode != 0:
         err = stderr_data.decode("utf-8", errors="ignore") if stderr_data else "Unknown FFmpeg error"
         raise RuntimeError(f"FFmpeg single frame extraction failed: {err}")
-        
+
     if decoder.returncode != 0 and decoder.returncode not in (-13, 141):
         err = decoder.stderr.read().decode("utf-8", errors="ignore") if decoder.stderr else "Unknown RED SDK error"
         print(f"Warning: RED decoder returned {decoder.returncode}: {err}")

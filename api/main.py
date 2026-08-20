@@ -2520,18 +2520,48 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         if isinstance(prev_stills, dict) and prev_stills.get("lut2") and os.path.exists(prev_stills["lut2"]):
                             stills["lut2"] = prev_stills["lut2"]
                         elif clean_lut2:
-                            # ARRI GRADED PATH: LUT2 must grab from proxy_path (already graded by
-                            # art-cmd embedded look: LogC4→Rec709), NOT from the ungraded log still
-                            # (which is pure LogC4 linear). Using the log still as source causes the
-                            # user LUT to be applied on top of raw log data, producing a different
-                            # result than LUT1 (where user LUT is applied on top of art-cmd look).
-                            # Both LUT1 and LUT2 must share the same graded intermediate as source.
-                            res_lut2 = grab_still_from_proxy(
-                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
-                                start_tc=c_tc, fps=c_fps, clip_name=c_name,
-                                scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
-                            )
+                            res_lut2 = None
+                            from cli.transcoders.red_wrapper import is_red_file as _is_r3d_lut2
+                            if _is_r3d_lut2(input_path):
+                                # RED GRADED PATH: LUT2 must be applied to a *clean* Rec709 baseline
+                                # frame (IPP2 Full Graded, no artistic LUT baked), not to the
+                                # already-LUT1-graded proxy.  This ensures LUT2 is a genuine
+                                # independent alternative grade rather than being stacked on top of
+                                # LUT1 — matching the user intent of "LUT2 = ancer-ancer look for
+                                # post-production reference".
+                                _mid_f = int(c.get("duration_frames", 0)) // 2 if c.get("duration_frames") else 0
+                                _r3d_baseline_temp = os.path.join(still_base_path, f"{proxy_basename}_r3d_baseline_temp.jpg")
+                                try:
+                                    from cli.transcoders.red_wrapper import extract_single_frame as _extract_r3d_baseline
+                                    _extract_r3d_baseline(input_path, _r3d_baseline_temp, _mid_f, use_cst=True)
+                                    if os.path.exists(_r3d_baseline_temp):
+                                        res_lut2 = grab_still_from_proxy(
+                                            proxy_path=_r3d_baseline_temp, still_path=log_path, duration_seconds=c_dur,
+                                            start_tc=c_tc, fps=c_fps, clip_name=c_name,
+                                            scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
+                                            notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2",
+                                            is_image=True
+                                        )
+                                except Exception as _lut2_err:
+                                    print(f"Warning: RED Rec709 baseline extraction for LUT2 failed: {_lut2_err}", file=sys.stderr)
+                                finally:
+                                    if os.path.exists(_r3d_baseline_temp):
+                                        try: os.remove(_r3d_baseline_temp)
+                                        except: pass
+                            else:
+                                # ARRI/BRAW GRADED PATH: LUT2 grabs from proxy_path (already graded
+                                # by art-cmd embedded look: LogC4→Rec709), NOT from the ungraded
+                                # log still (which is pure LogC4 linear). Using the log still as
+                                # source causes the user LUT to be applied on top of raw log data,
+                                # producing a different result than LUT1 (where user LUT is applied
+                                # on top of art-cmd look). Both LUT1 and LUT2 must share the same
+                                # graded intermediate as source.
+                                res_lut2 = grab_still_from_proxy(
+                                    proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
+                                    start_tc=c_tc, fps=c_fps, clip_name=c_name,
+                                    scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
+                                    notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
+                                )
                             if res_lut2: stills["lut2"] = res_lut2
                     else:
                         # 1. Grab Log (No LUT)
