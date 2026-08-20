@@ -894,6 +894,13 @@ def cancel_ingest(job_id: str):
     state["cancel_requested"] = True
     return {"status": "Cancellation requested"}
 
+@app.get("/api/status/{job_id}")
+def get_job_status(job_id: str):
+    state = job_progress.get(job_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return state
+
 @app.post("/api/ingest")
 async def start_ingest(req: IngestRequest, background_tasks: BackgroundTasks):
     import uuid
@@ -3051,13 +3058,15 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                     brand = c.get("camera_brand")
                     card = brand if brand else "Unknown_Card"
                     
+            if clip_name:
+                if c.get("name") == clip_name or os.path.basename(c.get("ingested_path", "")) == clip_name:
+                    target_clips.append(c)
+                continue
+
             if selected_cards and card not in selected_cards:
                 prefix = data.get("project_metadata", {}).get("project_prefix") or data.get("project_metadata", {}).get("project_code", "")
                 if f"{prefix}_{card}" not in selected_cards and card.replace(f"{prefix}_", "") not in selected_cards:
                     continue
-                    
-            if clip_name and c.get("name") != clip_name and os.path.basename(c.get("ingested_path", "")) != clip_name:
-                continue
                 
             target_clips.append(c)
         
@@ -3139,6 +3148,18 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                             c[dict_k][k] = new_p
             
             input_path = c.get("ingested_path")
+            if input_path and not os.path.isabs(input_path):
+                input_path = os.path.join(dest_dir, input_path)
+            elif input_path and not os.path.exists(input_path):
+                # Try relative fallback from dest_dir
+                for cand in [
+                    os.path.join(dest_dir, "ingested_raw", card, os.path.basename(input_path)),
+                    os.path.join(dest_dir, "ingested_raw", card_folder, os.path.basename(input_path)),
+                    os.path.join(dest_dir, os.path.basename(input_path))
+                ]:
+                    if os.path.exists(cand):
+                        input_path = cand
+                        break
             if not input_path or not os.path.exists(input_path):
                 continue
                 
@@ -3161,15 +3182,24 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             
             is_image = False
             temp_jpg = os.path.join(still_base_path, f"{basename}_temp.jpg")
-            mid_frame = c.get("duration_frames", 0) // 2
+            r3d_log_temp = os.path.join(still_base_path, f"{basename}_r3d_log_temp.jpg")
+            r3d_baseline_temp = os.path.join(still_base_path, f"{basename}_r3d_baseline_temp.jpg")
+            
+            mid_frame = int(c.get("duration_frames", 0)) // 2 if c.get("duration_frames") else 0
             
             # For ARRI: extract raw (ungraded) still for Log view, but use proxy for graded stills.
             # The proxy already has art-cmd embedded look (LogC4→Rec709) applied, so LUT1/LUT2
             # stills must come from proxy_path to match what the user sees in playback.
             arri_log_src = None  # source for log still (ungraded ARRI raw frame)
+            r3d_log_src = None   # source for RED Log view (pure Log3G10)
+            r3d_baseline_src = None # source for RED LUT1 and LUT2 views (clean IPP2 Rec709)
+            
             existing_proxy = c.get("proxy_path") or c.get("proxy_path_symlink")
-            if existing_proxy and not os.path.exists(str(existing_proxy)):
-                existing_proxy = None
+            if existing_proxy:
+                if not os.path.isabs(existing_proxy):
+                    existing_proxy = os.path.join(dest_dir, existing_proxy)
+                if not os.path.exists(str(existing_proxy)):
+                    existing_proxy = None
             
             if is_arri:
                 from cli.transcoders.arri_wrapper import extract_arri_still
@@ -3180,8 +3210,6 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                         input_path = existing_proxy
                         is_image = False
                     else:
-                        # No proxy yet – fall back to raw frame (LUT stills won't perfectly match
-                        # playback, but this is the best we can do without re-transcoding)
                         input_path = temp_jpg
                         is_image = True
             elif is_braw:
@@ -3193,28 +3221,34 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                         is_image = True
                 except: pass
             elif is_r3d:
-                from cli.transcoders.red_wrapper import extract_single_frame
+                from cli.transcoders.red_wrapper import extract_single_frame as extract_r3d_frame
                 try:
-                    extract_single_frame(input_path, temp_jpg, mid_frame)
-                    if os.path.exists(temp_jpg):
-                        input_path = temp_jpg
-                        is_image = True
-                except: pass
+                    # 1. Pure RWG/Log3G10 for Log view
+                    extract_r3d_frame(input_path, r3d_log_temp, mid_frame, use_cst=False)
+                    if os.path.exists(r3d_log_temp):
+                        r3d_log_src = r3d_log_temp
+                    # 2. Clean IPP2 Rec709/BT.1886 baseline for LUT1 and LUT2
+                    extract_r3d_frame(input_path, r3d_baseline_temp, mid_frame, use_cst=True)
+                    if os.path.exists(r3d_baseline_temp):
+                        r3d_baseline_src = r3d_baseline_temp
+                except Exception as r3d_err:
+                    print(f"Warning: R3D frame extraction failed: {r3d_err}", file=sys.stderr)
             
             c_dur = float(c.get("duration_seconds") or 0.0)
             c_tc = c.get("start_tc") or c.get("timecode") or "00:00:00:00"
             c_fps = float(c.get("fps") or 24.0)
             c_name = c.get("name", "")
 
+            # 1. Log Still
+            log_source = r3d_log_src if r3d_log_src else (arri_log_src if arri_log_src else input_path)
+            log_is_img = True if (r3d_log_src or arri_log_src) else is_image
             res_log = grab_still_from_proxy(
-                # For ARRI: log still must come from ungraded raw frame (arri_log_src), not from
-                # the graded proxy. For all other cameras arri_log_src is None so input_path is used.
-                proxy_path=arri_log_src if arri_log_src else input_path,
+                proxy_path=log_source,
                 still_path=log_path, duration_seconds=c_dur,
                 start_tc=c_tc, fps=c_fps, clip_name=c_name,
                 scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                 notes=c.get("notes", ""), lut_path=None, output_suffix="Log",
-                is_image=True if arri_log_src else is_image
+                is_image=log_is_img
             )
             if res_log: stills["log"] = res_log
             
@@ -3227,11 +3261,13 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             lut_to_use = lut if lut else card_lut
             clean_lut1 = clean_ffmpeg_lut(lut_to_use, dest_dir) if lut_to_use else None
             if clean_lut1:
+                lut1_source = r3d_baseline_src if r3d_baseline_src else input_path
+                lut1_is_img = True if r3d_baseline_src else is_image
                 res_lut1 = grab_still_from_proxy(
-                    proxy_path=input_path, still_path=log_path, duration_seconds=c_dur,
+                    proxy_path=lut1_source, still_path=log_path, duration_seconds=c_dur,
                     start_tc=c_tc, fps=c_fps, clip_name=c_name,
                     scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                    notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1", is_image=is_image
+                    notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1", is_image=lut1_is_img
                 )
                 if res_lut1: stills["lut1"] = res_lut1
                 if os.path.exists(clean_lut1) and clean_lut1 != lut_to_use:
@@ -3240,15 +3276,23 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                 
             clean_lut2 = clean_ffmpeg_lut(lut2, dest_dir) if lut2 else None
             if clean_lut2:
+                lut2_source = r3d_baseline_src if r3d_baseline_src else input_path
+                lut2_is_img = True if r3d_baseline_src else is_image
                 res_lut2 = grab_still_from_proxy(
-                    proxy_path=input_path, still_path=log_path, duration_seconds=c_dur,
+                    proxy_path=lut2_source, still_path=log_path, duration_seconds=c_dur,
                     start_tc=c_tc, fps=c_fps, clip_name=c_name,
                     scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                    notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2", is_image=is_image
+                    notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2", is_image=lut2_is_img
                 )
                 if res_lut2: stills["lut2"] = res_lut2
                 if os.path.exists(clean_lut2) and clean_lut2 != lut2:
                     try: os.remove(clean_lut2)
+                    except: pass
+            
+            # Clean up temporary extracted frames
+            for temp_f in [temp_jpg, r3d_log_temp, r3d_baseline_temp]:
+                if os.path.exists(temp_f):
+                    try: os.remove(temp_f)
                     except: pass
                 
             if lut_to_use:

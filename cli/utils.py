@@ -202,7 +202,23 @@ def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template=None):
 
 
 def clean_ffmpeg_lut(lut_path, dest_dir=None):
-    if not lut_path or not os.path.exists(lut_path):
+    if not lut_path:
+        return None
+    # Resolve relative LUT path
+    if not os.path.isabs(lut_path):
+        luts_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs") if sys.platform.startswith("darwin") else os.path.expanduser("~/Videos/LoaderFlow_LUTs")
+        cand1 = os.path.join(luts_dir, lut_path)
+        if os.path.exists(cand1):
+            lut_path = cand1
+        elif dest_dir:
+            cand2 = os.path.join(dest_dir, lut_path)
+            cand3 = os.path.join(dest_dir, "LUTs", lut_path)
+            if os.path.exists(cand2):
+                lut_path = cand2
+            elif os.path.exists(cand3):
+                lut_path = cand3
+
+    if not os.path.exists(lut_path):
         return None
     try:
         import uuid
