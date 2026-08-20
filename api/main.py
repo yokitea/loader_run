@@ -629,19 +629,67 @@ def list_fs(path: str = ""):
         
     try:
         items = []
+        current_project_info = None
+        
+        # Check if current path itself is a LoaderFlow project
+        if path and os.path.exists(path):
+            current_meta_file = os.path.join(path, "metadata.json")
+            if os.path.exists(current_meta_file):
+                try:
+                    c_data = load_metadata_safe(path, "metadata.json")
+                    c_pm = c_data.get("project_metadata", {})
+                    c_clips = c_data.get("clips", [])
+                    current_project_info = {
+                        "is_project": True,
+                        "title": c_pm.get("project_title") or os.path.basename(path),
+                        "type": c_pm.get("project_type", "movie"),
+                        "director": c_pm.get("director", ""),
+                        "dop": c_pm.get("dop", ""),
+                        "shoot_date": c_pm.get("shoot_date", ""),
+                        "clips_count": len(c_clips)
+                    }
+                except Exception:
+                    pass
+
         for entry in os.scandir(path):
             is_dir = entry.is_dir()
+            item_project_info = None
+            if is_dir:
+                item_meta_file = os.path.join(entry.path, "metadata.json")
+                if os.path.exists(item_meta_file):
+                    try:
+                        i_data = load_metadata_safe(entry.path, "metadata.json")
+                        i_pm = i_data.get("project_metadata", {})
+                        i_clips = i_data.get("clips", [])
+                        item_project_info = {
+                            "is_project": True,
+                            "title": i_pm.get("project_title") or entry.name,
+                            "type": i_pm.get("project_type", "movie"),
+                            "director": i_pm.get("director", ""),
+                            "dop": i_pm.get("dop", ""),
+                            "shoot_date": i_pm.get("shoot_date", ""),
+                            "clips_count": len(i_clips)
+                        }
+                    except Exception:
+                        pass
+
             items.append({
                 "name": entry.name,
                 "path": entry.path.replace('\\', '/'),
-                "is_dir": is_dir
+                "is_dir": is_dir,
+                "project_info": item_project_info
             })
         
-        # Sort directories first
-        items.sort(key=lambda x: (not x["is_dir"], x["name"].lower()))
+        # Sort directories first, projects with priority
+        items.sort(key=lambda x: (not x["is_dir"], not (x.get("project_info") is not None), x["name"].lower()))
         
         parent = os.path.dirname(path) if path.strip('/\\') != "" else ""
-        return {"current_path": path.replace('\\', '/'), "parent_path": parent.replace('\\', '/'), "items": items}
+        return {
+            "current_path": path.replace('\\', '/'), 
+            "parent_path": parent.replace('\\', '/'), 
+            "items": items,
+            "current_project": current_project_info
+        }
     except Exception as e:
         raise HTTPException(status_code=403, detail=str(e))
 
