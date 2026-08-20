@@ -2576,10 +2576,20 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                                     if os.path.exists(_braw_baseline_temp):
                                         try: os.remove(_braw_baseline_temp)
                                         except: pass
-                            else:
-                                # ARRI / Standard video: LUT2 grabs from proxy_path
+                            elif is_arri_file(input_path):
+                                # ARRI: proxy_path holds the graded look; grab still
                                 res_lut2 = grab_still_from_proxy(
                                     proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
+                                    start_tc=c_tc, fps=c_fps, clip_name=c_name,
+                                    scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
+                                    notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
+                                )
+                            else:
+                                # Standard video (Sony, Canon, Panasonic, DJI, etc.):
+                                # Extract LUT2 directly from original input_path to ensure LUT2 is an
+                                # independent alternative look, NEVER stacked on top of LUT1-graded proxy.
+                                res_lut2 = grab_still_from_proxy(
+                                    proxy_path=input_path, still_path=log_path, duration_seconds=c_dur,
                                     start_tc=c_tc, fps=c_fps, clip_name=c_name,
                                     scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                                     notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"

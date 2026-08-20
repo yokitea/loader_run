@@ -789,8 +789,6 @@ def extract_quick_thumbnail(video_path, still_path, duration_seconds, camera_bra
             still_path = f"{base}.jpg"
             
             vf_filter = "scale=640:-1"
-            if camera_brand == "DJI":
-                vf_filter += ",curves=m='0/0.05 0.2/0.1 0.4/0.3 0.6/0.6 0.8/0.85 1/1'"
             
             # Try multiple seek times as fallback
             seek_times = [middle_time]
