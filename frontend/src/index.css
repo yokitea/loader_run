@@ -773,6 +773,11 @@ input[type="radio"]:checked::before {
 }
 
 /* Report Iframe Container */
+iframe {
+  background-color: #121214 !important;
+  color-scheme: dark;
+}
+
 .iframe-container {
   width: 100%;
   height: calc(100vh - 4rem);

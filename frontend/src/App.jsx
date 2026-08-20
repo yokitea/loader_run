@@ -817,6 +817,8 @@ function App() {
   const [dailyReportDate, setDailyReportDate] = useState(() => new Date().toISOString().split('T')[0])
   const [dailyReportEpisode, setDailyReportEpisode] = useState('')
   const [dailyReportLoading, setDailyReportLoading] = useState(false)
+  const [reportIframeLoaded, setReportIframeLoaded] = useState(false)
+  const [galleryIframeLoaded, setGalleryIframeLoaded] = useState(false)
 
   const [currentPreviewFile, setCurrentPreviewFile] = useState('shoot_list_report.html')
 
@@ -835,6 +837,7 @@ function App() {
       });
       const data = await res.json();
       if (data.file) {
+        setReportIframeLoaded(false);
         setCurrentPreviewFile(data.file);
         setReportCacheBuster(Date.now());
       }
@@ -845,7 +848,7 @@ function App() {
 
   useEffect(() => {
     refreshHtmlReport();
-  }, [reportPreviewType, dailyReportEpisode, dailyReportDate, destDir, projectType, activeTab]);
+  }, [reportPreviewType, dailyReportEpisode, dailyReportDate, destDir, projectType]);
   const [aboutOpen, setAboutOpen] = useState(false)
   const [aboutTab, setAboutTab] = useState('info')
   const [trialStatus, setTrialStatus] = useState({ days_remaining: 30, expired: false })
@@ -5494,11 +5497,24 @@ function App() {
                 </div>
               )}
 
-              <iframe
-                src={'http://127.0.0.1:8000/api/workspace/' + btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_') + '/' + (currentPreviewFile.includes('/') ? currentPreviewFile : (currentPreviewFile.endsWith('.html') ? 'reports/HTML/' + currentPreviewFile : 'reports/' + currentPreviewFile)) + '?t=' + reportCacheBuster}
-                className="iframe-container" style={{ width: "100%", flex: 1, border: "none", background: "#121214", colorScheme: "dark" }}
-                title="Shoot List"
-              />
+              <div style={{ position: 'relative', width: '100%', flex: 1, display: 'flex', flexDirection: 'column', background: '#121214', overflow: 'hidden' }}>
+                {!reportIframeLoaded && (
+                  <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#121214', zIndex: 2, color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                      <span className="spinner" style={{ width: '16px', height: '16px' }} />
+                      <span>Loading report preview...</span>
+                    </div>
+                  </div>
+                )}
+                <iframe
+                  src={'http://127.0.0.1:8000/api/workspace/' + btoa(unescape(encodeURIComponent(destDir))).replace(/\+/g, '-').replace(/\//g, '_') + '/' + (currentPreviewFile.includes('/') ? currentPreviewFile : (currentPreviewFile.endsWith('.html') ? 'reports/HTML/' + currentPreviewFile : 'reports/' + currentPreviewFile)) + '?t=' + reportCacheBuster}
+                  className="iframe-container"
+                  allowTransparency="true"
+                  onLoad={() => setReportIframeLoaded(true)}
+                  style={{ width: "100%", flex: 1, border: "none", background: "#121214", colorScheme: "dark", opacity: reportIframeLoaded ? 1 : 0, transition: "opacity 0.25s ease-in-out" }}
+                  title="Shoot List"
+                />
+              </div>
 
             </div>
           ) : (
@@ -5554,7 +5570,7 @@ function App() {
                       btn.style.backgroundColor = '';
                       btn.style.color = '';
                     } else {
-                      const url = `http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}${galleryEpisode ? '&ep=' + galleryEpisode : ''}`;
+                      const url = `http://127.0.0.1:8000/api/workspace/${btoa(unescape(encodeURIComponent(destDir))).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}${galleryEpisode ? '&ep=' + galleryEpisode : ''}`;
                       if (window.pywebview && window.pywebview.api) {
                         window.pywebview.api.open_gallery_external(url);
                       }
@@ -5566,11 +5582,24 @@ function App() {
                   }} style={{ fontSize: '11px', padding: '3px 8px' }}>🖥️ External Monitor</button>
                 </div>
 
-                <iframe 
-                  src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}${galleryEpisode ? '&ep=' + galleryEpisode : ''}`} 
-                  className="iframe-container" style={{ width: "100%", height: "100%", flex: 1, minHeight: 0, border: "none", display: "block", background: "#121214", colorScheme: "dark" }} 
-                  title="Gallery"
-                />
+                <div style={{ position: 'relative', width: '100%', height: '100%', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: '#121214', overflow: 'hidden' }}>
+                  {!galleryIframeLoaded && (
+                    <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#121214', zIndex: 2, color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                        <span className="spinner" style={{ width: '16px', height: '16px' }} />
+                        <span>Loading gallery preview...</span>
+                      </div>
+                    </div>
+                  )}
+                  <iframe 
+                    src={`http://127.0.0.1:8000/api/workspace/${btoa(unescape(encodeURIComponent(destDir))).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}${galleryEpisode ? '&ep=' + galleryEpisode : ''}`} 
+                    className="iframe-container"
+                    allowTransparency="true"
+                    onLoad={() => setGalleryIframeLoaded(true)}
+                    style={{ width: "100%", height: "100%", flex: 1, minHeight: 0, border: "none", display: "block", background: "#121214", colorScheme: "dark", opacity: galleryIframeLoaded ? 1 : 0, transition: "opacity 0.25s ease-in-out" }} 
+                    title="Gallery"
+                  />
+                </div>
               </div>
             )
           })() : (
