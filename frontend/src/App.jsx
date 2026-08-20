@@ -3410,10 +3410,10 @@ function App() {
           <div style={{ textAlign: 'center', marginBottom: '10px', color: licenseStatus?.is_licensed ? '#10b981' : '#f97316', fontSize: '11px', fontWeight: '800', letterSpacing: '1px' }}>
             {licenseStatus?.is_licensed ? "LOADERFLOW PRO" : `TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`}
           </div>
-          <button id="btn-about" onClick={() => setAboutOpen(true)} className="btn btn-secondary" style={{ width: '100%', marginBottom: '8px', background: '#27272a', color: '#d4d4d8', border: '1px solid #3f3f46', padding: '0.5rem', fontSize: '0.75rem', letterSpacing: '1px', fontWeight: 'bold' }}>
+          <button id="btn-about" onClick={() => setAboutOpen(true)} className="btn btn-about-sidebar" style={{ width: '100%', marginBottom: '8px', padding: '0.55rem', fontSize: '0.75rem', letterSpacing: '1px', fontWeight: 'bold' }}>
             ABOUT LOADERFLOW
           </button>
-          <button onClick={handleQuit} className="btn btn-danger" style={{ width: '100%', marginBottom: '0', background: '#262626', color: '#9ca3af', border: '1px solid #374151', padding: '0.5rem', fontSize: '0.75rem', letterSpacing: '1px' }}>
+          <button onClick={handleQuit} className="btn btn-quit-sidebar" style={{ width: '100%', marginBottom: '0', padding: '0.55rem', fontSize: '0.75rem', letterSpacing: '1px', fontWeight: 'bold' }}>
             ⏻ QUIT APP
           </button>
         </div>
@@ -5330,18 +5330,18 @@ function App() {
         )}
 
         {activeTab === 3 && (
-          <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
+          <div style={{ display: activeTab === 3 ? 'flex' : 'none', flexDirection: 'column', height: '100%', overflow: 'hidden', background: '#121214' }}>
             {/* Sub-tab selection for Report vs Gallery */}
             <div style={{ flexShrink: 0, background: 'var(--panel-bg)', borderBottom: '1px solid var(--border-color)', display: 'flex', gap: '0.5rem', padding: '0 2.5rem' }}>
               <button onClick={() => setReportPreviewType('global')} style={{ padding: '0.75rem 1.5rem', background: reportPreviewType !== 'gallery' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: reportPreviewType !== 'gallery' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: reportPreviewType !== 'gallery' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>REPORT TABLE</button>
               <button onClick={() => setReportPreviewType('gallery')} style={{ padding: '0.75rem 1.5rem', background: reportPreviewType === 'gallery' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: reportPreviewType === 'gallery' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: reportPreviewType === 'gallery' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>GALLERY VIEW</button>
             </div>
             
-            <div style={{ flex: 1, minHeight: 0, overflow: reportPreviewType === 'gallery' ? 'hidden' : 'auto', display: 'flex', flexDirection: 'column' }}>
+            <div style={{ flex: 1, minHeight: 0, overflow: reportPreviewType === 'gallery' ? 'hidden' : 'auto', display: 'flex', flexDirection: 'column', background: '#121214' }}>
             
-            <div style={{ display: reportPreviewType !== 'gallery' ? 'block' : 'none', height: '100%' }}>
+            <div style={{ display: reportPreviewType !== 'gallery' ? 'block' : 'none', height: '100%', background: '#121214' }}>
           {reportsAvailable ? (
-            <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
+            <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column', background: '#121214' }}>
               {/* ── REPORT READINESS SCORECARD ── */}
               {(() => {
                 const total = clips.length;
@@ -5364,13 +5364,11 @@ function App() {
                   c.still_path || c.ingest_still_path || c.preview_still_path
                 ).length;
                 
-                const pct = (count) => Math.round(count / n * 100);
                 const allOk = (withScene === n && withShot === n && withRating === n &&
                   (projectType !== 'series' || withEpisode === n));
                 
                 const accent = 'var(--accent)';
                 const green  = '#04d361';
-                const red    = '#ff4444';
                 const muted  = 'var(--text-muted)';
                 
                 const Chip = ({ label, count, total: t, required }) => {
@@ -5379,25 +5377,31 @@ function App() {
                   const bg = ok ? 'rgba(4,211,97,0.08)' : required ? 'rgba(251,168,74,0.1)' : 'rgba(168,168,179,0.05)';
                   const border = ok ? 'rgba(4,211,97,0.3)' : required ? 'rgba(251,168,74,0.35)' : 'rgba(168,168,179,0.15)';
                   return (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: bg, border: `1px solid ${border}`, borderRadius: '20px', padding: '3px 10px', fontSize: '11.5px', fontWeight: 600, color }}>
-                      <span>{ok ? '✅' : required ? '⚠️' : '○'}</span>
-                      <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>{label}</span>
-                      <span style={{ color }}>{count}/{t}</span>
-                      {!ok && required && <span style={{ color: muted, fontWeight: 400 }}>({t - count} missing)</span>}
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.25rem 0.6rem', borderRadius: '4px', background: bg, border: `1px solid ${border}`, fontSize: '0.75rem', fontWeight: 600, color }}>
+                      <span>{label}:</span>
+                      <span>{count}/{t}</span>
+                      {ok ? '✓' : ''}
                     </div>
                   );
                 };
                 
                 return (
-                  <div style={{ marginBottom: '0.75rem', padding: '0.6rem 1rem', background: allOk ? 'rgba(4,211,97,0.06)' : 'rgba(251,168,74,0.06)', border: `1px solid ${allOk ? 'rgba(4,211,97,0.25)' : 'rgba(251,168,74,0.3)'}`, borderRadius: '8px', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                    <span style={{ fontSize: '11px', fontWeight: 700, color: allOk ? green : accent, textTransform: 'uppercase', letterSpacing: 1, marginRight: '4px', whiteSpace: 'nowrap' }}>
-                      {allOk ? '✅ Report Ready' : '⚠️ Check Data'}
+                  <div style={{ margin: '0 0 1rem 0', padding: '0.75rem 1rem', background: '#1c1c1e', border: `1px solid ${allOk ? 'rgba(4,211,97,0.35)' : 'var(--border-color)'}`, borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.5px', color: allOk ? green : accent, textTransform: 'uppercase' }}>
+                        {allOk ? '✓ Metadata Complete' : '⚠️ Pending Metadata'}
+                      </span>
+                      {projectType === 'series' && (
+                        <Chip label="Episode" count={withEpisode} total={n} required />
+                      )}
+                      <Chip label="Scene" count={withScene} total={n} required />
+                      <Chip label="Shot" count={withShot} total={n} required />
+                      <Chip label="Rating" count={withRating} total={n} />
+                      <Chip label="Thumb" count={withThumb} total={n} />
+                    </div>
+                    <span style={{ fontSize: '0.7rem', color: muted, fontFamily: 'monospace' }}>
+                      {scopedClips.length} clips in scope
                     </span>
-                    {projectType === 'series' && <Chip label="Episode" count={withEpisode} total={n} required={true} />}
-                    <Chip label="Scene"   count={withScene}  total={n} required={true}  />
-                    <Chip label="Shot"    count={withShot}   total={n} required={false} />
-                    <Chip label="Rating"  count={withRating} total={n} required={true}  />
-                    <Chip label="Thumbnail" count={withThumb} total={n} required={false} />
                   </div>
                 );
               })()}
@@ -5407,47 +5411,43 @@ function App() {
                 
                 {/* Left: Preview Selector & Quick Filters */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexShrink: 0 }}>
-                  <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: 0.5, whiteSpace: 'nowrap' }}>Preview:</span>
                   <select 
-                    value={reportPreviewType} 
-                    onChange={(e) => setReportPreviewType(e.target.value)}
+                    value={currentPreviewFile} 
+                    onChange={(e) => setCurrentPreviewFile(e.target.value)}
                     style={{ padding: '0.38rem 0.65rem', borderRadius: '4px', background: '#1c1c1e', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem', fontWeight: 600 }}
                   >
-                    <option value="global">1. Global Report (By Card)</option>
-                    <option value="editor">2. Editor Report (By Scene)</option>
-                    <option value="daily">3. Daily Report (By Date)</option>
+                    <optgroup label="📋 HTML Reports">
+                      <option value="reports/HTML/shoot_list_report.html">Shoot List (HTML)</option>
+                      <option value="reports/HTML/editor_scene_report.html">Editor Scene (HTML)</option>
+                    </optgroup>
+                    <optgroup label="📑 PDF Reports">
+                      <option value="reports/PDF/DIT_Camera_Report.pdf">DIT Camera Report (PDF)</option>
+                      <option value="reports/PDF/Editor_Scene_Report.pdf">Editor Scene Report (PDF)</option>
+                    </optgroup>
                   </select>
 
-                  {reportPreviewType === 'daily' && (
-                    <input
-                      type="date"
-                      value={dailyReportDate}
-                      onClick={(e) => { if(e.target.showPicker) e.target.showPicker(); }}
-                      onChange={e => setDailyReportDate(e.target.value)}
-                      style={{ background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.38rem 0.5rem', fontSize: '0.82rem', colorScheme: 'dark' }}
-                    />
+                  {/* Filter Per-Episode (Series Mode) */}
+                  {projectType === 'series' && (
+                    <select
+                      value={dailyReportEpisode}
+                      onChange={e => {
+                        const ep = e.target.value;
+                        setDailyReportEpisode(ep);
+                        handleEpisodeReportFilter(ep);
+                      }}
+                      style={{ background: '#1c1c1e', color: dailyReportEpisode ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${dailyReportEpisode ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.4rem 0.75rem', fontWeight: dailyReportEpisode ? 700 : 400, minWidth: '160px', fontSize: '12px' }}
+                    >
+                      <option value="">🎬 All Episodes</option>
+                      {Array.from(new Set(clips.map(c => c.episode).filter(Boolean))).sort().map(ep => (
+                        <option key={ep} value={ep}>📺 Episode {ep}</option>
+                      ))}
+                    </select>
                   )}
-                  
-                  {projectType === 'series' && (() => {
-                    const allEpisodes = Array.from(new Set(clips.map(c => c.episode).filter(Boolean))).sort();
-                    return (
-                      <select
-                        value={dailyReportEpisode}
-                        onChange={e => setDailyReportEpisode(e.target.value)}
-                        style={{ background: '#1c1c1e', color: dailyReportEpisode ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${dailyReportEpisode ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.38rem 0.5rem', fontSize: '0.82rem', fontWeight: dailyReportEpisode ? 700 : 400 }}
-                      >
-                        <option value="">All Episodes</option>
-                        {allEpisodes.map(ep => (
-                          <option key={ep} value={ep}>📺 Ep {ep}</option>
-                        ))}
-                      </select>
-                    );
-                  })()}
 
                   <button 
                     className="btn btn-primary"
                     onClick={handleGenerateReportPDF}
-                    disabled={dailyReportLoading || (reportPreviewType === 'daily' && !dailyReportDate)}
+                    disabled={dailyReportLoading}
                     style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700, padding: '0.4rem 1rem', background: 'var(--accent)', color: '#000', fontSize: '0.82rem', whiteSpace: 'nowrap' }}
                   >
                     <FileText size={15} />
@@ -5460,23 +5460,16 @@ function App() {
                   <select 
                     onChange={(e) => {
                       const val = e.target.value;
-                      if (val === 'html') {
-                        const relPath = currentPreviewFile.includes('/') ? currentPreviewFile : `reports/${currentPreviewFile}`;
-                        const iframeUrl = 'http://127.0.0.1:8000/api/workspace/' + btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_') + '/' + relPath;
-                        window.open(iframeUrl, '_blank');
-                      }
-                      else if (val === 'folder') handleOpenReport('root_folder');
-                      else if (val === 'flashdisk') openPicker('export_reports_dest');
-                      else if (val === 'fcp') openPicker('fcp_export');
-                      else if (val === 'davinci') handleResolve();
-                      else if (val === 'mnc_delivery') setShowDeliveryModal(true);
+                      if (!val) return;
+                      if (val === 'folder') handleOpenReport('root_folder');
+                      else if (val === 'flashdisk') setShowDeliveryModal(true);
+                      else if (val === 'fcp') handleOpenReport('fcpxml');
+                      else if (val === 'davinci') handleOpenReport('davinci');
                       e.target.value = '';
                     }}
                     style={{ padding: '0.38rem 0.65rem', borderRadius: '4px', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem' }}
                   >
                     <option value="">⚙️ Export Metadata...</option>
-                    <option value="mnc_delivery">Export Files (Follow Active Report)</option>
-                    <option value="html">Open External View (Browser)</option>
                     <option value="folder">Open Folder in Finder</option>
                     <option value="flashdisk">Copy to Flashdisk/Drive</option>
                     <option value="fcp">Export to Premiere / FCP (XML)</option>
@@ -5503,32 +5496,25 @@ function App() {
 
               <iframe
                 src={'http://127.0.0.1:8000/api/workspace/' + btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_') + '/' + (currentPreviewFile.includes('/') ? currentPreviewFile : (currentPreviewFile.endsWith('.html') ? 'reports/HTML/' + currentPreviewFile : 'reports/' + currentPreviewFile)) + '?t=' + reportCacheBuster}
-                className="iframe-container" style={{ width: "100%", flex: 1, border: "none" }}
+                className="iframe-container" style={{ width: "100%", flex: 1, border: "none", background: "#121214", colorScheme: "dark" }}
                 title="Shoot List"
               />
 
             </div>
           ) : (
-            <div className="panel">
+            <div className="panel" style={{ background: '#121214' }}>
               <p className="text-muted font-mono">NO REPORT AVAILABLE. PLEASE CONFIRM METADATA IN SHOOT LIST FIRST.</p>
             </div>
           )}
         </div>
 
-        <div style={{ display: reportPreviewType === 'gallery' ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' }}>
+        <div style={{ display: reportPreviewType === 'gallery' ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0, height: '100%', overflow: 'hidden', background: '#121214' }}>
           {reportsAvailable ? (() => {
             const allEpisodes = projectType === 'series'
               ? Array.from(new Set(clips.map(c => c.episode).filter(Boolean))).sort()
               : [];
 
             const galleryRelPath = 'reports/HTML/gallery_report.html';
-            const galleryReportType = 'html_gallery';
-            
-            // Missing stills warning
-            const clipsWithStills = clips.filter(c => 
-              (c.still_paths && Object.keys(c.still_paths).length > 0) || c.still_path || c.ingest_still_path || c.preview_still_path
-            ).length;
-            const stillsMissing = clips.length > 0 && clipsWithStills / clips.length < 0.5;
             
             const handleGalleryEpisodeChange = (newEp) => {
               setGalleryEpisode(newEp);
@@ -5539,10 +5525,10 @@ function App() {
             };
 
             return (
-              <div className="tab-pane active" style={{ flex: 1, minHeight: 0, height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: 0 }}>
+              <div className="tab-pane active" style={{ flex: 1, minHeight: 0, height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: 0, background: '#121214' }}>
                 
                 {/* Toolbar: episode filter + controls */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', padding: '0.35rem 1.5rem', flexShrink: 0, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', padding: '0.35rem 1.5rem', flexShrink: 0, flexWrap: 'wrap', background: 'var(--panel-bg)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                     {allEpisodes.length > 0 && (
                       <select
@@ -5555,11 +5541,6 @@ function App() {
                           <option key={ep} value={ep}>📺 Episode {ep}</option>
                         ))}
                       </select>
-                    )}
-                    {stillsMissing && (
-                      <div style={{ background: 'rgba(251,168,74,0.12)', border: '1px solid var(--accent)', borderRadius: '6px', padding: '3px 10px', color: 'var(--accent)', fontSize: '11px', fontWeight: 600 }}>
-                        ⚠️ {clips.length - clipsWithStills}/{clips.length} clip(s) missing thumbnail — run Transcode
-                      </div>
                     )}
                   </div>
                   <button id="btn-ext-monitor" className="btn btn-secondary" onClick={(e) => {
@@ -5576,8 +5557,6 @@ function App() {
                       const url = `http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}${galleryEpisode ? '&ep=' + galleryEpisode : ''}`;
                       if (window.pywebview && window.pywebview.api) {
                         window.pywebview.api.open_gallery_external(url);
-                      } else {
-                        handleOpenReport(galleryReportType);
                       }
                       btn.classList.add('active-ext');
                       btn.innerHTML = '🖥️ External Monitor';
@@ -5589,7 +5568,7 @@ function App() {
 
                 <iframe 
                   src={`http://127.0.0.1:8000/api/workspace/${btoa(destDir).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}${galleryEpisode ? '&ep=' + galleryEpisode : ''}`} 
-                  className="iframe-container" style={{ width: "100%", height: "100%", flex: 1, minHeight: 0, border: "none", display: "block" }} 
+                  className="iframe-container" style={{ width: "100%", height: "100%", flex: 1, minHeight: 0, border: "none", display: "block", background: "#121214", colorScheme: "dark" }} 
                   title="Gallery"
                 />
               </div>

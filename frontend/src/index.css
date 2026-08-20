@@ -777,10 +777,58 @@ input[type="radio"]:checked::before {
   width: 100%;
   height: calc(100vh - 4rem);
   min-height: 600px;
-  background: transparent;
+  background: #121214 !important;
+  color-scheme: dark;
   border-radius: 2px;
   overflow: hidden;
   border: none;
+}
+
+/* Sidebar Footer Action Buttons */
+.btn-about-sidebar {
+  background: #27272a;
+  color: #d4d4d8;
+  border: 1px solid #3f3f46;
+  border-radius: 4px;
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.btn-about-sidebar:hover {
+  background: #3f3f46;
+  color: #ffffff;
+  border-color: #fba84a;
+  box-shadow: 0 0 12px rgba(251, 168, 74, 0.35);
+  transform: translateY(-1px);
+}
+
+.btn-about-sidebar:active {
+  transform: translateY(0);
+  background: #27272a;
+}
+
+.btn-quit-sidebar {
+  background: #262626;
+  color: #9ca3af;
+  border: 1px solid #374151;
+  border-radius: 4px;
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.btn-quit-sidebar:hover {
+  background: #381212;
+  color: #fca5a5;
+  border-color: #ef4444;
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.4);
+  transform: translateY(-1px);
+}
+
+.btn-quit-sidebar:active {
+  transform: translateY(0);
+  background: #262626;
 }
 
 /* Custom Scrollbars */

@@ -423,6 +423,7 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
     <meta charset="UTF-8">
     <title>LoaderFlow - Editor Scene Report</title>
     <style>
+        html { background-color: #121214; color-scheme: dark; }
         body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background-color: #121214; color: #e1e1e6; margin: 0; padding: 24px; }
         ::-webkit-scrollbar { width: 10px; height: 10px; }
         ::-webkit-scrollbar-track { background: #121214; }
@@ -824,6 +825,7 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
     <meta charset="UTF-8">
     <title>LoaderFlow - Shoot List Report</title>
     <style>
+        html { background-color: #121214; color-scheme: dark; }
         body {
             font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
             background-color: #121214;
@@ -1976,6 +1978,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             --text-muted: #a8a8b3;
             --accent-gold: #fba84a;
         }
+        html { background-color: #121214; color-scheme: dark; }
         body {
             font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
             background-color: var(--bg-dark);
