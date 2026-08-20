@@ -535,22 +535,38 @@ function App() {
     let bg = 'rgba(56, 189, 248, 0.12)'
     let border = 'rgba(56, 189, 248, 0.3)'
     let icon = '⚡'
+    let label = info.protocol
     
-    if (info.protocol === 'USB') {
+    if (info.protocol === 'USB' && !info.is_internal) {
       color = '#fbbf24'
       bg = 'rgba(251, 191, 36, 0.12)'
       border = 'rgba(251, 191, 36, 0.3)'
       icon = '🔌'
-    } else if (info.protocol === 'SATA' || info.is_internal) {
+      label = 'USB'
+    } else if (info.is_internal || info.protocol === 'SATA' || info.protocol === 'PCI-Express') {
       color = '#34d399'
       bg = 'rgba(52, 211, 153, 0.12)'
       border = 'rgba(52, 211, 153, 0.3)'
       icon = '💾'
+      if (info.protocol === 'SATA') {
+        label = info.is_ssd ? 'SATA SSD' : 'SATA'
+      } else if (info.protocol === 'PCI-Express') {
+        label = 'NVMe PCIe'
+      } else {
+        label = info.is_internal ? 'INTERNAL' : info.protocol
+      }
     } else if (info.protocol === 'Network') {
       color = '#a78bfa'
       bg = 'rgba(167, 139, 250, 0.12)'
       border = 'rgba(167, 139, 250, 0.3)'
       icon = '🌐'
+      label = 'Network'
+    } else if (info.protocol === 'Thunderbolt') {
+      color = '#38bdf8'
+      bg = 'rgba(56, 189, 248, 0.12)'
+      border = 'rgba(56, 189, 248, 0.3)'
+      icon = '⚡'
+      label = 'Thunderbolt'
     }
     
     return (
@@ -567,8 +583,8 @@ function App() {
         background: bg,
         border: `1px solid ${border}`,
         marginLeft: '6px'
-      }} title={`${info.media_name || 'Storage'} (${info.protocol})`}>
-        <span>{icon}</span> {info.protocol}
+      }} title={`${info.media_name || 'Storage'} (${info.protocol}, ${info.is_internal ? 'Internal Bus' : 'External Device'})`}>
+        <span>{icon}</span> {label}
       </span>
     )
   }
@@ -2186,6 +2202,9 @@ function App() {
         setClips(data.clips || [])
         if (data.project_metadata) {
           setProjectTitle(data.project_metadata.project_title || '')
+          const loadedPrefix = data.project_metadata.project_prefix || data.project_metadata.project_code || ''
+          setProjectPrefix(loadedPrefix)
+          localStorage.setItem("projectPrefix", loadedPrefix)
           setProjectType(data.project_metadata.project_type || 'movie')
           setEpisode(data.project_metadata.episode || '')
           setDirector(data.project_metadata.director || '')
@@ -3679,9 +3698,15 @@ function App() {
                       const safeTitle = projectCode ? `${projectCode}_${projectTitle.replace(/ /g, '_')}` : projectTitle.replace(/ /g, '_')
                       let p = destDir
                       
-                      const parts = p.split('/')
-                      const lastPart = parts[parts.length - 1]
-                      if (lastPart !== safeTitle) {
+                      const parts = p.split('/').filter(Boolean)
+                      const lastPart = parts[parts.length - 1] || ''
+                      const cleanTitle = projectTitle.replace(/ /g, '_')
+                      const isAlreadyProjectFolder = (
+                        lastPart === safeTitle || 
+                        lastPart.toLowerCase().includes(cleanTitle.toLowerCase()) || 
+                        (projectCode && lastPart.startsWith(projectCode))
+                      )
+                      if (!isAlreadyProjectFolder) {
                         p += `/${safeTitle}`
                       }
                       

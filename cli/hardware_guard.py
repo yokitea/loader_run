@@ -11,6 +11,12 @@ import subprocess
 import plistlib
 from typing import Dict, List, Any, Optional
 
+def _resolve_mount_point(path: str) -> str:
+    cur = os.path.abspath(path)
+    while not os.path.ismount(cur) and os.path.dirname(cur) != cur:
+        cur = os.path.dirname(cur)
+    return cur
+
 def get_drive_bus_info(path: str) -> Dict[str, Any]:
     """
     Inspects hardware bus protocol (USB, Thunderbolt, PCIe, SATA) for a given folder/drive path.
@@ -36,8 +42,9 @@ def get_drive_bus_info(path: str) -> Dict[str, Any]:
 
     if sys.platform == "darwin":
         try:
-            # diskutil info -plist <path> executes in ~10ms
-            out = subprocess.check_output(["diskutil", "info", "-plist", real_path], stderr=subprocess.DEVNULL)
+            mount_point = _resolve_mount_point(real_path)
+            # diskutil info -plist <mount_point> executes in ~10ms
+            out = subprocess.check_output(["diskutil", "info", "-plist", mount_point], stderr=subprocess.DEVNULL)
             d = plistlib.loads(out)
             
             raw_protocol = str(d.get("BusProtocol", "")).strip()
@@ -55,37 +62,40 @@ def get_drive_bus_info(path: str) -> Dict[str, Any]:
                 protocol = "Network"
             elif raw_protocol:
                 protocol = raw_protocol
+            elif bool(d.get("Internal", False)):
+                protocol = "Internal"
                 
             is_internal = bool(d.get("Internal", False))
+            is_ssd = bool(d.get("SolidState", False))
             media_name = str(d.get("MediaName", "")).strip() or str(d.get("VolumeName", "")).strip()
             device_node = str(d.get("DeviceNode", "")).strip()
             parent_disk = str(d.get("ParentWholeDisk", "")).strip() or str(d.get("DeviceIdentifier", "")).split("s")[0]
-            mount_point = str(d.get("MountPoint", "")).strip() or real_path
             
             return {
                 "status": "success",
                 "path": real_path,
                 "protocol": protocol,
                 "is_internal": is_internal,
-                "is_shared_usb": protocol == "USB",
+                "is_ssd": is_ssd,
+                "is_shared_usb": (protocol == "USB" and not is_internal),
                 "media_name": media_name,
                 "device_node": device_node,
                 "parent_disk": parent_disk,
                 "mount_point": mount_point
             }
         except Exception as e:
-            # Fallback: Check if path starts with /Volumes/
+            mount_point = _resolve_mount_point(real_path)
             is_external = real_path.startswith("/Volumes/") and not real_path.startswith("/Volumes/Macintosh HD")
             return {
                 "status": "fallback",
                 "path": real_path,
-                "protocol": "USB" if is_external else "Internal",
+                "protocol": "External" if is_external else "Internal",
                 "is_internal": not is_external,
-                "is_shared_usb": is_external,
-                "media_name": os.path.basename(real_path),
+                "is_shared_usb": False,
+                "media_name": os.path.basename(mount_point or real_path),
                 "device_node": "",
                 "parent_disk": "",
-                "mount_point": real_path
+                "mount_point": mount_point or real_path
             }
             
     elif sys.platform.startswith("linux"):
