@@ -1,6 +1,6 @@
 [Setup]
 AppName=LoaderFlow
-AppVersion=Beta 1
+AppVersion=1.1.0
 AppPublisher=LoaderFlow
 DefaultDirName={autopf}\LoaderFlow
 DefaultGroupName=LoaderFlow

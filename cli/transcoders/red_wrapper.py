@@ -28,10 +28,10 @@ def get_red_transcoder_path():
         from api.config_manager import get_engine_path
         path = get_engine_path("red")
         if path:
-            return Path(path)
     except ImportError:
         pass
-    return Path(__file__).parent / "red" / "red_transcoder"
+    bin_name = "red_transcoder.exe" if sys.platform.startswith("win") else "red_transcoder"
+    return Path(__file__).parent / "red" / bin_name
 
 def _find_r3d_lib_path(transcoder_path: Path) -> Path:
     """Find the RED SDK library path, checking binary directory first."""
