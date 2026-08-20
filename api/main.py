@@ -2330,7 +2330,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         shot_name = f"{clip_prefix}_Shot_{raw_shot}" if clip_prefix else f"Shot_{raw_shot}"
                         scene_folder_parts.append(shot_name)
                 scene_folder_name = os.path.join(*scene_folder_parts) if scene_folder_parts else ""
-                take_folder_name  = f"Take_{raw_take}" if raw_take else ""
+                take_folder_name  = f"{clip_prefix}_Take_{raw_take}" if (raw_take and clip_prefix) else (f"Take_{raw_take}" if raw_take else "")
                 
                 card_folder = f"{clip_prefix}_{card}" if clip_prefix and not card.startswith(clip_prefix) else card
 
@@ -2339,13 +2339,14 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 ep_clean = None
                 if project_type == "series" and clip_ep:
                     ep_str = str(clip_ep).strip()
-                    if not ep_str.startswith("Episode_"):
-                        if ep_str.startswith("Eps_"):
-                            ep_clean = f"Episode_{ep_str[4:]}"
-                        else:
-                            ep_clean = f"Episode_{ep_str}"
+                    # Normalize to raw number (strip existing Episode_ or Eps_ prefix)
+                    if ep_str.startswith("Episode_"):
+                        ep_num = ep_str[8:]
+                    elif ep_str.startswith("Eps_"):
+                        ep_num = ep_str[4:]
                     else:
-                        ep_clean = ep_str
+                        ep_num = ep_str
+                    ep_clean = f"{clip_prefix}_Episode_{ep_num}" if clip_prefix else f"Episode_{ep_num}"
                 
                 proxy_base_parts = [dest_dir, "proxies"]
                 stills_base_parts = [dest_dir, "stills"]
@@ -2763,7 +2764,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         shot_name = f"{clip_prefix}_Shot_{raw_shot}" if clip_prefix else f"Shot_{raw_shot}"
                         scene_folder_parts.append(shot_name)
                 scene_folder_name = os.path.join(*scene_folder_parts) if scene_folder_parts else ""
-                take_folder_name  = f"Take_{raw_take}" if raw_take else ""
+                take_folder_name  = f"{clip_prefix}_Take_{raw_take}" if (raw_take and clip_prefix) else (f"Take_{raw_take}" if raw_take else "")
                 
                 card_folder = f"{clip_prefix}_{card}" if clip_prefix and not card.startswith(clip_prefix) else card
                 
@@ -2772,13 +2773,14 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 ep_clean = None
                 if project_type == "series" and clip_ep:
                     ep_str = str(clip_ep).strip()
-                    if not ep_str.startswith("Episode_"):
-                        if ep_str.startswith("Eps_"):
-                            ep_clean = f"Episode_{ep_str[4:]}"
-                        else:
-                            ep_clean = f"Episode_{ep_str}"
+                    # Normalize to raw number (strip existing Episode_ or Eps_ prefix)
+                    if ep_str.startswith("Episode_"):
+                        ep_num = ep_str[8:]
+                    elif ep_str.startswith("Eps_"):
+                        ep_num = ep_str[4:]
                     else:
-                        ep_clean = ep_str
+                        ep_num = ep_str
+                    ep_clean = f"{clip_prefix}_Episode_{ep_num}" if clip_prefix else f"Episode_{ep_num}"
                 
                 proxy_base_parts = [dest_dir, "proxies"]
                 stills_base_parts = [dest_dir, "stills"]
@@ -3117,13 +3119,13 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             
             scene_folder_parts = []
             if raw_scene:
-                scene_name = f"Scene_{raw_scene}"
+                scene_name = f"{clip_prefix}_Scene_{raw_scene}" if clip_prefix else f"Scene_{raw_scene}"
                 scene_folder_parts.append(scene_name)
                 if raw_shot and isolate:
-                    shot_name = f"Shot_{raw_shot}"
+                    shot_name = f"{clip_prefix}_Shot_{raw_shot}" if clip_prefix else f"Shot_{raw_shot}"
                     scene_folder_parts.append(shot_name)
             scene_folder_name = os.path.join(*scene_folder_parts) if scene_folder_parts else ""
-            take_folder_name  = f"Take_{raw_take}" if raw_take else ""
+            take_folder_name  = f"{clip_prefix}_Take_{raw_take}" if (raw_take and clip_prefix) else (f"Take_{raw_take}" if raw_take else "")
             
             curr_stills_dir = os.path.join(dest_dir, "stills")
             
