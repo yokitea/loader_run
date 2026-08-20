@@ -339,7 +339,16 @@ def extract_single_frame(input_path, output_jpg_path, frame_index):
     generated_mxf = os.path.join(temp_mxf, orig_name + ".mxf")
     
     if not os.path.exists(generated_mxf):
-        raise FileNotFoundError("Failed to generate temporary MXF for ARRI thumbnail")
+        for root, _, files in os.walk(temp_mxf_dir):
+            for f in files:
+                if f.lower().endswith(".mxf"):
+                    generated_mxf = os.path.join(root, f)
+                    break
+            if os.path.exists(generated_mxf):
+                break
+        
+    if not os.path.exists(generated_mxf):
+        raise FileNotFoundError(f"Failed to generate temporary MXF for ARRI thumbnail in {temp_mxf_dir}")
         
     # 2. Convert to JPG using ffmpeg — use bundled ffmpeg path
     from cli.ingest import get_ffmpeg_path
