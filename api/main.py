@@ -2653,11 +2653,10 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                                 stills["log"] = res_log
                                 c["ingest_still_path"] = res_log
 
-                        # Preserve or generate LUT2 so Gallery Compare (Split) is never lost
-                        prev_stills = c.get("preview_still_paths") or c.get("still_paths") or {}
-                        if isinstance(prev_stills, dict) and prev_stills.get("lut2") and os.path.exists(prev_stills["lut2"]):
-                            stills["lut2"] = prev_stills["lut2"]
-                        elif clean_lut2:
+                        # LUT2 Generation: ALWAYS regenerate if clean_lut2 is set.
+                        # NEVER stale-preserve from prev_stills — user may have changed LUT2 or removed it.
+                        if clean_lut2:
+                            lut2_still_base = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                             res_lut2 = None
                             if is_red_file(input_path):
                                 # RED GRADED PATH: LUT2 must be applied to a *clean* Rec709 baseline
@@ -2670,7 +2669,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                                     _extract_r3d_baseline(input_path, _r3d_baseline_temp, _mid_f, use_cst=True)
                                     if os.path.exists(_r3d_baseline_temp):
                                         res_lut2 = grab_still_from_proxy(
-                                            proxy_path=_r3d_baseline_temp, still_path=log_path, duration_seconds=c_dur,
+                                            proxy_path=_r3d_baseline_temp, still_path=lut2_still_base, duration_seconds=c_dur,
                                             start_tc=c_tc, fps=c_fps, clip_name=c_name,
                                             scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                                             notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2",
@@ -2692,7 +2691,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                                     _extract_braw_baseline(input_path, _braw_baseline_temp, _mid_f, auto_cst=True)
                                     if os.path.exists(_braw_baseline_temp):
                                         res_lut2 = grab_still_from_proxy(
-                                            proxy_path=_braw_baseline_temp, still_path=log_path, duration_seconds=c_dur,
+                                            proxy_path=_braw_baseline_temp, still_path=lut2_still_base, duration_seconds=c_dur,
                                             start_tc=c_tc, fps=c_fps, clip_name=c_name,
                                             scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                                             notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2",
@@ -2707,7 +2706,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             elif is_arri_file(input_path):
                                 # ARRI: proxy_path holds the graded look; grab still
                                 res_lut2 = grab_still_from_proxy(
-                                    proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
+                                    proxy_path=proxy_path, still_path=lut2_still_base, duration_seconds=c_dur,
                                     start_tc=c_tc, fps=c_fps, clip_name=c_name,
                                     scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                                     notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
@@ -2717,12 +2716,14 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                                 # Extract LUT2 directly from original input_path to ensure LUT2 is an
                                 # independent alternative look, NEVER stacked on top of LUT1-graded proxy.
                                 res_lut2 = grab_still_from_proxy(
-                                    proxy_path=input_path, still_path=log_path, duration_seconds=c_dur,
+                                    proxy_path=input_path, still_path=lut2_still_base, duration_seconds=c_dur,
                                     start_tc=c_tc, fps=c_fps, clip_name=c_name,
                                     scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                                     notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
                                 )
-                            if res_lut2: stills["lut2"] = res_lut2
+                            if res_lut2:
+                                stills["lut2"] = res_lut2
+                            # else: LUT2 generation failed — do NOT fall back to stale file
                     else:
                         # 1. Grab Log (No LUT)
                         res_log = grab_still_from_proxy(
@@ -2743,18 +2744,17 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             )
                             if res_lut1: stills["lut1"] = res_lut1
                             
-                        # 3. Grab / Preserve LUT 2
-                        prev_stills = c.get("preview_still_paths") or c.get("still_paths") or {}
-                        if isinstance(prev_stills, dict) and prev_stills.get("lut2") and os.path.exists(prev_stills["lut2"]):
-                            stills["lut2"] = prev_stills["lut2"]
-                        elif clean_lut2:
+                        # 3. Grab LUT 2 (ALWAYS regenerate — never stale-preserve)
+                        if clean_lut2:
+                            lut2_still_base_ng = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                             res_lut2 = grab_still_from_proxy(
-                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
+                                proxy_path=proxy_path, still_path=lut2_still_base_ng, duration_seconds=c_dur,
                                 start_tc=c_tc, fps=c_fps, clip_name=c_name,
                                 scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
                                 notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
                             )
-                            if res_lut2: stills["lut2"] = res_lut2
+                            if res_lut2:
+                                stills["lut2"] = res_lut2
                         
                     if stills:
                         existing_stills = c.get("still_paths", {})
@@ -2762,11 +2762,20 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         existing_preview = c.get("preview_still_paths", {})
                         if isinstance(existing_preview, dict):
                             for k, v in existing_preview.items():
+                                # Only inherit keys that were NOT actively processed this run.
+                                # IMPORTANT: Never inherit 'lut2' from prev stills — it causes
+                                # ghost LUT2 to persist even when user removes LUT2 selector.
+                                if k == "lut2":
+                                    continue
                                 if k not in stills and v and os.path.exists(v):
                                     existing_stills[k] = v
                                     stills[k] = v
                         for k, v in stills.items():
                             existing_stills[k] = v
+                        # Actively purge lut2 from metadata if clean_lut2 was not set this run
+                        if not clean_lut2:
+                            existing_stills.pop("lut2", None)
+                            stills.pop("lut2", None)
                         c["still_paths"] = existing_stills
                         c["preview_still_paths"] = existing_stills
                         c["still_path"] = existing_stills.get("lut1") or existing_stills.get("log") or log_path
