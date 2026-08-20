@@ -4819,6 +4819,33 @@ def get_registered_project_info(dest_dir: str):
                         p_val = clip.get(p_key)
                         if p_val:
                             registered_clip_paths.add(os.path.normpath(os.path.abspath(p_val)).lower())
+                    
+                    # Register Gallery stills (dict): still_paths & preview_still_paths
+                    # Tanpa ini, LUT1/Log/LUT2 stills bisa false-positive orphan di Project Explorer
+                    for dict_key in ("still_paths", "preview_still_paths"):
+                        d = clip.get(dict_key)
+                        if d and isinstance(d, dict):
+                            for p_val in d.values():
+                                if p_val:
+                                    registered_clip_paths.add(os.path.normpath(os.path.abspath(p_val)).lower())
+                    
+                    # Register prefixed card alias (e.g. "BM_ARRI01") derived from
+                    # actual file paths — prevents prefixed card folders from being
+                    # false-positive orphans in Project Explorer
+                    for _p_key in ("proxy_path", "ingested_path"):
+                        _p = clip.get(_p_key)
+                        if _p and card:
+                            # Walk up path to find the folder directly under proxies/stills/ingested_raw
+                            _parts = os.path.normpath(_p).replace("\\", "/").split("/")
+                            for _anchor in ("proxies", "stills", "ingested_raw", "ingested_audio"):
+                                if _anchor in _parts:
+                                    _idx = _parts.index(_anchor)
+                                    if _idx + 1 < len(_parts):
+                                        _card_dir = _parts[_idx + 1]
+                                        if _card_dir not in ("_inbox", "_quarantine", "_orphans"):
+                                            registered_cards.add(_card_dir)
+                                            registered_cards.add(_card_dir.lower())
+                                    break
         except Exception:
             pass
 
