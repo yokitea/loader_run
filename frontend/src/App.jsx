@@ -6857,6 +6857,18 @@ function App() {
                           return 'Log [2]: LogC4 / LogC3 — Pure RAW Log, No Color Compensation';
                         if (brand.includes('blackmagic') || brand.includes('braw') || (previewStillModalClip.name || '').toLowerCase().endsWith('.braw'))
                           return 'Log [2]: BMDFilm / BRAW Log — Pure RAW Log, No Color Compensation';
+                        if (brand.includes('sony'))
+                          return 'Log [2]: S-Log3 / S-Log — Pure Camera Log, No Color Compensation';
+                        if (brand.includes('canon'))
+                          return 'Log [2]: C-Log / C-Log3 — Pure Camera Log, No Color Compensation';
+                        if (brand.includes('panasonic'))
+                          return 'Log [2]: V-Log — Pure Camera Log, No Color Compensation';
+                        if (brand.includes('dji'))
+                          return 'Log [2]: D-Log / D-Log M — Pure Camera Log, No Color Compensation';
+                        if (brand.includes('fuji'))
+                          return 'Log [2]: F-Log / F-Log2 — Pure Camera Log, No Color Compensation';
+                        if (brand.includes('nikon'))
+                          return 'Log [2]: N-Log — Pure Camera Log, No Color Compensation';
                         return 'Log [2]: Pure RAW Log — No Color Compensation';
                       })()}
                       style={{
@@ -7003,6 +7015,18 @@ function App() {
                 return 'LogC4/LogC3 \u2013 No Color Comp';
               if (brand.includes('blackmagic') || brand.includes('braw') || clipName.endsWith('.braw'))
                 return 'BMDFilm / Log \u2013 No Color Comp';
+              if (brand.includes('sony'))
+                return 'S-Log3 / S-Log \u2013 No Color Comp';
+              if (brand.includes('canon'))
+                return 'C-Log / C-Log3 \u2013 No Color Comp';
+              if (brand.includes('panasonic'))
+                return 'V-Log \u2013 No Color Comp';
+              if (brand.includes('dji'))
+                return 'D-Log / D-Log M \u2013 No Color Comp';
+              if (brand.includes('fuji'))
+                return 'F-Log / F-Log2 \u2013 No Color Comp';
+              if (brand.includes('nikon'))
+                return 'N-Log \u2013 No Color Comp';
               return 'LOG \u2013 No Color Comp';
             };
 
