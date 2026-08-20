@@ -120,21 +120,40 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             from cli.transcoders.red_wrapper import get_r3d_info
             r3d_info = get_r3d_info(input_path)
             
-            # Optimize RED decoding resolution for proxies based on source width
-            if quality in ["proxy", "lt"]:
-                w = r3d_info["width"]
-                if w > 6000:
-                    res_str = "eighth"
-                    dec_w, dec_h = w // 8, r3d_info["height"] // 8
-                elif w > 3000:
+            # Optimize RED decoding resolution for proxies based on source width & target resolution
+            w = r3d_info["width"]
+            h = r3d_info["height"]
+            
+            q_lower = quality.lower()
+            is_proxy_quality = (
+                "proxy" in q_lower or "lt" in q_lower or "lb" in q_lower or "sq" in q_lower
+                or "h264" in q_lower or "h265" in q_lower or "web" in q_lower
+                or resolution in ["1080p", "720p", "half"]
+            )
+            
+            if is_proxy_quality:
+                if w >= 7000:       # 8K (8192x4320 V-RAPTOR-X / HELIUM) -> quarter (2048x1080, 16x faster)
                     res_str = "quarter"
-                    dec_w, dec_h = w // 4, r3d_info["height"] // 4
+                    dec_w, dec_h = w // 4, h // 4
+                elif w >= 5000:     # 6K (6144x3240 KOMODO / DRAGON 6K) -> quarter (1536x810)
+                    res_str = "quarter"
+                    dec_w, dec_h = w // 4, h // 4
+                elif w >= 3500:     # 4K / 4.5K (4096x2160 RAVEN / SCARLET) -> half (2048x1080)
+                    res_str = "half"
+                    dec_w, dec_h = w // 2, h // 2
                 else:
                     res_str = "half"
-                    dec_w, dec_h = w // 2, r3d_info["height"] // 2
+                    dec_w, dec_h = w // 2, h // 2
             else:
-                res_str = "full"
-                dec_w, dec_h = r3d_info["width"], r3d_info["height"]
+                if w >= 7000 and resolution in ["1080p", "2k"]:
+                    res_str = "quarter"
+                    dec_w, dec_h = w // 4, h // 4
+                elif w >= 5000 and resolution in ["1080p", "2k"]:
+                    res_str = "half"
+                    dec_w, dec_h = w // 2, h // 2
+                else:
+                    res_str = "full"
+                    dec_w, dec_h = w, h
             fps = r3d_info["framerate"]
             
             from cli.transcoders.red_wrapper import get_red_transcoder_path, _find_r3d_lib_path
