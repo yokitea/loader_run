@@ -2526,17 +2526,22 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
 
                 # Determine Embedded LUT
                 embedded_lut_path = None
+                raw_lut1_source = None
                 c_lut = None
                 if card_lut_map and card:
                     c_lut = card_lut_map.get(card)
                     if c_lut:
                         if c_lut.get("mode") in ["manual", "selected", "custom"] and c_lut.get("path"):
+                            raw_lut1_source = c_lut.get("path")
                             embedded_lut_path = c_lut.get("path")
                         elif c_lut.get("mode") == "auto":
-                            embedded_lut_path = find_auto_cst_lut(c.get("camera_brand") or "ARRI", c.get("log_profile"))
+                            auto_lut = find_auto_cst_lut(c.get("camera_brand") or "ARRI", c.get("log_profile"))
+                            raw_lut1_source = auto_lut
+                            embedded_lut_path = auto_lut
                             
                 # Fallback 1: global LUT 1 if card-level LUT is not explicitly set
-                if not embedded_lut_path and clean_lut1:
+                if not embedded_lut_path and lut:
+                    raw_lut1_source = lut
                     embedded_lut_path = clean_lut1
 
                 # Fallback 2: Auto-detect LUT from camera brand if mode is not explicitly 'none' or for ARRI
@@ -2547,7 +2552,10 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         c_brand = "ARRI"
                         c_log = "LOGC4"
                     if c_brand:
-                        embedded_lut_path = find_auto_cst_lut(c_brand, c_log)
+                        auto_lut = find_auto_cst_lut(c_brand, c_log)
+                        if auto_lut:
+                            raw_lut1_source = auto_lut
+                            embedded_lut_path = auto_lut
 
                 # Fix path for ffmpeg if needed
                 if embedded_lut_path and os.path.exists(embedded_lut_path):
@@ -2764,11 +2772,21 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         c["still_path"] = existing_stills.get("lut1") or existing_stills.get("log") or log_path
                         c["preview_still_path"] = c["still_path"]
                         
-                    lut1_source = embedded_lut_path or lut
+                    lut1_source = raw_lut1_source or lut
                     if lut1_source:
-                        c["lut1_name"] = os.path.splitext(os.path.basename(lut1_source))[0]
+                        base = os.path.splitext(os.path.basename(lut1_source))[0]
+                        if "_cleaned_" in base:
+                            base = base.split("_cleaned_")[0]
+                        if base.lower().startswith("temp_lut_"):
+                            base = base[9:]
+                        c["lut1_name"] = base
                     if lut2:
-                        c["lut2_name"] = os.path.splitext(os.path.basename(lut2))[0]
+                        base2 = os.path.splitext(os.path.basename(lut2))[0]
+                        if "_cleaned_" in base2:
+                            base2 = base2.split("_cleaned_")[0]
+                        if base2.lower().startswith("temp_lut_"):
+                            base2 = base2[9:]
+                        c["lut2_name"] = base2
                         
                     # ── ATOMIC PER-CLIP IMMEDIATE METADATA SAVE ──
                     export_json(clips, metadata_path, data.get("project_metadata"), preserve_backend_paths=False)

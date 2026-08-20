@@ -245,10 +245,10 @@ def clean_ffmpeg_lut(lut_path, dest_dir=None):
     try:
         import uuid
         import tempfile
-        ext = os.path.splitext(lut_path)[1].lower()
+        base_name, ext = os.path.splitext(os.path.basename(lut_path))
         if not ext:
             ext = ".cube"
-        clean_path = os.path.join(tempfile.gettempdir(), f"temp_lut_{uuid.uuid4().hex[:8]}{ext}")
+        clean_path = os.path.join(tempfile.gettempdir(), f"{base_name}_cleaned_{uuid.uuid4().hex[:6]}{ext}")
         with open(lut_path, 'r', encoding='utf-8', errors='ignore') as f_in:
             with open(clean_path, 'w', encoding='utf-8') as f_out:
                 for line in f_in:

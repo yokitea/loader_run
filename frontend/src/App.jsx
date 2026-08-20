@@ -7037,18 +7037,31 @@ function App() {
             const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));
             const sortedViews = [...(validActive.length > 0 ? validActive : ['log'])].sort((a, b) => (orderMap[a] || 0) - (orderMap[b] || 0));
 
+            const sanitizeLutDisplay = (name, fallback) => {
+              if (!name) return fallback;
+              let s = name;
+              if (s.includes('_cleaned_')) s = s.split('_cleaned_')[0];
+              if (s.toLowerCase().startsWith('temp_lut_')) {
+                // If it's a generic hex UUID like temp_lut_c8f7913d, fallback to clean name
+                return fallback;
+              }
+              return s || fallback;
+            };
+
             const getName = (v) => {
               if (v === 'lut1') {
-                return previewStillModalClip.lut1_name ||
+                const fallback = (lutDir ? lutDir.split(/[\\/]/).pop().replace(/\.[^/.]+$/, '') : '') || 'LUT 1';
+                const candidate = previewStillModalClip.lut1_name ||
                        (previewStillModalClip.lut ? previewStillModalClip.lut.split(/[\\/]/).pop().replace(/\.[^/.]+$/, '') : '') ||
-                       (lutDir ? lutDir.split(/[\\/]/).pop().replace(/\.[^/.]+$/, '') : '') ||
-                       'LUT 1';
+                       fallback;
+                return sanitizeLutDisplay(candidate, fallback);
               }
               if (v === 'lut2') {
-                return previewStillModalClip.lut2_name ||
+                const fallback = (lut2Dir ? lut2Dir.split(/[\\/]/).pop().replace(/\.[^/.]+$/, '') : '') || 'LUT 2';
+                const candidate = previewStillModalClip.lut2_name ||
                        (previewStillModalClip.lut2 ? previewStillModalClip.lut2.split(/[\\/]/).pop().replace(/\.[^/.]+$/, '') : '') ||
-                       (lut2Dir ? lut2Dir.split(/[\\/]/).pop().replace(/\.[^/.]+$/, '') : '') ||
-                       'LUT 2';
+                       fallback;
+                return sanitizeLutDisplay(candidate, fallback);
               }
               // LOG: derive color space label from camera brand / clip name
               const brand = (previewStillModalClip.camera_brand || previewStillModalClip.camera || '').toLowerCase();
