@@ -1740,7 +1740,7 @@ def delete_clip(req: DeleteClipRequest):
         prune_empty_directories(os.path.join(req.dest_dir, "proxies"))
         prune_empty_directories(os.path.join(req.dest_dir, "stills"))
         prune_empty_directories(os.path.join(req.dest_dir, "ingested_audio"))
-        prune_empty_directories(req.dest_dir, protected_names={"ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project", "export_xml", "_inbox"})
+        prune_empty_directories(req.dest_dir, protected_names={"ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project", "export_xml"})
     except Exception as pe:
         print(f"Notice: Prune on delete error: {pe}")
     
@@ -1901,7 +1901,7 @@ def move_clips(req: MoveClipRequest):
         prune_empty_directories(os.path.join(req.source_dir, "proxies"))
         prune_empty_directories(os.path.join(req.source_dir, "stills"))
         prune_empty_directories(os.path.join(req.source_dir, "ingested_audio"))
-        prune_empty_directories(req.source_dir, protected_names={"ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project", "export_xml", "_inbox"})
+        prune_empty_directories(req.source_dir, protected_names={"ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project", "export_xml"})
     except Exception as pe:
         print(f"Notice: Source prune on move: {pe}")
 
@@ -2367,7 +2367,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     if scene_folder_name:
                         clip_proxy_dir = os.path.join(curr_proxy_dir, scene_folder_name)
                     else:
-                        clip_proxy_dir = curr_proxy_dir
+                        # ── _INBOX: belum ada scene → parkir sementara ──
+                        clip_proxy_dir = os.path.join(curr_proxy_dir, "_inbox")
                     os.makedirs(clip_proxy_dir, exist_ok=True)
                     proxy_path = os.path.join(clip_proxy_dir, f"{proxy_basename}.mov")
                     symlink_path = None
@@ -2378,7 +2379,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         else:
                             scene_rel_dir = scene_folder_name
                     else:
-                        scene_rel_dir = "No_Scene"
+                        # ── _INBOX: belum ada scene → parkir sementara ──
+                        scene_rel_dir = "_inbox"
                     
                     clip_proxy_dir_scene = os.path.join(curr_proxy_dir, scene_rel_dir)
                     os.makedirs(clip_proxy_dir_scene, exist_ok=True)
@@ -2398,7 +2400,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     if scene_folder_name:
                         still_base_path = os.path.join(curr_stills_dir, scene_folder_name)
                     else:
-                        still_base_path = curr_stills_dir
+                        # ── _INBOX: belum ada scene → parkir sementara ──
+                        still_base_path = os.path.join(curr_stills_dir, "_inbox")
                 elif stills_structure == "by_scene_take":
                     if scene_folder_name:
                         if take_folder_name:
@@ -2406,7 +2409,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         else:
                             still_base_path = os.path.join(curr_stills_dir, scene_folder_name)
                     else:
-                        still_base_path = os.path.join(curr_stills_dir, "No_Scene")
+                        # ── _INBOX: belum ada scene → parkir sementara ──
+                        still_base_path = os.path.join(curr_stills_dir, "_inbox")
                 else:
                     still_base_path = curr_stills_dir
                 os.makedirs(still_base_path, exist_ok=True)
@@ -2650,6 +2654,22 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     # ── ATOMIC PER-CLIP IMMEDIATE METADATA SAVE ──
                     export_json(clips, metadata_path, data.get("project_metadata"), preserve_backend_paths=False)
                     
+                    # ── AUTO-PRUNE _inbox JIKA SUDAH KOSONG ──
+                    # Setelah clip dipromote ke scene folder, cek apakah _inbox
+                    # di card ini sudah kosong. Jika iya, hapus supaya Farid
+                    # tidak salah baca sebagai bug :)
+                    if scene_folder_name:  # Hanya prune jika clip ini PUNYA scene
+                        from cli.utils import prune_empty_directories
+                        for _tree_dir in [curr_proxy_dir, curr_stills_dir]:
+                            _inbox_dir = os.path.join(_tree_dir, "_inbox")
+                            if os.path.isdir(_inbox_dir):
+                                prune_empty_directories(_inbox_dir)
+                                try:
+                                    if not os.listdir(_inbox_dir):
+                                        os.rmdir(_inbox_dir)
+                                except Exception:
+                                    pass
+                    
                     transcode_log.append({"clip": clip_name, "status": "success"})
                 else:
                     failed_count += 1
@@ -2803,7 +2823,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     if scene_folder_name:
                         clip_proxy_dir = os.path.join(curr_proxy_dir, scene_folder_name)
                     else:
-                        clip_proxy_dir = curr_proxy_dir
+                        # ── _INBOX: belum ada scene → parkir sementara ──
+                        clip_proxy_dir = os.path.join(curr_proxy_dir, "_inbox")
                     os.makedirs(clip_proxy_dir, exist_ok=True)
                     proxy_path = os.path.join(clip_proxy_dir, f"{proxy_basename}.mov")
                     symlink_path = None
@@ -2814,7 +2835,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         else:
                             scene_rel_dir = scene_folder_name
                     else:
-                        scene_rel_dir = "No_Scene"
+                        # ── _INBOX: belum ada scene → parkir sementara ──
+                        scene_rel_dir = "_inbox"
                     
                     clip_proxy_dir_scene = os.path.join(curr_proxy_dir, scene_rel_dir)
                     os.makedirs(clip_proxy_dir_scene, exist_ok=True)
@@ -2846,7 +2868,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     if scene_folder_name:
                         still_base_path = os.path.join(curr_stills_dir, scene_folder_name)
                     else:
-                        still_base_path = curr_stills_dir
+                        # ── _INBOX: belum ada scene → parkir sementara ──
+                        still_base_path = os.path.join(curr_stills_dir, "_inbox")
                 elif stills_structure == "by_scene_take":
                     if scene_folder_name:
                         if take_folder_name:
@@ -2854,7 +2877,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         else:
                             still_base_path = os.path.join(curr_stills_dir, scene_folder_name)
                     else:
-                        still_base_path = os.path.join(curr_stills_dir, "No_Scene")
+                        # ── _INBOX: belum ada scene → parkir sementara ──
+                        still_base_path = os.path.join(curr_stills_dir, "_inbox")
                 else:
                     still_base_path = curr_stills_dir
                 os.makedirs(still_base_path, exist_ok=True)
@@ -3133,7 +3157,8 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                 if scene_folder_name:
                     still_base_path = os.path.join(curr_stills_dir, card_folder, scene_folder_name)
                 else:
-                    still_base_path = os.path.join(curr_stills_dir, card_folder)
+                    # ── _INBOX: belum ada scene → parkir sementara ──
+                    still_base_path = os.path.join(curr_stills_dir, card_folder, "_inbox")
             elif stills_structure == "by_scene_take":
                 if scene_folder_name:
                     if take_folder_name:
@@ -3141,7 +3166,8 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                     else:
                         still_base_path = os.path.join(curr_stills_dir, scene_folder_name)
                 else:
-                    still_base_path = os.path.join(curr_stills_dir, "No_Scene")
+                    # ── _INBOX: belum ada scene → parkir sementara ──
+                    still_base_path = os.path.join(curr_stills_dir, "_inbox")
             else:
                 still_base_path = curr_stills_dir
             os.makedirs(still_base_path, exist_ok=True)
@@ -3513,12 +3539,12 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                 
             scene_parts = []
             if scene:
-                scene_name = f"Scene_{scene}"
+                scene_name = f"{clip_prefix}_Scene_{scene}" if clip_prefix else f"Scene_{scene}"
                 scene_parts.append(scene_name)
                 if shot and isolate:
-                    shot_name = f"Shot_{shot}"
+                    shot_name = f"{clip_prefix}_Shot_{shot}" if clip_prefix else f"Shot_{shot}"
                     scene_parts.append(shot_name)
-            scene_subfolder = os.path.join(*scene_parts) if scene_parts else ""
+            scene_subfolder = os.path.join(*scene_parts) if scene_parts else "_inbox"
             card_folder = f"{clip_prefix}_{card}" if clip_prefix and not card.startswith(clip_prefix) else card
             
             raw_base = os.path.join(req.dest_dir, "ingested_raw")
@@ -3593,6 +3619,26 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
         # Save metadata again since paths have changed
         data["clips"] = clips
         save_metadata_atomic(req.dest_dir, data, "metadata.json")
+        
+        # ── AUTO-PRUNE _inbox KOSONG SETELAH METADATA UPDATE ──
+        # Semua file yang ada scene sudah dipindah ke scene folder di atas.
+        # Sekarang bersihkan _inbox yang kosong di proxies/ dan stills/.
+        try:
+            from cli.utils import prune_empty_directories
+            for _tree in ["proxies", "stills"]:
+                _tree_root = os.path.join(req.dest_dir, _tree)
+                if os.path.isdir(_tree_root):
+                    for _card_dir in os.listdir(_tree_root):
+                        _inbox_dir = os.path.join(_tree_root, _card_dir, "_inbox")
+                        if os.path.isdir(_inbox_dir):
+                            prune_empty_directories(_inbox_dir)
+                            try:
+                                if not os.listdir(_inbox_dir):
+                                    os.rmdir(_inbox_dir)
+                            except Exception:
+                                pass
+        except Exception as _pe:
+            print(f"Notice: _inbox prune after update_metadata: {_pe}")
             
         project_metadata = data.get("project_metadata", {})
         
@@ -3691,7 +3737,7 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
             prune_empty_directories(os.path.join(req.dest_dir, "proxies"))
             prune_empty_directories(os.path.join(req.dest_dir, "stills"))
             prune_empty_directories(os.path.join(req.dest_dir, "ingested_audio"))
-            prune_empty_directories(req.dest_dir, protected_names={"ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project", "export_xml", "_inbox"})
+            prune_empty_directories(req.dest_dir, protected_names={"ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project", "export_xml"})
         except Exception as e:
             print(f"Notice: Orphan folder cleanup error: {e}")
 

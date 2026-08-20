@@ -1097,6 +1097,11 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
                 actual_stills_dir = os.path.join(p, "stills")
             if card_name and not (card_name in actual_stills_dir.replace("\\", "/").split("/")):
                 actual_stills_dir = os.path.join(actual_stills_dir, card_name)
+            # ── _INBOX: Scene belum dikonfirmasi saat ingest → parkir di _inbox ──
+            # _inbox adalah sinyal visual bahwa metadata clip belum lengkap.
+            # Folder ini akan dihapus otomatis saat semua clip sudah punya scene
+            # dan transcode/preview_still sudah dijalankan.
+            actual_stills_dir = os.path.join(actual_stills_dir, "_inbox")
             os.makedirs(actual_stills_dir, exist_ok=True)
             still_path = os.path.join(actual_stills_dir, f"{base_name}_RawThumb.jpg")
             # Prefer source file for thumbnail in quick_mode (faster, avoids waiting for copy to finish)
