@@ -6855,8 +6855,8 @@ function App() {
                           return 'Log [2]: RWG / Log3G10 — Pure RAW Log, No Color Compensation';
                         if (brand.includes('arri') || brand.includes('alexa'))
                           return 'Log [2]: LogC4 / LogC3 — Pure RAW Log, No Color Compensation';
-                        if (brand.includes('blackmagic') || brand.includes('braw'))
-                          return 'Log [2]: BRAW Log — Pure RAW Log, No Color Compensation';
+                        if (brand.includes('blackmagic') || brand.includes('braw') || (previewStillModalClip.name || '').toLowerCase().endsWith('.braw'))
+                          return 'Log [2]: BMDFilm / BRAW Log — Pure RAW Log, No Color Compensation';
                         return 'Log [2]: Pure RAW Log — No Color Compensation';
                       })()}
                       style={{
@@ -7002,7 +7002,7 @@ function App() {
               if (brand.includes('arri') || brand.includes('alexa'))
                 return 'LogC4/LogC3 \u2013 No Color Comp';
               if (brand.includes('blackmagic') || brand.includes('braw') || clipName.endsWith('.braw'))
-                return 'BRAW Log \u2013 No Color Comp';
+                return 'BMDFilm / Log \u2013 No Color Comp';
               return 'LOG \u2013 No Color Comp';
             };
 

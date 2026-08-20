@@ -106,4 +106,16 @@
   - [ ] `extract_arri_still` → tidak ada `--embedded-look`?
   - [ ] Tidak ada `--desqueeze`, `--deflip`, `--letterbox-size`?
   - [ ] LUT stills di `main.py` grab dari `proxy_path`, bukan dari raw still?
+### RED Color Pipeline: IPP2 Standard (LoaderFlow Rule)
+- **Core Value**: Menjamin konsistensi warna untuk footage RED (.R3D) antara Proxy playback, LUT stills, dan Log still.
+- **Hard Boundaries**:
+  1. **Proxy transcode & LUT Still Baseline**: WAJIB menggunakan `--cst` pada `r3d_transcoder` untuk mengembangkan RAW ke IPP2 Rec709/BT.1886 clean baseline. User artistic LUT kemudian diapply oleh FFmpeg `lut3d` di atas Rec709 baseline ini.
+  2. **Log Still**: WAJIB diekstrak dengan `use_cst=False` (tanpa `--cst`) untuk menghasilkan signal RAW unmanaged murni (REDWideGamutRGB / Log3G10). Dilarang menerapkan kompensasi warna pada slot Log.
+  3. **LUT2 Still Independence**: LUT2 wajib diekstrak langsung dari clean Rec709 baseline (`use_cst=True`) + `clean_lut2`, BUKAN ditumpuk di atas proxy yang sudah ter-grade LUT1.
 
+### Blackmagic RAW (BRAW) Color Pipeline Standard (LoaderFlow Rule)
+- **Core Value**: Menjamin konsistensi warna untuk footage Blackmagic RAW (.braw) antara Proxy playback, LUT stills, dan Log still.
+- **Hard Boundaries**:
+  1. **Proxy transcode & LUT Still Baseline**: WAJIB menggunakan `auto_cst=True` (`--cst` pada `braw_transcoder`) untuk mengembangkan RAW ke Rec.709 / Gamma 2.4 clean baseline via Blackmagic RAW SDK. User artistic LUT kemudian diapply oleh FFmpeg `lut3d` di atas Rec709 baseline ini.
+  2. **Log Still**: WAJIB diekstrak dengan `auto_cst=False` (tanpa `--cst`) untuk menghasilkan signal RAW unmanaged murni (Blackmagic Design Film / BMDFilm). Dilarang menerapkan kompensasi warna pada slot Log.
+  3. **LUT2 Still Independence**: LUT2 wajib diekstrak langsung dari clean Rec709 baseline (`auto_cst=True`) + `clean_lut2`, BUKAN ditumpuk di atas proxy yang sudah ter-grade LUT1.

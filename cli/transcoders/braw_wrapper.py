@@ -103,9 +103,10 @@ def transcode_braw(input_path, output_proxy_path, clip_info, auto_cst=False):
         framerate = info['framerate']
         
     is_mac = sys.platform.startswith("darwin")
+    ffmpeg_bin = get_ffmpeg_path()
     if is_mac:
         ffmpeg_cmd = [
-            "ffmpeg", "-y",
+            ffmpeg_bin, "-y",
             "-f", "rawvideo",
             "-pixel_format", "rgba",
             "-video_size", f"{width}x{height}",
@@ -122,7 +123,7 @@ def transcode_braw(input_path, output_proxy_path, clip_info, auto_cst=False):
         ]
     else:
         ffmpeg_cmd = [
-            "ffmpeg", "-y",
+            ffmpeg_bin, "-y",
             "-f", "rawvideo",
             "-pixel_format", "rgba",
             "-video_size", f"{width}x{height}",

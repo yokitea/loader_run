@@ -774,7 +774,7 @@ def extract_quick_thumbnail(video_path, still_path, duration_seconds, camera_bra
             from cli.transcoders.braw_wrapper import get_braw_info, extract_single_frame
             info = get_braw_info(video_path)
             mid_frame = int(info['frame_count'] / 2)
-            extract_single_frame(video_path, still_path, mid_frame, auto_cst=True)
+            extract_single_frame(video_path, still_path, mid_frame, auto_cst=False)
             return True
             
         elif is_arri:

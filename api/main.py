@@ -2529,13 +2529,12 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         elif clean_lut2:
                             res_lut2 = None
                             from cli.transcoders.red_wrapper import is_red_file as _is_r3d_lut2
+                            from cli.transcoders.braw_wrapper import is_braw_file as _is_braw_lut2
+                            
                             if _is_r3d_lut2(input_path):
                                 # RED GRADED PATH: LUT2 must be applied to a *clean* Rec709 baseline
                                 # frame (IPP2 Full Graded, no artistic LUT baked), not to the
-                                # already-LUT1-graded proxy.  This ensures LUT2 is a genuine
-                                # independent alternative grade rather than being stacked on top of
-                                # LUT1 — matching the user intent of "LUT2 = ancer-ancer look for
-                                # post-production reference".
+                                # already-LUT1-graded proxy.
                                 _mid_f = int(c.get("duration_frames", 0)) // 2 if c.get("duration_frames") else 0
                                 _r3d_baseline_temp = os.path.join(still_base_path, f"{proxy_basename}_r3d_baseline_temp.jpg")
                                 try:
@@ -2555,14 +2554,30 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                                     if os.path.exists(_r3d_baseline_temp):
                                         try: os.remove(_r3d_baseline_temp)
                                         except: pass
+                            elif _is_braw_lut2(input_path):
+                                # BRAW GRADED PATH: LUT2 must be applied to a *clean* Rec709 baseline frame
+                                # (Blackmagic RAW auto_cst=True), ensuring LUT2 is an independent alternative look.
+                                _mid_f = int(c.get("duration_frames", 0)) // 2 if c.get("duration_frames") else 0
+                                _braw_baseline_temp = os.path.join(still_base_path, f"{proxy_basename}_braw_baseline_temp.jpg")
+                                try:
+                                    from cli.transcoders.braw_wrapper import extract_single_frame as _extract_braw_baseline
+                                    _extract_braw_baseline(input_path, _braw_baseline_temp, _mid_f, auto_cst=True)
+                                    if os.path.exists(_braw_baseline_temp):
+                                        res_lut2 = grab_still_from_proxy(
+                                            proxy_path=_braw_baseline_temp, still_path=log_path, duration_seconds=c_dur,
+                                            start_tc=c_tc, fps=c_fps, clip_name=c_name,
+                                            scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
+                                            notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2",
+                                            is_image=True
+                                        )
+                                except Exception as _lut2_err:
+                                    print(f"Warning: BRAW Rec709 baseline extraction for LUT2 failed: {_lut2_err}", file=sys.stderr)
+                                finally:
+                                    if os.path.exists(_braw_baseline_temp):
+                                        try: os.remove(_braw_baseline_temp)
+                                        except: pass
                             else:
-                                # ARRI/BRAW GRADED PATH: LUT2 grabs from proxy_path (already graded
-                                # by art-cmd embedded look: LogC4→Rec709), NOT from the ungraded
-                                # log still (which is pure LogC4 linear). Using the log still as
-                                # source causes the user LUT to be applied on top of raw log data,
-                                # producing a different result than LUT1 (where user LUT is applied
-                                # on top of art-cmd look). Both LUT1 and LUT2 must share the same
-                                # graded intermediate as source.
+                                # ARRI / Standard video: LUT2 grabs from proxy_path
                                 res_lut2 = grab_still_from_proxy(
                                     proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
                                     start_tc=c_tc, fps=c_fps, clip_name=c_name,
@@ -3184,6 +3199,8 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             temp_jpg = os.path.join(still_base_path, f"{basename}_temp.jpg")
             r3d_log_temp = os.path.join(still_base_path, f"{basename}_r3d_log_temp.jpg")
             r3d_baseline_temp = os.path.join(still_base_path, f"{basename}_r3d_baseline_temp.jpg")
+            braw_log_temp = os.path.join(still_base_path, f"{basename}_braw_log_temp.jpg")
+            braw_baseline_temp = os.path.join(still_base_path, f"{basename}_braw_baseline_temp.jpg")
             
             mid_frame = int(c.get("duration_frames", 0)) // 2 if c.get("duration_frames") else 0
             
@@ -3193,6 +3210,8 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             arri_log_src = None  # source for log still (ungraded ARRI raw frame)
             r3d_log_src = None   # source for RED Log view (pure Log3G10)
             r3d_baseline_src = None # source for RED LUT1 and LUT2 views (clean IPP2 Rec709)
+            braw_log_src = None  # source for BRAW Log view (pure BMDFilm)
+            braw_baseline_src = None # source for BRAW LUT1 and LUT2 views (clean Rec.709 baseline)
             
             existing_proxy = c.get("proxy_path") or c.get("proxy_path_symlink")
             if existing_proxy:
@@ -3213,13 +3232,18 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                         input_path = temp_jpg
                         is_image = True
             elif is_braw:
-                from cli.transcoders.braw_wrapper import extract_single_frame
+                from cli.transcoders.braw_wrapper import extract_single_frame as extract_braw_frame
                 try:
-                    extract_single_frame(input_path, temp_jpg, mid_frame)
-                    if os.path.exists(temp_jpg):
-                        input_path = temp_jpg
-                        is_image = True
-                except: pass
+                    # 1. Pure BMDFilm for Log view (unmanaged RAW Log)
+                    extract_braw_frame(input_path, braw_log_temp, mid_frame, auto_cst=False)
+                    if os.path.exists(braw_log_temp):
+                        braw_log_src = braw_log_temp
+                    # 2. Clean Rec.709 / Gamma 2.4 baseline for LUT1 and LUT2
+                    extract_braw_frame(input_path, braw_baseline_temp, mid_frame, auto_cst=True)
+                    if os.path.exists(braw_baseline_temp):
+                        braw_baseline_src = braw_baseline_temp
+                except Exception as braw_err:
+                    print(f"Warning: BRAW frame extraction failed: {braw_err}", file=sys.stderr)
             elif is_r3d:
                 from cli.transcoders.red_wrapper import extract_single_frame as extract_r3d_frame
                 try:
@@ -3240,8 +3264,8 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             c_name = c.get("name", "")
 
             # 1. Log Still
-            log_source = r3d_log_src if r3d_log_src else (arri_log_src if arri_log_src else input_path)
-            log_is_img = True if (r3d_log_src or arri_log_src) else is_image
+            log_source = r3d_log_src if r3d_log_src else (braw_log_src if braw_log_src else (arri_log_src if arri_log_src else input_path))
+            log_is_img = True if (r3d_log_src or braw_log_src or arri_log_src) else is_image
             res_log = grab_still_from_proxy(
                 proxy_path=log_source,
                 still_path=log_path, duration_seconds=c_dur,
@@ -3261,8 +3285,8 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             lut_to_use = lut if lut else card_lut
             clean_lut1 = clean_ffmpeg_lut(lut_to_use, dest_dir) if lut_to_use else None
             if clean_lut1:
-                lut1_source = r3d_baseline_src if r3d_baseline_src else input_path
-                lut1_is_img = True if r3d_baseline_src else is_image
+                lut1_source = r3d_baseline_src if r3d_baseline_src else (braw_baseline_src if braw_baseline_src else input_path)
+                lut1_is_img = True if (r3d_baseline_src or braw_baseline_src) else is_image
                 res_lut1 = grab_still_from_proxy(
                     proxy_path=lut1_source, still_path=log_path, duration_seconds=c_dur,
                     start_tc=c_tc, fps=c_fps, clip_name=c_name,
@@ -3276,8 +3300,8 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                 
             clean_lut2 = clean_ffmpeg_lut(lut2, dest_dir) if lut2 else None
             if clean_lut2:
-                lut2_source = r3d_baseline_src if r3d_baseline_src else input_path
-                lut2_is_img = True if r3d_baseline_src else is_image
+                lut2_source = r3d_baseline_src if r3d_baseline_src else (braw_baseline_src if braw_baseline_src else input_path)
+                lut2_is_img = True if (r3d_baseline_src or braw_baseline_src) else is_image
                 res_lut2 = grab_still_from_proxy(
                     proxy_path=lut2_source, still_path=log_path, duration_seconds=c_dur,
                     start_tc=c_tc, fps=c_fps, clip_name=c_name,
@@ -3290,7 +3314,7 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                     except: pass
             
             # Clean up temporary extracted frames
-            for temp_f in [temp_jpg, r3d_log_temp, r3d_baseline_temp]:
+            for temp_f in [temp_jpg, r3d_log_temp, r3d_baseline_temp, braw_log_temp, braw_baseline_temp]:
                 if os.path.exists(temp_f):
                     try: os.remove(temp_f)
                     except: pass
