@@ -512,6 +512,7 @@ function App() {
   const [standaloneCardFiles, setStandaloneCardFiles] = useState([])
   const [isStandaloneFilesLoading, setIsStandaloneFilesLoading] = useState(false)
   const [driveBusMap, setDriveBusMap] = useState({})
+  const [activeIngestMode, setActiveIngestMode] = useState(null)
 
   const fetchDriveBusInfo = async (path) => {
     if (!path || driveBusMap[path]) return
@@ -2284,6 +2285,7 @@ function App() {
     
     try {
       setProgressState({ overall_status: 'running', status: 'running', progress: 0, description: 'Initializing ingest...' })
+      setActiveIngestMode(isEmergency ? 'quick' : 'standard')
       setJobId(null)
       
       const allDests = [destDir]
@@ -2338,14 +2340,17 @@ function App() {
               if (state.overall_status === 'completed' || state.status === 'completed') {
                 // Ingest done — load metadata to enable Transcode button
                 console.log('[POLL] COMPLETED! Calling loadMetadata with:', projectDir)
+                setActiveIngestMode(null)
                 await loadMetadata(projectDir)
                 console.log('[POLL] loadMetadata done')
                 clearTrackedTimeout(pollKey)
                 return // stop polling
               } else if (state.overall_status === 'error' || state.status === 'error') {
+                setActiveIngestMode(null)
                 clearTrackedTimeout(pollKey)
                 return // stop polling on error too
               } else if (state.overall_status === 'cancelled' || state.status === 'cancelled') {
+                setActiveIngestMode(null)
                 clearTrackedTimeout(pollKey)
                 return // stop polling on cancel
               }
@@ -2357,9 +2362,11 @@ function App() {
         }
         setTrackedTimeout(pollKey, pollStatus, 500)
       } else {
+        setActiveIngestMode(null)
         await showAlert("Ingestion Error: " + (data.detail || "Unknown error"))
       }
     } catch (e) {
+      setActiveIngestMode(null)
       console.error(e)
       await showAlert("Network Error starting ingestion.")
     }
@@ -3799,23 +3806,23 @@ function App() {
 
             <div style={{ display: 'flex', gap: '1rem', marginTop: '1rem' }}>
               <button 
-                className="btn btn-primary" 
+                className={`btn btn-outline-primary ${progressState && (progressState.overall_status === 'running' || progressState.status === 'running') && activeIngestMode === 'standard' ? 'active' : ''}`}
                 onClick={() => handleIngest(false)} 
                 disabled={progressState && (progressState.overall_status === 'running' || progressState.status === 'running')}
-                style={{ flex: 1 }}
+                style={{ flex: 1, padding: '0.85rem 1.25rem', fontSize: '0.85rem' }}
               >
                 🚀 Start Ingestion
               </button>
 
               <button 
-                className="btn" 
-                style={{ background: 'var(--warning)', color: 'black', fontWeight: 'bold', flex: 1 }}
+                className={`btn btn-outline-warning ${progressState && (progressState.overall_status === 'running' || progressState.status === 'running') && activeIngestMode === 'quick' ? 'active' : ''}`}
                 onClick={async () => {
                     if (await showConfirm("Are you sure you want to perform a QUICK INGEST? No MHL report will be generated and checksums will be skipped.")) {
                         handleIngest(true);
                     }
                 }}
                 disabled={progressState && (progressState.overall_status === 'running' || progressState.status === 'running')}
+                style={{ flex: 1, padding: '0.85rem 1.25rem', fontSize: '0.85rem', fontWeight: 'bold' }}
               >
                 ⚡ Quick Ingest (No Hash)
               </button>
