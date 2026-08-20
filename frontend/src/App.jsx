@@ -6850,24 +6850,26 @@ function App() {
                     <button
                       onClick={() => handleViewToggle('log')}
                       title={(() => {
-                        const brand = (previewStillModalClip.camera_brand || '').toLowerCase();
-                        if (brand.includes('red') || (previewStillModalClip.name || '').toLowerCase().endsWith('.r3d'))
+                        const brand = (previewStillModalClip.camera_brand || previewStillModalClip.camera || '').toLowerCase();
+                        const card = (previewStillModalClip.card || '').toLowerCase();
+                        const clipName = (previewStillModalClip.name || '').toLowerCase();
+                        if (brand.includes('red') || card.includes('r3d') || clipName.endsWith('.r3d'))
                           return 'Log [2]: RWG / Log3G10 — Pure RAW Log, No Color Compensation';
-                        if (brand.includes('arri') || brand.includes('alexa'))
+                        if (brand.includes('arri') || brand.includes('alexa') || card.includes('arri') || clipName.includes('arri') || clipName.includes('alexa'))
                           return 'Log [2]: LogC4 / LogC3 — Pure RAW Log, No Color Compensation';
-                        if (brand.includes('blackmagic') || brand.includes('braw') || (previewStillModalClip.name || '').toLowerCase().endsWith('.braw'))
+                        if (brand.includes('blackmagic') || brand.includes('braw') || card.includes('braw') || clipName.endsWith('.braw'))
                           return 'Log [2]: BMDFilm / BRAW Log — Pure RAW Log, No Color Compensation';
-                        if (brand.includes('sony'))
+                        if (brand.includes('sony') || card.includes('sony'))
                           return 'Log [2]: S-Log3 / S-Log — Pure Camera Log, No Color Compensation';
-                        if (brand.includes('canon'))
+                        if (brand.includes('canon') || card.includes('canon'))
                           return 'Log [2]: C-Log / C-Log3 — Pure Camera Log, No Color Compensation';
-                        if (brand.includes('panasonic'))
+                        if (brand.includes('panasonic') || card.includes('lumix') || card.includes('panasonic'))
                           return 'Log [2]: V-Log — Pure Camera Log, No Color Compensation';
-                        if (brand.includes('dji'))
+                        if (brand.includes('dji') || card.includes('dji') || clipName.startsWith('dji_'))
                           return 'Log [2]: D-Log / D-Log M — Pure Camera Log, No Color Compensation';
-                        if (brand.includes('fuji'))
+                        if (brand.includes('fuji') || card.includes('fuji'))
                           return 'Log [2]: F-Log / F-Log2 — Pure Camera Log, No Color Compensation';
-                        if (brand.includes('nikon'))
+                        if (brand.includes('nikon') || card.includes('nikon'))
                           return 'Log [2]: N-Log — Pure Camera Log, No Color Compensation';
                         return 'Log [2]: Pure RAW Log — No Color Compensation';
                       })()}
@@ -7007,25 +7009,26 @@ function App() {
                        'LUT 2';
               }
               // LOG: derive color space label from camera brand / clip name
-              const brand = (previewStillModalClip.camera_brand || '').toLowerCase();
+              const brand = (previewStillModalClip.camera_brand || previewStillModalClip.camera || '').toLowerCase();
+              const card = (previewStillModalClip.card || '').toLowerCase();
               const clipName = (previewStillModalClip.name || '').toLowerCase();
-              if (brand.includes('red') || clipName.endsWith('.r3d'))
+              if (brand.includes('red') || card.includes('r3d') || clipName.endsWith('.r3d'))
                 return 'RWG/Log3G10 \u2013 No Color Comp';
-              if (brand.includes('arri') || brand.includes('alexa'))
+              if (brand.includes('arri') || brand.includes('alexa') || card.includes('arri') || clipName.includes('arri') || clipName.includes('alexa'))
                 return 'LogC4/LogC3 \u2013 No Color Comp';
-              if (brand.includes('blackmagic') || brand.includes('braw') || clipName.endsWith('.braw'))
+              if (brand.includes('blackmagic') || brand.includes('braw') || card.includes('braw') || clipName.endsWith('.braw'))
                 return 'BMDFilm / Log \u2013 No Color Comp';
-              if (brand.includes('sony'))
+              if (brand.includes('sony') || card.includes('sony'))
                 return 'S-Log3 / S-Log \u2013 No Color Comp';
-              if (brand.includes('canon'))
+              if (brand.includes('canon') || card.includes('canon'))
                 return 'C-Log / C-Log3 \u2013 No Color Comp';
-              if (brand.includes('panasonic'))
+              if (brand.includes('panasonic') || card.includes('lumix') || card.includes('panasonic'))
                 return 'V-Log \u2013 No Color Comp';
-              if (brand.includes('dji'))
+              if (brand.includes('dji') || card.includes('dji') || clipName.startsWith('dji_'))
                 return 'D-Log / D-Log M \u2013 No Color Comp';
-              if (brand.includes('fuji'))
+              if (brand.includes('fuji') || card.includes('fuji'))
                 return 'F-Log / F-Log2 \u2013 No Color Comp';
-              if (brand.includes('nikon'))
+              if (brand.includes('nikon') || card.includes('nikon'))
                 return 'N-Log \u2013 No Color Comp';
               return 'LOG \u2013 No Color Comp';
             };

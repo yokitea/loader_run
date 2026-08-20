@@ -175,8 +175,8 @@ def extract_arri_still(file_path, frame_number, output_jpg):
             return False
 
         # Convert ProRes MXF to JPG using FFmpeg with same scale/pad as proxy pipeline
-        from api.config_manager import get_engine_path
-        ffmpeg_path = get_engine_path("ffmpeg") or "ffmpeg"
+        from cli.ingest import get_ffmpeg_path
+        ffmpeg_path = get_ffmpeg_path()
 
         # Same scale+pad logic as transcoder.py scale_map["1080p"]
         scale_filter = (

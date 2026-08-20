@@ -2478,12 +2478,12 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         )
                         if res_lut1: stills["lut1"] = res_lut1
                         
-                        # Log still = ALWAYS the original RAW ingest thumbnail (never from graded proxy)
+                        # Log still = ALWAYS the original RAW unmanaged camera frame (never from graded proxy)
                         raw_thumb = c.get("ingest_still_path") or ""
-                        if raw_thumb and os.path.exists(raw_thumb):
+                        if raw_thumb and os.path.exists(raw_thumb) and not raw_thumb.endswith(("_LUT1.jpg", "_LUT2.jpg")) and ("_Still_Log.jpg" in raw_thumb or "_Still.jpg" in raw_thumb):
                             stills["log"] = raw_thumb
                         else:
-                            # Fallback: grab Log still from original RAW clip using camera-aware tools
+                            # Extract fresh Log still from original RAW clip using camera-aware tools
                             mid_frame = int(c.get("duration_frames", 0)) // 2 if c.get("duration_frames") else 0
                             is_raw_img = False
                             raw_temp = os.path.join(still_base_path, f"{proxy_basename}_raw_temp.jpg")
@@ -2494,14 +2494,14 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                                     is_raw_img = True
                             elif is_braw_file(input_path):
                                 try:
-                                    extract_braw_frame(input_path, raw_temp, mid_frame)
+                                    extract_braw_frame(input_path, raw_temp, mid_frame, auto_cst=False)
                                     if os.path.exists(raw_temp):
                                         raw_src = raw_temp
                                         is_raw_img = True
                                 except: pass
                             elif is_red_file(input_path):
                                 try:
-                                    extract_red_frame(input_path, raw_temp, mid_frame)
+                                    extract_red_frame(input_path, raw_temp, mid_frame, use_cst=False)
                                     if os.path.exists(raw_temp):
                                         raw_src = raw_temp
                                         is_raw_img = True
