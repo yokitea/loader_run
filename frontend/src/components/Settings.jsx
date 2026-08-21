@@ -6,6 +6,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
   const [error, setError] = useState(null);
   const fileInputRef = useRef(null);
   const [activeUploadEngine, setActiveUploadEngine] = useState(null);
+  const [showQuickGuide, setShowQuickGuide] = useState(false);
 
   const [lutStatus, setLutStatus] = useState(null);
   
@@ -394,28 +395,102 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir }) {
               </button>
             </div>
           </div>
-          <h3 style={{marginTop: '32px', color: '#f3f4f6'}}>Help & Tutorial</h3>
+          <h3 style={{marginTop: '32px', color: '#f3f4f6'}}>Help & User Guide</h3>
           <p style={styles.desc}>
-            Get help and learn how to use LoaderFlow.
+            Panduan ringkas alur kerja lapangan dan daftar pintasan keyboard.
           </p>
           <div style={{...styles.engineCard, marginTop: '16px'}}>
             <div style={styles.engineInfo}>
-              <div style={styles.engineTitle}>Documentation</div>
+              <div style={styles.engineTitle}>Official Operational Manual</div>
               <div style={styles.engineDesc}>
-                Access the official user guide and tutorial documentation.
+                Akses ringkasan alur kerja lapangan (Ingest ➔ Tagging ➔ Multi-LUT ➔ Transcode ➔ 7 Exporters) dan cheatsheet keyboard.
               </div>
             </div>
             <div style={styles.engineAction}>
               <button 
                 style={styles.btnSecondary} 
-                onClick={() => alert('Tutorial documentation is currently in progress. Stay tuned!')}
+                onClick={() => setShowQuickGuide(true)}
               >
-                View Tutorial
+                View Quick Guide
               </button>
             </div>
           </div>
         </div>
       </div>
+
+      {showQuickGuide && (
+        <div style={styles.overlay} onClick={() => setShowQuickGuide(false)}>
+          <div 
+            style={{
+              ...styles.modal, 
+              width: '780px', 
+              maxHeight: '85vh',
+              border: '1px solid #ff7700'
+            }} 
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={styles.header}>
+              <div style={{display: 'flex', alignItems: 'center', gap: '10px'}}>
+                <span style={{fontSize: '18px', fontWeight: 'bold', color: '#ff7700'}}>⚡ LOADERFLOW QUICK GUIDE</span>
+                <span style={{fontSize: '12px', background: '#333', padding: '2px 8px', borderRadius: '4px', color: '#aaa'}}>v1.1 Pro</span>
+              </div>
+              <button style={styles.closeButton} onClick={() => setShowQuickGuide(false)}>×</button>
+            </div>
+            <div style={{...styles.content, fontSize: '13px', lineHeight: '1.6', color: '#ccc'}}>
+              <div style={{marginBottom: '20px', padding: '12px', background: 'rgba(255,119,0,0.08)', borderRadius: '8px', borderLeft: '3px solid #ff7700'}}>
+                <strong style={{color: '#fff'}}>6 Langkah Alur Kerja Lapangan (Field Workflow):</strong>
+                <ol style={{margin: '8px 0 0 18px', padding: 0}}>
+                  <li style={{marginBottom: '4px'}}><strong style={{color: '#ffaa44'}}>Setup Project (Tab 1):</strong> Masukkan Project Title, Prefix (cth: BM), tipe Movie/Series, dan info kru.</li>
+                  <li style={{marginBottom: '4px'}}><strong style={{color: '#ffaa44'}}>Ingest Media & Audio (Tab 1):</strong> Pilih Source Card, masukkan Label (A001), Camera Label (CAM A), dan Hash Checksum (xxHash64 / MD5).</li>
+                  <li style={{marginBottom: '4px'}}><strong style={{color: '#ffaa44'}}>Shoot List (Tab 2):</strong> Beri tag Scene, Shot, Take, Rating (OK, ALT, NG), dan tentukan mode rename (Rename di Metadata / Rename Proxy File).</li>
+                  <li style={{marginBottom: '4px'}}><strong style={{color: '#ffaa44'}}>Still Gallery (Tab 3):</strong> Bandingkan 3 slot warna: <strong>LUT 1</strong> (Production Look), <strong>LOG</strong> (Camera RAW), dan <strong>LUT 2</strong> (Alternative Look).</li>
+                  <li style={{marginBottom: '4px'}}><strong style={{color: '#ffaa44'}}>Transcode Proxy (Tab 4):</strong> Pilih FFmpeg Pro atau DaVinci Resolve Engine (ProRes / DNxHR / H.264 dengan burn-in timecode).</li>
+                  <li style={{marginBottom: '4px'}}><strong style={{color: '#ffaa44'}}>Laporan & Delivery (Tab 5 & 6):</strong> Pilih 3 tipe sorting (Global by Card, Editor by Scene, Daily by Date) untuk diekspor ke HTML, PDF, CSV, dan XML NLE conforming.</li>
+                </ol>
+              </div>
+
+              <div style={{marginBottom: '16px'}}>
+                <strong style={{color: '#fff', fontSize: '14px'}}>⌨️ Cheatsheet Keyboard Shortcuts:</strong>
+                <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginTop: '8px'}}>
+                  <div style={{background: '#222', padding: '8px 12px', borderRadius: '6px', display: 'flex', justifyContent: 'space-between'}}>
+                    <span style={{color: '#888'}}>Play / Pause Video</span>
+                    <kbd style={{background: '#333', padding: '2px 6px', borderRadius: '3px', color: '#fff'}}>Space</kbd>
+                  </div>
+                  <div style={{background: '#222', padding: '8px 12px', borderRadius: '6px', display: 'flex', justifyContent: 'space-between'}}>
+                    <span style={{color: '#888'}}>Shuttle Playback</span>
+                    <kbd style={{background: '#333', padding: '2px 6px', borderRadius: '3px', color: '#fff'}}>J / K / L</kbd>
+                  </div>
+                  <div style={{background: '#222', padding: '8px 12px', borderRadius: '6px', display: 'flex', justifyContent: 'space-between'}}>
+                    <span style={{color: '#888'}}>Step 1 Frame</span>
+                    <kbd style={{background: '#333', padding: '2px 6px', borderRadius: '3px', color: '#fff'}}>← / →</kbd>
+                  </div>
+                  <div style={{background: '#222', padding: '8px 12px', borderRadius: '6px', display: 'flex', justifyContent: 'space-between'}}>
+                    <span style={{color: '#888'}}>Ganti Slot Gallery</span>
+                    <kbd style={{background: '#333', padding: '2px 6px', borderRadius: '3px', color: '#fff'}}>1 (LUT1) / 2 (LOG) / 3 (LUT2)</kbd>
+                  </div>
+                  <div style={{background: '#222', padding: '8px 12px', borderRadius: '6px', display: 'flex', justifyContent: 'space-between'}}>
+                    <span style={{color: '#888'}}>Navigasi Antar Klip</span>
+                    <kbd style={{background: '#333', padding: '2px 6px', borderRadius: '3px', color: '#fff'}}>↑ / ↓</kbd>
+                  </div>
+                  <div style={{background: '#222', padding: '8px 12px', borderRadius: '6px', display: 'flex', justifyContent: 'space-between'}}>
+                    <span style={{color: '#888'}}>Simpan Metadata</span>
+                    <kbd style={{background: '#333', padding: '2px 6px', borderRadius: '3px', color: '#fff'}}>Cmd + S / Ctrl + S</kbd>
+                  </div>
+                </div>
+              </div>
+
+              <div style={{textAlign: 'right', marginTop: '16px'}}>
+                <button 
+                  style={{...styles.btnSecondary, background: '#ff7700', color: '#000', fontWeight: 'bold'}}
+                  onClick={() => setShowQuickGuide(false)}
+                >
+                  Tutup Panduan
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -13,6 +13,8 @@ UninstallDisplayIcon={app}\LoaderFlow.exe
 
 [Files]
 Source: "dist\LoaderFlow.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "LoaderFlow_User_Guide.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\LoaderFlow"; Filename: "{app}\LoaderFlow.exe"

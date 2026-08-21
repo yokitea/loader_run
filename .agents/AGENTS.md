@@ -119,3 +119,13 @@
   1. **Proxy transcode & LUT Still Baseline**: WAJIB menggunakan `auto_cst=True` (`--cst` pada `braw_transcoder`) untuk mengembangkan RAW ke Rec.709 / Gamma 2.4 clean baseline via Blackmagic RAW SDK. User artistic LUT kemudian diapply oleh FFmpeg `lut3d` di atas Rec709 baseline ini.
   2. **Log Still**: WAJIB diekstrak dengan `auto_cst=False` (tanpa `--cst`) untuk menghasilkan signal RAW unmanaged murni (Blackmagic Design Film / BMDFilm). Dilarang menerapkan kompensasi warna pada slot Log.
   3. **LUT2 Still Independence**: LUT2 wajib diekstrak langsung dari clean Rec709 baseline (`auto_cst=True`) + `clean_lut2`, BUKAN ditumpuk di atas proxy yang sudah ter-grade LUT1.
+
+### Project Overview & Executive Report Cover Standard (LoaderFlow Rule)
+- **Core Value**: Menjaga kebersihan, kerapian, dan efisiensi ruang pada tab Project agar muat utuh tanpa scrollbar pada default window size.
+- **Hard Boundaries**:
+  1. **Read-Only Telemetry**: Seluruh metriks di panel Project Overview (Total Cards, Total Duration, Total Clips & Size, Proxy Readiness %, Metadata Completeness %, Canonical Folder Health) bersifat **Read-Only** (dihitung otomatis dari database).
+  2. **Single Interactive Action (Hero Still Cover)**: Satu-satunya elemen interaktif yang dapat diubah di panel ini adalah **"Pick / Set Thumbnail Cover"** untuk memilih hero still cover laporan.
+  3. **Zero-Scrollbar on Default Window**: Layout tab Project mutlak dirancang padat, rapi, dan modular (maksimal ~480px vertical height) agar tidak memicu scrollbar saat pertama kali aplikasi dibuka.
+  4. **Executive Report Cover Template**: Desain cover laporan (PDF & HTML) wajib berlatar putih bersih (clean studio minimalist), menampilkan: Judul Film, Hero Thumbnail Frame, Jenis Laporan, dan Kredit Lengkap (Producer, Director, DOP, Editor, DIT).
+  5. **Closing Summary Page (Halaman Terakhir PDF)**: Seluruh metriks Project Overview (Cards, Duration, RAW/Proxy Size, Proxy Completion %, Checksum MHL Sign-off) otomatis disertakan di halaman penutup PDF secara seamless tanpa mengubah workflow/tombol export yang sudah ada.
+

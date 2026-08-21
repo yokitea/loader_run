@@ -136,8 +136,9 @@ function FloatingPreview({ clip, onClose }) {
 
 const getClipThumbnailUrl = (clip) => {
   if (!clip) return '';
-  const p = (clip.still_paths && (clip.still_paths.lut1 || clip.still_paths.log || clip.still_paths.lut2)) ||
+  const p = clip.proxy_still_path ||
     clip.still_path ||
+    (clip.still_paths && (clip.still_paths.lut1 || clip.still_paths.log || clip.still_paths.lut2)) ||
     (clip.preview_still_paths && (clip.preview_still_paths.lut1 || clip.preview_still_paths.log || clip.preview_still_paths.lut2)) ||
     clip.preview_still_path ||
     clip.ingest_still_path;
@@ -852,6 +853,52 @@ function App() {
   const [aboutOpen, setAboutOpen] = useState(false)
   const [aboutTab, setAboutTab] = useState('info')
   const [trialStatus, setTrialStatus] = useState({ days_remaining: 30, expired: false })
+
+  const [fullLicenseText, setFullLicenseText] = useState('')
+  const [showFullLicenseModal, setShowFullLicenseModal] = useState(false)
+  const [loadingLicenseText, setLoadingLicenseText] = useState(false)
+
+  const openExternalUrl = async (url) => {
+    try {
+      await fetch('http://127.0.0.1:8000/api/system/open_url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url })
+      });
+    } catch (e) {
+      window.open(url, '_blank');
+    }
+  };
+
+  const loadFullLicenses = async () => {
+    setLoadingLicenseText(true);
+    try {
+      const res = await fetch('http://127.0.0.1:8000/api/system/licenses_text');
+      const data = await res.json();
+      if (data.success && data.text) {
+        setFullLicenseText(data.text);
+        setShowFullLicenseModal(true);
+      } else {
+        alert('Could not load LICENSES.txt: ' + (data.error || 'File not found'));
+      }
+    } catch (e) {
+      alert('Failed to connect to license reader: ' + e.message);
+    } finally {
+      setLoadingLicenseText(false);
+    }
+  };
+
+  const openLicensesFileExternally = async () => {
+    try {
+      const res = await fetch('http://127.0.0.1:8000/api/system/open_licenses_file', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        alert('Failed to open LICENSES.txt: ' + (data.detail || 'Error'));
+      }
+    } catch (e) {
+      alert('Failed to open LICENSES.txt: ' + e.message);
+    }
+  };
 
   const [showNewProjectModal, setShowNewProjectModal] = useState(false)
   const [newProjectType, setNewProjectType] = useState('movie')
@@ -3446,8 +3493,8 @@ function App() {
         onMouseLeave={e => { if (!isResizingSidebar) e.currentTarget.style.background = 'transparent'; }}
       />
 
-      <div className="main-content">
-        {activeTab === 1 && (
+      <div className="main-content" style={activeTab === 2 || activeTab === 3 ? { padding: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' } : {}}>
+        <div style={{ display: activeTab === 1 ? 'block' : 'none' }}>
           <div className="panel">
             <div className="panel-header">
               <FileEdit size={24} className="panel-header-icon" />
@@ -3557,12 +3604,12 @@ function App() {
               </div>
               </div>
           </div>
-        )}
+        </div>
 
-        {activeTab === 2 && (
-          <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+        <div style={{ display: activeTab === 2 ? 'flex' : 'none', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
             {/* Sticky Workspace Header */}
-            <div style={{ flexShrink: 0, background: 'var(--panel-bg)', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 2.5rem' }}>
+            <div style={{ flexShrink: 0, background: 'var(--panel-bg)', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 2.5rem', zIndex: 60 }}>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
                 <button onClick={() => setWorkspaceSubTab('ingest')} style={{ padding: '1rem 1.5rem', background: workspaceSubTab === 'ingest' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: workspaceSubTab === 'ingest' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: workspaceSubTab === 'ingest' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>≡ INGEST</button>
                 <button onClick={() => setWorkspaceSubTab('shoot_list')} style={{ padding: '1rem 1.5rem', background: workspaceSubTab === 'shoot_list' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: workspaceSubTab === 'shoot_list' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: workspaceSubTab === 'shoot_list' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>≡ SHOOT LIST</button>
@@ -3580,9 +3627,10 @@ function App() {
               </button>
             </div>
             
-            <div style={{ flex: 1, overflowY: 'auto' }}>
+            <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
               {workspaceSubTab === 'ingest' && (
-                <div className="panel" style={{ borderTop: 'none', borderRadius: 0, minHeight: '100%' }}>
+                <div style={{ flex: 1, overflowY: 'auto', padding: '2rem 2.5rem' }}>
+                  <div className="panel" style={{ borderTop: 'none', borderRadius: 0, minHeight: '100%', marginBottom: 0 }}>
                   <div className="panel-header" style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                       <ShieldCheck size={24} className="panel-header-icon" />
@@ -3950,11 +3998,12 @@ function App() {
               </div>
             )}
                 </div>
-              )}
+              </div>
+            )}
             
             {workspaceSubTab === 'transcode' && (
-              <div className="panel" style={{ borderTop: 'none', borderRadius: 0, minHeight: '100%' }}>
-                <div style={{ paddingTop: '0' }}>
+              <div style={{ flex: 1, overflowY: 'auto', padding: '2rem 2.5rem' }}>
+                <div className="panel" style={{ borderTop: 'none', borderRadius: 0, minHeight: '100%', marginBottom: 0 }}>
                   <div className="panel-header" style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                       <RefreshCw size={24} className="panel-header-icon" />
@@ -4559,13 +4608,15 @@ function App() {
               </div>
             )}
             {workspaceSubTab === 'shoot_list' && clips.length === 0 && (
-              <div className="panel" style={{ borderTop: 'none', borderRadius: 0, minHeight: '100%' }}>
-                <p className="text-muted font-mono">NO CLIPS AVAILABLE. GO TO WORKSPACE SETUP TO INGEST CARDS.</p>
+              <div style={{ flex: 1, overflowY: 'auto', padding: '2rem 2.5rem' }}>
+                <div className="panel" style={{ borderTop: 'none', borderRadius: 0, minHeight: '100%', marginBottom: 0 }}>
+                  <p className="text-muted font-mono">NO CLIPS AVAILABLE. GO TO WORKSPACE SETUP TO INGEST CARDS.</p>
+                </div>
               </div>
             )}
 
             {workspaceSubTab === 'shoot_list' && clips.length > 0 && (
-              <div className="panel" style={{ borderTop: 'none', borderRadius: 0, minHeight: '100%', position: 'relative', paddingTop: 0, overflow: 'visible' }}>
+              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
             {(() => {
               // Extract all unique card names and locations for filtering
               const getClipDate = (c) => c.shoot_date || shootDate || 'Unknown Date';
@@ -4631,8 +4682,16 @@ function App() {
 
               return (
                 <>
-                  <div style={{ position: 'sticky', top: '-2.5rem', zIndex: 40, background: 'var(--panel-bg)', padding: '2.5rem 0 1.5rem 0', margin: '0 0 1.5rem 0', borderBottom: '1px solid var(--border-color)' }}>
-<div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
+                  {/* ─── LOCKED SHOOT LIST HEADER (HEATER SHOOT LIST) ─── */}
+                  <div style={{ 
+                    flexShrink: 0, 
+                    background: 'var(--panel-bg)', 
+                    padding: '1.25rem 2.5rem 1rem 2.5rem', 
+                    borderBottom: '1px solid var(--border-color)',
+                    boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+                    zIndex: 40
+                  }}>
+<div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem', flexWrap: 'wrap', gap: '1rem' }}>
               <div>
                 <div className="panel-header" style={{ marginBottom: '0.5rem' }}>
                   <ListVideo size={24} className="panel-header-icon" />
@@ -5009,6 +5068,10 @@ function App() {
                     </div>
                   </div>
                   </div>
+                  {/* ─── END LOCKED SHOOT LIST HEADER ─── */}
+
+                  {/* ─── SCROLLABLE CLIPS CONTAINER ─── */}
+                  <div style={{ flex: 1, overflowY: 'auto', padding: '1.5rem 2.5rem 4rem 2.5rem' }}>
 
                   {/* Empty Filtered State */}
                   {Object.keys(groupedClips).length === 0 && (
@@ -5322,22 +5385,22 @@ function App() {
                       ))}
                     </div>
                   </div>
-                ))}
+                  ))}
+                  </div>
             </>
           );
         })()}
-          </div>
-        )}
+              </div>
+            )}
             </div>
           </div>
-        )}
+        </div>
 
-        {activeTab === 3 && (
-          <div style={{ display: activeTab === 3 ? 'flex' : 'none', flexDirection: 'column', height: '100%', overflow: 'hidden', background: '#121214' }}>
+        <div style={{ display: activeTab === 3 ? 'flex' : 'none', flexDirection: 'column', height: '100%', overflow: 'hidden', background: '#121214' }}>
             {/* Sub-tab selection for Report vs Gallery */}
             <div style={{ flexShrink: 0, background: 'var(--panel-bg)', borderBottom: '1px solid var(--border-color)', display: 'flex', gap: '0.5rem', padding: '0 2.5rem' }}>
-              <button onClick={() => setReportPreviewType('global')} style={{ padding: '0.75rem 1.5rem', background: reportPreviewType !== 'gallery' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: reportPreviewType !== 'gallery' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: reportPreviewType !== 'gallery' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>REPORT TABLE</button>
-              <button onClick={() => setReportPreviewType('gallery')} style={{ padding: '0.75rem 1.5rem', background: reportPreviewType === 'gallery' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: reportPreviewType === 'gallery' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: reportPreviewType === 'gallery' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>GALLERY VIEW</button>
+              <button onClick={() => { setReportIframeLoaded(false); setGalleryIframeLoaded(false); setReportPreviewType('global'); }} style={{ padding: '0.75rem 1.5rem', background: reportPreviewType !== 'gallery' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: reportPreviewType !== 'gallery' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: reportPreviewType !== 'gallery' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>REPORT TABLE</button>
+              <button onClick={() => { setGalleryIframeLoaded(false); setReportIframeLoaded(false); setReportPreviewType('gallery'); }} style={{ padding: '0.75rem 1.5rem', background: reportPreviewType === 'gallery' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: reportPreviewType === 'gallery' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: reportPreviewType === 'gallery' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>GALLERY VIEW</button>
             </div>
             
             <div style={{ flex: 1, minHeight: 0, overflow: reportPreviewType === 'gallery' ? 'hidden' : 'auto', display: 'flex', flexDirection: 'column', background: '#121214' }}>
@@ -5415,22 +5478,31 @@ function App() {
                 {/* Left: Preview Selector & Quick Filters */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexShrink: 0 }}>
                   <select 
-                    value={currentPreviewFile} 
+                    value={reportPreviewType} 
                     onChange={(e) => {
                       setReportIframeLoaded(false);
-                      setCurrentPreviewFile(e.target.value);
+                      setReportPreviewType(e.target.value);
                     }}
                     style={{ padding: '0.38rem 0.65rem', borderRadius: '4px', background: '#1c1c1e', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem', fontWeight: 600 }}
                   >
-                    <optgroup label="📋 HTML Reports">
-                      <option value="reports/HTML/shoot_list_report.html">Shoot List (HTML)</option>
-                      <option value="reports/HTML/editor_scene_report.html">Editor Scene (HTML)</option>
-                    </optgroup>
-                    <optgroup label="📑 PDF Reports">
-                      <option value="reports/PDF/DIT_Camera_Report.pdf">DIT Camera Report (PDF)</option>
-                      <option value="reports/PDF/Editor_Scene_Report.pdf">Editor Scene Report (PDF)</option>
-                    </optgroup>
+                    <option value="global">Global Report by Card</option>
+                    <option value="editor">Editor Report by Scene</option>
+                    <option value="daily">Daily Report by Date</option>
                   </select>
+
+                  {/* Date Picker for Daily Report */}
+                  {reportPreviewType === 'daily' && (
+                    <input
+                      type="date"
+                      value={dailyReportDate}
+                      onClick={(e) => { if (e.target.showPicker) e.target.showPicker(); }}
+                      onChange={e => {
+                        setReportIframeLoaded(false);
+                        setDailyReportDate(e.target.value);
+                      }}
+                      style={{ background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.38rem 0.5rem', fontSize: '0.82rem', colorScheme: 'dark' }}
+                    />
+                  )}
 
                   {/* Filter Per-Episode (Series Mode) */}
                   {projectType === 'series' && (
@@ -5454,7 +5526,7 @@ function App() {
                   <button 
                     className="btn btn-primary"
                     onClick={handleGenerateReportPDF}
-                    disabled={dailyReportLoading}
+                    disabled={dailyReportLoading || (reportPreviewType === 'daily' && !dailyReportDate)}
                     style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700, padding: '0.4rem 1rem', background: 'var(--accent)', color: '#000', fontSize: '0.82rem', whiteSpace: 'nowrap' }}
                   >
                     <FileText size={15} />
@@ -5614,8 +5686,7 @@ function App() {
         </div>
 
             </div>
-          </div>
-        )}
+        </div>
 
         <div style={{ display: activeTab === 4 ? 'block' : 'none' }}>
           <div className="panel">
@@ -5835,29 +5906,29 @@ function App() {
 
       {aboutOpen && (
         <div className="modal-overlay" onClick={() => setAboutOpen(false)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '620px', background: '#18181b', border: '1px solid #3f3f46', borderRadius: '12px', boxShadow: '0 20px 40px rgba(0,0,0,0.6)' }}>
-            <div className="modal-header" style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid #27272a', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <img src="/logo.png" alt="LoaderFlow" style={{ width: '28px', height: '28px' }} />
-                <h3 style={{ margin: 0, fontSize: '1.1rem', color: '#f4f4f5', fontWeight: 600 }}>About LoaderFlow</h3>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '640px', background: '#18181b', border: '1px solid #3f3f46', borderRadius: '12px', boxShadow: '0 20px 40px rgba(0,0,0,0.6)' }}>
+            <div className="modal-header" style={{ padding: '0.85rem 1.25rem', borderBottom: '1px solid #27272a', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <img src="/logo.png" alt="LoaderFlow" style={{ width: '24px', height: '24px' }} />
+                <h3 style={{ margin: 0, fontSize: '1rem', color: '#f4f4f5', fontWeight: 600 }}>About LoaderFlow</h3>
               </div>
-              <button className="close-button" onClick={() => setAboutOpen(false)} style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', fontSize: '1.2rem' }}>✕</button>
+              <button className="close-button" onClick={() => setAboutOpen(false)} style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', fontSize: '1.1rem' }}>✕</button>
             </div>
 
             {/* TAB SELECTOR */}
-            <div style={{ display: 'flex', background: '#121215', padding: '6px 12px', gap: '6px', borderBottom: '1px solid #27272a' }}>
+            <div style={{ display: 'flex', background: '#121215', padding: '4px 10px', gap: '6px', borderBottom: '1px solid #27272a' }}>
               <button
                 type="button"
                 onClick={() => setAboutTab('info')}
                 style={{
                   flex: 1,
-                  padding: '8px 12px',
+                  padding: '6px 10px',
                   borderRadius: '6px',
                   border: 'none',
                   background: aboutTab === 'info' ? '#e86a25' : 'transparent',
                   color: aboutTab === 'info' ? '#fff' : '#a1a1aa',
                   fontWeight: 700,
-                  fontSize: '0.78rem',
+                  fontSize: '0.75rem',
                   cursor: 'pointer',
                   transition: 'all 0.15s ease'
                 }}
@@ -5869,13 +5940,13 @@ function App() {
                 onClick={() => setAboutTab('licenses')}
                 style={{
                   flex: 1,
-                  padding: '8px 12px',
+                  padding: '6px 10px',
                   borderRadius: '6px',
                   border: 'none',
                   background: aboutTab === 'licenses' ? '#e86a25' : 'transparent',
                   color: aboutTab === 'licenses' ? '#fff' : '#a1a1aa',
                   fontWeight: 700,
-                  fontSize: '0.78rem',
+                  fontSize: '0.75rem',
                   cursor: 'pointer',
                   transition: 'all 0.15s ease'
                 }}
@@ -5887,13 +5958,13 @@ function App() {
                 onClick={() => setAboutTab('legal')}
                 style={{
                   flex: 1,
-                  padding: '8px 12px',
+                  padding: '6px 10px',
                   borderRadius: '6px',
                   border: 'none',
                   background: aboutTab === 'legal' ? '#e86a25' : 'transparent',
                   color: aboutTab === 'legal' ? '#fff' : '#a1a1aa',
                   fontWeight: 700,
-                  fontSize: '0.78rem',
+                  fontSize: '0.75rem',
                   cursor: 'pointer',
                   transition: 'all 0.15s ease'
                 }}
@@ -5902,32 +5973,32 @@ function App() {
               </button>
             </div>
 
-            <div className="modal-body" style={{ lineHeight: '1.6', fontSize: '13px', color: '#d4d4d8', padding: '1.25rem 1.5rem', maxHeight: '60vh', overflowY: 'auto' }}>
+            <div className="modal-body" style={{ lineHeight: '1.45', fontSize: '12px', color: '#d4d4d8', padding: '0.85rem 1.25rem', maxHeight: '75vh', overflowY: 'auto' }}>
               
               {/* TAB 1: PRODUCT & TEAM INFO */}
               {aboutTab === 'info' && (
                 <>
-                  <div style={{ position: 'relative', textAlign: 'center', marginBottom: '1.25rem', borderRadius: '10px', overflow: 'hidden', border: '1px solid #3f3f46', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <img src="/Pic_About_Box.png" alt="Background" style={{ width: '100%', height: 'auto', display: 'block' }} />
+                  <div style={{ position: 'relative', textAlign: 'center', marginBottom: '0.65rem', borderRadius: '8px', overflow: 'hidden', border: '1px solid #3f3f46', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <img src="/Pic_About_Box.png" alt="Background" style={{ width: '100%', maxHeight: '100px', objectFit: 'cover', display: 'block' }} />
                     <div style={{ 
                       position: 'absolute', 
-                      width: '90%',
+                      width: '92%',
                       display: 'flex',
                       flexDirection: 'column',
                       alignItems: 'center',
-                      textShadow: '0 4px 16px rgba(0,0,0,0.9), 0 2px 4px rgba(0,0,0,1)'
+                      textShadow: '0 3px 12px rgba(0,0,0,0.9), 0 1px 3px rgba(0,0,0,1)'
                     }}>
-                      <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '140px', height: 'auto', marginBottom: '10px', filter: 'drop-shadow(0px 8px 16px rgba(0,0,0,0.8))' }} />
-                      <div style={{ fontSize: '0.8rem', letterSpacing: '3px', color: '#e86a25', fontWeight: 800 }}>DATA PROTECTION & DIT SUITE</div>
-                      <div style={{ marginTop: '8px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.95rem' }}>Version 1.1.0-RC1 (Hardware-Aware Edition)</div>
-                      <div style={{ fontSize: '0.75rem', color: '#38bdf8', marginTop: '4px', fontWeight: 600 }}>⚡ 8MB Buffer &bull; 10ms Bus Inspector &bull; Cascading Ingest &bull; ARRI Scope Pad</div>
+                      <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '95px', height: 'auto', marginBottom: '3px', filter: 'drop-shadow(0px 4px 10px rgba(0,0,0,0.8))' }} />
+                      <div style={{ fontSize: '0.68rem', letterSpacing: '2px', color: '#e86a25', fontWeight: 800 }}>DATA PROTECTION & DIT SUITE</div>
+                      <div style={{ marginTop: '2px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.80rem' }}>Version 1.1.0-RC1 (Hardware-Aware Edition)</div>
+                      <div style={{ fontSize: '0.64rem', color: '#38bdf8', marginTop: '2px', fontWeight: 600 }}>⚡ 8MB Buffer &bull; 10ms Bus Inspector &bull; Cascading Ingest &bull; ARRI Scope Pad</div>
                     </div>
                   </div>
 
-                  <div style={{ background: '#27272a', padding: '1rem', borderRadius: '8px', marginBottom: '1.25rem', fontSize: '0.78rem' }}>
-                    <div style={{ marginBottom: '10px' }}>
-                      <span style={{ color: '#a1a1aa', fontWeight: 600, letterSpacing: '1px', fontSize: '0.7rem' }}>CBUS MULTIMEDIA TEAM:</span>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', marginTop: '6px' }}>
+                  <div style={{ background: '#27272a', padding: '0.65rem 0.85rem', borderRadius: '8px', marginBottom: '0.65rem', fontSize: '0.72rem' }}>
+                    <div style={{ marginBottom: '4px' }}>
+                      <span style={{ color: '#a1a1aa', fontWeight: 600, letterSpacing: '0.5px', fontSize: '0.66rem' }}>CBUS MULTIMEDIA TEAM:</span>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '3px 12px', marginTop: '4px' }}>
                         <div><strong style={{ color: '#f4f4f5' }}>yokitea</strong> <span style={{ color: '#a1a1aa' }}>— design programm</span></div>
                         <div><strong style={{ color: '#f4f4f5' }}>farid</strong> <span style={{ color: '#a1a1aa' }}>— qc field (stress test)</span></div>
                         <div><strong style={{ color: '#f4f4f5' }}>ismoyo</strong> <span style={{ color: '#a1a1aa' }}>— technical consultant</span></div>
@@ -5935,25 +6006,25 @@ function App() {
                         <div style={{ gridColumn: '1 / -1' }}><strong style={{ color: '#f4f4f5' }}>antigravity</strong> <span style={{ color: '#a1a1aa' }}>— ai coding assistant</span></div>
                       </div>
                     </div>
-                    <div style={{ height: '1px', background: '#3f3f46', margin: '12px 0' }}></div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                    <div style={{ height: '1px', background: '#3f3f46', margin: '6px 0' }}></div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px 12px' }}>
                       <div>
-                        <span style={{ color: '#a1a1aa' }}>License Tier:</span><br/>
-                        <strong style={{ color: '#e86a25' }}>CBUS Studio Commercial License</strong>
+                        <span style={{ color: '#a1a1aa', fontSize: '0.66rem' }}>License Tier:</span><br/>
+                        <strong style={{ color: '#e86a25', fontSize: '0.72rem' }}>CBUS Studio Commercial License</strong>
                       </div>
                       <div>
-                        <span style={{ color: '#a1a1aa' }}>Verification Standard:</span><br/>
-                        <span style={{ color: '#d4d4d8' }}>ASC MHL XML / xxHash64 / MD5 / SHA1</span>
+                        <span style={{ color: '#a1a1aa', fontSize: '0.66rem' }}>Verification Standard:</span><br/>
+                        <span style={{ color: '#d4d4d8', fontSize: '0.70rem' }}>ASC MHL XML / xxHash64 / MD5 / SHA1</span>
                       </div>
                       <div style={{ gridColumn: '1 / -1' }}>
-                        <span style={{ color: '#a1a1aa' }}>Supported Camera Systems:</span><br/>
-                        <span style={{ color: '#d4d4d8' }}>ARRI (LogC3/LogC4), RED (R3D IPP2), Blackmagic (BRAW Gen5), Sony (S-Log3), Canon (C-Log2/3), ProRes, DNxHR</span>
+                        <span style={{ color: '#a1a1aa', fontSize: '0.66rem' }}>Supported Camera Systems:</span><br/>
+                        <span style={{ color: '#d4d4d8', fontSize: '0.68rem', lineHeight: '1.3' }}>ARRI (LogC3/LogC4), RED (R3D IPP2), Blackmagic (BRAW Gen5), Sony (S-Log3), Canon (C-Log2/3), ProRes, DNxHR</span>
                       </div>
                     </div>
                   </div>
 
-                  <div style={{ fontSize: '0.75rem', color: '#a1a1aa', background: 'rgba(0,0,0,0.3)', padding: '0.85rem', borderRadius: '6px', borderLeft: '3px solid #e86a25' }}>
-                    <strong style={{ color: '#f4f4f5', display: 'block', marginBottom: '4px' }}>🛡️ Official MHL Standard Verification:</strong>
+                  <div style={{ fontSize: '0.68rem', color: '#a1a1aa', background: 'rgba(0,0,0,0.3)', padding: '0.50rem 0.75rem', borderRadius: '6px', borderLeft: '3px solid #e86a25', lineHeight: '1.35' }}>
+                    <strong style={{ color: '#f4f4f5', display: 'inline', marginRight: '4px' }}>🛡️ Official MHL Standard Verification:</strong>
                     Includes real-time multi-threaded xxHash64, MD5, and SHA1 checksum verification, producing official ASC Media Hash List (.mhl) reports for cinema insurance, post-production conforming &amp; laboratory handoff.
                   </div>
                 </>
@@ -5961,36 +6032,77 @@ function App() {
 
               {/* TAB 2: OPEN SOURCE & THIRD-PARTY SDK LICENSES */}
               {aboutTab === 'licenses' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.75rem' }}>
-                  <div style={{ background: '#27272a', padding: '10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
-                    <strong style={{ color: '#f4f4f5', fontSize: '0.82rem' }}>FFmpeg / FFprobe Media Engine</strong>
-                    <div style={{ color: '#a1a1aa', marginTop: '2px' }}>
-                      Licensed under the GNU Lesser General Public License (LGPL) version 2.1 or later / GNU General Public License (GPL) version 3.0+. LoaderFlow interacts with FFmpeg via independent command-line subprocess execution without static linking. Source code for FFmpeg is available at <a href="https://ffmpeg.org" target="_blank" rel="noreferrer" style={{ color: '#38bdf8' }}>https://ffmpeg.org</a>.
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.73rem' }}>
+                  <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>FFmpeg &amp; FFprobe Media Engine</strong>
+                      <span style={{ fontSize: '0.65rem', color: '#10b981', background: 'rgba(16,185,129,0.15)', padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(16,185,129,0.3)' }}>LGPL v2.1+ / GPL v3.0+</span>
+                    </div>
+                    <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
+                      LoaderFlow uses FFmpeg and FFprobe binaries exclusively via standalone CLI subprocess execution (no static/dynamic linking). Source code is available at <a href="https://ffmpeg.org" onClick={(e) => { e.preventDefault(); openExternalUrl('https://ffmpeg.org'); }} style={{ color: '#38bdf8', textDecoration: 'underline', cursor: 'pointer' }}>https://ffmpeg.org</a>.
                     </div>
                   </div>
 
-                  <div style={{ background: '#27272a', padding: '10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
-                    <strong style={{ color: '#f4f4f5', fontSize: '0.82rem' }}>Blackmagic Design RAW SDK</strong>
-                    <div style={{ color: '#a1a1aa', marginTop: '2px' }}>
-                      Native SDK integration under the Blackmagic Design Developer SDK License. Blackmagic RAW™ and libBlackmagicRawAPI are property of Blackmagic Design Pty. Ltd.
+                  <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>Blackmagic Design RAW SDK</strong>
+                      <span style={{ fontSize: '0.65rem', color: '#10b981', background: 'rgba(16,185,129,0.15)', padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(16,185,129,0.3)' }}>Developer SDK License</span>
+                    </div>
+                    <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
+                      Native Blackmagic RAW integration under Developer SDK License. Blackmagic RAW™ &amp; libBlackmagicRawAPI are property of Blackmagic Design Pty. Ltd. (<a href="https://www.blackmagicdesign.com/developer" onClick={(e) => { e.preventDefault(); openExternalUrl('https://www.blackmagicdesign.com/developer'); }} style={{ color: '#38bdf8', textDecoration: 'underline', cursor: 'pointer' }}>blackmagicdesign.com</a>).
                     </div>
                   </div>
 
-                  <div style={{ background: '#27272a', padding: '10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
-                    <strong style={{ color: '#f4f4f5', fontSize: '0.82rem' }}>RED Digital Cinema R3D SDK</strong>
-                    <div style={{ color: '#a1a1aa', marginTop: '2px' }}>
-                      Native SDK integration under the RED SDK Software License Agreement. REDCODE®, R3D®, and R3DSDK are property of RED Digital Cinema, LLC.
+                  <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>RED Digital Cinema R3D SDK</strong>
+                      <span style={{ fontSize: '0.65rem', color: '#10b981', background: 'rgba(16,185,129,0.15)', padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(16,185,129,0.3)' }}>RED SDK License Agreement</span>
+                    </div>
+                    <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
+                      Native REDCODE decoding under RED R3D SDK License Agreement. REDCODE®, R3D®, and IPP2® are property of RED Digital Cinema, LLC (<a href="https://www.red.com" onClick={(e) => { e.preventDefault(); openExternalUrl('https://www.red.com'); }} style={{ color: '#38bdf8', textDecoration: 'underline', cursor: 'pointer' }}>red.com</a>).
                     </div>
                   </div>
 
-                  <div style={{ background: '#27272a', padding: '10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
-                    <strong style={{ color: '#f4f4f5', fontSize: '0.82rem' }}>Core Application Libraries (MIT &amp; BSD Licenses)</strong>
-                    <div style={{ color: '#a1a1aa', marginTop: '2px' }}>
-                      &bull; <strong>FastAPI / Pydantic / Uvicorn:</strong> MIT &amp; BSD-3-Clause Licenses.<br/>
-                      &bull; <strong>python-xxhash:</strong> BSD-2-Clause License (xxHash by Yann Collet).<br/>
-                      &bull; <strong>pywebview:</strong> BSD-3-Clause License (by Roman Sirokov).<br/>
+                  <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>ARRI Reference Tool (art-cmd) &amp; SDK</strong>
+                      <span style={{ fontSize: '0.65rem', color: '#10b981', background: 'rgba(16,185,129,0.15)', padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(16,185,129,0.3)' }}>ARRI Software License</span>
+                    </div>
+                    <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
+                      ARRIRAW decoding and LogC Look Management under ARRI license terms. ARRI®, ALEXA®, and LogC® are property of Arnold &amp; Richter Cine Technik GmbH &amp; Co. Betriebs KG (<a href="https://www.arri.com" onClick={(e) => { e.preventDefault(); openExternalUrl('https://www.arri.com'); }} style={{ color: '#38bdf8', textDecoration: 'underline', cursor: 'pointer' }}>arri.com</a>).
+                    </div>
+                  </div>
+
+                  <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
+                    <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>Core Application Libraries (MIT, BSD, Apache 2.0)</strong>
+                    <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
+                      &bull; <strong>FastAPI / Pydantic / Uvicorn:</strong> MIT &amp; BSD-3-Clause.<br/>
+                      &bull; <strong>python-xxhash:</strong> BSD-2-Clause (xxHash &copy; Yann Collet).<br/>
+                      &bull; <strong>pywebview:</strong> BSD-3-Clause (&copy; Roman Sirokov).<br/>
                       &bull; <strong>React &amp; Vite:</strong> MIT License (Meta &amp; Evan You).<br/>
-                      &bull; <strong>ReportLab &amp; fpdf2:</strong> BSD &amp; LGPL Licenses.
+                      &bull; <strong>ReportLab &amp; fpdf2:</strong> BSD &amp; LGPL Licenses.<br/>
+                      &bull; <strong>NumPy &amp; SciPy:</strong> BSD-3-Clause.
+                    </div>
+                  </div>
+
+                  {/* OFFLINE LEGAL & LICENSE ACCESS */}
+                  <div style={{ background: 'rgba(232, 106, 37, 0.1)', border: '1px solid rgba(232, 106, 37, 0.3)', padding: '8px 12px', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                    <div>
+                      <div style={{ color: '#f4f4f5', fontWeight: 600, fontSize: '0.76rem' }}>Complete Offline License Document (LICENSES.txt)</div>
+                      <div style={{ color: '#a1a1aa', fontSize: '0.66rem', marginTop: '2px' }}>Bundled in application resources for full offline compliance.</div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
+                      <button 
+                        onClick={loadFullLicenses}
+                        disabled={loadingLicenseText}
+                        style={{ background: '#e86a25', color: '#fff', border: 'none', padding: '5px 10px', borderRadius: '4px', fontSize: '0.70rem', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        📄 {loadingLicenseText ? 'Loading...' : 'View Full Document'}
+                      </button>
+                      <button 
+                        onClick={openLicensesFileExternally}
+                        style={{ background: '#27272a', color: '#e4e4e7', border: '1px solid #3f3f46', padding: '5px 10px', borderRadius: '4px', fontSize: '0.70rem', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        📂 Open in Editor
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -6028,6 +6140,57 @@ function App() {
             </div>
             <div className="modal-footer" style={{ padding: '1rem 1.5rem', borderTop: '1px solid #27272a', display: 'flex', justifyContent: 'flex-end' }}>
               <button className="btn btn-primary" onClick={() => setAboutOpen(false)} style={{ padding: '0.5rem 1.5rem', fontSize: '0.85rem', fontWeight: 600 }}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* FULL OFFLINE LICENSES VIEWER MODAL */}
+      {showFullLicenseModal && (
+        <div className="modal-overlay" onClick={() => setShowFullLicenseModal(false)} style={{ zIndex: 1100 }}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '820px', width: '92%', height: '80vh', display: 'flex', flexDirection: 'column', background: '#18181b', border: '1px solid #3f3f46', borderRadius: '12px', boxShadow: '0 25px 60px rgba(0,0,0,0.85)' }}>
+            <div className="modal-header" style={{ padding: '1.1rem 1.5rem', borderBottom: '1px solid #27272a', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#121214', borderTopLeftRadius: '12px', borderTopRightRadius: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <span style={{ fontSize: '1.25rem' }}>📄</span>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#f4f4f5', fontWeight: 700 }}>Open Source &amp; SDK Licenses (LICENSES.txt)</h3>
+                  <p style={{ margin: '2px 0 0', fontSize: '0.72rem', color: '#a1a1aa' }}>Full bundled legal texts for offline compliance &amp; third-party attribution</p>
+                </div>
+              </div>
+              <button 
+                onClick={() => setShowFullLicenseModal(false)} 
+                style={{ background: 'transparent', border: 'none', color: '#a1a1aa', fontSize: '1.4rem', cursor: 'pointer', lineHeight: 1 }}>
+                &times;
+              </button>
+            </div>
+
+            <div className="modal-body" style={{ flex: 1, padding: '1.25rem 1.5rem', overflowY: 'auto', background: '#09090b' }}>
+              <pre style={{ 
+                margin: 0, 
+                fontFamily: 'SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace', 
+                fontSize: '0.74rem', 
+                lineHeight: '1.5', 
+                color: '#d4d4d8', 
+                whiteSpace: 'pre-wrap', 
+                wordBreak: 'break-word',
+                userSelect: 'text'
+              }}>
+                {fullLicenseText || 'Loading license document...'}
+              </pre>
+            </div>
+
+            <div className="modal-footer" style={{ padding: '0.9rem 1.5rem', borderTop: '1px solid #27272a', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#121214', borderBottomLeftRadius: '12px', borderBottomRightRadius: '12px' }}>
+              <button 
+                onClick={openLicensesFileExternally}
+                style={{ background: '#27272a', color: '#e4e4e7', border: '1px solid #3f3f46', padding: '0.45rem 1rem', borderRadius: '6px', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                📂 Open in System Editor
+              </button>
+              <button 
+                className="btn btn-primary" 
+                onClick={() => setShowFullLicenseModal(false)} 
+                style={{ padding: '0.45rem 1.4rem', fontSize: '0.82rem', fontWeight: 600 }}>
+                Close
+              </button>
             </div>
           </div>
         </div>

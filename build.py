@@ -32,14 +32,24 @@ def download_ffmpeg():
     final_path = "ffmpeg"
     
     ffmpeg_exe = "ffmpeg" if (is_mac or is_linux) else "ffmpeg.exe"
-    if os.path.exists(final_path) and os.path.exists(os.path.join(final_path, "bin", ffmpeg_exe)):
-        try:
-            subprocess.run([os.path.join(final_path, "bin", ffmpeg_exe), "-version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            print("FFmpeg already downloaded and valid for this OS.")
+    
+    # Check if existing ffmpeg directory contains a valid binary for current OS
+    if os.path.exists(final_path):
+        target_binary = os.path.join(final_path, "bin", ffmpeg_exe)
+        is_valid = False
+        if os.path.exists(target_binary):
+            try:
+                subprocess.run([target_binary, "-version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                is_valid = True
+            except Exception:
+                is_valid = False
+                
+        if is_valid:
+            print(f"FFmpeg binary for {sys.platform} is already valid.")
             return
-        except (OSError, subprocess.CalledProcessError):
-            print("Existing FFmpeg is invalid for this OS (likely copied from another system). Redownloading...")
-            shutil.rmtree(final_path)
+        else:
+            print(f"Existing FFmpeg is invalid for {sys.platform} (cross-platform build artifact detected). Cleaning and redownloading...")
+            shutil.rmtree(final_path, ignore_errors=True)
         
     print("Downloading FFmpeg... (This might take a few minutes depending on your internet connection)")
     # For mac we might need a custom user agent to avoid 403
@@ -201,6 +211,13 @@ def main():
     
     if os.path.exists(red_src):
         os.makedirs(red_dest, exist_ok=True)
+        # Clean out cross-platform leftovers (e.g. .dll when on Mac, or .dylib when on Windows)
+        for existing in os.listdir(red_dest):
+            if existing.endswith((".dylib", ".so", ".dll")):
+                try:
+                    os.remove(os.path.join(red_dest, existing))
+                except Exception:
+                    pass
         for f in os.listdir(red_src):
             if not f.startswith("._") and (f.endswith(".dylib") or f.endswith(".so") or f.endswith(".dll")):
                 shutil.copy2(os.path.join(red_src, f), os.path.join(red_dest, f))
@@ -302,6 +319,7 @@ def main():
         "--add-data", f"api{os.pathsep}api",
         "--add-data", f"ffmpeg{os.pathsep}ffmpeg",
         "--add-data", f"Splash_Screen.png{os.pathsep}.",
+        "--add-data", f"LICENSES.txt{os.pathsep}.",
         "--hidden-import", "resolve.resolve_import",
         "--hidden-import", "resolve.resolve_transcode",
         "--hidden-import", "api.main",
@@ -421,6 +439,13 @@ def main():
                     os.chmod(dst_file, 0o755)
             print("RED SDK dylibs injected.")
             
+        # Copy LICENSES.txt to App Bundle Resources for offline legal compliance
+        lic_src = os.path.join(root_dir, "LICENSES.txt")
+        res_dest = os.path.join(app_bundle_path, "Contents", "Resources")
+        if os.path.exists(lic_src) and os.path.exists(res_dest):
+            shutil.copy2(lic_src, os.path.join(res_dest, "LICENSES.txt"))
+            print("LICENSES.txt copied to app bundle Resources.")
+
         print("Resigning app bundle with ad-hoc signature to preserve TCC permissions...")
         subprocess.run(["codesign", "--force", "--deep", "--entitlements", "entitlements.plist", "--sign", "-", app_bundle_path], check=True)
         print("App bundle resigned successfully.")
@@ -433,7 +458,8 @@ def main():
     scripts_to_copy = [
         "LoaderFlow_Uninstaller.command", 
         "LoaderFlow_Fix_Mac_Block.command",
-        "LoaderFlow_User_Guide.md"
+        "LoaderFlow_User_Guide.md",
+        "LICENSES.txt"
     ]
     for script in scripts_to_copy:
         if os.path.exists(script):

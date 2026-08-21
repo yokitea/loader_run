@@ -207,6 +207,29 @@ def load_metadata_safe(dest_dir: str, filename: str = "metadata.json") -> dict:
                     pass
             return {"project_metadata": {}, "clips": []}
 
+def get_canonical_project_prefix(dest_dir: str, pm: dict = None, req_prefix: str = None) -> str:
+    """
+    Guarantees consistent canonical project prefix extraction.
+    Checks explicit req_prefix -> project_metadata (project_prefix / project_code) -> directory name heuristic.
+    """
+    if req_prefix and req_prefix.strip():
+        return req_prefix.strip()
+    if pm is None:
+        try:
+            data = load_metadata_safe(dest_dir, "metadata.json")
+            pm = data.get("project_metadata", {})
+        except Exception:
+            pm = {}
+    prefix = (pm.get("project_prefix") or pm.get("project_code") or "").strip()
+    if not prefix and dest_dir:
+        folder_name = os.path.basename(os.path.normpath(dest_dir))
+        if "_" in folder_name:
+            cand = folder_name.split("_")[0].strip()
+            if cand and len(cand) <= 8 and cand.isupper():
+                prefix = cand
+    return prefix
+
+
 try:
     from api.config_manager import router as config_router, get_config, save_config
     app.include_router(config_router)
@@ -2319,8 +2342,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 
                 # Fetch prefix first to use in scene folder names
                 pm = data.get("project_metadata", {})
-                project_prefix = pm.get("project_prefix") or pm.get("project_code", "")
-                clip_prefix = c.get("original_prefix", project_prefix)
+                project_prefix = get_canonical_project_prefix(dest_dir, pm)
+                clip_prefix = c.get("original_prefix") or project_prefix
                 
                 scene_folder_parts = []
                 if raw_scene:
@@ -2419,7 +2442,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 
                 import shutil
                 
-                # ── CLEANUP OLD PROXIES & STILLS IF TAGS/FILENAME CHANGED ──
+                # ── CLEANUP OLD PROXIES IF TAGS/FILENAME CHANGED ──
                 old_proxy = c.get("proxy_path")
                 if old_proxy and old_proxy != proxy_path and os.path.exists(old_proxy):
                     try:
@@ -2433,16 +2456,6 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         os.remove(old_symlink)
                     except Exception as e:
                         print(f"Warning: Failed to remove old symlink {old_symlink}: {e}")
-                        
-                # Clean up old stills with outdated names
-                old_stills = c.get("still_paths")
-                if isinstance(old_stills, dict):
-                    for k, v in list(old_stills.items()):
-                        if v and os.path.exists(v) and not os.path.basename(v).startswith(proxy_basename):
-                            try:
-                                os.remove(v)
-                            except Exception:
-                                pass
                             
                 # Check skip existing based on the NEW target path
                 if skip_existing and os.path.exists(proxy_path) and os.path.getsize(proxy_path) > 0:
@@ -2596,21 +2609,19 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             print(f"Warning: Failed to create symlink: {e}")
                     update_state("running", base_prog + (100/len(clips)*0.5), f"Grabbing thumbnail for {clip_name}...")
                     
-                    # ── TRANSCODE THUMBNAIL (Shoot List / Report Table only) ──────────────────
-                    # Generate ONE small thumbnail from the proxy — NO LUT applied.
-                    # This thumbnail is ONLY for the Shoot List table and Report Table display.
-                    # It does NOT enter the Gallery LUT parade (LUT1 / Log / LUT2).
-                    # Gallery stills are exclusively managed by run_preview_stills
-                    # (/api/transcode/preview_stills). NEVER touch preview_still_paths here.
-                    thumb_path = os.path.join(still_base_path, f"{proxy_basename}_Thumb.jpg")
+                    # ── TRANSCODE THUMBNAIL (For Shoot List Table and Report Table ONLY) ────
+                    # Extract a thumbnail frame directly from the transcoded proxy.
+                    # This thumbnail is strictly for Shoot List and Reports (HTML / PDF / CSV).
+                    # It does NOT replace or touch Gallery stills (LUT 1 / LOG / LUT 2 in still_paths / preview_still_paths).
                     c_dur = float(c.get("duration_seconds") or 0.0)
                     c_tc  = c.get("start_tc") or c.get("timecode") or "00:00:00:00"
                     c_fps = float(c.get("fps") or 24.0)
                     c_name = c.get("name", "")
                     
+                    proxy_thumb_path = os.path.join(still_base_path, f"{proxy_basename}_Thumb.jpg")
                     thumb_result = grab_still_from_proxy(
                         proxy_path=proxy_path,
-                        still_path=thumb_path,
+                        still_path=proxy_thumb_path,
                         duration_seconds=c_dur,
                         start_tc=c_tc,
                         fps=c_fps,
@@ -2619,16 +2630,14 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         take=c.get("take", ""),
                         rating=c.get("rating", ""),
                         notes=c.get("notes", ""),
-                        lut_path=None,      # No LUT — raw proxy frame only
-                        output_suffix=None  # No suffix — just _Thumb.jpg
+                        lut_path=None,      # Frame from proxy as-is
+                        output_suffix=None  # Saves as _Thumb.jpg
                     )
                     
-                    if thumb_result:
-                        # Update table thumbnail — only if not already set from ingest
+                    if thumb_result and os.path.exists(thumb_result):
+                        c["proxy_still_path"] = thumb_result
                         c["still_path"] = thumb_result
                         c["preview_still_path"] = thumb_result
-                        if not c.get("ingest_still_path"):
-                            c["ingest_still_path"] = thumb_result
                     
                     # ── Record embedded LUT name (metadata only, not related to Gallery) ───
                     lut1_source = raw_lut1_source or lut
@@ -2885,69 +2894,36 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 
                 if os.path.exists(proxy_path):
                     c["proxy_path"] = proxy_path
-                    
-                    stills = {}
-                    update_state("running", 100, f"Grabbing stills for {clip_name}...")
+                    update_state("running", 100, f"Grabbing thumbnail for {clip_name}...")
                     
                     c_dur = float(c.get("duration_seconds") or 0.0)
                     c_tc = c.get("start_tc") or c.get("timecode") or "00:00:00:00"
                     c_fps = float(c.get("fps") or 24.0)
                     c_name = c.get("name", "")
 
-                    if is_proxy_graded:
-                        # Proxy is already graded! A plain grab yields the LUT1 image.
-                        lut1_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
-                        res_lut1 = grab_still_from_proxy(
-                            proxy_path=proxy_path, still_path=lut1_path, duration_seconds=c_dur,
-                            start_tc=c_tc, fps=c_fps, clip_name=c_name,
-                            scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                            notes=c.get("notes", ""), lut_path=None, output_suffix="LUT1"
-                        )
-                        if res_lut1: stills["lut1"] = res_lut1
-                        
-                        # Log still = ALWAYS the original RAW ingest thumbnail (never from graded proxy)
-                        raw_thumb = c.get("ingest_still_path") or ""
-                        if raw_thumb and os.path.exists(raw_thumb):
-                            stills["log"] = raw_thumb
-                    else:
-                        # Proxy is Log (no LUT baked). A plain grab yields the Log image.
-                        log_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
-                        res_log = grab_still_from_proxy(
-                            proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
-                            start_tc=c_tc, fps=c_fps, clip_name=c_name,
-                            scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                            notes=c.get("notes", ""), lut_path=None, output_suffix="Log"
-                        )
-                        if res_log: stills["log"] = res_log
-                        
-                        # If we want to grab LUT1/LUT2 from the Log proxy, we apply the LUTs now
-                        if clean_lut1:
-                            res_lut1 = grab_still_from_proxy(
-                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
-                                start_tc=c_tc, fps=c_fps, clip_name=c_name,
-                                scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                notes=c.get("notes", ""), lut_path=clean_lut1, output_suffix="LUT1"
-                            )
-                            if res_lut1: stills["lut1"] = res_lut1
-                            
-                        if clean_lut2:
-                            res_lut2 = grab_still_from_proxy(
-                                proxy_path=proxy_path, still_path=log_path, duration_seconds=c_dur,
-                                start_tc=c_tc, fps=c_fps, clip_name=c_name,
-                                scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
-                                notes=c.get("notes", ""), lut_path=clean_lut2, output_suffix="LUT2"
-                            )
-                            if res_lut2: stills["lut2"] = res_lut2
-                            
-                    if stills:
-                        existing_stills = c.get("still_paths", {})
-                        if isinstance(existing_stills, dict):
-                            for k, v in stills.items():
-                                existing_stills[k] = v
-                            c["still_paths"] = existing_stills
-                        else:
-                            c["still_paths"] = stills
-                        c["still_path"] = c["still_paths"].get("lut1") or c["still_paths"].get("log") or c.get("still_path")
+                    # ── TRANSCODE THUMBNAIL (For Shoot List Table and Report Table ONLY) ────
+                    # Extract a thumbnail frame directly from the transcoded proxy.
+                    # This thumbnail is strictly for Shoot List and Reports (HTML / PDF / CSV).
+                    # It does NOT replace or touch Gallery stills (LUT 1 / LOG / LUT 2 in still_paths / preview_still_paths).
+                    proxy_thumb_path = os.path.join(still_base_path, f"{proxy_basename}_Thumb.jpg")
+                    thumb_result = grab_still_from_proxy(
+                        proxy_path=proxy_path,
+                        still_path=proxy_thumb_path,
+                        duration_seconds=c_dur,
+                        start_tc=c_tc,
+                        fps=c_fps,
+                        clip_name=c_name,
+                        scene=c.get("scene", ""),
+                        take=c.get("take", ""),
+                        rating=c.get("rating", ""),
+                        notes=c.get("notes", ""),
+                        lut_path=None,
+                        output_suffix=None
+                    )
+                    if thumb_result and os.path.exists(thumb_result):
+                        c["proxy_still_path"] = thumb_result
+                        c["still_path"] = thumb_result
+                        c["preview_still_path"] = thumb_result
                         
                     if lut:
                         c["lut1_name"] = os.path.splitext(os.path.basename(lut))[0]
@@ -3495,7 +3471,7 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
             raise Exception("No clips found")
             
         import shutil
-        prefix = req.project_prefix or ""
+        prefix = get_canonical_project_prefix(req.dest_dir, pm, req.project_prefix)
         
         for c in clips:
             card = c.get("card", "")
@@ -3520,7 +3496,7 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
             episode = str(c.get("episode", "")).strip().replace("/", "-").replace("\\", "-")
             
             # Use original prefix if this is a moved clip, otherwise use current project's prefix
-            clip_prefix = c.get("original_prefix", prefix)
+            clip_prefix = c.get("original_prefix") or prefix
             
             # Build subfolder hierarchy: Card -> Episode (if series) -> Scene
             project_type_val = req.project_type or pm.get("project_type", "movie")
@@ -3616,13 +3592,40 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                 if c.get(key):
                     c[key] = move_file(c[key], stills_base, card_folder, ep_folder, scene_subfolder)
 
+        # ── CONSOLIDATE UN-PREFIXED SCENE FOLDERS (e.g. Scene_4 -> BM_Scene_4) ──
+        if prefix:
+            for _tree in ["proxies", "stills"]:
+                _tree_root = os.path.join(req.dest_dir, _tree)
+                if os.path.isdir(_tree_root):
+                    for _card_dir in os.listdir(_tree_root):
+                        _card_path = os.path.join(_tree_root, _card_dir)
+                        if os.path.isdir(_card_path) and not _card_dir.startswith("."):
+                            for _item in os.listdir(_card_path):
+                                if _item.startswith("Scene_"):
+                                    _sc_num = _item[6:]
+                                    _target_sc_name = f"{prefix}_Scene_{_sc_num}"
+                                    _src_sc_dir = os.path.join(_card_path, _item)
+                                    _dst_sc_dir = os.path.join(_card_path, _target_sc_name)
+                                    if os.path.isdir(_src_sc_dir):
+                                        os.makedirs(_dst_sc_dir, exist_ok=True)
+                                        for _sf in os.listdir(_src_sc_dir):
+                                            _src_f = os.path.join(_src_sc_dir, _sf)
+                                            _dst_f = os.path.join(_dst_sc_dir, _sf)
+                                            if not os.path.exists(_dst_f):
+                                                shutil.move(_src_f, _dst_f)
+                                            else:
+                                                try: os.remove(_src_f)
+                                                except Exception: pass
+                                        try:
+                                            os.rmdir(_src_sc_dir)
+                                        except Exception:
+                                            pass
+
         # Save metadata again since paths have changed
         data["clips"] = clips
         save_metadata_atomic(req.dest_dir, data, "metadata.json")
         
         # ── AUTO-PRUNE _inbox KOSONG SETELAH METADATA UPDATE ──
-        # Semua file yang ada scene sudah dipindah ke scene folder di atas.
-        # Sekarang bersihkan _inbox yang kosong di proxies/ dan stills/.
         try:
             from cli.utils import prune_empty_directories
             for _tree in ["proxies", "stills"]:
@@ -4619,6 +4622,69 @@ def open_lut_folder():
         return {"success": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+def get_licenses_path():
+    candidates = [
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "LICENSES.txt"),
+        os.path.join(getattr(sys, "_MEIPASS", ""), "LICENSES.txt"),
+        os.path.join(os.path.dirname(sys.executable), "LICENSES.txt"),
+        os.path.join(os.path.dirname(sys.executable), "..", "Resources", "LICENSES.txt"),
+        "LICENSES.txt"
+    ]
+    for c in candidates:
+        if c and os.path.exists(c):
+            return os.path.abspath(c)
+    return None
+
+class OpenUrlRequest(BaseModel):
+    url: str
+
+@app.post("/api/system/open_url")
+def open_system_url(req: OpenUrlRequest):
+    import subprocess
+    import webbrowser
+    url = req.url.strip()
+    if not (url.startswith("http://") or url.startswith("https://") or url.startswith("mailto:")):
+        raise HTTPException(status_code=400, detail="Invalid URL protocol")
+    try:
+        if sys.platform == "darwin":
+            subprocess.run(["open", url])
+        elif sys.platform == "win32":
+            os.startfile(url)
+        else:
+            webbrowser.open(url)
+        return {"success": True}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/system/licenses_text")
+def get_licenses_text():
+    lic_path = get_licenses_path()
+    if lic_path and os.path.exists(lic_path):
+        try:
+            with open(lic_path, "r", encoding="utf-8", errors="ignore") as f:
+                return {"success": True, "text": f.read(), "path": lic_path}
+        except Exception as e:
+            return {"success": False, "error": str(e), "text": ""}
+    return {"success": False, "error": "LICENSES.txt not found", "text": "LICENSES.txt not found."}
+
+@app.post("/api/system/open_licenses_file")
+def open_licenses_file():
+    import subprocess
+    lic_path = get_licenses_path()
+    if not lic_path or not os.path.exists(lic_path):
+        raise HTTPException(status_code=404, detail="LICENSES.txt not found on system")
+    try:
+        if sys.platform == "darwin":
+            subprocess.run(["open", lic_path])
+        elif sys.platform == "win32":
+            os.startfile(lic_path)
+        else:
+            subprocess.run(["xdg-open", lic_path])
+        return {"success": True, "path": lic_path}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 @app.post("/api/settings/pick_lut_dir")
 def pick_lut_dir():

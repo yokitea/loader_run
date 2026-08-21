@@ -323,7 +323,8 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         # Ensure encoding ends when video finishes (prevents audio tail overhang and progress jumping)
         cmd.extend(["-shortest"])
     else:
-        map_args = ["-map", "0:v:0", "-map", "0:a?"]
+        audio_src = "1:a?" if raw_decoder else "0:a?"
+        map_args = ["-map", "0:v:0", "-map", audio_src]
         if vf_filters:
             cmd.extend(["-vf", ",".join(vf_filters)])
         # Reset audio PTS when not syncing
@@ -350,7 +351,6 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             "-color_trc", "bt709",
             "-colorspace", "bt709",
             "-c:a", "pcm_s16le",
-            "-ac", "2",
             "-movflags", "+faststart",
             "-threads", "0",
             "-f", "mov",
@@ -381,7 +381,6 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                 "-color_trc", "bt709",
                 "-colorspace", "bt709",
                 "-c:a", "pcm_s16le",
-                "-ac", "2",
                 "-movflags", "+faststart",
                 "-threads", "0",
                 "-f", "mov",
@@ -398,7 +397,6 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                 "-color_trc", "bt709",
                 "-colorspace", "bt709",
                 "-c:a", "pcm_s16le",
-                "-ac", "2",
                 "-movflags", "+faststart",
                 "-f", "mov",
                 temp_output_path

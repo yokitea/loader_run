@@ -28,6 +28,7 @@ def get_red_transcoder_path():
         from api.config_manager import get_engine_path
         path = get_engine_path("red")
         if path:
+            return Path(path)
     except ImportError:
         pass
     bin_name = "red_transcoder.exe" if sys.platform.startswith("win") else "red_transcoder"

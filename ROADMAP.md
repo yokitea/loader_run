@@ -25,6 +25,11 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [x] **Auto Color Space Transform (CST)**: Normalisasi warna Rec.709 otomatis untuk kamera standar (Sony S-Log3, Canon Log, dll via FFmpeg zscale) dan RAW format (RED, ARRI, BRAW).
 - [x] **Audio Syncing**: Sinkronisasi file audio (WAV) dengan metadata Timecode video.
 - [x] **Project Management**: Manajemen histori "Recent Projects".
+- [ ] **Project Overview Dashboard & Executive Report Cover (Official Release Milestone)**:
+  - **Read-Only Telemetry**: Total Cards, Total Clips & Master Size, Total Duration, Proxy Readiness %, Metadata Completeness %, dan Canonical Folder Health.
+  - **Single Interactive Action**: Hero Thumbnail Still Picker untuk cover laporan.
+  - **Zero-Scrollbar Layout**: Desain ultra-clean berstandar studio yang muat utuh pada ukuran window default.
+  - **Executive Cover & Closing Summary Template**: Halaman 1 Cover putih minimalis (Judul Film, Hero Still, Jenis Laporan, Crew Credits) & Halaman Terakhir Production Overview Summary tanpa mengubah workflow pembuatan PDF yang sudah ada.
 - [ ] **UI/UX Final Polish**: Menyisir ulang dan mengganti icon/emoji in-app agar terlihat lebih elegan, premium, dan konsisten secara visual.
 
 ---
@@ -209,11 +214,13 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [ ] **ASC CDL & DaVinci Resolve Grade Sync (`.cdl` / `.edl` CDL metadata tags)**:
   - Ekspor parameter koreksi exposure & balance lapangan langsung ke studio Colorist DaVinci Resolve secara non-destruktif.
 
-### 3. Multi-Theme Suite & Pro Slate Grey Mode
-- [ ] **Pro Slate Grey Theme (`#202023` / `#2a2a2e`)**: Standar abu-abu netral 18% (Resolve/Avid standard) anti-eye-fatigue.
-- [ ] **OLED Deep Black (`#000000`)**: Mode hitam pekat hemat daya & zero light-spill.
-- [ ] **Outdoor High-Visibility / Sun-Glare Mode (`#E5E7EB`)**: Mode kontras tinggi anti-silau matahari.
-- [ ] **Zero-Overhead CSS Token Switching**: Beralih tema instan via CSS tokens.
+### 3. Multi-Theme Suite & Studio Colour Grading Ergonomics
+- [ ] **1-Click Logo Theme Switcher (Instant Realtime UX)**: Klik langsung pada Logo LoaderFlow (kiri atas sidebar) untuk rotasi/ganti tema secara instan secara *real-time* tanpa perlu buka menu Preference/Settings. Disertai tooltip info tema aktif & persistensi otomatis ke local config.
+- [ ] **LoaderFlow Cinema Dark (`#141416` / `#18181b` - Current Signature Dark)**: Tema gelap bawaan yang sekarang sudah aktif, gagah, nyaman, dan menjadi identitas utama LoaderFlow.
+- [ ] **Pro Slate Grey Theme (`#202023` / `#2a2a2e`)**: Opsi standar abu-abu netral 18% (Resolve/Avid cinema standard) anti-eye-fatigue untuk ruang editing gelap.
+- [ ] **OLED Deep Black (`#000000` / `#0f0f11`)**: Opsi hitam pekat hemat daya laptop & zero light-spill saat di samping monitor grading.
+- [ ] **Outdoor Soft Light Grey Mode (`#B4B8C0` / `#9DA2AB`)**: Opsi abu-abu terang sejuk non-glare (bukan putih murni yang menyilaukan mata dan boros baterai) dengan kontras tinggi untuk kondisi kerja di bawah sinar matahari lapangan.
+- [ ] **Zero-Overhead CSS Token Switching**: Beralih tema instan secara mulus tanpa reload halaman via CSS tokens.
 
 ---
 *Document last updated: 18 August 2026 (Version 1.0.0-stable Locked & Version 2 Studio Edition Roadmap Initialized)*

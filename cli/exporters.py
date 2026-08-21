@@ -182,12 +182,13 @@ def get_best_still(clip, project_dir=None):
     """
     card = clip.get("card")
     ep = clip.get("episode") or clip.get("episode_folder")
-    sp = clip.get("still_paths") or {}
+    sp = clip.get("still_paths") or clip.get("preview_still_paths") or {}
     candidates = [
+        clip.get("proxy_still_path"),
+        clip.get("still_path"),
         sp.get("lut1"),
         sp.get("lut2"),
         sp.get("log"),
-        clip.get("still_path"),
         clip.get("preview_still_path"),
         clip.get("ingest_still_path"),
     ]

@@ -1,0 +1,210 @@
+================================================================================
+LOADERFLOW PRO / STUDIO - THIRD-PARTY SOFTWARE NOTICES & LICENSES
+================================================================================
+Product: LoaderFlow (DIT Data Protection, Ingest & Conforming Suite)
+Copyright (c) 2026 yokitea — CBUS Multimedia. All rights reserved.
+Official Website: https://loaderflow.com (or https://yokitea.com)
+
+LoaderFlow incorporates components, libraries, and Software Development Kits
+(SDKs) licensed under various open-source and proprietary software licenses.
+This document contains complete licensing terms, copyright notices, and 
+acknowledgements for all third-party software bundled with or utilized by LoaderFlow.
+
+--------------------------------------------------------------------------------
+TABLE OF CONTENTS:
+--------------------------------------------------------------------------------
+1. FFmpeg & FFprobe Media Framework (LGPL v2.1+ / GPL v3.0+)
+2. Blackmagic Design RAW SDK (Blackmagic Developer License)
+3. RED Digital Cinema R3D SDK (RED SDK License Agreement)
+4. ARRI Reference Tool (ARRI Cine Technik Acknowledgement)
+5. Python Programming Language & Runtime (PSF License)
+6. FastAPI, Starlette & Pydantic (MIT & BSD Licenses)
+7. Uvicorn ASGI Server (BSD-3-Clause)
+8. xxHash / python-xxhash (BSD-2-Clause)
+9. pywebview Framework (BSD-3-Clause)
+10. NumPy & SciPy Scientific Libraries (BSD-3-Clause)
+11. ReportLab & fpdf2 PDF Generation Engines (BSD & LGPL v3)
+12. React & Vite UI Engine (MIT License)
+13. Lucide Icons (ISC License)
+14. General Trademark & Disclaimer Notice
+
+================================================================================
+1. FFMPEG & FFPROBE MEDIA FRAMEWORK
+================================================================================
+LoaderFlow utilizes standalone binary builds of FFmpeg and FFprobe (https://ffmpeg.org).
+FFmpeg is an open-source multimedia framework licensed under the GNU Lesser General 
+Public License (LGPL) version 2.1 or later, or GNU General Public License (GPL) 
+version 3.0 or later depending on enabled codecs.
+
+* Execution Disclosure:
+  LoaderFlow interacts with FFmpeg strictly via standalone command-line subprocess 
+  execution (loose coupling). LoaderFlow does NOT statically or dynamically link 
+  proprietary code against FFmpeg libraries.
+
+* Source Code Availability:
+  The complete source code of FFmpeg, along with compilation instructions and 
+  build scripts, is freely available at:
+  https://ffmpeg.org/download.html
+  https://github.com/FFmpeg/FFmpeg
+
+GNU LESSER GENERAL PUBLIC LICENSE
+Version 2.1, February 1999
+Copyright (C) 1991, 1999 Free Software Foundation, Inc.
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+Everyone is permitted to copy and distribute verbatim copies
+of this license document, but changing it is not allowed.
+
+[Preamble and terms of LGPL v2.1 apply. Full text available at https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html]
+
+================================================================================
+2. BLACKMAGIC DESIGN RAW SDK
+================================================================================
+Blackmagic RAW(TM), Blackmagic URSA(R), and libBlackmagicRawAPI are property of
+Blackmagic Design Pty. Ltd.
+
+LoaderFlow integrates the official Blackmagic RAW SDK dynamic runtime library 
+(BlackmagicRawAPI.framework / libBlackmagicRawAPI.dylib / BlackmagicRawAPI.dll) 
+in accordance with the Blackmagic Design Developer SDK License Agreement.
+
+Redistribution of unmodified Blackmagic RAW runtime components is authorized 
+for third-party applications reading and decoding Blackmagic RAW (.braw) media.
+Copyright (C) Blackmagic Design Pty. Ltd. All rights reserved.
+Website: https://www.blackmagicdesign.com/developer
+
+================================================================================
+3. RED DIGITAL CINEMA R3D SDK
+================================================================================
+RED(R), REDCODE(R), R3D(R), and IPP2(R) are registered trademarks of RED Digital 
+Cinema, LLC.
+
+LoaderFlow integrates the official RED R3D SDK runtime library (libR3DSDK.dylib / 
+R3DSDK.dll) in accordance with the RED SDK Software License Agreement.
+
+Redistribution of unmodified R3D dynamic runtime libraries is authorized for 
+authorized developer integrations decoding and processing REDCODE RAW (.R3D) footage.
+Copyright (C) 2008-2026 RED Digital Cinema, LLC. All rights reserved.
+Website: https://www.red.com
+
+================================================================================
+4. ARRI REFERENCE TOOL (ARRIRAW / ARRI LOOK SYSTEM)
+================================================================================
+ARRI(R), ALEXA(R), AMIRA(R), LogC(R), and ARRIRAW(R) are registered trademarks of 
+Arnold & Richter Cine Technik GmbH & Co. Betriebs KG.
+
+LoaderFlow interacts with the official standalone ARRI Reference Tool (art-cmd) 
+for color conversion, LogC3/LogC4 processing, and Look File application.
+Copyright (C) Arnold & Richter Cine Technik GmbH & Co. Betriebs KG. All rights reserved.
+Website: https://www.arri.com
+
+================================================================================
+5. PYTHON PROGRAMMING LANGUAGE & RUNTIME
+================================================================================
+PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2
+--------------------------------------------
+1. This LICENSE AGREEMENT is between the Python Software Foundation ("PSF"), and
+   the Individual or Organization ("Licensee") accessing and otherwise using this
+   software ("Python") in source or binary form and its associated documentation.
+
+2. Subject to the terms and conditions of this License Agreement, PSF hereby
+   grants Licensee a nonexclusive, royalty-free, world-wide license to reproduce,
+   analyze, test, perform and/or display publicly, prepare derivative works,
+   distribute, and otherwise use Python alone or in any derivative version,
+   provided, however, that PSF's License Agreement and PSF's notice of copyright,
+   i.e., "Copyright (c) 2001-2026 Python Software Foundation; All Rights Reserved"
+   are retained in Python alone or in any derivative version prepared by Licensee.
+
+================================================================================
+6. FASTAPI, STARLETTE & PYDANTIC
+================================================================================
+FastAPI - Copyright (c) 2018-2026 Sebastián Ramírez
+Starlette - Copyright (c) 2018-2026 Encode OSS Ltd.
+Pydantic - Copyright (c) 2017-2026 Samuel Colvin and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+7. UVICORN ASGI SERVER
+================================================================================
+Copyright (c) 2017-present, Encode OSS Ltd. All rights reserved.
+Redistribution and use in source and binary forms, with or without modification,
+are permitted under the standard BSD 3-Clause License.
+
+================================================================================
+8. XXHASH & PYTHON-XXHASH
+================================================================================
+xxHash - Fast Hash algorithm
+Copyright (C) 2012-2026, Yann Collet
+python-xxhash - Copyright (c) 2014-2026, Yue Du
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+================================================================================
+9. PYWEBVIEW FRAMEWORK
+================================================================================
+pywebview - GUI library for Python
+Copyright (c) 2014-2026 Roman Sirokov and contributors.
+Licensed under the BSD 3-Clause License.
+
+================================================================================
+10. NUMPY & SCIPY SCIENTIFIC COMPUTING
+================================================================================
+Copyright (c) 2005-2026, NumPy Developers.
+Copyright (c) 2001-2026, SciPy Developers.
+All rights reserved. Licensed under the BSD 3-Clause License.
+
+================================================================================
+11. REPORTLAB & FPDF2 PDF GENERATION
+================================================================================
+ReportLab - Copyright (c) 2000-2026, ReportLab Inc. (BSD License).
+fpdf2 - Copyright (c) 2008-2026, Mariano Reingart, Lucas Lodeiro, and contributors.
+Licensed under the GNU Lesser General Public License (LGPL v3.0).
+
+================================================================================
+12. REACT & VITE
+================================================================================
+React - Copyright (c) Meta Platforms, Inc. and affiliates. (MIT License)
+Vite - Copyright (c) 2019-present Evan You & Vite Contributors. (MIT License)
+
+================================================================================
+13. LUCIDE ICONS
+================================================================================
+Lucide - Copyright (c) 2022-2026 Lucide Contributors.
+Licensed under the ISC License.
+
+================================================================================
+14. DISCLAIMER OF WARRANTY & LIMITATION OF LIABILITY
+================================================================================
+LOADERFLOW IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EITHER EXPRESSED 
+OR IMPLIED, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF 
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE. THE ENTIRE RISK AS TO THE 
+QUALITY AND PERFORMANCE OF THE SOFTWARE IS WITH YOU. SHOULD THE SOFTWARE PROVE 
+DEFECTIVE, YOU ASSUME THE COST OF ALL NECESSARY SERVICING, REPAIR, OR CORRECTION.
+
+IN NO EVENT SHALL THE AUTHORS, COPYRIGHT HOLDERS, OR CONTRIBUTORS BE LIABLE FOR 
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES 
+(INCLUDING, BUT NOT LIMITED TO, LOSS OF DATA, CORRUPTION OF MEDIA CARDS, LOSS OF 
+PROFITS, OR PRODUCTION DOWNTIME) ARISING IN ANY WAY OUT OF THE USE OF THIS 
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+================================================================================
