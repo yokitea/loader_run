@@ -1773,17 +1773,76 @@ def delete_clip(req: DeleteClipRequest):
             return True
         return False
         
-    clips = [c for c in clips if not is_clip_target(c)]
+    target_clips = [c for c in clips if is_clip_target(c)]
+    remaining_clips = [c for c in clips if not is_clip_target(c)]
     
-    if len(clips) == original_length:
+    if not target_clips:
         raise HTTPException(status_code=404, detail="Clip not found")
         
-    data["clips"] = clips
+    quarantine_dir = os.path.join(req.dest_dir, "_quarantine")
+    os.makedirs(quarantine_dir, exist_ok=True)
+    
+    # Directly move all associated assets (RAW, proxy, still, audio) to _quarantine
+    for c in target_clips:
+        paths_to_quarantine = []
+        raw_p = c.get("ingested_path")
+        if raw_p:
+            if not os.path.isabs(raw_p):
+                raw_p = os.path.join(req.dest_dir, raw_p)
+            paths_to_quarantine.append(raw_p)
+            # Find sibling triad files (proxy, stills, audio)
+            triad = find_triad_assets(req.dest_dir, raw_p)
+            for tp in triad.get("all_paths", []):
+                if tp not in paths_to_quarantine:
+                    paths_to_quarantine.append(tp)
+        else:
+            # Fallback check proxy and still
+            if c.get("proxy_path"):
+                pp = c["proxy_path"]
+                paths_to_quarantine.append(pp if os.path.isabs(pp) else os.path.join(req.dest_dir, pp))
+            if c.get("still_path"):
+                sp = c["still_path"]
+                paths_to_quarantine.append(sp if os.path.isabs(sp) else os.path.join(req.dest_dir, sp))
+                
+        card_name = c.get("card") or c.get("card_name") or "Card_01"
+        
+        for p in paths_to_quarantine:
+            if not os.path.exists(p) or p.startswith(quarantine_dir):
+                continue
+            try:
+                rel = os.path.relpath(p, req.dest_dir)
+            except Exception:
+                rel = os.path.join(card_name, os.path.basename(p))
+                
+            target_quar = os.path.join(quarantine_dir, rel)
+            os.makedirs(os.path.dirname(target_quar), exist_ok=True)
+            
+            if os.path.exists(target_quar) and os.path.abspath(target_quar) != os.path.abspath(p):
+                if os.path.isdir(target_quar):
+                    shutil.rmtree(target_quar, ignore_errors=True)
+                else:
+                    try:
+                        os.remove(target_quar)
+                    except Exception:
+                        pass
+            shutil.move(p, target_quar)
+
+    # Prune empty directories
+    try:
+        from cli.utils import prune_empty_directories
+        prune_empty_directories(os.path.join(req.dest_dir, "ingested_raw"))
+        prune_empty_directories(os.path.join(req.dest_dir, "proxies"))
+        prune_empty_directories(os.path.join(req.dest_dir, "stills"))
+        prune_empty_directories(os.path.join(req.dest_dir, "ingested_audio"))
+    except Exception:
+        pass
+        
+    data["clips"] = remaining_clips
     save_metadata_atomic(req.dest_dir, data, "metadata.json")
     
     return {
         "status": "success", 
-        "message": "Clip un-indexed from Shoot List. Media files remain on disk as orphans for triage in Project Explorer."
+        "message": f"Clip deleted and moved to _quarantine/ with all associated media files."
     }
 
 @app.post("/api/clips/move")

@@ -218,21 +218,7 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
           {nodeSize && <span style={{ fontSize: '0.6rem', color: '#71717a', marginRight: '2px' }}>{nodeSize}</span>}
 
           <div style={{ display: 'flex', gap: '2px' }} onClick={e => e.stopPropagation()}>
-            {/* If in quarantine (and not root _quarantine), offer RESTORE & RE-INGEST */}
-            {isQuarantine && !isQuarantineRoot && onRestoreQuarantine && (
-              <button
-                type="button"
-                onClick={() => onRestoreQuarantine(node)}
-                title="Restore folder back to ingested_raw & Re-Ingest to Shoot List"
-                style={{ background: 'none', border: 'none', color: '#34d399', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
-                onMouseEnter={e => e.target.style.transform = 'scale(1.2)'}
-                onMouseLeave={e => e.target.style.transform = 'scale(1)'}
-              >
-                ↩️
-              </button>
-            )}
-
-            {/* If orphan in ingested_raw, offer move to quarantine */}
+            {/* If orphan in project folders, offer move to quarantine */}
             {isOrphan && onQuarantine && (
               <button
                 type="button"
@@ -246,7 +232,7 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
               </button>
             )}
 
-            {/* Re-Ingest directly */}
+            {/* Re-Ingest (Normal Ingest logic: foldering, ffprobe, fresh RAW still thumbnail) */}
             {(isOrphan || (isQuarantine && !isQuarantineRoot)) && onReindex && (
               <button
                 type="button"
@@ -260,6 +246,7 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
               </button>
             )}
 
+            {/* Delete (Move to OS Trash / Permanent Delete) */}
             {(isOrphan || isQuarantine) && onDeleteFolder && (
               <button
                 type="button"
@@ -352,19 +339,6 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
       )}
       {nodeSize && <span style={{ fontSize: '0.58rem', color: '#71717a', marginRight: '2px' }}>{nodeSize}</span>}
       <div style={{ display: 'flex', gap: '2px' }} onClick={e => e.stopPropagation()}>
-        {/* Restore quarantined file */}
-        {isQuarantine && isVideoFile && onRestoreQuarantine && (
-          <button
-            type="button"
-            onClick={() => onRestoreQuarantine(node)}
-            title="Restore file back to ingested_raw & Re-Ingest to Shoot List"
-            style={{ background: 'none', border: 'none', color: '#34d399', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
-            onMouseEnter={e => e.target.style.transform = 'scale(1.2)'}
-            onMouseLeave={e => e.target.style.transform = 'scale(1)'}
-          >
-            ↩️
-          </button>
-        )}
         {/* Move orphan file to quarantine */}
         {isOrphan && isVideoFile && onQuarantine && (
           <button
@@ -378,8 +352,8 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
             📦
           </button>
         )}
-        {/* Re-Ingest orphan file */}
-        {isOrphan && isVideoFile && onReindex && (
+        {/* Re-Ingest (Normal Ingest logic: foldering, ffprobe, fresh RAW still thumbnail) */}
+        {(isOrphan || isQuarantine) && isVideoFile && onReindex && (
           <button
             type="button"
             onClick={() => onReindex(node)}

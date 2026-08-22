@@ -130,19 +130,15 @@
   4. **Executive Report Cover Template**: Desain cover laporan (PDF & HTML) wajib berlatar putih bersih (clean studio minimalist), menampilkan: Judul Film, Hero Thumbnail Frame, Jenis Laporan, dan Kredit Lengkap (Producer, Director, DOP, Editor, DIT).
   5. **Closing Summary Page (Halaman Terakhir PDF)**: Seluruh metriks Project Overview (Cards, Duration, RAW/Proxy Size, Proxy Completion %, Checksum MHL Sign-off) otomatis disertakan di halaman penutup PDF secara seamless tanpa mengubah workflow/tombol export yang sudah ada.
 
-### Clip Deletion, Quarantine & Project Explorer Triage Lifecycle (LoaderFlow Rule)
-- **Core Value**: Menjaga keamanan data media produksi di lapangan. Hapus klip dari Shoot List TIDAK BOLEH langsung membantai atau menghapus file fisik di disk tanpa konfirmasi dan triase eksplisit melalui Project Explorer.
+### Direct Quarantine on Clip Delete & 2-Choice Quarantine Triage (LoaderFlow Rule)
+- **Core Value**: Menjaga integritas data tanpa alur berbelit-belit. Saat klip dihapus dari Shoot List, klip beserta seluruh aset terkait langsung otomatis masuk ke folder `_quarantine/`.
 - **Hard Boundaries**:
-  1. **Un-Index Only on Shoot List Delete**: Saat klip dihapus melalui Shoot List (`/api/clip/delete`), klip HANYA dihapus dari database index (`metadata.json`). Seluruh file fisik master RAW di `ingested_raw/`, proxy di `proxies/`, dan still di `stills/` DILARANG dihapus langsung pada tahap ini.
-  2. **Automatic Orphan Detection**: Setelah klip di-unindex dari Shoot List, file fisik yang tertinggal di `ingested_raw/`, `proxies/`, dan `stills/` otomatis terdeteksi sebagai **ORPHAN** di Project Explorer.
-  3. **3-Way Orphan Action in Project Explorer**: Setiap item/folder orphan yang terdeteksi di Project Explorer memiliki 3 opsi tindakan terkontrol:
-     - 📦 **Masuk Karantina (`_quarantine`)**: Memindahkan klip/folder orphan beserta aset terkait ke vault `_quarantine/` (diisolasi dari laporan & project active).
-     - 🔄 **Re-Ingest (Bukan Re-Index)**: Menjalankan pipeline Re-Ingest penuh dari master RAW (foldering kanonikal `ingested_raw/[CARD]/`, ekstraksi metadata ffprobe, re-grab still thumbnail dari file RAW, dan pendaftaran bersih ke Shoot List `metadata.json`).
-     - 🗑️ **Hapus (Delete)**: Menghapus permanen / memindahkan ke Trash setelah konfirmasi eksplisit dari user via warning modal.
-  4. **Quarantine Vault Lifecycle & Instant Cleanup**:
-     - Di dalam folder `_quarantine/`, item yang tersimpan memiliki 2 opsi: ↩️ **Restore & Re-Ingest** atau 🗑️ **Hapus (Delete)**.
-     - **Auto-Delete Empty `_quarantine`**: Begitu file/folder di dalam `_quarantine/` sudah kosong (setelah di-restore/re-ingest atau dihapus), direktori `_quarantine/` **WAJIB LANGSUNG DIHAPUS BERSIH** dari disk tanpa meninggalkan folder kosong.
-  5. **Unified Multi-Asset Triad Synchronization (Ingest, Proxy, Still)**: Setiap klip memiliki keterikatan 3 serangkai aset (`ingested_raw`, `proxies`, `stills`). Operasi triase apapun (📦 Masuk Karantina, 🔄 Re-Ingest, 🗑️ Hapus) yang dilakukan pada salah satu folder (misal dieksekusi dari `ingested_raw` ATAU `proxies` ATAU `stills`) **WAJIB OTOMATIS MENGIKUTSERTAKAN SELURUH FILE/ASET TERKAIT DI FOLDER LAINNYA SECARA SIMULTAN**. User tidak perlu dan dilarang dipaksa melakukan operasi manual berulang-ulang di masing-masing folder secara terpisah.
+  1. **Direct Auto-Quarantine on Shoot List Delete**: Saat klip dihapus melalui Shoot List (`/api/clip/delete`), klip dihapus dari `metadata.json` DAN seluruh file fisik terkait (master RAW di `ingested_raw/`, proxy di `proxies/`, still di `stills/`, audio di `ingested_audio/`) **LANGSUNG OTOMATIS DIPINDAHKAN KE `_quarantine/`**. Tidak dibiarkan tercecer sebagai orphan di folder aktif atau root.
+  2. **Two Clear Choices in Quarantine (`_quarantine/`)**:
+     - 🔄 **Re-Ingest**: Menggunakan logic yang sama persis dengan Ingest normal (bisa di level Card/Folder maupun File satuan). Memindahkan media ke struktur kanonikal `ingested_raw/[CARD]/`, probe metadata `ffprobe`, grab fresh still thumbnail dari RAW master, dan mendaftarkan kembali ke Shoot List `metadata.json`.
+     - 🗑️ **Delete**: Pilihan masuk OS Trash atau Permanent Delete dari disk.
+  3. **Auto-Delete Empty `_quarantine/`**: Begitu seluruh file di `_quarantine/` selesai di-Re-Ingest atau di-Delete (sehingga folder karantina menjadi kosong), folder `_quarantine/` **WAJIB LANGSUNG DIHAPUS BERSIH** dari disk tanpa meninggalkan folder kosong.
+  4. **Unified Multi-Asset Triad Synchronization (Ingest, Proxy, Still)**: Setiap klip memiliki keterikatan 3 serangkai aset (`ingested_raw`, `proxies`, `stills`, `ingested_audio`). Operasi apapun (Karantina, Re-Ingest, Delete) **WAJIB OTOMATIS MENGIKUTSERTAKAN SELURUH FILE/ASET TERKAIT SECARA SIMULTAN**.
 
 ### Git Continuity & Pre/Post Build Checkpoint Standard (LoaderFlow Rule)
 - **Core Value**: Menjaga integritas dan kelangsungan (*continuity*) codebase agar seluruh diskusi, perbaikan detil arsitektur, dan SOP yang telah dimatangkan tidak pernah terhapus atau mentah kembali akibat pergantian sesi atau context truncation.
