@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import time
 import base64
@@ -17,13 +18,22 @@ n5V1Y3eNhxjwzqEIhy3AGLmjtOJDAcrd4wIDAQAB
 REGISTRY_DIR = os.path.expanduser("~/.loaderflow")
 REGISTRY_FILE = os.path.join(REGISTRY_DIR, ".registry")
 LICENSE_FILE = os.path.join(REGISTRY_DIR, "loaderflow.lic")
-TRIAL_DAYS = 30
+INITIAL_TRIAL_DAYS = 30
+FIRST_EXTENSION_DAYS = 15
+SECOND_EXTENSION_DAYS = 7
+MAX_EXTENSIONS = 2
+TRIAL_DAYS = INITIAL_TRIAL_DAYS
 
 def _ensure_registry():
     os.makedirs(REGISTRY_DIR, exist_ok=True)
     if not os.path.exists(REGISTRY_FILE):
         # Record first launch time
-        data = {"first_launch": time.time()}
+        data = {
+            "first_launch": time.time(),
+            "trial_duration_days": INITIAL_TRIAL_DAYS,
+            "extension_count": 0,
+            "extension_history": []
+        }
         # Base64 encode it so it's not immediately obvious to casual users
         encoded = base64.b64encode(json.dumps(data).encode('utf-8')).decode('utf-8')
         with open(REGISTRY_FILE, "w") as f:
@@ -37,20 +47,141 @@ def get_trial_info():
             encoded = f.read().strip()
             data = json.loads(base64.b64decode(encoded).decode('utf-8'))
             first_launch = data.get("first_launch", time.time())
+            trial_duration_days = data.get("trial_duration_days", INITIAL_TRIAL_DAYS)
             
         elapsed_seconds = time.time() - first_launch
         elapsed_days = elapsed_seconds / (24 * 3600)
-        days_left = max(0, TRIAL_DAYS - elapsed_days)
+        days_left = max(0, trial_duration_days - elapsed_days)
         is_expired = days_left <= 0
         return int(days_left), is_expired
     except Exception:
         # If file is tampered with, assume expired to be safe
         return 0, True
 
+def get_extension_details():
+    """Returns detailed trial and extension metrics."""
+    _ensure_registry()
+    try:
+        with open(REGISTRY_FILE, "r") as f:
+            encoded = f.read().strip()
+            data = json.loads(base64.b64decode(encoded).decode('utf-8'))
+            first_launch = data.get("first_launch", time.time())
+            trial_duration_days = data.get("trial_duration_days", INITIAL_TRIAL_DAYS)
+            extension_count = data.get("extension_count", 0)
+            history = data.get("extension_history", [])
+            
+        elapsed_seconds = time.time() - first_launch
+        elapsed_days = elapsed_seconds / (24 * 3600)
+        days_left = max(0, trial_duration_days - elapsed_days)
+        is_expired = days_left <= 0
+        
+        can_extend = extension_count < MAX_EXTENSIONS
+        next_extension_days = FIRST_EXTENSION_DAYS if extension_count == 0 else (SECOND_EXTENSION_DAYS if extension_count == 1 else 0)
+        
+        return {
+            "days_left": int(days_left),
+            "is_expired": is_expired,
+            "trial_duration_days": trial_duration_days,
+            "extension_count": extension_count,
+            "max_extensions": MAX_EXTENSIONS,
+            "can_extend": can_extend,
+            "next_extension_days": next_extension_days,
+            "history": history
+        }
+    except Exception:
+        return {
+            "days_left": 0,
+            "is_expired": True,
+            "trial_duration_days": INITIAL_TRIAL_DAYS,
+            "extension_count": MAX_EXTENSIONS,
+            "max_extensions": MAX_EXTENSIONS,
+            "can_extend": False,
+            "next_extension_days": 0,
+            "history": []
+        }
+
+def extend_trial():
+    """
+    Extends trial for beta testers:
+    - Slot 1 (extension_count == 0): +15 days
+    - Slot 2 (extension_count == 1): +7 days
+    - Slot 3+ (extension_count >= 2): Refused (Max limit reached)
+    Returns (success: bool, message: str, new_days_left: int)
+    """
+    _ensure_registry()
+    try:
+        with open(REGISTRY_FILE, "r") as f:
+            encoded = f.read().strip()
+            data = json.loads(base64.b64decode(encoded).decode('utf-8'))
+            
+        extension_count = data.get("extension_count", 0)
+        history = data.get("extension_history", [])
+        
+        if extension_count >= MAX_EXTENSIONS:
+            return False, "Batas perpanjangan trial beta sudah habis. Anda sudah menggunakan 2x kesempatan perpanjangan (+15 hari & +7 hari). Silakan hubungi admin untuk lisensi resmi.", 0
+            
+        if extension_count == 0:
+            new_duration = FIRST_EXTENSION_DAYS
+            extension_count = 1
+            msg = f"Selamat! Trial LoaderFlow berhasil diperpanjang +{FIRST_EXTENSION_DAYS} Hari. (Ekstensi 1 dari {MAX_EXTENSIONS} terpakai)"
+        elif extension_count == 1:
+            new_duration = SECOND_EXTENSION_DAYS
+            extension_count = 2
+            msg = f"Selamat! Trial LoaderFlow berhasil diperpanjang +{SECOND_EXTENSION_DAYS} Hari. (Ekstensi 2 dari {MAX_EXTENSIONS} terpakai - ini adalah perpanjangan terakhir)"
+        else:
+            return False, "Batas perpanjangan trial habis.", 0
+            
+        now_ts = time.time()
+        history.append({
+            "extended_at": now_ts,
+            "days_added": new_duration,
+            "stage": extension_count
+        })
+        
+        data["first_launch"] = now_ts
+        data["trial_duration_days"] = new_duration
+        data["extension_count"] = extension_count
+        data["extension_history"] = history
+        
+        new_encoded = base64.b64encode(json.dumps(data).encode('utf-8')).decode('utf-8')
+        with open(REGISTRY_FILE, "w") as f:
+            f.write(new_encoded)
+            
+        return True, msg, new_duration
+    except Exception as e:
+        return False, f"Gagal memperpanjang trial: {str(e)}", 0
+
+def get_current_os_platform() -> str:
+    """Returns normalized OS platform: 'mac', 'windows', or 'linux'."""
+    if sys.platform.startswith("darwin"):
+        return "mac"
+    elif sys.platform.startswith("win"):
+        return "windows"
+    else:
+        return "linux"
+
+def normalize_os_name(os_name: str) -> str:
+    """Normalizes OS string to standard identifier."""
+    if not os_name:
+        return "universal"
+    raw = str(os_name).strip().lower()
+    if raw in ["mac", "macos", "darwin", "osx", "apple"]:
+        return "mac"
+    elif raw in ["win", "windows", "win32", "win64"]:
+        return "windows"
+    elif raw in ["linux", "ubuntu", "debian", "rocky", "centos", "redhat"]:
+        return "linux"
+    elif raw in ["all", "universal", "any", "multi"]:
+        return "universal"
+    return raw
+
 def verify_license_file(lic_path: str):
-    """Verifies a .lic file and returns the payload if valid."""
+    """
+    Verifies a .lic file and returns (payload, error_message).
+    Checks both cryptographic RSA-2048 signature and OS platform restriction.
+    """
     if not os.path.exists(lic_path):
-        return None
+        return None, "File lisensi tidak ditemukan."
         
     try:
         with open(lic_path, "r") as f:
@@ -61,18 +192,39 @@ def verify_license_file(lic_path: str):
         
         public_key = rsa.PublicKey.load_pkcs1(PUBLIC_KEY_PEM)
         
-        # Verify (will raise VerificationError if invalid)
+        # Verify RSA digital signature
         rsa.verify(payload_json, signature, public_key)
         
-        # If verify doesn't raise an exception, it's valid
+        # Parse payload
         payload = json.loads(payload_json.decode('utf-8'))
-        return payload
+        
+        # Check Target OS Restriction
+        target_os = normalize_os_name(payload.get("os_target") or payload.get("os") or "universal")
+        current_os = get_current_os_platform()
+        
+        os_display_map = {
+            "mac": "macOS",
+            "windows": "Windows",
+            "linux": "Linux",
+            "universal": "Universal (All OS)"
+        }
+        
+        if target_os != "universal" and target_os != current_os:
+            err_msg = (
+                f"Lisensi ini dikunci khusus untuk {os_display_map.get(target_os, target_os)}, "
+                f"tidak dapat digunakan pada {os_display_map.get(current_os, current_os)}. "
+                f"Silakan hubungi admin jika Anda membutuhkan lisensi untuk platform ini."
+            )
+            print(f"License OS restriction mismatch: {err_msg}")
+            return None, err_msg
+            
+        return payload, None
     except rsa.VerificationError:
         print("License verification failed: Invalid Signature")
-        return None
+        return None, "Tanda tangan digital tidak valid atau file lisensi telah dimodifikasi."
     except Exception as e:
         print(f"License parsing error: {e}")
-        return None
+        return None, f"Gagal membaca file lisensi: {str(e)}"
 
 def get_license_status():
     """Checks the current license and trial status."""
@@ -82,17 +234,22 @@ def get_license_status():
         "trial_expired": False,
         "days_left": 0,
         "email": None,
-        "tier": "FREE"
+        "name": None,
+        "tier": "FREE",
+        "os_target": "universal",
+        "current_os": get_current_os_platform()
     }
     
     # Check if a valid license exists
     if os.path.exists(LICENSE_FILE):
-        payload = verify_license_file(LICENSE_FILE)
+        payload, err = verify_license_file(LICENSE_FILE)
         if payload:
             status["is_licensed"] = True
             status["is_trial"] = False
             status["email"] = payload.get("email")
+            status["name"] = payload.get("name")
             status["tier"] = payload.get("tier", "PRO")
+            status["os_target"] = normalize_os_name(payload.get("os_target") or payload.get("os") or "universal")
             return status
             
     # If no valid license, check trial
@@ -104,14 +261,18 @@ def get_license_status():
 
 def install_license(source_lic_path: str):
     """Copies a valid .lic file to the registry directory."""
-    payload = verify_license_file(source_lic_path)
+    payload, err_msg = verify_license_file(source_lic_path)
     if not payload:
-        return False, "Invalid or corrupted license file."
+        return False, err_msg or "File lisensi tidak valid atau rusak."
         
     try:
         import shutil
         os.makedirs(REGISTRY_DIR, exist_ok=True)
         shutil.copy2(source_lic_path, LICENSE_FILE)
-        return True, "License activated successfully!"
+        
+        target_os = normalize_os_name(payload.get("os_target") or payload.get("os") or "universal")
+        os_label = "macOS" if target_os == "mac" else ("Windows" if target_os == "windows" else ("Linux" if target_os == "linux" else "Universal"))
+        
+        return True, f"Lisensi LoaderFlow {payload.get('tier', 'PRO')} ({os_label}) berhasil diaktifkan!"
     except Exception as e:
         return False, f"Failed to install license: {e}"

@@ -2,6 +2,7 @@ import os
 import sys
 import re
 import wave
+import struct
 import subprocess
 import time
 import queue
@@ -48,6 +49,83 @@ def escape_ffmpeg_path(path):
     p = p.replace("'", "'\\''")
     return p
 
+def get_audio_channel_and_duration(audio_path: str):
+    """
+    Bulletproof parser for standard WAV, 24-bit / 32-bit BWF (WAVE_FORMAT_EXTENSIBLE 0xFFFE),
+    RF64 (>2GB/4GB multitrack), and other audio formats via binary header inspection and ffprobe fallback.
+    """
+    channels = 2
+    duration = 0.0
+    if not audio_path or not os.path.exists(audio_path):
+        return channels, duration
+        
+    # 1. Try binary RIFF / RF64 header parsing (instant, zero subprocess overhead, supports BWF/extensible 24/32-bit)
+    try:
+        with open(audio_path, "rb") as f:
+            riff = f.read(12)
+            if riff[:4] in (b"RIFF", b"RF64") and riff[8:12] == b"WAVE":
+                sample_rate = 48000
+                avg_bytes_sec = 0
+                while True:
+                    chunk_hdr = f.read(8)
+                    if len(chunk_hdr) < 8:
+                        break
+                    chunk_id, chunk_sz = struct.unpack("<4sI", chunk_hdr)
+                    pad = chunk_sz % 2
+                    if chunk_id == b"fmt ":
+                        fmt_data = f.read(chunk_sz)
+                        if len(fmt_data) >= 16:
+                            _, n_ch, sr, avg_b, _, _ = struct.unpack("<HHIIHH", fmt_data[:16])
+                            channels = n_ch
+                            sample_rate = sr
+                            avg_bytes_sec = avg_b
+                        if pad:
+                            f.seek(pad, 1)
+                    elif chunk_id == b"data":
+                        if avg_bytes_sec > 0:
+                            duration = chunk_sz / avg_bytes_sec
+                        f.seek(chunk_sz + pad, 1)
+                    else:
+                        f.seek(chunk_sz + pad, 1)
+                if channels > 0 and duration > 0:
+                    return channels, duration
+    except Exception:
+        pass
+
+    # 2. Try standard python wave module
+    try:
+        with wave.open(audio_path, "rb") as wf:
+            channels = wf.getnchannels()
+            fr = wf.getframerate()
+            if fr > 0:
+                duration = wf.getnframes() / fr
+            return channels, duration
+    except Exception:
+        pass
+
+    # 3. Fallback to ffprobe
+    try:
+        from api.config_manager import get_ffprobe_path
+        ffprobe = get_ffprobe_path()
+        probe_cmd = [ffprobe, "-v", "error", "-show_entries", "stream=channels,codec_type:format=duration", "-of", "json", audio_path]
+        res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=5)
+        if res.returncode == 0:
+            import json
+            pdata = json.loads(res.stdout)
+            streams = pdata.get("streams", [])
+            audio_streams = [s for s in streams if s.get("codec_type") == "audio" or "channels" in s]
+            if audio_streams:
+                if len(audio_streams) > 1 and all(int(s.get("channels", 1)) == 1 for s in audio_streams):
+                    channels = len(audio_streams)
+                else:
+                    channels = int(audio_streams[0].get("channels", 2))
+            if pdata.get("format", {}).get("duration"):
+                duration = float(pdata["format"]["duration"])
+    except Exception:
+        pass
+
+    return channels, duration
+
 _has_drawtext_cache = None
 def has_drawtext():
     global _has_drawtext_cache
@@ -67,7 +145,9 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
     If it's an R3D file, it uses red_transcoder to decode raw frames
     and pipes them to ffmpeg for ProRes/DNxHR encoding.
     """
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    out_dir = os.path.dirname(output_path)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
     base_p, ext_p = os.path.splitext(output_path)
     temp_output_path = f"{base_p}.tmp{ext_p}"
     
@@ -231,15 +311,8 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         
     has_sync = bool(sync_audio_path and os.path.exists(sync_audio_path) and os.path.getsize(sync_audio_path) > 0)
     if has_sync:
-        # Validate audio duration to prevent atrim trimming past end of file (which causes FFmpeg exit code 1)
-        audio_dur = 0.0
-        try:
-            with wave.open(sync_audio_path, 'rb') as wf:
-                fr = wf.getframerate()
-                if fr > 0:
-                    audio_dur = wf.getnframes() / fr
-        except Exception:
-            pass
+        # Validate audio duration and channels to prevent atrim trimming past end of file
+        num_sync_channels, audio_dur = get_audio_channel_and_duration(sync_audio_path)
 
         if audio_dur > 0 and sync_offset < 0 and abs(sync_offset) >= audio_dur:
             print(f"[Warning] Sync audio offset {sync_offset:.2f}s exceeds audio duration {audio_dur:.2f}s for {input_path}. Falling back to source audio.", file=sys.stderr)
@@ -311,18 +384,31 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             complex_filters.append(f"[0:v]{','.join(vf_filters)}[vout]")
             map_args[1] = "[vout]"
             
+        # Audio delay and trim
         if offset_ms > 0:
-            complex_filters.append(f"[1:a]adelay=delays={offset_ms}:all=1,asetpts=PTS-STARTPTS[aout]")
+            audio_base_filter = f"[1:a]adelay=delays={offset_ms}:all=1,asetpts=PTS-STARTPTS[aout]"
         elif offset_ms < 0:
-            complex_filters.append(f"[1:a]atrim=start={abs(sync_offset)},asetpts=PTS-STARTPTS[aout]")
+            audio_base_filter = f"[1:a]atrim=start={abs(sync_offset)},asetpts=PTS-STARTPTS[aout]"
         else:
-            complex_filters.append(f"[1:a]asetpts=PTS-STARTPTS[aout]")
+            audio_base_filter = f"[1:a]asetpts=PTS-STARTPTS[aout]"
+        complex_filters.append(audio_base_filter)
+
+        if num_sync_channels > 1:
+            # Split the multichannel audio stream into N discrete mono streams to preserve 1:1 track layout for NLEs
+            split_labels = "".join([f"[a{i}]" for i in range(num_sync_channels)])
+            complex_filters.append(f"[aout]asplit={num_sync_channels}{split_labels}")
+            for i in range(num_sync_channels):
+                complex_filters.append(f"[a{i}]pan=mono|c0=c{i}[out{i}]")
+                map_args.extend(["-map", f"[out{i}]"])
+        else:
+            map_args.extend(["-map", "[aout]"])
             
         cmd.extend(["-filter_complex", ";".join(complex_filters)])
-        map_args.extend(["-map", "[aout]"])
         # Ensure encoding ends when video finishes (prevents audio tail overhang and progress jumping)
         cmd.extend(["-shortest"])
     else:
+        if raw_decoder:
+            cmd.extend(["-i", input_path])
         audio_src = "1:a?" if raw_decoder else "0:a?"
         map_args = ["-map", "0:v:0", "-map", audio_src]
         if vf_filters:

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { FileEdit, ShieldCheck, RefreshCw, Film, Search, FileText, ClipboardList, Clapperboard, Globe, Save, FolderOpen, Video, Calendar, ListVideo, Image, Share2 } from 'lucide-react'
 import FilePicker from './components/FilePicker'
 import Settings from './components/Settings'
@@ -218,12 +218,12 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
           {nodeSize && <span style={{ fontSize: '0.6rem', color: '#71717a', marginRight: '2px' }}>{nodeSize}</span>}
 
           <div style={{ display: 'flex', gap: '2px' }} onClick={e => e.stopPropagation()}>
-            {/* If in quarantine (and not root _quarantine), offer RESTORE & REINDEX */}
+            {/* If in quarantine (and not root _quarantine), offer RESTORE & RE-INGEST */}
             {isQuarantine && !isQuarantineRoot && onRestoreQuarantine && (
               <button
                 type="button"
                 onClick={() => onRestoreQuarantine(node)}
-                title="Restore folder back to ingested_raw & re-index to Shoot List (Last chance rescue)"
+                title="Restore folder back to ingested_raw & Re-Ingest to Shoot List"
                 style={{ background: 'none', border: 'none', color: '#34d399', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
                 onMouseEnter={e => e.target.style.transform = 'scale(1.2)'}
                 onMouseLeave={e => e.target.style.transform = 'scale(1)'}
@@ -246,12 +246,12 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
               </button>
             )}
 
-            {/* Reindex directly */}
+            {/* Re-Ingest directly */}
             {(isOrphan || (isQuarantine && !isQuarantineRoot)) && onReindex && (
               <button
                 type="button"
                 onClick={() => onReindex(node)}
-                title="Re-index clips in this folder back into Shoot List"
+                title="Re-Ingest clips in this folder (canonical foldering, probe metadata, grab fresh still from RAW)"
                 style={{ background: 'none', border: 'none', color: '#38bdf8', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
                 onMouseEnter={e => e.target.style.transform = 'scale(1.2)'}
                 onMouseLeave={e => e.target.style.transform = 'scale(1)'}
@@ -357,7 +357,7 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
           <button
             type="button"
             onClick={() => onRestoreQuarantine(node)}
-            title="Restore file back to ingested_raw & re-index to Shoot List (Last chance rescue)"
+            title="Restore file back to ingested_raw & Re-Ingest to Shoot List"
             style={{ background: 'none', border: 'none', color: '#34d399', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
             onMouseEnter={e => e.target.style.transform = 'scale(1.2)'}
             onMouseLeave={e => e.target.style.transform = 'scale(1)'}
@@ -378,12 +378,12 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
             📦
           </button>
         )}
-        {/* Reindex orphan file */}
+        {/* Re-Ingest orphan file */}
         {isOrphan && isVideoFile && onReindex && (
           <button
             type="button"
             onClick={() => onReindex(node)}
-            title="Re-index this clip into Shoot List"
+            title="Re-Ingest this clip (canonical foldering, probe metadata, grab fresh still from RAW)"
             style={{ background: 'none', border: 'none', color: '#38bdf8', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
             onMouseEnter={e => e.target.style.transform = 'scale(1.2)'}
             onMouseLeave={e => e.target.style.transform = 'scale(1)'}
@@ -511,6 +511,7 @@ function App() {
   const [standaloneTranscodeSrc, setStandaloneTranscodeSrc] = useState("")
   const [standaloneTranscodeCard, setStandaloneTranscodeCard] = useState("")
   const [standaloneCardFiles, setStandaloneCardFiles] = useState([])
+  const [standaloneLut, setStandaloneLut] = useState("")
   const [isStandaloneFilesLoading, setIsStandaloneFilesLoading] = useState(false)
   const [driveBusMap, setDriveBusMap] = useState({})
   const [activeIngestMode, setActiveIngestMode] = useState(null)
@@ -696,11 +697,14 @@ function App() {
     setBurnInMetadata(val);
     localStorage.setItem('lf_burn_in', val ? 'true' : 'false');
   }
-  const [embedSyncAudio, setEmbedSyncAudio] = useState(localStorage.getItem('lf_embed_sync_audio') === 'true')
+  const [embedSyncAudio, setEmbedSyncAudio] = useState(false)
+  const [userExplicitEmbedSyncAudio, setUserExplicitEmbedSyncAudio] = useState(false)
   const handleEmbedSyncAudioChange = (val) => {
     setEmbedSyncAudio(val);
+    setUserExplicitEmbedSyncAudio(true);
     localStorage.setItem('lf_embed_sync_audio', val ? 'true' : 'false');
   }
+
   const [transcodeQuality, setTranscodeQuality] = useState('prores_proxy')
   const [transcodeResolution, setTranscodeResolution] = useState('1080p')
   const [renameProxy, setRenameProxy] = useState(false)
@@ -1320,6 +1324,28 @@ function App() {
   })
 
   const [draggedBlockIndex, setDraggedBlockIndex] = useState(null)
+
+  const syncedClipsCount = useMemo(() => {
+    return (clips || []).filter(c => Boolean(c.sync_audio_path || c.synced_audio_path || c.audio_path)).length;
+  }, [clips]);
+
+  useEffect(() => {
+    if (!userExplicitEmbedSyncAudio) {
+      if (isTranscodeStandalone && standaloneTranscodeSrc) {
+        const found = (clips || []).find(c => c.ingested_path === standaloneTranscodeSrc || c.file_name === standaloneTranscodeSrc || c.clip_name === standaloneTranscodeSrc);
+        const hasSync = Boolean(found?.sync_audio_path || found?.synced_audio_path || found?.audio_path);
+        setEmbedSyncAudio(hasSync);
+      } else if (selectedCards && selectedCards.length > 0) {
+        const cardClips = (clips || []).filter(c => selectedCards.includes(c.card));
+        const hasSync = cardClips.some(c => Boolean(c.sync_audio_path || c.synced_audio_path || c.audio_path));
+        setEmbedSyncAudio(hasSync);
+      } else {
+        const hasSync = (clips || []).some(c => Boolean(c.sync_audio_path || c.synced_audio_path || c.audio_path));
+        setEmbedSyncAudio(hasSync);
+      }
+    }
+  }, [clips, selectedCards, isTranscodeStandalone, standaloneTranscodeSrc, userExplicitEmbedSyncAudio]);
+
 
   const handleDragStart = (e, index) => {
     setDraggedBlockIndex(index)
@@ -2722,6 +2748,10 @@ function App() {
             setProgressState(state)
             if (state.overall_status === 'completed' || state.status === 'completed' || state.status === 'success') {
               const updatedMeta = await loadMetadata(destDir)
+              setReportCacheBuster(Date.now())
+              setReportIframeLoaded(false)
+              setGalleryIframeLoaded(false)
+              refreshHtmlReport()
               // If single clip was selected, immediately pop up the Preview Modal!
               if (selectedPreviewClip) {
                 let targetClip = null;
@@ -4247,13 +4277,24 @@ function App() {
                       />
                       <span>🔥 Burn-in Metadata</span>
                     </label>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: embedSyncAudio ? '#10b981' : 'inherit' }} title="Embed Synchronized Audio directly into Proxy Video (Default Unchecked: Keeps WAV audio separate for NLE XML Conform)">
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: embedSyncAudio ? '#10b981' : 'inherit' }} title="Embed Synchronized Audio directly into Proxy Video (Automatically active when synced audio is detected)">
                       <input 
                         type="checkbox" 
                         checked={embedSyncAudio} 
                         onChange={(e) => handleEmbedSyncAudioChange(e.target.checked)} 
                       />
-                      <span>🎙️ Embed Sync Audio</span>
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        🎙️ Embed Sync Audio
+                        {syncedClipsCount > 0 ? (
+                          <span style={{ fontSize: '0.68rem', padding: '1px 6px', borderRadius: '4px', background: 'rgba(16, 185, 129, 0.15)', color: '#10b981', border: '1px solid rgba(16, 185, 129, 0.3)', fontWeight: 600 }}>
+                            {syncedClipsCount} Synced
+                          </span>
+                        ) : (
+                          <span style={{ fontSize: '0.68rem', padding: '1px 6px', borderRadius: '4px', background: 'rgba(148, 163, 184, 0.1)', color: '#94a3b8', border: '1px solid rgba(148, 163, 184, 0.2)', fontWeight: 500 }}>
+                            No Sync Audio
+                          </span>
+                        )}
+                      </span>
                     </label>
                   </div>
 
@@ -4342,13 +4383,24 @@ function App() {
                     />
                     <span>🔥 Burn-in Metadata</span>
                   </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: embedSyncAudio ? '#10b981' : 'inherit' }} title="Embed Synchronized Audio directly into Proxy Video (Default Unchecked: Keeps WAV audio separate for NLE XML Conform)">
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: embedSyncAudio ? '#10b981' : 'inherit' }} title="Embed Synchronized Audio directly into Proxy Video (Automatically active when synced audio is detected)">
                     <input 
                       type="checkbox" 
                       checked={embedSyncAudio} 
                       onChange={(e) => handleEmbedSyncAudioChange(e.target.checked)} 
                     />
-                    <span>🎙️ Embed Sync Audio</span>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      🎙️ Embed Sync Audio
+                      {syncedClipsCount > 0 ? (
+                        <span style={{ fontSize: '0.68rem', padding: '1px 6px', borderRadius: '4px', background: 'rgba(16, 185, 129, 0.15)', color: '#10b981', border: '1px solid rgba(16, 185, 129, 0.3)', fontWeight: 600 }}>
+                          {syncedClipsCount} Synced
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: '0.68rem', padding: '1px 6px', borderRadius: '4px', background: 'rgba(148, 163, 184, 0.1)', color: '#94a3b8', border: '1px solid rgba(148, 163, 184, 0.2)', fontWeight: 500 }}>
+                          No Sync Audio
+                        </span>
+                      )}
+                    </span>
                   </label>
                 </div>
 
@@ -4525,40 +4577,64 @@ function App() {
                 
                 {syncReport && (syncReport.unmatched_clips?.length > 0 || syncReport.error_clips?.length > 0 || syncReport.synced_clips?.length > 0) && (
                   <div style={{ marginTop: '20px', padding: '15px', background: '#000000', borderRadius: '6px', border: '1px solid #1f2937', fontFamily: 'monospace' }}>
-                    <h3 style={{ color: '#00ff00', marginTop: 0, borderBottom: '1px solid #00ff00', paddingBottom: '5px', textTransform: 'uppercase' }}>[ SYSTEM LOG: Sync Result ]</h3>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #00ff00', paddingBottom: '6px', marginBottom: '10px' }}>
+                      <h3 style={{ color: '#00ff00', margin: 0, fontSize: '14px', textTransform: 'uppercase' }}>[ SYSTEM LOG: Sync Result ]</h3>
+                      <button 
+                        type="button"
+                        onClick={() => setSyncReport(null)}
+                        style={{ 
+                          background: '#111827', 
+                          border: '1px solid #374151', 
+                          color: '#9ca3af', 
+                          fontSize: '11px', 
+                          padding: '2px 8px', 
+                          borderRadius: '4px', 
+                          cursor: 'pointer',
+                          fontWeight: 'bold',
+                          transition: 'all 0.15s ease'
+                        }}
+                        onMouseEnter={e => { e.currentTarget.style.color = '#fff'; e.currentTarget.style.borderColor = '#00ff00'; }}
+                        onMouseLeave={e => { e.currentTarget.style.color = '#9ca3af'; e.currentTarget.style.borderColor = '#374151'; }}
+                        title="Dismiss Sync Result Log"
+                      >
+                        ✕ DISMISS LOG
+                      </button>
+                    </div>
                     
-                    {syncReport.synced_clips?.length > 0 && (
-                      <div style={{ marginTop: '15px' }}>
-                        <div style={{ color: '#00ff00', fontWeight: 'bold', marginBottom: '8px' }}>&gt; STATUS: MATCHED (Synced OK)</div>
-                        {syncReport.synced_clips.map((item, idx) => (
-                          <div key={`s-${idx}`} style={{ color: '#88cc88', marginLeft: '10px', fontSize: '13px' }}>
-                            - [OK] {item.clip} ↔ {item.wav}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    
-                    {syncReport.unmatched_clips?.length > 0 && (
-                      <div style={{ marginTop: '15px' }}>
-                        <div style={{ color: '#00ff00', fontWeight: 'bold', marginBottom: '8px' }}>&gt; STATUS: JOMBLO (No Matching WAV Found)</div>
-                        {syncReport.unmatched_clips.map((item, idx) => (
-                          <div key={`u-${idx}`} style={{ color: '#88cc88', marginLeft: '10px', fontSize: '13px' }}>
-                            - {item.clip}
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                    <div style={{ maxHeight: '240px', overflowY: 'auto', paddingRight: '4px' }}>
+                      {syncReport.synced_clips?.length > 0 && (
+                        <div style={{ marginTop: '5px' }}>
+                          <div style={{ color: '#00ff00', fontWeight: 'bold', marginBottom: '8px' }}>&gt; STATUS: MATCHED ({syncReport.synced_clips.length} Synced OK)</div>
+                          {syncReport.synced_clips.map((item, idx) => (
+                            <div key={`s-${idx}`} style={{ color: '#88cc88', marginLeft: '10px', fontSize: '13px' }}>
+                              - [OK] {item.clip} ↔ {item.wav}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      
+                      {syncReport.unmatched_clips?.length > 0 && (
+                        <div style={{ marginTop: '15px' }}>
+                          <div style={{ color: '#00ff00', fontWeight: 'bold', marginBottom: '8px' }}>&gt; STATUS: JOMBLO ({syncReport.unmatched_clips.length} No Matching WAV Found)</div>
+                          {syncReport.unmatched_clips.map((item, idx) => (
+                            <div key={`u-${idx}`} style={{ color: '#88cc88', marginLeft: '10px', fontSize: '13px' }}>
+                              - {item.clip}
+                            </div>
+                          ))}
+                        </div>
+                      )}
 
-                    {syncReport.error_clips?.length > 0 && (
-                      <div style={{ marginTop: '15px' }}>
-                        <div style={{ color: '#ff0000', fontWeight: 'bold', marginBottom: '8px' }}>&gt; STATUS: CRITICAL ERROR (Corrupt/Failed)</div>
-                        {syncReport.error_clips.map((item, idx) => (
-                          <div key={`e-${idx}`} style={{ color: '#ff6666', marginLeft: '10px', fontSize: '13px' }}>
-                            - [FATAL] {item.clip}: {item.reason}
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                      {syncReport.error_clips?.length > 0 && (
+                        <div style={{ marginTop: '15px' }}>
+                          <div style={{ color: '#ff0000', fontWeight: 'bold', marginBottom: '8px' }}>&gt; STATUS: CRITICAL ERROR ({syncReport.error_clips.length} Corrupt/Failed)</div>
+                          {syncReport.error_clips.map((item, idx) => (
+                            <div key={`e-${idx}`} style={{ color: '#ff6666', marginLeft: '10px', fontSize: '13px' }}>
+                              - [FATAL] {item.clip}: {item.reason}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
                 </>
@@ -5398,7 +5474,7 @@ function App() {
 
         <div style={{ display: activeTab === 3 ? 'flex' : 'none', flexDirection: 'column', height: '100%', overflow: 'hidden', background: '#121214' }}>
             {/* Sub-tab selection for Report vs Gallery */}
-            <div style={{ flexShrink: 0, background: 'var(--panel-bg)', borderBottom: '1px solid var(--border-color)', display: 'flex', gap: '0.5rem', padding: '0 2.5rem' }}>
+            <div style={{ flexShrink: 0, background: 'var(--panel-bg)', borderBottom: '1px solid var(--border-color)', display: 'flex', gap: '0.5rem', padding: '0 24px' }}>
               <button onClick={() => { setReportIframeLoaded(false); setGalleryIframeLoaded(false); setReportPreviewType('global'); }} style={{ padding: '0.75rem 1.5rem', background: reportPreviewType !== 'gallery' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: reportPreviewType !== 'gallery' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: reportPreviewType !== 'gallery' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>REPORT TABLE</button>
               <button onClick={() => { setGalleryIframeLoaded(false); setReportIframeLoaded(false); setReportPreviewType('gallery'); }} style={{ padding: '0.75rem 1.5rem', background: reportPreviewType === 'gallery' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: reportPreviewType === 'gallery' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: reportPreviewType === 'gallery' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>GALLERY VIEW</button>
             </div>
@@ -5407,7 +5483,7 @@ function App() {
             
             <div style={{ display: reportPreviewType !== 'gallery' ? 'block' : 'none', height: '100%', background: '#121214' }}>
           {reportsAvailable ? (
-            <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column', background: '#121214' }}>
+            <div className="tab-pane active" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column', background: '#121214', padding: '16px 24px 0 24px', boxSizing: 'border-box' }}>
               {/* ── REPORT READINESS SCORECARD ── */}
               {(() => {
                 const total = clips.length;
@@ -5452,7 +5528,7 @@ function App() {
                 };
                 
                 return (
-                  <div style={{ margin: '0 0 1rem 0', padding: '0.75rem 1rem', background: '#1c1c1e', border: `1px solid ${allOk ? 'rgba(4,211,97,0.35)' : 'var(--border-color)'}`, borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
+                  <div style={{ margin: '0 0 0.75rem 0', padding: '0.75rem 1rem', background: '#1c1c1e', border: `1px solid ${allOk ? 'rgba(4,211,97,0.35)' : 'var(--border-color)'}`, borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.5px', color: allOk ? green : accent, textTransform: 'uppercase' }}>
                         {allOk ? '✓ Metadata Complete' : '⚠️ Pending Metadata'}
@@ -5465,7 +5541,7 @@ function App() {
                       <Chip label="Rating" count={withRating} total={n} />
                       <Chip label="Thumb" count={withThumb} total={n} />
                     </div>
-                    <span style={{ fontSize: '0.7rem', color: muted, fontFamily: 'monospace' }}>
+                    <span style={{ fontSize: '0.75rem', color: muted, fontFamily: 'monospace', textAlign: 'right', whiteSpace: 'nowrap' }}>
                       {scopedClips.length} clips in scope
                     </span>
                   </div>
@@ -5483,7 +5559,7 @@ function App() {
                       setReportIframeLoaded(false);
                       setReportPreviewType(e.target.value);
                     }}
-                    style={{ padding: '0.38rem 0.65rem', borderRadius: '4px', background: '#1c1c1e', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem', fontWeight: 600 }}
+                    style={{ minWidth: '185px', padding: '0.38rem 0.75rem', borderRadius: '4px', background: '#1c1c1e', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem', fontWeight: 600 }}
                   >
                     <option value="global">Global Report by Card</option>
                     <option value="editor">Editor Report by Scene</option>
@@ -5500,7 +5576,7 @@ function App() {
                         setReportIframeLoaded(false);
                         setDailyReportDate(e.target.value);
                       }}
-                      style={{ background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.38rem 0.5rem', fontSize: '0.82rem', colorScheme: 'dark' }}
+                      style={{ background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.38rem 0.6rem', fontSize: '0.82rem', colorScheme: 'dark' }}
                     />
                   )}
 
@@ -5514,7 +5590,7 @@ function App() {
                         setDailyReportEpisode(ep);
                         handleEpisodeReportFilter(ep);
                       }}
-                      style={{ background: '#1c1c1e', color: dailyReportEpisode ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${dailyReportEpisode ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.4rem 0.75rem', fontWeight: dailyReportEpisode ? 700 : 400, minWidth: '160px', fontSize: '12px' }}
+                      style={{ background: '#1c1c1e', color: dailyReportEpisode ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${dailyReportEpisode ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.38rem 0.65rem', fontWeight: dailyReportEpisode ? 700 : 400, minWidth: '160px', fontSize: '12px' }}
                     >
                       <option value="">🎬 All Episodes</option>
                       {Array.from(new Set(clips.map(c => c.episode).filter(Boolean))).sort().map(ep => (
@@ -5527,7 +5603,7 @@ function App() {
                     className="btn btn-primary"
                     onClick={handleGenerateReportPDF}
                     disabled={dailyReportLoading || (reportPreviewType === 'daily' && !dailyReportDate)}
-                    style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700, padding: '0.4rem 1rem', background: 'var(--accent)', color: '#000', fontSize: '0.82rem', whiteSpace: 'nowrap' }}
+                    style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700, padding: '0.38rem 1rem', background: 'var(--accent)', color: '#000', fontSize: '0.82rem', whiteSpace: 'nowrap' }}
                   >
                     <FileText size={15} />
                     {dailyReportLoading ? 'Generating...' : 'CREATE PDF'}
@@ -5535,22 +5611,22 @@ function App() {
                 </div>
 
                 {/* Right: Actions */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.5rem', flexShrink: 0 }}>
                   <select 
                     onChange={(e) => {
                       const val = e.target.value;
                       if (!val) return;
-                      if (val === 'folder') handleOpenReport('root_folder');
-                      else if (val === 'flashdisk') setShowDeliveryModal(true);
+                      if (val === 'delivery' || val === 'flashdisk') setShowDeliveryModal(true);
+                      else if (val === 'folder') handleOpenReport('root_folder');
                       else if (val === 'fcp') handleOpenReport('fcpxml');
                       else if (val === 'davinci') handleOpenReport('davinci');
                       e.target.value = '';
                     }}
-                    style={{ padding: '0.38rem 0.65rem', borderRadius: '4px', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem' }}
+                    style={{ minWidth: '190px', padding: '0.38rem 0.75rem', borderRadius: '4px', background: '#1c1c1e', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem' }}
                   >
                     <option value="">⚙️ Export Metadata...</option>
+                    <option value="delivery">📦 Export Media & Report...</option>
                     <option value="folder">Open Folder in Finder</option>
-                    <option value="flashdisk">Copy to Flashdisk/Drive</option>
                     <option value="fcp">Export to Premiere / FCP (XML)</option>
                     <option value="davinci">Send to DaVinci Resolve</option>
                   </select>
@@ -5560,7 +5636,7 @@ function App() {
 
               {/* Delivery Export Progress Bar */}
               {deliveryProgress && (
-                <div style={{ margin: '0.75rem 0', padding: '0.85rem 1rem', background: 'rgba(249,115,22,0.08)', border: '1px solid rgba(249,115,22,0.35)', borderRadius: '6px' }}>
+                <div style={{ margin: '0 0 0.75rem 0', padding: '0.85rem 1rem', background: 'rgba(249,115,22,0.08)', border: '1px solid rgba(249,115,22,0.35)', borderRadius: '6px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
                     <span style={{ fontSize: '0.8rem', color: '#f97316', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                       <Share2 size={14} /> {deliveryProgress.description}
@@ -5573,7 +5649,7 @@ function App() {
                 </div>
               )}
 
-              <div style={{ position: 'relative', width: '100%', flex: 1, display: 'flex', flexDirection: 'column', background: '#121214', overflow: 'hidden' }}>
+              <div style={{ position: 'relative', width: '100%', flex: 1, display: 'flex', flexDirection: 'column', background: '#121214', overflow: 'hidden', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
                 {!reportIframeLoaded && (
                   <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#121214', zIndex: 2, color: 'var(--text-muted)', fontSize: '0.85rem' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
@@ -5912,17 +5988,17 @@ function App() {
                 <img src="/logo.png" alt="LoaderFlow" style={{ width: '24px', height: '24px' }} />
                 <h3 style={{ margin: 0, fontSize: '1rem', color: '#f4f4f5', fontWeight: 600 }}>About LoaderFlow</h3>
               </div>
-              <button className="close-button" onClick={() => setAboutOpen(false)} style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', fontSize: '1.1rem' }}>✕</button>
+              <button className="close-button" onClick={() => setAboutOpen(false)} style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', fontSize: '1.1rem', padding: 0 }}>✕</button>
             </div>
 
             {/* TAB SELECTOR */}
-            <div style={{ display: 'flex', background: '#121215', padding: '4px 10px', gap: '6px', borderBottom: '1px solid #27272a' }}>
+            <div style={{ display: 'flex', background: '#121215', padding: '6px 1.25rem', gap: '8px', borderBottom: '1px solid #27272a' }}>
               <button
                 type="button"
                 onClick={() => setAboutTab('info')}
                 style={{
                   flex: 1,
-                  padding: '6px 10px',
+                  padding: '7px 10px',
                   borderRadius: '6px',
                   border: 'none',
                   background: aboutTab === 'info' ? '#e86a25' : 'transparent',
@@ -5940,7 +6016,7 @@ function App() {
                 onClick={() => setAboutTab('licenses')}
                 style={{
                   flex: 1,
-                  padding: '6px 10px',
+                  padding: '7px 10px',
                   borderRadius: '6px',
                   border: 'none',
                   background: aboutTab === 'licenses' ? '#e86a25' : 'transparent',
@@ -5958,7 +6034,7 @@ function App() {
                 onClick={() => setAboutTab('legal')}
                 style={{
                   flex: 1,
-                  padding: '6px 10px',
+                  padding: '7px 10px',
                   borderRadius: '6px',
                   border: 'none',
                   background: aboutTab === 'legal' ? '#e86a25' : 'transparent',
@@ -5973,57 +6049,92 @@ function App() {
               </button>
             </div>
 
-            <div className="modal-body" style={{ lineHeight: '1.45', fontSize: '12px', color: '#d4d4d8', padding: '0.85rem 1.25rem', maxHeight: '75vh', overflowY: 'auto' }}>
+            <div className="modal-body" style={{ lineHeight: '1.45', fontSize: '12px', color: '#d4d4d8', padding: '1rem 1.25rem', maxHeight: '75vh', overflowY: 'auto' }}>
               
               {/* TAB 1: PRODUCT & TEAM INFO */}
               {aboutTab === 'info' && (
                 <>
-                  <div style={{ position: 'relative', textAlign: 'center', marginBottom: '0.65rem', borderRadius: '8px', overflow: 'hidden', border: '1px solid #3f3f46', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <img src="/Pic_About_Box.png" alt="Background" style={{ width: '100%', maxHeight: '100px', objectFit: 'cover', display: 'block' }} />
+                  <div style={{ position: 'relative', textAlign: 'center', marginBottom: '0.75rem', borderRadius: '8px', overflow: 'hidden', border: '1px solid #3f3f46', height: '135px' }}>
+                    <img src="/Pic_About_Box.png" alt="Background" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+                    <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(to bottom, rgba(18,18,20,0.35) 0%, rgba(18,18,20,0.85) 100%)' }}></div>
                     <div style={{ 
                       position: 'absolute', 
-                      width: '92%',
+                      inset: 0,
                       display: 'flex',
                       flexDirection: 'column',
                       alignItems: 'center',
-                      textShadow: '0 3px 12px rgba(0,0,0,0.9), 0 1px 3px rgba(0,0,0,1)'
+                      justifyContent: 'center',
+                      padding: '8px 16px',
+                      textShadow: '0 3px 12px rgba(0,0,0,0.95), 0 1px 4px rgba(0,0,0,1)'
                     }}>
-                      <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '95px', height: 'auto', marginBottom: '3px', filter: 'drop-shadow(0px 4px 10px rgba(0,0,0,0.8))' }} />
-                      <div style={{ fontSize: '0.68rem', letterSpacing: '2px', color: '#e86a25', fontWeight: 800 }}>DATA PROTECTION & DIT SUITE</div>
+                      <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '100px', height: 'auto', marginBottom: '4px', filter: 'drop-shadow(0px 4px 10px rgba(0,0,0,0.8))' }} />
+                      <div style={{ fontSize: '0.68rem', letterSpacing: '2px', color: '#e86a25', fontWeight: 800 }}>DATA PROTECTION &amp; DIT SUITE</div>
                       <div style={{ marginTop: '2px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.80rem' }}>Version 1.1.0-RC1 (Hardware-Aware Edition)</div>
-                      <div style={{ fontSize: '0.64rem', color: '#38bdf8', marginTop: '2px', fontWeight: 600 }}>⚡ 8MB Buffer &bull; 10ms Bus Inspector &bull; Cascading Ingest &bull; ARRI Scope Pad</div>
+                      <div style={{ fontSize: '0.64rem', color: '#38bdf8', marginTop: '3px', fontWeight: 600 }}>⚡ 8MB Buffer &bull; 10ms Bus Inspector &bull; Cascading Ingest &bull; ARRI Scope Pad</div>
                     </div>
                   </div>
 
-                  <div style={{ background: '#27272a', padding: '0.65rem 0.85rem', borderRadius: '8px', marginBottom: '0.65rem', fontSize: '0.72rem' }}>
-                    <div style={{ marginBottom: '4px' }}>
-                      <span style={{ color: '#a1a1aa', fontWeight: 600, letterSpacing: '0.5px', fontSize: '0.66rem' }}>CBUS MULTIMEDIA TEAM:</span>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '3px 12px', marginTop: '4px' }}>
-                        <div><strong style={{ color: '#f4f4f5' }}>yokitea</strong> <span style={{ color: '#a1a1aa' }}>— design programm</span></div>
-                        <div><strong style={{ color: '#f4f4f5' }}>farid</strong> <span style={{ color: '#a1a1aa' }}>— qc field (stress test)</span></div>
-                        <div><strong style={{ color: '#f4f4f5' }}>ismoyo</strong> <span style={{ color: '#a1a1aa' }}>— technical consultant</span></div>
-                        <div><strong style={{ color: '#f4f4f5' }}>sigit</strong> <span style={{ color: '#a1a1aa' }}>— operasional &amp; logistic</span></div>
-                        <div style={{ gridColumn: '1 / -1' }}><strong style={{ color: '#f4f4f5' }}>antigravity</strong> <span style={{ color: '#a1a1aa' }}>— ai coding assistant</span></div>
+                  <div style={{ background: '#27272a', padding: '0.85rem 1rem', borderRadius: '8px', marginBottom: '0.75rem', fontSize: '0.72rem', border: '1px solid #3f3f46' }}>
+                    <div style={{ color: '#a1a1aa', fontWeight: 700, letterSpacing: '0.5px', fontSize: '0.66rem', textTransform: 'uppercase', marginBottom: '8px' }}>
+                      CBUS MULTIMEDIA TEAM:
+                    </div>
+                    
+                    {/* 2-Column Balanced Team Grid */}
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 24px' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
+                          <strong style={{ color: '#f4f4f5', minWidth: '80px' }}>yokitea</strong>
+                          <span style={{ color: '#52525b' }}>—</span>
+                          <span style={{ color: '#a1a1aa' }}>Design &amp; Programming</span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
+                          <strong style={{ color: '#f4f4f5', minWidth: '80px' }}>ismoyo</strong>
+                          <span style={{ color: '#52525b' }}>—</span>
+                          <span style={{ color: '#a1a1aa' }}>Technical Consultant</span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
+                          <strong style={{ color: '#f4f4f5', minWidth: '80px' }}>antigravity</strong>
+                          <span style={{ color: '#52525b' }}>—</span>
+                          <span style={{ color: '#a1a1aa' }}>AI Coding Assistant</span>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
+                          <strong style={{ color: '#f4f4f5', minWidth: '55px' }}>farid</strong>
+                          <span style={{ color: '#52525b' }}>—</span>
+                          <span style={{ color: '#a1a1aa' }}>QC Field (Stress Test)</span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
+                          <strong style={{ color: '#f4f4f5', minWidth: '55px' }}>sigit</strong>
+                          <span style={{ color: '#52525b' }}>—</span>
+                          <span style={{ color: '#a1a1aa' }}>Operasional &amp; Logistic</span>
+                        </div>
                       </div>
                     </div>
-                    <div style={{ height: '1px', background: '#3f3f46', margin: '6px 0' }}></div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px 12px' }}>
+
+                    <div style={{ height: '1px', background: '#3f3f46', margin: '10px 0' }}></div>
+
+                    {/* Lower Specs Grid */}
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 24px' }}>
                       <div>
-                        <span style={{ color: '#a1a1aa', fontSize: '0.66rem' }}>License Tier:</span><br/>
-                        <strong style={{ color: '#e86a25', fontSize: '0.72rem' }}>CBUS Studio Commercial License</strong>
+                        <span style={{ color: '#a1a1aa', fontSize: '0.66rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>License Tier:</span><br/>
+                        <strong style={{ color: '#e86a25', fontSize: '0.74rem', display: 'inline-block', marginTop: '2px' }}>CBUS Studio Commercial License</strong>
                       </div>
                       <div>
-                        <span style={{ color: '#a1a1aa', fontSize: '0.66rem' }}>Verification Standard:</span><br/>
-                        <span style={{ color: '#d4d4d8', fontSize: '0.70rem' }}>ASC MHL XML / xxHash64 / MD5 / SHA1</span>
+                        <span style={{ color: '#a1a1aa', fontSize: '0.66rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Verification Standard:</span><br/>
+                        <span style={{ color: '#d4d4d8', fontSize: '0.72rem', fontWeight: 600, display: 'inline-block', marginTop: '2px' }}>ASC MHL XML / xxHash64 / MD5 / SHA1</span>
                       </div>
-                      <div style={{ gridColumn: '1 / -1' }}>
-                        <span style={{ color: '#a1a1aa', fontSize: '0.66rem' }}>Supported Camera Systems:</span><br/>
-                        <span style={{ color: '#d4d4d8', fontSize: '0.68rem', lineHeight: '1.3' }}>ARRI (LogC3/LogC4), RED (R3D IPP2), Blackmagic (BRAW Gen5), Sony (S-Log3), Canon (C-Log2/3), ProRes, DNxHR</span>
+                      <div style={{ gridColumn: '1 / -1', marginTop: '2px' }}>
+                        <span style={{ color: '#a1a1aa', fontSize: '0.66rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Supported Camera Systems:</span><br/>
+                        <span style={{ color: '#d4d4d8', fontSize: '0.70rem', lineHeight: '1.4', display: 'inline-block', marginTop: '2px' }}>
+                          ARRI (LogC3/LogC4), RED (R3D IPP2), Blackmagic (BRAW Gen5), Sony (S-Log3), Canon (C-Log2/3), ProRes, DNxHR
+                        </span>
                       </div>
                     </div>
                   </div>
 
-                  <div style={{ fontSize: '0.68rem', color: '#a1a1aa', background: 'rgba(0,0,0,0.3)', padding: '0.50rem 0.75rem', borderRadius: '6px', borderLeft: '3px solid #e86a25', lineHeight: '1.35' }}>
+                  <div style={{ fontSize: '0.68rem', color: '#a1a1aa', background: 'rgba(0,0,0,0.3)', padding: '0.60rem 0.85rem', borderRadius: '6px', borderLeft: '3px solid #e86a25', lineHeight: '1.4' }}>
                     <strong style={{ color: '#f4f4f5', display: 'inline', marginRight: '4px' }}>🛡️ Official MHL Standard Verification:</strong>
                     Includes real-time multi-threaded xxHash64, MD5, and SHA1 checksum verification, producing official ASC Media Hash List (.mhl) reports for cinema insurance, post-production conforming &amp; laboratory handoff.
                   </div>
@@ -6138,7 +6249,7 @@ function App() {
               )}
 
             </div>
-            <div className="modal-footer" style={{ padding: '1rem 1.5rem', borderTop: '1px solid #27272a', display: 'flex', justifyContent: 'flex-end' }}>
+            <div className="modal-footer" style={{ padding: '0.85rem 1.25rem', borderTop: '1px solid #27272a', display: 'flex', justifyContent: 'flex-end' }}>
               <button className="btn btn-primary" onClick={() => setAboutOpen(false)} style={{ padding: '0.5rem 1.5rem', fontSize: '0.85rem', fontWeight: 600 }}>Close</button>
             </div>
           </div>
@@ -6207,9 +6318,9 @@ function App() {
                 </span>
                 <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#f4f4f5', fontWeight: 700 }}>
                   {orphanModal.type === 'quarantine' && 'Move to Quarantine Vault'}
-                  {orphanModal.type === 'restore' && 'Restore to Project & Re-Index'}
+                  {orphanModal.type === 'restore' && 'Restore to Project & Re-Ingest'}
                   {orphanModal.type === 'delete' && 'Confirm Deletion'}
-                  {orphanModal.type === 'reindex' && 'Re-Index Clips to Shoot List'}
+                  {orphanModal.type === 'reindex' && 'Re-Ingest Clips to Shoot List'}
                 </h3>
               </div>
               <button className="close-button" onClick={() => setOrphanModal(null)} style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', fontSize: '1.2rem' }}>✕</button>
@@ -6297,7 +6408,7 @@ function App() {
                   </div>
 
                   <p style={{ margin: '0 0 4px', fontSize: '0.75rem', color: '#a1a1aa' }}>
-                    Clips will be automatically re-indexed, thumbnail stills generated, and camera metadata updated.
+                    Clips will be automatically re-ingested into canonical folders, frame thumbnails grabbed directly from RAW, and registered into Shoot List.
                   </p>
                 </div>
               )}
@@ -6368,7 +6479,7 @@ function App() {
                   </div>
 
                   <p style={{ margin: '0 0 4px', fontSize: '0.75rem', color: '#a1a1aa' }}>
-                    Clips will be automatically scanned, thumbnail stills generated, and registered in Shoot List.
+                    Clips will be structured into canonical foldering, frame thumbnails grabbed directly from RAW, and registered in Shoot List.
                   </p>
                 </div>
               )}
@@ -6436,17 +6547,6 @@ function App() {
                     💥 Permanent Delete
                   </button>
                 </>
-              )}
-
-              {orphanModal.type === 'reindex' && (
-                <button 
-                  type="button" 
-                  className="btn btn-primary" 
-                  onClick={() => executeOrphanAction(false)} 
-                  style={{ padding: '0.5rem 1.25rem', fontSize: '0.8rem', fontWeight: 700, background: '#0284c7', borderColor: '#0284c7' }}
-                >
-                  🔄 Re-Index Clips
-                </button>
               )}
             </div>
           </div>
@@ -6770,8 +6870,8 @@ function App() {
           <div style={{ padding: '1rem 1.5rem', background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)', borderBottom: '1px solid #1e3a5f', display: 'flex', alignItems: 'center', gap: '0.75rem', flexShrink: 0 }}>
             <Share2 size={22} style={{ color: '#f97316' }} />
             <div>
-              <div style={{ fontWeight: 700, fontSize: '1.05rem', color: '#f8fafc' }}>Export Files</div>
-              <div style={{ fontSize: '0.72rem', color: '#64748b', letterSpacing: 1, textTransform: 'uppercase' }}>Follow Active Report</div>
+              <div style={{ fontWeight: 700, fontSize: '1.05rem', color: '#f8fafc' }}>Export Media & Report</div>
+              <div style={{ fontSize: '0.72rem', color: '#64748b', letterSpacing: 1, textTransform: 'uppercase' }}>Delivery Handoff · Follows Current Report State</div>
             </div>
           </div>
 

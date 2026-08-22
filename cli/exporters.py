@@ -426,7 +426,7 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
     <title>LoaderFlow - Editor Scene Report</title>
     <style>
         html { background-color: #121214; color-scheme: dark; }
-        body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background-color: #121214; color: #e1e1e6; margin: 0; padding: 24px; }
+        body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background-color: #121214; color: #e1e1e6; margin: 0; padding: 16px; }
         ::-webkit-scrollbar { width: 10px; height: 10px; }
         ::-webkit-scrollbar-track { background: #121214; }
         ::-webkit-scrollbar-thumb { background: #323238; border-radius: 5px; }
@@ -725,6 +725,21 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
     
     v_track = ET.SubElement(video, "track")
     
+    # Calculate audio track count across clips (default at least 2 channels, or up to 8/16 multi-channel)
+    max_audio_channels = 2
+    for clip in target_clips:
+        num_ch = clip.get("audio_channels") or clip.get("channels")
+        if isinstance(num_ch, int) and num_ch > max_audio_channels:
+            max_audio_channels = num_ch
+            
+    audio_elem = ET.SubElement(media, "audio")
+    a_format = ET.SubElement(audio_elem, "format")
+    a_sample_char = ET.SubElement(a_format, "samplecharacteristics")
+    ET.SubElement(a_sample_char, "depth").text = "16"
+    ET.SubElement(a_sample_char, "samplerate").text = "48000"
+    
+    a_tracks = [ET.SubElement(audio_elem, "track") for _ in range(max_audio_channels)]
+    
     current_start = 0
     
     for idx, clip in enumerate(target_clips):
@@ -741,7 +756,8 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
         dur_sec = clip.get("duration_seconds", 0.0)
         dur_frames = int(dur_sec * fps_base)
         
-        clipitem = ET.SubElement(v_track, "clipitem", id=f"clipitem-{idx}")
+        v_clip_id = f"clipitem-{idx}"
+        clipitem = ET.SubElement(v_track, "clipitem", id=v_clip_id)
         ET.SubElement(clipitem, "name").text = clip["name"]
         
         rate_tag = ET.SubElement(clipitem, "rate")
@@ -761,6 +777,54 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
         file_node = ET.SubElement(clipitem, "file", id=f"file-{idx}")
         ET.SubElement(file_node, "name").text = clip["name"]
         ET.SubElement(file_node, "pathurl").text = file_url
+        
+        # Link video clipitem to itself
+        link_v = ET.SubElement(clipitem, "link")
+        ET.SubElement(link_v, "linkclipref").text = v_clip_id
+        ET.SubElement(link_v, "mediatype").text = "video"
+        ET.SubElement(link_v, "trackindex").text = "1"
+        ET.SubElement(link_v, "clipindex").text = str(idx + 1)
+        
+        # Audio clipitems and link elements for each channel
+        for ch_idx in range(max_audio_channels):
+            a_clip_id = f"clipitem-audio-{idx}-{ch_idx+1}"
+            
+            # Add link inside video clipitem
+            link_a = ET.SubElement(clipitem, "link")
+            ET.SubElement(link_a, "linkclipref").text = a_clip_id
+            ET.SubElement(link_a, "mediatype").text = "audio"
+            ET.SubElement(link_a, "trackindex").text = str(ch_idx + 1)
+            ET.SubElement(link_a, "clipindex").text = str(idx + 1)
+            ET.SubElement(link_a, "groupindex").text = "1"
+            
+            # Create audio clipitem in corresponding audio track
+            a_clipitem = ET.SubElement(a_tracks[ch_idx], "clipitem", id=a_clip_id)
+            ET.SubElement(a_clipitem, "name").text = clip["name"]
+            
+            a_rate_tag = ET.SubElement(a_clipitem, "rate")
+            ET.SubElement(a_rate_tag, "timebase").text = str(timebase)
+            ET.SubElement(a_rate_tag, "ntsc").text = ntsc
+            
+            ET.SubElement(a_clipitem, "duration").text = str(dur_frames)
+            ET.SubElement(a_clipitem, "start").text = str(current_start)
+            ET.SubElement(a_clipitem, "end").text = str(current_start + dur_frames)
+            ET.SubElement(a_clipitem, "in").text = "0"
+            ET.SubElement(a_clipitem, "out").text = str(dur_frames)
+            
+            # Reuse file reference
+            ET.SubElement(a_clipitem, "file", id=f"file-{idx}")
+            
+            # Sourcetrack channel mapping
+            st = ET.SubElement(a_clipitem, "sourcetrack")
+            ET.SubElement(st, "mediatype").text = "audio"
+            ET.SubElement(st, "trackindex").text = str(ch_idx + 1)
+            
+            # Link back to video clipitem
+            a_link_v = ET.SubElement(a_clipitem, "link")
+            ET.SubElement(a_link_v, "linkclipref").text = v_clip_id
+            ET.SubElement(a_link_v, "mediatype").text = "video"
+            ET.SubElement(a_link_v, "trackindex").text = "1"
+            ET.SubElement(a_link_v, "clipindex").text = str(idx + 1)
         
         current_start += dur_frames
 
@@ -834,7 +898,7 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
             background-color: #121214;
             color: #e1e1e6;
             margin: 0;
-            padding: 24px;
+            padding: 16px;
         }
         ::-webkit-scrollbar { width: 10px; height: 10px; }
         ::-webkit-scrollbar-track { background: #121214; }
@@ -1232,6 +1296,11 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
         card_clips.sort(key=lambda x: get_global_by_card_sort_key(x, project_metadata))
         
         card_display = format_card_name(card, card_clips)
+        
+        # Anti-Orphan Header Guard: Ensure Header + First Clip fit together on current page
+        if pdf.get_y() > 210:
+            pdf.add_page()
+            
         pdf.set_font("helvetica", "B", 14)
         pdf.set_text_color(4, 211, 97)
         pdf.cell(0, 10, f"Card: {card_display}   |   Shooting Date: {s_date}", ln=True, border='B')
@@ -1239,7 +1308,7 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
         pdf.ln(5)
         
         for clip in card_clips:
-            if pdf.get_y() > 240:
+            if pdf.get_y() > 225:
                 pdf.add_page()
                 
             start_y = pdf.get_y()
@@ -1641,6 +1710,11 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
 
         for card, card_clips in sorted(grouped.items()):
             card_display = format_card_name(card, card_clips)
+            
+            # Anti-Orphan Header Guard: Ensure Header + First Clip fit together on current page
+            if pdf.get_y() > 210:
+                pdf.add_page()
+                
             pdf.set_font("helvetica", "B", 13)
             pdf.set_text_color(4, 211, 97)
             pdf.cell(0, 9, f"Card: {card_display} - Total {len(card_clips)} clip(s)", ln=True, border='B')
@@ -1715,8 +1789,8 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None):
         grouped.setdefault(group_key, []).append(clip)
 
     for (episode, scene), scene_clips in sorted(grouped.items(), key=lambda x: (natural_keys(x[0][0]), natural_keys(x[0][1]))):
-        # Ensure Scene Header + first clip card fit together without orphan headers
-        if pdf.get_y() > 205:
+        # Anti-Orphan Header Guard: Ensure Scene Header + first clip card (with file paths) fit together without orphan headers
+        if pdf.get_y() > 200:
             pdf.add_page()
 
         pdf.set_font("helvetica", "B", 14)

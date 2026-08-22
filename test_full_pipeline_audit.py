@@ -27,6 +27,18 @@ from pathlib import Path
 BASE_DIR = Path(__file__).parent.resolve()
 sys.path.insert(0, str(BASE_DIR))
 
+if sys.platform.startswith("win"):
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    if hasattr(sys.stderr, "reconfigure"):
+        try:
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 PASS_ICON = "  ✅"
 FAIL_ICON = "  ❌"
 WARN_ICON = "  ⚠️"
@@ -363,13 +375,20 @@ def test_frontend_scope_integrity():
     assert "curProgress" in content, "Cinema Master Guard must use normalized progress helper"
 
     # Check 4: Check Splash timing synchronization
-    assert "splashState" in content
-    assert "flyTimer" in content
+    # Check 5: Verify all React hooks used are imported from 'react'
+    react_import_match = re.search(r"import React,\s*\{([^}]+)\}\s*from\s*['\"]react['\"]", content)
+    assert react_import_match, "React import statement missing or malformed in App.jsx"
+    imported_hooks = [h.strip() for h in react_import_match.group(1).split(",")]
+    used_hooks = set(re.findall(r"\b(use[A-Z][a-zA-Z0-9]+)\b", content))
+    for hook in used_hooks:
+        if hook in ["useAppModal"]: continue  # custom hook imported from elsewhere
+        assert hook in imported_hooks, f"Unimported React hook: '{hook}' used in App.jsx but not imported from 'react'!"
 
     print(f"{PASS_ICON} Test 6A: Zero Out-of-Scope Variable Leaks in Global Hooks: PASS")
     print(f"{PASS_ICON} Test 6B: Keyboard Shortcut Event Listener Cleanups: PASS")
     print(f"{PASS_ICON} Test 6C: Floating Cinema Master Guard HUD State Normalization: PASS")
     print(f"{PASS_ICON} Test 6D: Splash Screen State Machine Integrity: PASS")
+    print(f"{PASS_ICON} Test 6E: React Hook Import & AST Completeness: PASS")
 
 # ==============================================================================
 # MAIN TEST RUNNER

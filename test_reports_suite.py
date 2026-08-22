@@ -81,7 +81,7 @@ def run_pre_build_suite():
         # 1. HTML DIT Report
         html_dit = os.path.join(test_dir, "shoot_list_report.html")
         export_html_report(mock_clips, html_dit, pm)
-        with open(html_dit) as f: html_dit_text = f.read()
+        with open(html_dit, encoding="utf-8") as f: html_dit_text = f.read()
         assert "PKM_Card_10 - CAM A" in html_dit_text, "FAILED: CAM A missing in HTML DIT Report"
         assert "PKM_Card_11 - CAM B" in html_dit_text, "FAILED: CAM B missing in HTML DIT Report"
         assert "Editor Test" in html_dit_text, "FAILED: Editor name missing in HTML DIT Report"
@@ -90,7 +90,7 @@ def run_pre_build_suite():
         # 2. HTML Editor Scene Report
         html_editor = os.path.join(test_dir, "shoot_list_report_editor.html")
         export_html_editor_report(mock_clips, html_editor, pm)
-        with open(html_editor) as f: html_editor_text = f.read()
+        with open(html_editor, encoding="utf-8") as f: html_editor_text = f.read()
         assert "PKM_Card_10 - CAM A" in html_editor_text, "FAILED: CAM A missing in HTML Editor Scene Report"
         assert "PKM_Card_11 - CAM B" in html_editor_text, "FAILED: CAM B missing in HTML Editor Scene Report"
         assert "Editor Test" in html_editor_text, "FAILED: Editor name missing in HTML Editor Scene Report"
@@ -99,7 +99,7 @@ def run_pre_build_suite():
         # 3. HTML Gallery Report
         html_gallery = os.path.join(test_dir, "gallery_report.html")
         export_gallery_report(mock_clips, html_gallery, pm)
-        with open(html_gallery) as f: html_gallery_text = f.read()
+        with open(html_gallery, encoding="utf-8") as f: html_gallery_text = f.read()
         assert "CAM A" in html_gallery_text or "currentClip.camera" in html_gallery_text, "FAILED: Camera logic missing in Gallery Report"
         assert "PKM_Card_10" in html_gallery_text and "PKM_Card_11" in html_gallery_text, "FAILED: Cards missing in Gallery Report"
         assert "Editor Test" in html_gallery_text, "FAILED: Editor name missing in Gallery Report"
@@ -120,7 +120,7 @@ def run_pre_build_suite():
         # 6. CSV Report
         csv_file = os.path.join(test_dir, "report.csv")
         export_csv(mock_clips, csv_file, pm)
-        with open(csv_file) as f: csv_text = f.read()
+        with open(csv_file, encoding="utf-8") as f: csv_text = f.read()
         assert "A" in csv_text and "B" in csv_text, "FAILED: Camera tags missing in CSV"
         print("  ✅ [6/7] CSV Report Camera Column: PASS")
         
@@ -129,8 +129,8 @@ def run_pre_build_suite():
         premiere_xml = os.path.join(test_dir, "test.xml")
         export_fcpxml(mock_clips, fcpxml_file)
         export_premiere_xml(mock_clips, premiere_xml)
-        with open(fcpxml_file) as f: fcpxml_text = f.read()
-        with open(premiere_xml) as f: xml_text = f.read()
+        with open(fcpxml_file, encoding="utf-8") as f: fcpxml_text = f.read()
+        with open(premiere_xml, encoding="utf-8") as f: xml_text = f.read()
         assert "PKM_Card_10" in fcpxml_text and "PKM_Card_11" in fcpxml_text, "FAILED: Card path missing in FCPXML"
         assert "PKM_Card_10" in xml_text and "PKM_Card_11" in xml_text, "FAILED: Card path missing in Premiere XML"
         print("  ✅ [7/7] FCPXML & Premiere XML Path Resolution: PASS")

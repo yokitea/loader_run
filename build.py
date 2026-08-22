@@ -5,6 +5,18 @@ import urllib.request
 import zipfile
 import shutil
 
+if sys.platform.startswith("win"):
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    if hasattr(sys.stderr, "reconfigure"):
+        try:
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 def download_ffmpeg():
     is_mac = sys.platform.startswith("darwin")
     is_linux = sys.platform.startswith("linux")

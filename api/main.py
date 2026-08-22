@@ -17,32 +17,71 @@ import threading
 import time
 import logging
 import uuid
+import atexit
 
 LOG_DIR = os.path.expanduser("~/.loaderflow")
 os.makedirs(LOG_DIR, exist_ok=True)
 LOG_FILE = os.path.join(LOG_DIR, "loaderflow_debug.log")
 
+# Ensure UTF-8 output streams on Windows
+if sys.platform.startswith("win"):
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    if hasattr(sys.stderr, "reconfigure"):
+        try:
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+_orig_stdout = sys.__stdout__ or sys.stdout
+_orig_stderr = sys.__stderr__ or sys.stderr
+
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s [%(levelname)s] %(message)s',
     handlers=[
-        logging.FileHandler(LOG_FILE),
-        logging.StreamHandler(sys.stdout)
+        logging.FileHandler(LOG_FILE, encoding='utf-8'),
+        logging.StreamHandler(_orig_stdout)
     ]
 )
 logger = logging.getLogger("loaderflow")
 
 class LoggerWriter:
-    def __init__(self, level):
+    def __init__(self, level, fallback_stream=None):
         self.level = level
-    def write(self, message):
-        if message.strip():
-            self.level(message.strip())
-    def flush(self):
-        pass
+        self.fallback_stream = fallback_stream
+        self._in_write = False
 
-sys.stdout = LoggerWriter(logging.info)
-sys.stderr = LoggerWriter(logging.error)
+    def write(self, message):
+        if not message.strip():
+            return
+        if self._in_write:
+            if self.fallback_stream:
+                try:
+                    self.fallback_stream.write(message)
+                except Exception:
+                    pass
+            return
+        self._in_write = True
+        try:
+            self.level(message.strip())
+        except Exception:
+            pass
+        finally:
+            self._in_write = False
+
+    def flush(self):
+        if self.fallback_stream:
+            try:
+                self.fallback_stream.flush()
+            except Exception:
+                pass
+
+sys.stdout = LoggerWriter(logging.info, _orig_stdout)
+sys.stderr = LoggerWriter(logging.error, _orig_stderr)
 
 job_progress = {}
 job_cancel_events = {}
@@ -101,10 +140,10 @@ class PowerAssertionGuard:
 
     @classmethod
     def acquire(cls, job_name: str = "Task"):
-        if not sys.platform.startswith("darwin"):
-            return
         with cls._lock:
             cls._active_count += 1
+            if not sys.platform.startswith("darwin"):
+                return
             if cls._proc is None or cls._proc.poll() is not None:
                 try:
                     # -i: prevent idle sleep, -m: prevent disk sleep, -s: prevent system sleep on AC
@@ -120,10 +159,10 @@ class PowerAssertionGuard:
 
     @classmethod
     def release(cls, job_name: str = "Task"):
-        if not sys.platform.startswith("darwin"):
-            return
         with cls._lock:
             cls._active_count = max(0, cls._active_count - 1)
+            if not sys.platform.startswith("darwin"):
+                return
             if cls._active_count == 0 and cls._proc is not None:
                 try:
                     if cls._proc.poll() is None:
@@ -467,7 +506,7 @@ class TranscodeRequest(BaseModel):
     skip_existing: Optional[bool] = True
     selected_cards: Optional[List[str]] = None
     card_lut_map: Optional[dict] = {}
-    embed_sync_audio: bool = False
+    embed_sync_audio: bool = True
 
 class TranscodeSingleRequest(BaseModel):
     src_file: str
@@ -480,7 +519,7 @@ class TranscodeSingleRequest(BaseModel):
     rename_template: Optional[str] = "{prefix}_{basename}_SC{scene}_SH{shot}"
     thermal_safe: Optional[bool] = False
     burn_in_metadata: Optional[bool] = False
-    embed_sync_audio: bool = False
+    embed_sync_audio: bool = True
 
 class CancelRequest(BaseModel):
     job_id: str
@@ -723,7 +762,17 @@ def list_videos(path: str):
         
     try:
         videos = []
-        valid_exts = {".mov", ".mp4", ".mxf", ".avi"}
+        # All professional camera formats including RAW types
+        valid_exts = {
+            ".mov", ".mp4", ".mxf", ".avi",   # standard containers
+            ".r3d",                              # RED RAW
+            ".braw",                             # Blackmagic RAW
+            ".crm",                              # Canon RAW Movie (Cinema EOS)
+            ".ari", ".arri",                     # ARRI extra aliases
+            ".dng",                              # DNG sequences
+            ".rmd",                              # RED metadata sidecar (sometimes used)
+            ".mkv", ".wmv", ".webm", ".flv",    # other video containers
+        }
         for root, dirs, files in os.walk(path):
             for file in files:
                 ext = os.path.splitext(file)[1].lower()
@@ -1724,50 +1773,18 @@ def delete_clip(req: DeleteClipRequest):
             return True
         return False
         
-    deleted_clips = [c for c in clips if is_clip_target(c)]
     clips = [c for c in clips if not is_clip_target(c)]
     
     if len(clips) == original_length:
         raise HTTPException(status_code=404, detail="Clip not found")
         
     data["clips"] = clips
-
-    # Delete associated proxy & stills if they exist
-    for del_c in deleted_clips:
-        if del_c.get("proxy_path") and os.path.exists(del_c["proxy_path"]):
-            try:
-                os.remove(del_c["proxy_path"])
-            except Exception as pe:
-                print(f"Notice: Could not remove proxy {del_c['proxy_path']}: {pe}")
-        for skey in ["still_path", "preview_still_path", "ingest_still_path"]:
-            if del_c.get(skey) and os.path.exists(del_c[skey]):
-                try:
-                    os.remove(del_c[skey])
-                except Exception as se:
-                    print(f"Notice: Could not remove still {del_c[skey]}: {se}")
-        for dkey in ["still_paths", "preview_still_paths"]:
-            if del_c.get(dkey) and isinstance(del_c[dkey], dict):
-                for spath in del_c[dkey].values():
-                    if spath and os.path.exists(spath):
-                        try:
-                            os.remove(spath)
-                        except Exception:
-                            pass
-
     save_metadata_atomic(req.dest_dir, data, "metadata.json")
     
-    # Prune any now-empty directories
-    try:
-        from cli.utils import prune_empty_directories
-        prune_empty_directories(os.path.join(req.dest_dir, "ingested_raw"))
-        prune_empty_directories(os.path.join(req.dest_dir, "proxies"))
-        prune_empty_directories(os.path.join(req.dest_dir, "stills"))
-        prune_empty_directories(os.path.join(req.dest_dir, "ingested_audio"))
-        prune_empty_directories(req.dest_dir, protected_names={"ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project", "export_xml"})
-    except Exception as pe:
-        print(f"Notice: Prune on delete error: {pe}")
-    
-    return {"status": "success", "message": "Clip and associated artifacts removed"}
+    return {
+        "status": "success", 
+        "message": "Clip un-indexed from Shoot List. Media files remain on disk as orphans for triage in Project Explorer."
+    }
 
 @app.post("/api/clips/move")
 def move_clips(req: MoveClipRequest):
@@ -1875,13 +1892,15 @@ def move_clips(req: MoveClipRequest):
                                     c[dict_key][slot] = tgt_dict_st
 
                 # 5. Move Synced Audio (if attached)
-                src_audio = c.get("synced_audio_path") or c.get("audio_path")
+                src_audio = c.get("sync_audio_path") or c.get("synced_audio_path") or c.get("audio_path")
                 if src_audio:
                     abs_aud = src_audio if os.path.isabs(src_audio) else os.path.join(req.source_dir, src_audio)
                     if os.path.exists(abs_aud):
                         tgt_aud_file = os.path.join(req.target_dir, "ingested_audio", card_name, os.path.basename(abs_aud))
                         os.makedirs(os.path.dirname(tgt_aud_file), exist_ok=True)
                         shutil.move(abs_aud, tgt_aud_file)
+                        if "sync_audio_path" in c:
+                            c["sync_audio_path"] = tgt_aud_file
                         if "synced_audio_path" in c:
                             c["synced_audio_path"] = tgt_aud_file
                         if "audio_path" in c:
@@ -2029,13 +2048,18 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
         
         lower_name = src.lower()
         if lower_name.endswith('.r3d'):
+            clip_info["camera_brand"] = "RED"
+            clip_info["log_profile"] = "LOG3G10"
             try:
                 from cli.transcoders.red_wrapper import get_r3d_info
                 r_info = get_r3d_info(src)
                 clip_info["resolution"] = f"{r_info['width']}x{r_info['height']}"
                 clip_info["fps"] = float(r_info['framerate'])
+                clip_info["start_tc"] = r_info.get('start_tc', "00:00:00:00")
             except: pass
         elif lower_name.endswith('.braw'):
+            clip_info["camera_brand"] = "BLACKMAGIC"
+            clip_info["log_profile"] = "BMDFILM"
             try:
                 from cli.transcoders.braw_wrapper import get_braw_info
                 b_info = get_braw_info(src)
@@ -2047,17 +2071,23 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
             try:
                 from cli.transcoders.arri_wrapper import is_arri_file, get_arri_info
                 if is_arri_file(src):
+                    clip_info["camera_brand"] = "ARRI"
+                    clip_info["log_profile"] = "LOGC4"
                     a_info = get_arri_info(src)
                     clip_info["resolution"] = f"{a_info['width']}x{a_info['height']}"
                     clip_info["fps"] = float(a_info['framerate'])
                     clip_info["start_tc"] = a_info.get('start_tc', "00:00:00:00")
                 else:
-                    d_info = detect_camera_info(src)
-                    if d_info:
-                        clip_info["resolution"] = f"{d_info.get('width', 1920)}x{d_info.get('height', 1080)}"
-                        clip_info["fps"] = float(d_info.get('fps', 25.0))
-                        clip_info["start_tc"] = d_info.get('start_tc', "00:00:00:00")
-            except: pass
+                    from cli.ingest import extract_metadata
+                    meta_info = extract_metadata(src)
+                    if meta_info:
+                        clip_info["resolution"] = meta_info.get("resolution", "1920x1080")
+                        clip_info["fps"] = float(meta_info.get("fps", 25.0))
+                        clip_info["start_tc"] = meta_info.get("start_tc", "00:00:00:00")
+                        clip_info["camera_brand"] = meta_info.get("camera_brand", "GENERIC")
+                        clip_info["log_profile"] = meta_info.get("log_profile", "REC709")
+            except Exception as ex:
+                print(f"Warning: Single transcode info extract failed: {ex}")
             
         # Determine target proxy and still output paths
         proxy_path = None
@@ -2121,8 +2151,10 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
                 job_progress[job_id]["description"] = f"Transcoding {base_name}... {prog}%"
 
         job_progress[job_id]["description"] = f"Transcoding {base_name}..."
-        single_sync_audio = clip_info.get("sync_audio_path") if getattr(req, "embed_sync_audio", False) else None
-        single_sync_offset = clip_info.get("sync_offset", 0.0) if getattr(req, "embed_sync_audio", False) else 0.0
+        single_sync_audio = (clip_info.get("sync_audio_path") or clip_info.get("synced_audio_path") or clip_info.get("audio_path")) if getattr(req, "embed_sync_audio", True) else None
+        single_sync_offset = clip_info.get("sync_offset", 0.0) if getattr(req, "embed_sync_audio", True) else 0.0
+        if single_sync_audio and not os.path.isabs(single_sync_audio):
+            single_sync_audio = os.path.join(req.dest_dir, single_sync_audio)
         transcode_video(
             src, proxy_path, quality=req.quality, resolution=req.resolution,
             thermal_safe=bool(req.thermal_safe), lut_path=req.lut, auto_cst=True,
@@ -2206,20 +2238,15 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
                         from cli.exporters import export_html_report, export_html_editor_report, export_pdf_report, export_gallery_report, export_pdf_editor_report, export_csv
                         pm = meta.get("project_metadata")
                         export_html_report(meta["clips"], os.path.join(html_dir, "shoot_list_report.html"), pm)
-                        export_html_editor_report(meta["clips"], os.path.join(html_dir, "shoot_list_report_editor.html"), pm)
+                        export_html_editor_report(meta["clips"], os.path.join(html_dir, "editor_scene_report.html"), pm)
                         export_gallery_report(meta["clips"], os.path.join(html_dir, "gallery_report.html"), pm)
+                        export_html_report(meta["clips"], os.path.join(reports_dir, "shoot_list_report.html"), pm)
+                        export_html_editor_report(meta["clips"], os.path.join(reports_dir, "editor_scene_report.html"), pm)
+                        export_gallery_report(meta["clips"], os.path.join(reports_dir, "gallery_report.html"), pm)
                         export_pdf_report(meta["clips"], os.path.join(pdf_dir, "DIT_Report.pdf"), pm)
                         export_pdf_editor_report(meta["clips"], os.path.join(pdf_dir, "Editor_Scene_Report.pdf"), pm)
                         export_csv(meta["clips"], os.path.join(csv_dir, "DIT_Report.csv"), pm)
                         export_csv(meta["clips"], os.path.join(csv_dir, "Editor_Scene_Report.csv"), pm)
-                        for stray_f in os.listdir(reports_dir):
-                            if stray_f.endswith((".pdf", ".html", ".csv", ".edl", ".xml", ".fcpxml")):
-                                stray_p = os.path.join(reports_dir, stray_f)
-                                if os.path.isfile(stray_p):
-                                    try:
-                                        os.remove(stray_p)
-                                    except Exception:
-                                        pass
                     except Exception as export_e:
                         print(f"Warning: Could not regenerate reports: {export_e}", file=sys.stderr)
         except Exception as meta_e:
@@ -2232,7 +2259,7 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
     finally:
         PowerAssertionGuard.release(f"Single Transcode {job_id}")
 
-def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, rename_template: str = "{prefix}_{basename}_SC{scene}_SH{shot}", quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None, card_lut_map: dict = None, project_title: str = None, episode: str = None, burn_in_metadata: bool = False, embed_sync_audio: bool = False):
+def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None, engine: str = "ffmpeg", project_type: str = "movie", rename_proxy: bool = False, rename_template: str = "{prefix}_{basename}_SC{scene}_SH{shot}", quality: str = "proxy", resolution: str = "same", thermal_safe: bool = True, proxy_structure: str = "flat", stills_structure: str = "flat", skip_existing: bool = True, selected_cards: list = None, card_lut_map: dict = None, project_title: str = None, episode: str = None, burn_in_metadata: bool = False, embed_sync_audio: bool = True):
     PowerAssertionGuard.acquire(f"Transcode {job_id}")
     try:
         cancel_event = threading.Event()
@@ -2531,8 +2558,10 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     eta_secs = int(total_eta % 60)
                     job_progress[job_id]["eta"] = f"{eta_mins}m {eta_secs}s"
                         
-                sync_audio_path = c.get("sync_audio_path") if embed_sync_audio else None
+                sync_audio_path = (c.get("sync_audio_path") or c.get("synced_audio_path") or c.get("audio_path")) if embed_sync_audio else None
                 sync_offset = c.get("sync_offset", 0.0) if embed_sync_audio else 0.0
+                if sync_audio_path and not os.path.isabs(sync_audio_path):
+                    sync_audio_path = os.path.join(dest_dir, sync_audio_path)
                 
                 # Guard: check source file
                 input_path = c.get("ingested_path", "")
@@ -2950,20 +2979,15 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 from cli.exporters import export_html_report, export_html_editor_report, export_pdf_report, export_gallery_report, export_pdf_editor_report, export_csv
                 pm = data.get("project_metadata")
                 export_html_report(clips, os.path.join(html_dir, "shoot_list_report.html"), pm)
-                export_html_editor_report(clips, os.path.join(html_dir, "shoot_list_report_editor.html"), pm)
+                export_html_editor_report(clips, os.path.join(html_dir, "editor_scene_report.html"), pm)
                 export_gallery_report(clips, os.path.join(html_dir, "gallery_report.html"), pm)
+                export_html_report(clips, os.path.join(reports_dir, "shoot_list_report.html"), pm)
+                export_html_editor_report(clips, os.path.join(reports_dir, "editor_scene_report.html"), pm)
+                export_gallery_report(clips, os.path.join(reports_dir, "gallery_report.html"), pm)
                 export_pdf_report(clips, os.path.join(pdf_dir, "DIT_Report.pdf"), pm)
                 export_pdf_editor_report(clips, os.path.join(pdf_dir, "Editor_Scene_Report.pdf"), pm)
                 export_csv(clips, os.path.join(csv_dir, "DIT_Report.csv"), pm)
                 export_csv(clips, os.path.join(csv_dir, "Editor_Scene_Report.csv"), pm)
-                for stray_f in os.listdir(reports_dir):
-                    if stray_f.endswith((".pdf", ".html", ".csv", ".edl", ".xml", ".fcpxml")):
-                        stray_p = os.path.join(reports_dir, stray_f)
-                        if os.path.isfile(stray_p):
-                            try:
-                                os.remove(stray_p)
-                            except Exception:
-                                pass
             except Exception as e:
                 print(f"Warning: Failed to regenerate reports after transcode: {e}")
         
@@ -3379,11 +3403,14 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                 
         export_json(clips, metadata_path, data.get("project_metadata"), preserve_backend_paths=False)
         
-        # Regenerate gallery report if it exists to update gallery images
+        # Regenerate gallery report in both reports/ and reports/HTML/ to update gallery images
         reports_dir = os.path.join(dest_dir, "reports")
+        html_reports_dir = os.path.join(reports_dir, "HTML")
         if os.path.exists(reports_dir):
             try:
                 from cli.exporters import export_gallery_report
+                os.makedirs(html_reports_dir, exist_ok=True)
+                export_gallery_report(clips, os.path.join(html_reports_dir, "gallery_report.html"), data.get("project_metadata"))
                 export_gallery_report(clips, os.path.join(reports_dir, "gallery_report.html"), data.get("project_metadata"))
             except Exception as e:
                 print(f"Warning: Failed to regenerate reports after preview stills: {e}")
@@ -5044,24 +5071,16 @@ class RevealPathRequest(BaseModel):
 
 @app.post("/api/system/reveal_in_finder")
 def reveal_in_finder(req: RevealPathRequest):
-    target_path = req.path
-    if not target_path or not os.path.exists(target_path):
-        raise HTTPException(status_code=404, detail="Target path not found")
-        
+    if not req.path or not os.path.exists(req.path):
+        raise HTTPException(status_code=404, detail="Path not found")
     try:
         if sys.platform == "darwin":
-            if os.path.isfile(target_path):
-                subprocess.Popen(["open", "-R", target_path])
-            else:
-                subprocess.Popen(["open", target_path])
+            subprocess.run(["open", "-R", req.path], check=True)
         elif sys.platform == "win32":
-            if os.path.isfile(target_path):
-                subprocess.Popen(f'explorer /select,"{os.path.abspath(target_path)}"')
-            else:
-                os.startfile(target_path)
+            subprocess.run(["explorer", f"/select,{os.path.normpath(req.path)}"], check=True)
         else:
-            subprocess.Popen(["xdg-open", os.path.dirname(target_path) if os.path.isfile(target_path) else target_path])
-        return {"status": "ok", "revealed": target_path}
+            subprocess.run(["xdg-open", os.path.dirname(req.path)], check=True)
+        return {"status": "ok"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -5073,6 +5092,128 @@ class FolderManageRequest(BaseModel):
     episode: Optional[str] = None
     permanent: Optional[bool] = False
 
+def find_triad_assets(dest_dir: str, target_path: str) -> dict:
+    """
+    Finds all associated files/folders across the triad (ingested_raw, proxies, stills, ingested_audio)
+    for a given file or folder path.
+    """
+    dest_dir = os.path.normpath(os.path.abspath(dest_dir))
+    target_path = os.path.normpath(os.path.abspath(target_path))
+    
+    is_dir = os.path.isdir(target_path)
+    quarantine_dir = os.path.join(dest_dir, "_quarantine")
+    
+    # Identify anchor and card name
+    rel_p = ""
+    try:
+        rel_p = os.path.relpath(target_path, dest_dir).replace("\\", "/")
+    except Exception:
+        pass
+        
+    parts = rel_p.split("/") if rel_p else []
+    anchor = parts[0] if parts else ""
+    
+    all_paths = []
+    card_name = ""
+    clean_stem = ""
+    
+    if is_dir:
+        card_name = os.path.basename(target_path)
+        if anchor == "_quarantine" and len(parts) > 1:
+            card_name = parts[-1]
+            
+        all_paths.append(target_path)
+        # Search sibling card directories in canonical project folders
+        for tree in ["ingested_raw", "proxies", "stills", "ingested_audio"]:
+            p = os.path.join(dest_dir, tree, card_name)
+            if os.path.exists(p) and p not in all_paths:
+                all_paths.append(p)
+                
+        # Also check inside _quarantine
+        if os.path.exists(quarantine_dir):
+            for root, dirs, _ in os.walk(quarantine_dir):
+                for d in dirs:
+                    if d.lower() == card_name.lower():
+                        dp = os.path.join(root, d)
+                        if dp not in all_paths:
+                            all_paths.append(dp)
+                            
+        return {
+            "is_dir": True,
+            "card_name": card_name,
+            "clean_stem": None,
+            "all_paths": all_paths
+        }
+    else:
+        # File node
+        file_name = os.path.basename(target_path)
+        raw_stem = os.path.splitext(file_name)[0]
+        
+        # Determine card_name from parent hierarchy
+        parent_dir = os.path.dirname(target_path)
+        parent_name = os.path.basename(parent_dir)
+        if parent_name not in ["ingested_raw", "proxies", "stills", "ingested_audio", "_quarantine", ""]:
+            card_name = parent_name
+        elif len(parts) >= 2:
+            card_name = parts[1]
+        else:
+            card_name = os.path.basename(dest_dir)
+            
+        # Extract clean clip stem by removing common suffixes
+        clean_stem = raw_stem
+        for suffix in ["_Proxy_Thumb", "_Proxy", "_Still", "_LUT1", "_LUT2", "_Log", "_RawThumb", "_Preview", "_Thumb"]:
+            if clean_stem.endswith(suffix):
+                clean_stem = clean_stem[:-len(suffix)]
+                break
+                
+        all_paths.append(target_path)
+        
+        # Scan for all associated files across canonical folders
+        search_dirs = [
+            os.path.join(dest_dir, "ingested_raw", card_name),
+            os.path.join(dest_dir, "proxies", card_name),
+            os.path.join(dest_dir, "stills", card_name),
+            os.path.join(dest_dir, "ingested_audio", card_name),
+            os.path.join(dest_dir, "ingested_raw"),
+            os.path.join(dest_dir, "proxies"),
+            os.path.join(dest_dir, "stills"),
+            os.path.join(dest_dir, "ingested_audio"),
+            quarantine_dir
+        ]
+        
+        for sdir in search_dirs:
+            if os.path.exists(sdir):
+                for root, _, files in os.walk(sdir):
+                    for f in files:
+                        if f.startswith(".") or f in ["Thumbs.db", ".DS_Store"]:
+                            continue
+                        f_stem = os.path.splitext(f)[0]
+                        # Match if clean_stem is in filename or matches prefix
+                        if clean_stem.lower() in f_stem.lower() or f_stem.lower().startswith(clean_stem.lower()):
+                            fp = os.path.join(root, f)
+                            if fp not in all_paths:
+                                all_paths.append(fp)
+                                
+        return {
+            "is_dir": False,
+            "card_name": card_name,
+            "clean_stem": clean_stem,
+            "all_paths": all_paths
+        }
+
+def cleanup_empty_quarantine(dest_dir: str):
+    """If _quarantine folder is empty, immediately delete it completely from disk."""
+    quarantine_dir = os.path.join(dest_dir, "_quarantine")
+    if os.path.exists(quarantine_dir):
+        has_files = False
+        for root, dirs, files in os.walk(quarantine_dir):
+            valid_files = [f for f in files if f not in [".DS_Store", "Thumbs.db"] and not f.startswith("._")]
+            if valid_files:
+                has_files = True
+                break
+        if not has_files:
+            shutil.rmtree(quarantine_dir, ignore_errors=True)
+
 @app.post("/api/project/quarantine_folder")
 def quarantine_folder(req: FolderManageRequest):
     if not req.folder_path or not os.path.exists(req.folder_path):
@@ -5082,16 +5223,48 @@ def quarantine_folder(req: FolderManageRequest):
     quarantine_dir = os.path.join(dest_dir, "_quarantine")
     os.makedirs(quarantine_dir, exist_ok=True)
     
-    folder_name = os.path.basename(req.folder_path)
-    target_path = os.path.join(quarantine_dir, folder_name)
+    triad = find_triad_assets(dest_dir, req.folder_path)
+    primary_new_path = ""
     
-    if os.path.exists(target_path):
-        import time
-        target_path = os.path.join(quarantine_dir, f"{folder_name}_{int(time.time())}")
-        
     try:
-        shutil.move(req.folder_path, target_path)
-        return {"status": "ok", "new_path": target_path}
+        for p in triad["all_paths"]:
+            if not os.path.exists(p):
+                continue
+            if p.startswith(quarantine_dir):
+                continue
+                
+            try:
+                rel = os.path.relpath(p, dest_dir)
+            except Exception:
+                rel = os.path.basename(p)
+                
+            target_quar = os.path.join(quarantine_dir, rel)
+            os.makedirs(os.path.dirname(target_quar), exist_ok=True)
+            
+            if os.path.exists(target_quar) and os.path.abspath(target_quar) != os.path.abspath(p):
+                if os.path.isdir(target_quar):
+                    shutil.rmtree(target_quar, ignore_errors=True)
+                else:
+                    try:
+                        os.remove(target_quar)
+                    except Exception:
+                        pass
+                        
+            shutil.move(p, target_quar)
+            if p == os.path.normpath(os.path.abspath(req.folder_path)):
+                primary_new_path = target_quar
+                
+        # Auto-prune empty folders
+        try:
+            from cli.utils import prune_empty_directories
+            prune_empty_directories(os.path.join(dest_dir, "ingested_raw"))
+            prune_empty_directories(os.path.join(dest_dir, "proxies"))
+            prune_empty_directories(os.path.join(dest_dir, "stills"))
+            prune_empty_directories(os.path.join(dest_dir, "ingested_audio"))
+        except Exception:
+            pass
+            
+        return {"status": "ok", "new_path": primary_new_path or os.path.join(quarantine_dir, os.path.basename(req.folder_path))}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -5102,86 +5275,69 @@ def restore_quarantine(req: FolderManageRequest):
         
     dest_dir = req.dest_dir or os.path.dirname(os.path.dirname(req.folder_path))
     quarantine_dir = os.path.join(dest_dir, "_quarantine")
-    ingested_raw_dir = os.path.join(dest_dir, "ingested_raw")
-    os.makedirs(ingested_raw_dir, exist_ok=True)
     
-    # If user provided a custom destination card name:
-    if req.target_card_name and req.target_card_name.strip():
-        chosen_card = req.target_card_name.strip()
-        if os.path.isdir(req.folder_path):
-            target_path = os.path.join(ingested_raw_dir, chosen_card)
-        else:
-            target_card_dir = os.path.join(ingested_raw_dir, chosen_card)
-            os.makedirs(target_card_dir, exist_ok=True)
-            target_path = os.path.join(target_card_dir, os.path.basename(req.folder_path))
-    else:
-        # Calculate relative path from _quarantine/ to preserve card subfolder structure!
-        try:
-            rel_path = os.path.relpath(req.folder_path, quarantine_dir)
-        except Exception:
-            rel_path = os.path.basename(req.folder_path)
-            
-        if rel_path.startswith("..") or rel_path == ".":
-            rel_path = os.path.basename(req.folder_path)
-            
-        target_path = os.path.join(ingested_raw_dir, rel_path)
+    triad = find_triad_assets(dest_dir, req.folder_path)
+    effective_card = req.target_card_name or triad["card_name"] or os.path.basename(req.folder_path)
+    primary_restored_raw = ""
     
-    # Collision handling: If destination already exists (and it's not the exact same folder)
-    if os.path.exists(target_path) and os.path.abspath(target_path) != os.path.abspath(req.folder_path):
-        target_parent = os.path.dirname(target_path)
-        base_item_name = os.path.basename(target_path)
-        if os.path.isfile(req.folder_path):
-            name_part, ext_part = os.path.splitext(base_item_name)
-        else:
-            name_part, ext_part = base_item_name, ""
-            
-        counter = 1
-        while os.path.exists(os.path.join(target_parent, f"{name_part}-{counter}{ext_part}")):
-            counter += 1
-        target_path = os.path.join(target_parent, f"{name_part}-{counter}{ext_part}")
-    else:
-        os.makedirs(os.path.dirname(target_path), exist_ok=True)
-        
     try:
-        shutil.move(req.folder_path, target_path)
-        
-        # Auto-cleanup empty parent directories in _quarantine
-        try:
-            curr_dir = os.path.dirname(req.folder_path)
-            while curr_dir and os.path.exists(curr_dir) and curr_dir != dest_dir:
-                entries = [e for e in os.listdir(curr_dir) if e not in [".DS_Store", "Thumbs.db"]]
-                if not entries:
-                    shutil.rmtree(curr_dir, ignore_errors=True)
-                    curr_dir = os.path.dirname(curr_dir)
+        for p in triad["all_paths"]:
+            if not os.path.exists(p):
+                continue
+            if not p.startswith(quarantine_dir):
+                continue
+                
+            try:
+                rel = os.path.relpath(p, quarantine_dir)
+            except Exception:
+                rel = os.path.basename(p)
+                
+            target_restored = os.path.join(dest_dir, rel)
+            # If target card was renamed by user
+            if req.target_card_name and triad["card_name"]:
+                target_restored = target_restored.replace(f"/{triad['card_name']}/", f"/{req.target_card_name}/")
+                if target_restored.endswith(f"/{triad['card_name']}"):
+                    target_restored = target_restored[:-len(triad['card_name'])] + req.target_card_name
+                    
+            os.makedirs(os.path.dirname(target_restored), exist_ok=True)
+            if os.path.exists(target_restored) and os.path.abspath(target_restored) != os.path.abspath(p):
+                if os.path.isdir(target_restored):
+                    shutil.rmtree(target_restored, ignore_errors=True)
                 else:
-                    break
-            if os.path.exists(quarantine_dir):
-                q_entries = [e for e in os.listdir(quarantine_dir) if e not in [".DS_Store", "Thumbs.db"]]
-                if not q_entries:
-                    shutil.rmtree(quarantine_dir, ignore_errors=True)
-        except Exception:
-            pass
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to move out of quarantine: {e}")
+                    try:
+                        os.remove(target_restored)
+                    except Exception:
+                        pass
+                        
+            shutil.move(p, target_restored)
+            if "ingested_raw" in target_restored and not primary_restored_raw:
+                primary_restored_raw = target_restored
+                
+        # Auto-delete empty _quarantine immediately
+        cleanup_empty_quarantine(dest_dir)
+            
+        reindex_target = primary_restored_raw or os.path.join(dest_dir, "ingested_raw", effective_card)
+        req_reingest = FolderManageRequest(
+            dest_dir=dest_dir,
+            folder_path=reindex_target,
+            target_card_name=effective_card,
+            camera=req.camera,
+            episode=req.episode
+        )
+        reingest_result = reingest_folder(req_reingest)
         
-    # Automatically re-index the restored folder/file with camera/episode & generate still thumbnails
-    effective_card = os.path.basename(target_path) if os.path.isdir(target_path) else os.path.basename(os.path.dirname(target_path))
-    req_reindex = FolderManageRequest(
-        dest_dir=dest_dir, 
-        folder_path=target_path,
-        target_card_name=effective_card,
-        camera=req.camera,
-        episode=req.episode
-    )
-    reindex_result = reindex_folder(req_reindex)
-    
-    return {
-        "status": "ok",
-        "new_path": target_path,
-        "card_name": effective_card,
-        "added_clips_count": reindex_result.get("added_clips_count", 0),
-        "updated_clips_count": reindex_result.get("updated_clips_count", 0)
-    }
+        # Check quarantine once more
+        cleanup_empty_quarantine(dest_dir)
+        
+        return {
+            "status": "ok",
+            "new_path": reindex_target,
+            "card_name": effective_card,
+            "added_clips_count": reingest_result.get("added_clips_count", 0),
+            "updated_clips_count": reingest_result.get("updated_clips_count", 0)
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/project/delete_folder")
 def delete_folder(req: FolderManageRequest):
@@ -5189,47 +5345,78 @@ def delete_folder(req: FolderManageRequest):
         raise HTTPException(status_code=404, detail="Folder not found")
         
     dest_dir = req.dest_dir or os.path.dirname(os.path.dirname(req.folder_path))
-    quarantine_dir = os.path.join(dest_dir, "_quarantine")
+    
+    triad = find_triad_assets(dest_dir, req.folder_path)
+    card_name = triad["card_name"]
+    clean_stem = triad["clean_stem"]
     
     try:
-        if req.permanent:
-            if os.path.isdir(req.folder_path):
-                shutil.rmtree(req.folder_path)
-            else:
-                os.remove(req.folder_path)
-        else:
-            if sys.platform == "darwin":
-                cmd = f'tell application "Finder" to delete POSIX file "{os.path.abspath(req.folder_path)}"'
-                subprocess.run(["osascript", "-e", cmd], check=True)
-            else:
-                if os.path.isdir(req.folder_path):
-                    shutil.rmtree(req.folder_path)
+        for target_p in triad["all_paths"]:
+            if not os.path.exists(target_p):
+                continue
+            if req.permanent:
+                if os.path.isdir(target_p):
+                    shutil.rmtree(target_p, ignore_errors=True)
                 else:
-                    os.remove(req.folder_path)
-                    
-        # Auto-cleanup empty parent directories in _quarantine
+                    try:
+                        os.remove(target_p)
+                    except Exception:
+                        pass
+            else:
+                if sys.platform == "darwin":
+                    cmd = f'tell application "Finder" to delete POSIX file "{os.path.abspath(target_p)}"'
+                    subprocess.run(["osascript", "-e", cmd], check=True)
+                else:
+                    if os.path.isdir(target_p):
+                        shutil.rmtree(target_p, ignore_errors=True)
+                    else:
+                        try:
+                            os.remove(target_p)
+                        except Exception:
+                            pass
+                        
+        # Clean up metadata.json
+        meta_file = os.path.join(dest_dir, "metadata.json")
+        if os.path.exists(meta_file):
+            try:
+                data = load_metadata_safe(dest_dir, "metadata.json")
+                orig_len = len(data.get("clips", []))
+                if triad["is_dir"] and card_name:
+                    data["clips"] = [c for c in data.get("clips", []) if c.get("card") != card_name and not (c.get("ingested_path") and card_name in c.get("ingested_path"))]
+                elif clean_stem:
+                    data["clips"] = [c for c in data.get("clips", []) if clean_stem.lower() not in os.path.splitext(c.get("name", ""))[0].lower()]
+                if len(data.get("clips", [])) != orig_len:
+                    save_metadata_atomic(dest_dir, data, "metadata.json")
+            except Exception:
+                pass
+
+        # Auto-cleanup empty parent directories in canonical folders and delete empty _quarantine immediately
         try:
-            curr_dir = os.path.dirname(req.folder_path)
-            while curr_dir and os.path.exists(curr_dir) and curr_dir != dest_dir:
-                entries = [e for e in os.listdir(curr_dir) if e not in [".DS_Store", "Thumbs.db"]]
-                if not entries:
-                    shutil.rmtree(curr_dir, ignore_errors=True)
-                    curr_dir = os.path.dirname(curr_dir)
-                else:
-                    break
-            if os.path.exists(quarantine_dir):
-                q_entries = [e for e in os.listdir(quarantine_dir) if e not in [".DS_Store", "Thumbs.db"]]
-                if not q_entries:
-                    shutil.rmtree(quarantine_dir, ignore_errors=True)
+            from cli.utils import prune_empty_directories
+            prune_empty_directories(os.path.join(dest_dir, "ingested_raw"))
+            prune_empty_directories(os.path.join(dest_dir, "proxies"))
+            prune_empty_directories(os.path.join(dest_dir, "stills"))
+            prune_empty_directories(os.path.join(dest_dir, "ingested_audio"))
+            prune_empty_directories(dest_dir, protected_names={"ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project", "export_xml"})
+            cleanup_empty_quarantine(dest_dir)
         except Exception:
             pass
             
-        return {"status": "ok", "deleted": req.folder_path}
+        return {"status": "ok", "deleted": req.folder_path, "associated_deleted_count": len(triad["all_paths"])}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.post("/api/project/reingest_folder")
 @app.post("/api/project/reindex_folder")
-def reindex_folder(req: FolderManageRequest):
+def reingest_folder(req: FolderManageRequest):
+    """
+    Re-Ingest (Bukan sekadar Re-Index):
+    1. Memastikan foldering kanonikal di ingested_raw/[CARD]/
+    2. Full metadata probe (ffprobe: fps, resolution, duration, timecode, brand, profile)
+    3. Re-grab fresh Still Thumbnail langsung dari file RAW master
+    4. Pendaftaran bersih ke Shoot List (metadata.json)
+    5. Menghapus folder _quarantine jika sudah kosong
+    """
     if not req.folder_path or not os.path.exists(req.folder_path):
         raise HTTPException(status_code=404, detail="Folder not found")
         
@@ -5245,24 +5432,55 @@ def reindex_folder(req: FolderManageRequest):
     video_exts = ('.mp4', '.mov', '.braw', '.mxf', '.r3d', '.ari', '.arx', '.crm')
     from cli.ingest import detect_camera_info, get_ffprobe_path, extract_quick_thumbnail
     
+    scan_target = req.folder_path
+    if not os.path.exists(scan_target):
+        raise HTTPException(status_code=404, detail="Target not found")
+        
     files_to_process = []
-    if os.path.isfile(req.folder_path):
-        if req.folder_path.lower().endswith(video_exts) and not os.path.basename(req.folder_path).startswith('.'):
-            parent_dir = os.path.basename(os.path.dirname(req.folder_path))
-            c_name = req.target_card_name or (parent_dir if parent_dir not in ["_quarantine", "ingested_raw"] else os.path.basename(dest_dir))
-            files_to_process.append((req.folder_path, os.path.basename(req.folder_path), c_name))
+    if os.path.isfile(scan_target):
+        if scan_target.lower().endswith(video_exts) and not os.path.basename(scan_target).startswith('.'):
+            parent_dir = os.path.basename(os.path.dirname(scan_target))
+            c_name = req.target_card_name or (parent_dir if parent_dir not in ["_quarantine", "ingested_raw", "proxies", "stills"] else os.path.basename(dest_dir))
+            files_to_process.append((scan_target, os.path.basename(scan_target), c_name))
+        else:
+            # If a still or proxy file was selected, find the matching RAW in ingested_raw
+            triad = find_triad_assets(dest_dir, scan_target)
+            c_name = req.target_card_name or triad["card_name"] or os.path.basename(dest_dir)
+            raw_card_dir = os.path.join(dest_dir, "ingested_raw", c_name)
+            if os.path.exists(raw_card_dir):
+                for root, _, files in os.walk(raw_card_dir):
+                    for file in files:
+                        if file.lower().endswith(video_exts) and not file.startswith('.'):
+                            if not triad["clean_stem"] or triad["clean_stem"].lower() in file.lower():
+                                files_to_process.append((os.path.join(root, file), file, c_name))
     else:
-        for root, _, files in os.walk(req.folder_path):
+        # Directory selected
+        card_dir_name = os.path.basename(scan_target)
+        c_name = req.target_card_name or (card_dir_name if card_dir_name not in ["_quarantine", "ingested_raw", "proxies", "stills"] else os.path.basename(dest_dir))
+        
+        raw_counterpart = os.path.join(dest_dir, "ingested_raw", c_name)
+        effective_scan_root = raw_counterpart if os.path.exists(raw_counterpart) else scan_target
+        
+        for root, _, files in os.walk(effective_scan_root):
             parent_dir = os.path.basename(root)
-            c_name = req.target_card_name or (parent_dir if parent_dir not in ["_quarantine", "ingested_raw"] else os.path.basename(req.folder_path))
+            eff_card = req.target_card_name or (parent_dir if parent_dir not in ["_quarantine", "ingested_raw", "proxies", "stills"] else c_name)
             for file in files:
                 if file.lower().endswith(video_exts) and not file.startswith('.'):
-                    files_to_process.append((os.path.join(root, file), file, c_name))
+                    files_to_process.append((os.path.join(root, file), file, eff_card))
                     
     added_count = 0
     updated_count = 0
     
     for file_path, file_name, c_name in files_to_process:
+        # 1. Ensure Canonical Foldering in ingested_raw/<CARD>/
+        canonical_raw_dir = os.path.join(dest_dir, "ingested_raw", c_name)
+        os.makedirs(canonical_raw_dir, exist_ok=True)
+        canonical_raw_file = os.path.join(canonical_raw_dir, file_name)
+        if os.path.abspath(file_path) != os.path.abspath(canonical_raw_file):
+            if not os.path.exists(canonical_raw_file):
+                shutil.move(file_path, canonical_raw_file)
+            file_path = canonical_raw_file
+            
         norm_fp = os.path.normpath(file_path)
         file_size_bytes = os.path.getsize(file_path)
         brand, profile = detect_camera_info(file_path)
@@ -5289,22 +5507,47 @@ def reindex_folder(req: FolderManageRequest):
         except Exception:
             pass
             
-        # Generate still thumbnail in stills/<CardName>/<ClipName>_Still.jpg
+        base_name_no_ext = os.path.splitext(file_name)[0]
+        
+        # 2. Extract FRESH Still Thumbnail directly from RAW Master
         stills_card_dir = os.path.join(dest_dir, "stills", c_name)
         os.makedirs(stills_card_dir, exist_ok=True)
-        base_name_no_ext = os.path.splitext(file_name)[0]
         still_target = os.path.join(stills_card_dir, f"{base_name_no_ext}_Still.jpg")
         
-        if not os.path.exists(still_target) or os.path.getsize(still_target) == 0:
-            try:
-                extract_quick_thumbnail(file_path, still_target, duration_sec, camera_brand=brand)
-            except Exception as e:
-                logger.warning(f"Could not generate quick still for {file_name}: {e}")
-                
+        try:
+            extract_quick_thumbnail(file_path, still_target, duration_sec, camera_brand=brand)
+        except Exception as e:
+            logger.warning(f"Could not generate fresh still for {file_name}: {e}")
+            
         still_path_val = still_target if os.path.exists(still_target) else ""
         
+        # 3. Discover existing proxy if present in proxies/
+        proxy_path_val = None
+        proxy_status_val = "pending"
+        proxies_card_dir = os.path.join(dest_dir, "proxies", c_name)
+        if os.path.exists(proxies_card_dir):
+            for p_root, _, p_files in os.walk(proxies_card_dir):
+                for pf in p_files:
+                    if base_name_no_ext.lower() in pf.lower() and pf.lower().endswith(('.mov', '.mp4', '.mxf')):
+                        proxy_path_val = os.path.join(p_root, pf)
+                        proxy_status_val = "ready"
+                        break
+                        
+        # 4. Discover existing graded stills if present
+        still_paths_dict = {}
+        if os.path.exists(stills_card_dir):
+            for s_root, _, s_files in os.walk(stills_card_dir):
+                for sf in s_files:
+                    if base_name_no_ext.lower() in sf.lower() and sf.lower().endswith(('.jpg', '.jpeg', '.png')):
+                        full_sf = os.path.join(s_root, sf)
+                        if 'LUT1' in sf:
+                            still_paths_dict["lut1"] = full_sf
+                        elif 'LUT2' in sf:
+                            still_paths_dict["lut2"] = full_sf
+                        elif 'Log' in sf or 'RawThumb' in sf:
+                            still_paths_dict["log"] = full_sf
+                            
         # De-duplication match in existing_clips:
-        # Match if: exact ingested_path OR same name + same card OR same name where old ingested_path is missing on disk
         matched_clip = None
         for c in existing_clips:
             c_ingested = os.path.normpath(c.get("ingested_path", ""))
@@ -5319,7 +5562,7 @@ def reindex_folder(req: FolderManageRequest):
                 break
                 
         if matched_clip:
-            # Update existing clip in-place to prevent duplication
+            # Update existing clip in-place
             matched_clip["ingested_path"] = file_path
             matched_clip["card"] = c_name
             matched_clip["size_bytes"] = file_size_bytes
@@ -5331,9 +5574,15 @@ def reindex_folder(req: FolderManageRequest):
                 matched_clip["camera"] = req.camera.strip()
             if req.episode and req.episode.strip():
                 matched_clip["episode"] = req.episode.strip()
-            if not matched_clip.get("still_path") or not os.path.exists(matched_clip.get("still_path", "")):
-                matched_clip["still_path"] = still_path_val
-                matched_clip["ingest_still_path"] = still_path_val
+            matched_clip["still_path"] = still_path_val
+            matched_clip["ingest_still_path"] = still_path_val
+            if still_paths_dict:
+                if not isinstance(matched_clip.get("still_paths"), dict):
+                    matched_clip["still_paths"] = {}
+                matched_clip["still_paths"].update(still_paths_dict)
+            if proxy_path_val:
+                matched_clip["proxy_path"] = proxy_path_val
+                matched_clip["proxy_status"] = proxy_status_val
             matched_clip["status"] = "ready"
             updated_count += 1
         else:
@@ -5344,6 +5593,9 @@ def reindex_folder(req: FolderManageRequest):
                 "ingested_path": file_path,
                 "still_path": still_path_val,
                 "ingest_still_path": still_path_val,
+                "still_paths": still_paths_dict,
+                "proxy_path": proxy_path_val,
+                "proxy_status": proxy_status_val,
                 "size_bytes": file_size_bytes,
                 "size_mb": round(file_size_bytes / 1024 / 1024, 1),
                 "duration_seconds": round(duration_sec, 2),
@@ -5370,30 +5622,20 @@ def reindex_folder(req: FolderManageRequest):
         key = (c.get("name"), c.get("card"), c.get("size_bytes"))
         if key not in seen_unique:
             seen_unique.add(key)
-            # Check if still_path is missing but video file exists on disk -> regenerate still!
-            c_still = c.get("still_path") or c.get("ingest_still_path")
-            c_video = c.get("ingested_path") or c.get("original_path")
-            if (not c_still or not os.path.exists(c_still)) and c_video and os.path.exists(c_video):
-                c_card = c.get("card") or os.path.basename(dest_dir)
-                stills_card_dir = os.path.join(dest_dir, "stills", c_card)
-                os.makedirs(stills_card_dir, exist_ok=True)
-                base_name_no_ext = os.path.splitext(c.get("name", "clip"))[0]
-                still_target = os.path.join(stills_card_dir, f"{base_name_no_ext}_Still.jpg")
-                if not os.path.exists(still_target) or os.path.getsize(still_target) == 0:
-                    try:
-                        extract_quick_thumbnail(c_video, still_target, c.get("duration_seconds", 0.0), camera_brand=c.get("camera_brand"))
-                    except Exception:
-                        pass
-                if os.path.exists(still_target):
-                    c["still_path"] = still_target
-                    c["ingest_still_path"] = still_target
             cleaned_clips.append(c)
             
     meta_data["clips"] = cleaned_clips
-    with open(meta_file, "w", encoding="utf-8") as f:
-        json.dump(meta_data, f, indent=2)
-        
-    return {"status": "ok", "added_clips_count": added_count, "updated_clips_count": updated_count}
+    save_metadata_atomic(dest_dir, meta_data, "metadata.json")
+    
+    # Auto-delete empty _quarantine folder immediately
+    cleanup_empty_quarantine(dest_dir)
+    
+    return {
+        "status": "ok",
+        "added_clips_count": added_count,
+        "updated_clips_count": updated_count,
+        "total_clips": len(cleaned_clips)
+    }
 
 @app.post("/api/project/regenerate_stills")
 def regenerate_stills(req: FolderManageRequest):

@@ -146,8 +146,9 @@ def extract_arri_still(file_path, frame_number, output_jpg):
         "--output", out_mxf_base,
         "--video-codec", "prores422lt",
         "--start", str(int(frame_number)),
-        "--duration", "1"
-        # NOTE: No --letterbox-size, --desqueeze, --deflip here.
+        "--duration", "1",
+        "--deflip"
+        # NOTE: No --letterbox-size, --desqueeze here.
         # FFmpeg scale_map handles the resize+pad to 1920x1080 (same as proxy pipeline).
     ]
 
@@ -238,10 +239,10 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
         # Apply the embedded ARRI look (LogC3/4 → Rec709 technical conversion) so the
         # intermediate is in Rec709 color space. The user's artistic 3D LUT is then
         # applied on top by FFmpeg in transcoder.py — correct layering order.
-        "--embedded-look"
+        "--embedded-look",
+        "--deflip"
         # NOTE: No --letterbox-size: FFmpeg scale_map handles resize+pad uniformly.
-        # NOTE: No --desqueeze / --deflip: only valid for genuine anamorphic footage;
-        #       applying to spherical clips corrupts SAR (non-square pixels, green bars).
+        # NOTE: No --desqueeze: only valid for genuine anamorphic footage.
     ]
     
     # Check if a custom ARRI look file (.aml, .alf4, .alf4c) was provided directly
@@ -278,7 +279,8 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
             "--input", input_path,
             "--output", intermediate_base,
             "--video-codec", codec,
-            "--target-colorspace", "Rec.709/D65/BT.1886"
+            "--target-colorspace", "Rec.709/D65/BT.1886",
+            "--deflip"
         ]
         if lut_path and str(lut_path).lower().endswith(('.aml', '.alf4', '.alf4c')) and os.path.exists(lut_path):
             fallback_cmd.extend(["--arri-look-file", str(lut_path)])

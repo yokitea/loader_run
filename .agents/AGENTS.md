@@ -96,15 +96,16 @@
 - **Hard Boundaries**:
   1. **Proxy transcode (`transcode_arri`)**: WAJIB pakai `--embedded-look`. Flag ini mengkonversi LogC3/4 → Rec709 baseline di level intermediate MXF. User artistic LUT (LUT1, LUT2) kemudian diapply oleh FFmpeg di atas Rec709. Layering yang benar: `LogC4 → [art-cmd --embedded-look] → Rec709 → [FFmpeg lut3d] → Graded Proxy`.
   2. **Log Still (`extract_arri_still`)**: DILARANG pakai `--embedded-look`. Tujuannya adalah mendapatkan frame LogC4 flat (ungraded) sebagai referensi Log view di Gallery. Hasilnya memang terlihat flat/natural tanpa artistic grade — itu yang benar.
-  3. **DILARANG KERAS flag berikut** di `transcode_arri` dan `extract_arri_still`:
-     - `--desqueeze` / `--deflip`: hanya valid untuk footage anamorphic asli. Jika diapply ke footage spherical ALEXA 35, SAR korup → pixel tidak square → muncul green bar di playback.
+  3. **Auto-Orientation & Forbidden Flags**:
+     - `--deflip`: WAJIB disertakan pada `transcode_arri` dan `extract_arri_still`. Flag ini membaca metadata sensor internal kamera (`imageReversal`) dan otomatis memutar gambar ke orientasi tegak yang benar jika kamera dipasang terbalik (upside-down / low-mode) tanpa merusak SAR.
+     - `--desqueeze`: DILARANG KERAS untuk footage spherical (hanya valid untuk anamorphic murni).
      - `--letterbox-size`: jangan double-letterbox. FFmpeg `scale_map` di `transcoder.py` yang menangani resize + pad ke 1920x1080 secara uniform. Biarkan art-cmd output native resolution.
   4. **Source konsistensi LUT Still**: LUT1 dan LUT2 stills HARUS diambil dari `proxy_path` (yang sudah graded = Rec709 + embedded look) tanpa apply LUT tambahan (LUT1 still = grab dari proxy as-is). Bukan dari LogC4 raw frame. Ini menjamin LUT1 still pixel-identical dengan Play Proxy.
   5. **art-cmd default behavior** (tanpa flag apapun): output dalam LogC4-encoded — bukan Rec709! Jangan berasumsi art-cmd otomatis convert ke Rec709 tanpa `--embedded-look`.
 - **Checklist sebelum modifikasi `arri_wrapper.py`**:
-  - [ ] `transcode_arri` → ada `--embedded-look` di `cmd[]`?
-  - [ ] `extract_arri_still` → tidak ada `--embedded-look`?
-  - [ ] Tidak ada `--desqueeze`, `--deflip`, `--letterbox-size`?
+  - [ ] `transcode_arri` → ada `--embedded-look` dan `--deflip` di `cmd[]`?
+  - [ ] `extract_arri_still` → ada `--deflip` dan tidak ada `--embedded-look`?
+  - [ ] Tidak ada `--desqueeze` dan `--letterbox-size`?
   - [ ] LUT stills di `main.py` grab dari `proxy_path`, bukan dari raw still?
 ### RED Color Pipeline: IPP2 Standard (LoaderFlow Rule)
 - **Core Value**: Menjamin konsistensi warna untuk footage RED (.R3D) antara Proxy playback, LUT stills, dan Log still.
@@ -128,4 +129,28 @@
   3. **Zero-Scrollbar on Default Window**: Layout tab Project mutlak dirancang padat, rapi, dan modular (maksimal ~480px vertical height) agar tidak memicu scrollbar saat pertama kali aplikasi dibuka.
   4. **Executive Report Cover Template**: Desain cover laporan (PDF & HTML) wajib berlatar putih bersih (clean studio minimalist), menampilkan: Judul Film, Hero Thumbnail Frame, Jenis Laporan, dan Kredit Lengkap (Producer, Director, DOP, Editor, DIT).
   5. **Closing Summary Page (Halaman Terakhir PDF)**: Seluruh metriks Project Overview (Cards, Duration, RAW/Proxy Size, Proxy Completion %, Checksum MHL Sign-off) otomatis disertakan di halaman penutup PDF secara seamless tanpa mengubah workflow/tombol export yang sudah ada.
+
+### Clip Deletion, Quarantine & Project Explorer Triage Lifecycle (LoaderFlow Rule)
+- **Core Value**: Menjaga keamanan data media produksi di lapangan. Hapus klip dari Shoot List TIDAK BOLEH langsung membantai atau menghapus file fisik di disk tanpa konfirmasi dan triase eksplisit melalui Project Explorer.
+- **Hard Boundaries**:
+  1. **Un-Index Only on Shoot List Delete**: Saat klip dihapus melalui Shoot List (`/api/clip/delete`), klip HANYA dihapus dari database index (`metadata.json`). Seluruh file fisik master RAW di `ingested_raw/`, proxy di `proxies/`, dan still di `stills/` DILARANG dihapus langsung pada tahap ini.
+  2. **Automatic Orphan Detection**: Setelah klip di-unindex dari Shoot List, file fisik yang tertinggal di `ingested_raw/`, `proxies/`, dan `stills/` otomatis terdeteksi sebagai **ORPHAN** di Project Explorer.
+  3. **3-Way Orphan Action in Project Explorer**: Setiap item/folder orphan yang terdeteksi di Project Explorer memiliki 3 opsi tindakan terkontrol:
+     - 📦 **Masuk Karantina (`_quarantine`)**: Memindahkan klip/folder orphan beserta aset terkait ke vault `_quarantine/` (diisolasi dari laporan & project active).
+     - 🔄 **Re-Ingest (Bukan Re-Index)**: Menjalankan pipeline Re-Ingest penuh dari master RAW (foldering kanonikal `ingested_raw/[CARD]/`, ekstraksi metadata ffprobe, re-grab still thumbnail dari file RAW, dan pendaftaran bersih ke Shoot List `metadata.json`).
+     - 🗑️ **Hapus (Delete)**: Menghapus permanen / memindahkan ke Trash setelah konfirmasi eksplisit dari user via warning modal.
+  4. **Quarantine Vault Lifecycle & Instant Cleanup**:
+     - Di dalam folder `_quarantine/`, item yang tersimpan memiliki 2 opsi: ↩️ **Restore & Re-Ingest** atau 🗑️ **Hapus (Delete)**.
+     - **Auto-Delete Empty `_quarantine`**: Begitu file/folder di dalam `_quarantine/` sudah kosong (setelah di-restore/re-ingest atau dihapus), direktori `_quarantine/` **WAJIB LANGSUNG DIHAPUS BERSIH** dari disk tanpa meninggalkan folder kosong.
+  5. **Unified Multi-Asset Triad Synchronization (Ingest, Proxy, Still)**: Setiap klip memiliki keterikatan 3 serangkai aset (`ingested_raw`, `proxies`, `stills`). Operasi triase apapun (📦 Masuk Karantina, 🔄 Re-Ingest, 🗑️ Hapus) yang dilakukan pada salah satu folder (misal dieksekusi dari `ingested_raw` ATAU `proxies` ATAU `stills`) **WAJIB OTOMATIS MENGIKUTSERTAKAN SELURUH FILE/ASET TERKAIT DI FOLDER LAINNYA SECARA SIMULTAN**. User tidak perlu dan dilarang dipaksa melakukan operasi manual berulang-ulang di masing-masing folder secara terpisah.
+
+### Git Continuity & Pre/Post Build Checkpoint Standard (LoaderFlow Rule)
+- **Core Value**: Menjaga integritas dan kelangsungan (*continuity*) codebase agar seluruh diskusi, perbaikan detil arsitektur, dan SOP yang telah dimatangkan tidak pernah terhapus atau mentah kembali akibat pergantian sesi atau context truncation.
+- **Hard Boundaries**:
+  1. **Mandatory Git Commit on Stabilized Milestone**: Setiap kali sebuah fitur, perbaikan bug, atau sinkronisasi arsitektur selesai diverifikasi dan dinyatakan stabil, **WAJIB LANGSUNG DI-COMMIT KE GIT** dengan pesan commit yang deskriptif dan detail.
+  2. **Build-Triggered Git Checkpoint**: Setiap kali proses build installer dijalankan (`build_mac.command` atau `build_windows.bat`), pastikan status git bersih (*clean working tree*) atau lakukan commit segera sebelum/sesudah build agar installer yang dihasilkan memiliki keterikatan (*traceability*) 100% dengan snapshot commit yang jelas di repositori.
+
+
+
+
 
