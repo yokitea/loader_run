@@ -159,6 +159,8 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
   const isOrphan = Boolean(node.is_orphan);
   const isQuarantine = Boolean(node.is_quarantine);
   const isQuarantineRoot = Boolean(node.is_quarantine_root);
+  const isQuarantineGrouping = Boolean(node.is_quarantine_grouping); // ingested_raw/proxies/stills inside _quarantine — no action buttons
+  const isQuarantineCard = Boolean(node.is_quarantine_card);          // card-level folder inside _quarantine — can re-ingest / delete
 
   if (node.type === 'directory') {
     const getFolderIcon = (name, isQuar) => {
@@ -218,7 +220,6 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
           {nodeSize && <span style={{ fontSize: '0.6rem', color: '#71717a', marginRight: '2px' }}>{nodeSize}</span>}
 
           <div style={{ display: 'flex', gap: '2px' }} onClick={e => e.stopPropagation()}>
-            {/* If orphan in project folders, offer move to quarantine */}
             {isOrphan && onQuarantine && (
               <button
                 type="button"
@@ -232,12 +233,12 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
               </button>
             )}
 
-            {/* Re-Ingest (Normal Ingest logic: foldering, ffprobe, fresh RAW still thumbnail) */}
-            {(isOrphan || (isQuarantine && !isQuarantineRoot)) && onReindex && (
+            {/* Re-Ingest: only on orphan folders OR quarantine CARD folders (not grouping folders, not root) */}
+            {(isOrphan || (isQuarantineCard && !isQuarantineGrouping)) && onReindex && (
               <button
                 type="button"
                 onClick={() => onReindex(node)}
-                title="Re-Ingest clips in this folder (canonical foldering, probe metadata, grab fresh still from RAW)"
+                title="Re-Ingest clips in this card folder (canonical foldering, probe metadata, grab fresh still from RAW)"
                 style={{ background: 'none', border: 'none', color: '#38bdf8', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
                 onMouseEnter={e => e.target.style.transform = 'scale(1.2)'}
                 onMouseLeave={e => e.target.style.transform = 'scale(1)'}
@@ -246,12 +247,12 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
               </button>
             )}
 
-            {/* Delete (Move to OS Trash / Permanent Delete) */}
-            {(isOrphan || isQuarantine) && onDeleteFolder && (
+            {/* Delete: orphan folders, quarantine CARD folders, or quarantine ROOT (empty all) — NOT grouping folders */}
+            {(isOrphan || isQuarantineRoot || (isQuarantineCard && !isQuarantineGrouping)) && onDeleteFolder && (
               <button
                 type="button"
                 onClick={() => onDeleteFolder(node)}
-                title={isQuarantineRoot ? "Empty / delete entire quarantine folder" : "Delete folder from disk / Move to Trash"}
+                title={isQuarantineRoot ? "Empty / delete entire quarantine folder" : "Delete card folder from disk / Move to Trash"}
                 style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
                 onMouseEnter={e => e.target.style.transform = 'scale(1.2)'}
                 onMouseLeave={e => e.target.style.transform = 'scale(1)'}
