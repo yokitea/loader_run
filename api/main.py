@@ -1371,14 +1371,33 @@ def get_metadata(dest_dir: str):
     if not os.path.exists(metadata_path):
         raise HTTPException(status_code=404, detail="metadata.json not found")
     data = load_metadata_safe(dest_dir, "metadata.json")
+    
+    # Auto-cleanup empty _quarantine if user deleted contents in Finder
+    cleanup_empty_quarantine(dest_dir)
         
+    # Auto-purge any stale quarantine clips from Shoot List (if user deleted _quarantine in Finder or legacy data)
+    patched = False
+    if data.get("clips"):
+        cleaned_active_clips = []
+        for c in data["clips"]:
+            ip = str(c.get("ingested_path", "")).replace("\\", "/")
+            pp = str(c.get("proxy_path", "")).replace("\\", "/")
+            sp = str(c.get("still_path", "")).replace("\\", "/")
+            card = str(c.get("card", ""))
+            
+            # If clip is in _quarantine, remove from active Shoot List
+            if "_quarantine" in ip or "_quarantine" in pp or "_quarantine" in sp or card == "_quarantine":
+                patched = True
+                continue
+            cleaned_active_clips.append(c)
+        data["clips"] = cleaned_active_clips
+
     # Sort clips alphabetically by filename to ensure chronological sequence (fixes existing projects too!)
     if data.get("clips"):
         data["clips"].sort(key=lambda c: c.get("name", "").lower())
         
     # Auto-patch missing prefixes for existing clips
     prefix = data.get("project_metadata", {}).get("project_prefix") or data.get("project_metadata", {}).get("project_code")
-    patched = False
     if prefix and data.get("clips"):
         for c in data["clips"]:
             current_card = c.get("card", "")
@@ -5121,6 +5140,7 @@ def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0
 def get_project_tree(dest_dir: str, max_depth: int = 5):
     if not dest_dir or not os.path.exists(dest_dir):
         raise HTTPException(status_code=404, detail="Project destination directory not found")
+    cleanup_empty_quarantine(dest_dir)
     registered_cards, registered_clip_paths, registered_clip_keys, registered_basenames = get_registered_project_info(dest_dir)
     tree = build_dir_tree(dest_dir, max_depth=max_depth, registered_cards=registered_cards, registered_clip_paths=registered_clip_paths, registered_clip_keys=registered_clip_keys, registered_basenames=registered_basenames, root_path=dest_dir)
     return {"status": "ok", "tree": tree}
