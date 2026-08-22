@@ -959,12 +959,41 @@ function App() {
   const [restoreEpisode, setRestoreEpisode] = useState('');
   const [reingestHud, setReingestHud] = useState(null);
 
+  const getDefaultCardName = (node) => {
+    if (!node) return 'CARD_01';
+    if (node.is_dir) {
+      if (node.name !== '_quarantine' && node.name !== 'ingested_raw' && node.name !== 'proxies' && node.name !== 'stills') {
+        return node.name;
+      }
+    }
+    // If node is a file, parse the parent folder
+    const p = (node.path || '').replace(/\\/g, '/');
+    for (const anchor of ['/_quarantine/', '/ingested_raw/', '/proxies/', '/stills/']) {
+      if (p.includes(anchor)) {
+        const sub = p.split(anchor)[1];
+        const parts = sub.split('/').filter(Boolean);
+        if (parts.length > 1) {
+          return parts[0];
+        }
+      }
+    }
+    // Default to existing card from clips if available
+    if (metadata && metadata.clips && metadata.clips.length > 0) {
+      const lastClip = metadata.clips[metadata.clips.length - 1];
+      if (lastClip.card_name) return lastClip.card_name;
+    }
+    if (projectInfo?.project_name) {
+      return projectInfo.project_name;
+    }
+    return 'CARD_01';
+  };
+
   const handleQuarantineFolder = (node) => {
     setOrphanModal({ type: 'quarantine', node });
   };
 
   const handleRestoreQuarantine = (node) => {
-    const defaultCard = node.is_dir ? node.name : (node.path.includes('/_quarantine/') ? node.path.split('/_quarantine/')[1].split('/')[0] : '');
+    const defaultCard = getDefaultCardName(node);
     setRestoreCardName(defaultCard || '');
     setRestoreCameraTag('');
     setRestoreEpisode('');
@@ -976,7 +1005,7 @@ function App() {
   };
 
   const handleReindexFolder = (node) => {
-    const defaultCard = node.is_dir ? node.name : (node.path.includes('/ingested_raw/') ? node.path.split('/ingested_raw/')[1].split('/')[0] : '');
+    const defaultCard = getDefaultCardName(node);
     setRestoreCardName(defaultCard || '');
     setRestoreCameraTag('');
     setRestoreEpisode('');
@@ -986,7 +1015,7 @@ function App() {
   const executeOrphanAction = async (permanent = false) => {
     if (!orphanModal || !orphanModal.node) return;
     const { type, node } = orphanModal;
-    const targetCard = restoreCardName.trim() || node.name;
+    const targetCard = restoreCardName.trim() || getDefaultCardName(node);
     setOrphanModal(null);
 
     try {
@@ -1007,7 +1036,7 @@ function App() {
         setReingestHud({
           status: 'running',
           title: 'RE-INGESTING FROM QUARANTINE...',
-          detail: `Moving media & generating thumbnails for ${targetCard}`,
+          detail: `Moving media & generating fresh thumbnails for ${targetCard}`,
           cardName: targetCard
         });
         const res = await fetch('http://127.0.0.1:8000/api/project/restore_quarantine', {
@@ -1057,7 +1086,7 @@ function App() {
       } else if (type === 'reindex') {
         setReingestHud({
           status: 'running',
-          title: 'RE-INDEXING ORPHAN TO SHOOT LIST...',
+          title: 'RE-INGESTING ORPHAN TO SHOOT LIST...',
           detail: `Scanning files & generating frame thumbnails for ${targetCard}`,
           cardName: targetCard
         });
@@ -1076,7 +1105,7 @@ function App() {
         if (res.ok) {
           setReingestHud({
             status: 'done',
-            title: 'RE-INDEX COMPLETED!',
+            title: 'RE-INGEST COMPLETED!',
             detail: `${data.added_clips_count || data.updated_clips_count || 'Clips'} registered into Shoot List (${targetCard})`,
             cardName: targetCard
           });
@@ -1086,7 +1115,7 @@ function App() {
         } else {
           setReingestHud({
             status: 'error',
-            title: 'RE-INDEX FAILED',
+            title: 'RE-INGEST FAILED',
             detail: data.detail || 'Unknown error',
             cardName: targetCard
           });
@@ -1097,8 +1126,8 @@ function App() {
       console.error(err);
       setReingestHud({
         status: 'error',
-        title: `${type.toUpperCase()} FAILED`,
-        detail: err.message,
+        title: 'RE-INGEST ERROR',
+        detail: err.message || 'Network error',
         cardName: targetCard
       });
       setTimeout(() => setReingestHud(null), 5000);

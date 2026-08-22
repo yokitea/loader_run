@@ -5277,8 +5277,15 @@ def restore_quarantine(req: FolderManageRequest):
     quarantine_dir = os.path.join(dest_dir, "_quarantine")
     
     triad = find_triad_assets(dest_dir, req.folder_path)
-    effective_card = req.target_card_name or triad["card_name"] or os.path.basename(req.folder_path)
-    primary_restored_raw = ""
+    
+    # Clean card name - make sure it's not a filename with video/still extension
+    raw_card = req.target_card_name or triad.get("card_name") or os.path.basename(dest_dir)
+    video_exts = ('.mp4', '.mov', '.braw', '.mxf', '.r3d', '.ari', '.arx', '.crm', '.jpg', '.png', '.wav')
+    if any(raw_card.lower().endswith(ext) for ext in video_exts):
+        raw_card = os.path.basename(dest_dir)
+    effective_card = raw_card.strip() or "Card_01"
+    
+    restored_raw_files = []
     
     try:
         for p in triad["all_paths"]:
@@ -5287,36 +5294,75 @@ def restore_quarantine(req: FolderManageRequest):
             if not p.startswith(quarantine_dir):
                 continue
                 
-            try:
-                rel = os.path.relpath(p, quarantine_dir)
-            except Exception:
-                rel = os.path.basename(p)
+            fname = os.path.basename(p)
+            if os.path.isdir(p):
+                continue
                 
-            target_restored = os.path.join(dest_dir, rel)
-            # If target card was renamed by user
-            if req.target_card_name and triad["card_name"]:
-                target_restored = target_restored.replace(f"/{triad['card_name']}/", f"/{req.target_card_name}/")
-                if target_restored.endswith(f"/{triad['card_name']}"):
-                    target_restored = target_restored[:-len(triad['card_name'])] + req.target_card_name
-                    
-            os.makedirs(os.path.dirname(target_restored), exist_ok=True)
+            is_video = fname.lower().endswith(('.mp4', '.mov', '.braw', '.mxf', '.r3d', '.ari', '.arx', '.crm'))
+            is_image = fname.lower().endswith(('.jpg', '.jpeg', '.png'))
+            is_audio = fname.lower().endswith(('.wav', '.mp3', '.aac'))
+            
+            # Map directly to canonical destination folder
+            if "proxies" in p or "_Proxy" in fname:
+                target_folder = os.path.join(dest_dir, "proxies", effective_card)
+            elif "stills" in p or is_image:
+                target_folder = os.path.join(dest_dir, "stills", effective_card)
+            elif "ingested_audio" in p or is_audio:
+                target_folder = os.path.join(dest_dir, "ingested_audio", effective_card)
+            else:
+                # RAW Video file
+                target_folder = os.path.join(dest_dir, "ingested_raw", effective_card)
+                
+            os.makedirs(target_folder, exist_ok=True)
+            target_restored = os.path.join(target_folder, fname)
+            
             if os.path.exists(target_restored) and os.path.abspath(target_restored) != os.path.abspath(p):
-                if os.path.isdir(target_restored):
-                    shutil.rmtree(target_restored, ignore_errors=True)
-                else:
-                    try:
-                        os.remove(target_restored)
-                    except Exception:
-                        pass
-                        
+                try:
+                    os.remove(target_restored)
+                except Exception:
+                    pass
+                    
             shutil.move(p, target_restored)
-            if "ingested_raw" in target_restored and not primary_restored_raw:
-                primary_restored_raw = target_restored
+            if is_video and "ingested_raw" in target_restored:
+                restored_raw_files.append(target_restored)
                 
+        # If target was a whole directory inside _quarantine
+        if os.path.isdir(req.folder_path) and req.folder_path.startswith(quarantine_dir):
+            for root, _, files in os.walk(req.folder_path):
+                for f in files:
+                    if f.startswith(".") or f in ["Thumbs.db", ".DS_Store"]:
+                        continue
+                    src_f = os.path.join(root, f)
+                    is_video = f.lower().endswith(('.mp4', '.mov', '.braw', '.mxf', '.r3d', '.ari', '.arx', '.crm'))
+                    is_image = f.lower().endswith(('.jpg', '.jpeg', '.png'))
+                    is_audio = f.lower().endswith(('.wav', '.mp3', '.aac'))
+                    if "proxies" in src_f or "_Proxy" in f:
+                        tf = os.path.join(dest_dir, "proxies", effective_card)
+                    elif "stills" in src_f or is_image:
+                        tf = os.path.join(dest_dir, "stills", effective_card)
+                    elif "ingested_audio" in src_f or is_audio:
+                        tf = os.path.join(dest_dir, "ingested_audio", effective_card)
+                    else:
+                        tf = os.path.join(dest_dir, "ingested_raw", effective_card)
+                    os.makedirs(tf, exist_ok=True)
+                    td = os.path.join(tf, f)
+                    if os.path.exists(td) and os.path.abspath(td) != os.path.abspath(src_f):
+                        try:
+                            os.remove(td)
+                        except Exception:
+                            pass
+                    shutil.move(src_f, td)
+                    if is_video and "ingested_raw" in td:
+                        restored_raw_files.append(td)
+                        
         # Auto-delete empty _quarantine immediately
         cleanup_empty_quarantine(dest_dir)
             
-        reindex_target = primary_restored_raw or os.path.join(dest_dir, "ingested_raw", effective_card)
+        reindex_target = (restored_raw_files[0] if len(restored_raw_files) == 1 else os.path.join(dest_dir, "ingested_raw", effective_card))
+        if not os.path.exists(reindex_target):
+            reindex_target = os.path.join(dest_dir, "ingested_raw", effective_card)
+            os.makedirs(reindex_target, exist_ok=True)
+            
         req_reingest = FolderManageRequest(
             dest_dir=dest_dir,
             folder_path=reindex_target,
