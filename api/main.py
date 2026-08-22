@@ -5361,17 +5361,14 @@ def robust_move(src: str, dst: str):
             except Exception:
                 pass
 
-def restore_triad_from_quarantine(dest_dir: str, clean_stem: str, target_card: str = "") -> dict:
+def purge_quarantine_triad_assets(dest_dir: str, clean_stem: str):
     """
-    Finds all associated files (raw, proxy, stills, audio) for clean_stem in _quarantine/
-    and moves them back to their canonical locations in dest_dir.
-    Preserves scene/episode subfolders (e.g. proxies/BM_ARRI01/BM_Scene_4/file_Proxy.mov).
-    Returns dict of restored paths and detected scene/episode.
+    Purges/deletes any stale proxies, stills, and audio for clean_stem from _quarantine/
+    during a fresh re-ingest, ensuring no leftovers remain in quarantine.
     """
     quarantine_dir = os.path.join(dest_dir, "_quarantine")
-    restored = {"raw": [], "proxies": [], "stills": [], "audio": [], "scene": "", "episode": ""}
     if not os.path.exists(quarantine_dir) or not clean_stem:
-        return restored
+        return
         
     for root, _, files in os.walk(quarantine_dir):
         for f in files:
@@ -5380,45 +5377,10 @@ def restore_triad_from_quarantine(dest_dir: str, clean_stem: str, target_card: s
             f_stem = os.path.splitext(f)[0]
             if clean_stem.lower() in f_stem.lower() or f_stem.lower().startswith(clean_stem.lower()):
                 src_path = os.path.join(root, f)
-                rel_from_quar = os.path.relpath(src_path, quarantine_dir).replace("\\", "/")
-                parts = rel_from_quar.split("/")
-                
-                # Check for scene or episode in subfolders
-                for part in parts:
-                    if "Scene" in part or "scene" in part:
-                        restored["scene"] = part
-                    elif "Ep" in part or "ep" in part or "EP" in part:
-                        restored["episode"] = part
-                
-                if len(parts) >= 2 and parts[0] in ["ingested_raw", "proxies", "stills", "ingested_audio"]:
-                    if target_card and parts[1] != target_card and parts[1] not in ["_inbox", "_quarantine"]:
-                        parts[1] = target_card
-                    dest_rel = "/".join(parts)
-                elif len(parts) == 1:
-                    fname = parts[0]
-                    card = target_card or "CARD_01"
-                    if fname.lower().endswith(('.mov', '.mp4', '.mxf')) and "_Proxy" in fname:
-                        dest_rel = f"proxies/{card}/{fname}"
-                    elif fname.lower().endswith(('.jpg', '.jpeg', '.png')):
-                        dest_rel = f"stills/{card}/{fname}"
-                    elif fname.lower().endswith(('.wav', '.mp3', '.aac')):
-                        dest_rel = f"ingested_audio/{card}/{fname}"
-                    else:
-                        dest_rel = f"ingested_raw/{card}/{fname}"
-                else:
-                    dest_rel = rel_from_quar
-                    
-                target_dest = os.path.join(dest_dir, dest_rel)
-                robust_move(src_path, target_dest)
-                
-                if "proxies" in dest_rel:
-                    restored["proxies"].append(target_dest)
-                elif "stills" in dest_rel:
-                    restored["stills"].append(target_dest)
-                elif "ingested_audio" in dest_rel:
-                    restored["audio"].append(target_dest)
-                else:
-                    restored["raw"].append(target_dest)
+                try:
+                    os.remove(src_path)
+                except Exception:
+                    pass
                     
     # Prune empty quarantine directories
     try:
@@ -5427,8 +5389,6 @@ def restore_triad_from_quarantine(dest_dir: str, clean_stem: str, target_card: s
         cleanup_empty_quarantine(dest_dir)
     except Exception:
         pass
-        
-    return restored
 
 @app.post("/api/project/quarantine_folder")
 def quarantine_folder(req: FolderManageRequest):
@@ -5596,10 +5556,10 @@ def reingest_folder(req: FolderManageRequest):
     """
     Re-Ingest (Bukan sekadar Re-Index):
     1. Memastikan foldering kanonikal di ingested_raw/[CARD]/
-    2. Menarik kembali seluruh aset triad (proxies, stills, audio) dari _quarantine/ ke struktur kanonikal
+    2. Menghapus (purge) sisa proxy/still lama di _quarantine/ agar bersih
     3. Full metadata probe (ffprobe: fps, resolution, duration, timecode, brand, profile)
-    4. Menggunakan kembali Still/Proxy yang sudah ada atau generate fresh jika belum ada
-    5. Pendaftaran bersih ke Shoot List (metadata.json) dengan pewarisan tanggal card
+    4. Generate fresh Still Thumbnail langsung dari file RAW master
+    5. Pendaftaran bersih ke Shoot List (metadata.json) dengan status proxy pending
     6. Menghapus folder _quarantine jika sudah kosong
     """
     if not req.folder_path or not os.path.exists(req.folder_path):
@@ -5678,16 +5638,16 @@ def reingest_folder(req: FolderManageRequest):
                 clean_stem = clean_stem[:-len(suffix)]
                 break
                 
-        # 1. Restore all associated triad assets (proxies, stills, audio) from _quarantine/ to canonical structure
-        restored_triad = restore_triad_from_quarantine(dest_dir, clean_stem, c_name)
-        
-        # 2. Ensure Canonical Foldering in ingested_raw/<CARD>/
+        # 1. Ensure Canonical Foldering in ingested_raw/<CARD>/
         canonical_raw_dir = os.path.join(dest_dir, "ingested_raw", c_name)
         os.makedirs(canonical_raw_dir, exist_ok=True)
         canonical_raw_file = os.path.join(canonical_raw_dir, file_name)
         if os.path.abspath(file_path) != os.path.abspath(canonical_raw_file):
             robust_move(file_path, canonical_raw_file)
             file_path = canonical_raw_file
+            
+        # 2. Purge any stale proxies, stills, or audio leftover in _quarantine/ for this clip
+        purge_quarantine_triad_assets(dest_dir, clean_stem)
             
         norm_fp = os.path.normpath(file_path)
         file_size_bytes = os.path.getsize(file_path) if os.path.exists(file_path) else 0
@@ -5717,65 +5677,28 @@ def reingest_folder(req: FolderManageRequest):
             
         base_name_no_ext = os.path.splitext(file_name)[0]
         
-        # 3. Discover existing proxy in proxies/ (restored or already existing)
+        # 3. Extract FRESH Still Thumbnail directly from RAW Master
+        stills_card_dir = os.path.join(dest_dir, "stills", c_name)
+        os.makedirs(stills_card_dir, exist_ok=True)
+        still_target = os.path.join(stills_card_dir, f"{base_name_no_ext}_Still.jpg")
+        try:
+            extract_quick_thumbnail(file_path, still_target, duration_sec, camera_brand=brand)
+        except Exception as e:
+            logger.warning(f"Could not generate quick still for {file_name}: {e}")
+            
+        still_path_val = still_target if os.path.exists(still_target) else ""
+        
+        # 4. Proxy status set to pending for fresh generation
         proxy_path_val = None
         proxy_status_val = "pending"
-        proxies_dir = os.path.join(dest_dir, "proxies")
-        if os.path.exists(proxies_dir):
-            for p_root, _, p_files in os.walk(proxies_dir):
-                for pf in p_files:
-                    if clean_stem.lower() in pf.lower() and pf.lower().endswith(('.mov', '.mp4', '.mxf')):
-                        proxy_path_val = os.path.join(p_root, pf)
-                        proxy_status_val = "ready"
-                        break
-                if proxy_path_val:
-                    break
-                    
-        # 4. Discover existing stills in stills/ (restored or already existing)
         still_paths_dict = {}
-        stills_dir = os.path.join(dest_dir, "stills")
-        primary_still = ""
-        if os.path.exists(stills_dir):
-            for s_root, _, s_files in os.walk(stills_dir):
-                for sf in s_files:
-                    if clean_stem.lower() in sf.lower() and sf.lower().endswith(('.jpg', '.jpeg', '.png')):
-                        full_sf = os.path.join(s_root, sf)
-                        if 'LUT1' in sf:
-                            still_paths_dict["lut1"] = full_sf
-                        elif 'LUT2' in sf:
-                            still_paths_dict["lut2"] = full_sf
-                        elif 'Log' in sf or 'RawThumb' in sf:
-                            still_paths_dict["log"] = full_sf
-                        elif not primary_still:
-                            primary_still = full_sf
-                            
-        still_path_val = still_paths_dict.get("lut1") or still_paths_dict.get("log") or primary_still
         
-        # 5. Extract fresh Still Thumbnail ONLY if none exists in stills/
-        if not still_path_val:
-            stills_card_dir = os.path.join(dest_dir, "stills", c_name)
-            os.makedirs(stills_card_dir, exist_ok=True)
-            still_target = os.path.join(stills_card_dir, f"{base_name_no_ext}_Still.jpg")
-            try:
-                extract_quick_thumbnail(file_path, still_target, duration_sec, camera_brand=brand)
-                if os.path.exists(still_target):
-                    still_path_val = still_target
-            except Exception as e:
-                logger.warning(f"Could not generate quick still for {file_name}: {e}")
-                
-        # 6. Inherit Card Date if clip date is not set
+        # 5. Inherit Card Date if clip date is not set
         card_date = ""
         for c in existing_clips:
             if c.get("card") == c_name and c.get("date"):
                 card_date = c.get("date")
                 break
-                
-        # 7. Scene extraction from restored subfolder if available
-        inferred_scene = restored_triad.get("scene", "")
-        if inferred_scene.startswith("BM_Scene_"):
-            inferred_scene = inferred_scene[9:]
-        elif inferred_scene.startswith("Scene_"):
-            inferred_scene = inferred_scene[6:]
             
         # De-duplication match in existing_clips:
         matched_clip = None
@@ -5806,17 +5729,11 @@ def reingest_folder(req: FolderManageRequest):
                 matched_clip["episode"] = req.episode.strip()
             if card_date and not matched_clip.get("date"):
                 matched_clip["date"] = card_date
-            if inferred_scene and not matched_clip.get("scene"):
-                matched_clip["scene"] = inferred_scene
-            matched_clip["still_path"] = still_path_val or matched_clip.get("still_path")
-            matched_clip["ingest_still_path"] = still_path_val or matched_clip.get("ingest_still_path")
-            if still_paths_dict:
-                if not isinstance(matched_clip.get("still_paths"), dict):
-                    matched_clip["still_paths"] = {}
-                matched_clip["still_paths"].update(still_paths_dict)
-            if proxy_path_val:
-                matched_clip["proxy_path"] = proxy_path_val
-                matched_clip["proxy_status"] = proxy_status_val
+            matched_clip["still_path"] = still_path_val
+            matched_clip["ingest_still_path"] = still_path_val
+            matched_clip["still_paths"] = {}
+            matched_clip["proxy_path"] = None
+            matched_clip["proxy_status"] = "pending"
             matched_clip["status"] = "ready"
             updated_count += 1
         else:
@@ -5827,9 +5744,9 @@ def reingest_folder(req: FolderManageRequest):
                 "ingested_path": file_path,
                 "still_path": still_path_val,
                 "ingest_still_path": still_path_val,
-                "still_paths": still_paths_dict,
-                "proxy_path": proxy_path_val,
-                "proxy_status": proxy_status_val,
+                "still_paths": {},
+                "proxy_path": None,
+                "proxy_status": "pending",
                 "size_bytes": file_size_bytes,
                 "size_mb": round(file_size_bytes / 1024 / 1024, 1),
                 "duration_seconds": round(duration_sec, 2),
@@ -5841,7 +5758,7 @@ def reingest_folder(req: FolderManageRequest):
                 "camera": req.camera.strip() if req.camera and req.camera.strip() else "",
                 "episode": req.episode.strip() if req.episode and req.episode.strip() else "",
                 "date": card_date,
-                "scene": inferred_scene,
+                "scene": "",
                 "shot": "",
                 "take": "",
                 "rating": "OK",
