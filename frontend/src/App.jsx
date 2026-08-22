@@ -994,6 +994,13 @@ function App() {
 
     try {
       if (type === 'quarantine') {
+        const fileSizeLabel = node.size || '';
+        setReingestHud({
+          status: 'running',
+          title: 'MOVING TO QUARANTINE...',
+          detail: `${node.name}${fileSizeLabel ? ` (${fileSizeLabel})` : ''} — moving all associated assets to _quarantine/`,
+          cardName: node.name
+        });
         const res = await fetch('http://127.0.0.1:8000/api/project/quarantine_folder', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1001,10 +1008,22 @@ function App() {
         });
         const data = await res.json();
         if (res.ok) {
-          await showAlert(`Folder "${node.name}" successfully moved to _quarantine.`);
+          setReingestHud({
+            status: 'done',
+            title: 'MOVED TO QUARANTINE',
+            detail: `"${node.name}" and all associated files are now in _quarantine/`,
+            cardName: node.name
+          });
+          setTimeout(() => setReingestHud(null), 3000);
           fetchProjectTree(destDir);
         } else {
-          await showAlert(`Failed to quarantine folder: ${data.detail || 'Unknown error'}`);
+          setReingestHud({
+            status: 'error',
+            title: 'QUARANTINE FAILED',
+            detail: data.detail || 'Unknown error',
+            cardName: node.name
+          });
+          setTimeout(() => setReingestHud(null), 5000);
         }
       } else if (type === 'restore') {
         setReingestHud({
@@ -1045,6 +1064,14 @@ function App() {
           setTimeout(() => setReingestHud(null), 5000);
         }
       } else if (type === 'delete') {
+        const fileSizeLabel = node.size || '';
+        const actionLabel = permanent ? 'PERMANENTLY DELETING...' : 'MOVING TO TRASH...';
+        setReingestHud({
+          status: 'running',
+          title: actionLabel,
+          detail: `${node.name}${fileSizeLabel ? ` (${fileSizeLabel})` : ''} — removing all associated assets from disk`,
+          cardName: node.name
+        });
         const res = await fetch('http://127.0.0.1:8000/api/project/delete_folder', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1052,11 +1079,24 @@ function App() {
         });
         const data = await res.json();
         if (res.ok) {
-          await showAlert(`"${node.name}" deleted successfully.`);
+          const doneLabel = permanent ? 'DELETED PERMANENTLY' : 'MOVED TO TRASH';
+          setReingestHud({
+            status: 'done',
+            title: doneLabel,
+            detail: `"${node.name}" and all associated files removed successfully`,
+            cardName: node.name
+          });
+          setTimeout(() => setReingestHud(null), 3000);
           loadMetadata(destDir);
           fetchProjectTree(destDir);
         } else {
-          await showAlert(`Failed to delete: ${data.detail || 'Unknown error'}`);
+          setReingestHud({
+            status: 'error',
+            title: 'DELETE FAILED',
+            detail: data.detail || 'Unknown error',
+            cardName: node.name
+          });
+          setTimeout(() => setReingestHud(null), 5000);
         }
       } else if (type === 'reindex') {
         setReingestHud({
