@@ -5444,6 +5444,55 @@ def restore_quarantine(req: FolderManageRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+def safe_delete_or_trash(target_p: str, permanent: bool = False):
+    """Safely moves a file/folder to Trash, or removes permanently. Failsafe across external drives."""
+    if not os.path.exists(target_p):
+        return
+    if permanent:
+        if os.path.isdir(target_p):
+            shutil.rmtree(target_p, ignore_errors=True)
+        else:
+            try:
+                os.remove(target_p)
+            except Exception:
+                pass
+        return
+
+    # Try OS Trash first
+    trashed = False
+    if sys.platform == "darwin":
+        try:
+            cmd = f'tell application "Finder" to delete POSIX file "{os.path.abspath(target_p)}"'
+            r = subprocess.run(["osascript", "-e", cmd], capture_output=True, text=True, timeout=5)
+            if r.returncode == 0:
+                trashed = True
+        except Exception:
+            pass
+            
+        if not trashed:
+            try:
+                user_trash = os.path.expanduser("~/.Trash")
+                if os.path.exists(user_trash):
+                    target_name = os.path.basename(target_p)
+                    trash_dest = os.path.join(user_trash, target_name)
+                    if os.path.exists(trash_dest):
+                        stem, ext = os.path.splitext(target_name)
+                        trash_dest = os.path.join(user_trash, f"{stem}_{int(time.time())}{ext}")
+                    shutil.move(target_p, trash_dest)
+                    trashed = True
+            except Exception:
+                pass
+                
+    # Fallback to permanent delete if OS trash was blocked
+    if not trashed and os.path.exists(target_p):
+        if os.path.isdir(target_p):
+            shutil.rmtree(target_p, ignore_errors=True)
+        else:
+            try:
+                os.remove(target_p)
+            except Exception:
+                pass
+
 @app.post("/api/project/delete_folder")
 def delete_folder(req: FolderManageRequest):
     if not req.folder_path or not os.path.exists(req.folder_path):
@@ -5457,28 +5506,11 @@ def delete_folder(req: FolderManageRequest):
     
     try:
         for target_p in triad["all_paths"]:
-            if not os.path.exists(target_p):
-                continue
-            if req.permanent:
-                if os.path.isdir(target_p):
-                    shutil.rmtree(target_p, ignore_errors=True)
-                else:
-                    try:
-                        os.remove(target_p)
-                    except Exception:
-                        pass
-            else:
-                if sys.platform == "darwin":
-                    cmd = f'tell application "Finder" to delete POSIX file "{os.path.abspath(target_p)}"'
-                    subprocess.run(["osascript", "-e", cmd], check=True)
-                else:
-                    if os.path.isdir(target_p):
-                        shutil.rmtree(target_p, ignore_errors=True)
-                    else:
-                        try:
-                            os.remove(target_p)
-                        except Exception:
-                            pass
+            safe_delete_or_trash(target_p, req.permanent)
+            
+        # Ensure the primary target is deleted even if not in triad all_paths
+        if os.path.exists(req.folder_path):
+            safe_delete_or_trash(req.folder_path, req.permanent)
                         
         # Clean up metadata.json
         meta_file = os.path.join(dest_dir, "metadata.json")

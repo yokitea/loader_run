@@ -1053,6 +1053,7 @@ function App() {
         const data = await res.json();
         if (res.ok) {
           await showAlert(`"${node.name}" deleted successfully.`);
+          loadMetadata(destDir);
           fetchProjectTree(destDir);
         } else {
           await showAlert(`Failed to delete: ${data.detail || 'Unknown error'}`);
