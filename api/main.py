@@ -5231,7 +5231,11 @@ def find_triad_assets(dest_dir: str, target_path: str) -> dict:
         # Determine card_name from parent hierarchy
         parent_dir = os.path.dirname(target_path)
         parent_name = os.path.basename(parent_dir)
-        if parent_name not in ["ingested_raw", "proxies", "stills", "ingested_audio", "_quarantine", ""]:
+        # If file is directly in project root, parent_name == project folder name - don't use as card
+        is_root_level = (os.path.normpath(parent_dir) == dest_dir)
+        if is_root_level:
+            card_name = ""
+        elif parent_name not in ["ingested_raw", "proxies", "stills", "ingested_audio", "_quarantine", ""]:
             card_name = parent_name
         elif len(parts) >= 2:
             card_name = parts[1]
@@ -5247,12 +5251,16 @@ def find_triad_assets(dest_dir: str, target_path: str) -> dict:
                 
         all_paths.append(target_path)
         
-        # Scan for all associated files across canonical folders
-        search_dirs = [
-            os.path.join(dest_dir, "ingested_raw", card_name),
-            os.path.join(dest_dir, "proxies", card_name),
-            os.path.join(dest_dir, "stills", card_name),
-            os.path.join(dest_dir, "ingested_audio", card_name),
+        # Build search dirs — always include canonical subdirs
+        search_dirs = []
+        if card_name:
+            search_dirs += [
+                os.path.join(dest_dir, "ingested_raw", card_name),
+                os.path.join(dest_dir, "proxies", card_name),
+                os.path.join(dest_dir, "stills", card_name),
+                os.path.join(dest_dir, "ingested_audio", card_name),
+            ]
+        search_dirs += [
             os.path.join(dest_dir, "ingested_raw"),
             os.path.join(dest_dir, "proxies"),
             os.path.join(dest_dir, "stills"),
@@ -5260,18 +5268,42 @@ def find_triad_assets(dest_dir: str, target_path: str) -> dict:
             quarantine_dir
         ]
         
+        # Also scan project root itself for sibling files (root-level orphans)
+        if is_root_level:
+            search_dirs.insert(0, dest_dir)
+        
+        MEDIA_EXTS = {'.mp4', '.mov', '.braw', '.mxf', '.r3d', '.ari', '.arx', '.crm',
+                      '.wav', '.mp3', '.aac', '.jpg', '.jpeg', '.png'}
+        SKIP_NAMES = {"metadata.json", "metadata.json.bak", "audio_metadata.json",
+                      "Thumbs.db", ".DS_Store"}
+        
         for sdir in search_dirs:
             if os.path.exists(sdir):
-                for root, _, files in os.walk(sdir):
-                    for f in files:
-                        if f.startswith(".") or f in ["Thumbs.db", ".DS_Store"]:
-                            continue
-                        f_stem = os.path.splitext(f)[0]
-                        # Match if clean_stem is in filename or matches prefix
-                        if clean_stem.lower() in f_stem.lower() or f_stem.lower().startswith(clean_stem.lower()):
-                            fp = os.path.join(root, f)
-                            if fp not in all_paths:
-                                all_paths.append(fp)
+                # For project root, only look at direct children (non-recursive) to avoid scanning entire project
+                if os.path.normpath(sdir) == dest_dir:
+                    try:
+                        with os.scandir(sdir) as it:
+                            for entry in it:
+                                if entry.is_file() and not entry.name.startswith(".") and entry.name not in SKIP_NAMES:
+                                    if os.path.splitext(entry.name)[1].lower() in MEDIA_EXTS:
+                                        f_stem = os.path.splitext(entry.name)[0]
+                                        if clean_stem.lower() in f_stem.lower() or f_stem.lower().startswith(clean_stem.lower()):
+                                            fp = os.path.normpath(entry.path)
+                                            if fp not in all_paths:
+                                                all_paths.append(fp)
+                    except Exception:
+                        pass
+                else:
+                    for root, _, files in os.walk(sdir):
+                        for f in files:
+                            if f.startswith(".") or f in SKIP_NAMES:
+                                continue
+                            f_stem = os.path.splitext(f)[0]
+                            # Match if clean_stem is in filename or matches prefix
+                            if clean_stem.lower() in f_stem.lower() or f_stem.lower().startswith(clean_stem.lower()):
+                                fp = os.path.join(root, f)
+                                if fp not in all_paths:
+                                    all_paths.append(fp)
                                 
         return {
             "is_dir": False,
@@ -5304,36 +5336,59 @@ def quarantine_folder(req: FolderManageRequest):
     
     triad = find_triad_assets(dest_dir, req.folder_path)
     primary_new_path = ""
+    errors = []
+    
+    def _robust_move(src: str, dst: str):
+        """Atomic move: tries os.rename first (same-filesystem, instant),
+        falls back to shutil.copy2 + os.remove for cross-device (exFAT, etc)."""
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        # Remove stale destination if exists
+        if os.path.exists(dst) and os.path.abspath(dst) != os.path.abspath(src):
+            if os.path.isdir(dst):
+                shutil.rmtree(dst, ignore_errors=True)
+            else:
+                try:
+                    os.remove(dst)
+                except Exception:
+                    pass
+        try:
+            os.rename(src, dst)  # atomic on same filesystem
+        except OSError:
+            # Cross-device link error: copy then delete
+            if os.path.isdir(src):
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+                shutil.rmtree(src, ignore_errors=True)
+            else:
+                shutil.copy2(src, dst)
+                try:
+                    os.remove(src)
+                except Exception:
+                    pass
     
     try:
         for p in triad["all_paths"]:
             if not os.path.exists(p):
                 continue
-            if p.startswith(quarantine_dir):
+            if os.path.normpath(p).startswith(os.path.normpath(quarantine_dir)):
                 continue
                 
             try:
                 rel = os.path.relpath(p, dest_dir)
             except Exception:
                 rel = os.path.basename(p)
-                
-            target_quar = os.path.join(quarantine_dir, rel)
-            os.makedirs(os.path.dirname(target_quar), exist_ok=True)
             
-            if os.path.exists(target_quar) and os.path.abspath(target_quar) != os.path.abspath(p):
-                if os.path.isdir(target_quar):
-                    shutil.rmtree(target_quar, ignore_errors=True)
-                else:
-                    try:
-                        os.remove(target_quar)
-                    except Exception:
-                        pass
-                        
-            shutil.move(p, target_quar)
-            if p == os.path.normpath(os.path.abspath(req.folder_path)):
-                primary_new_path = target_quar
+            # Flatten root-level files into _quarantine/ directly (no nested rel path for root files)
+            # e.g. root orphan.mxf -> _quarantine/orphan.mxf  (rel = "orphan.mxf", depth 1 = OK)
+            target_quar = os.path.join(quarantine_dir, rel)
+            
+            try:
+                _robust_move(p, target_quar)
+                if os.path.normpath(p) == os.path.normpath(os.path.abspath(req.folder_path)):
+                    primary_new_path = target_quar
+            except Exception as move_err:
+                errors.append(f"{os.path.basename(p)}: {move_err}")
                 
-        # Auto-prune empty folders
+        # Auto-prune empty canonical folders
         try:
             from cli.utils import prune_empty_directories
             prune_empty_directories(os.path.join(dest_dir, "ingested_raw"))
@@ -5342,8 +5397,17 @@ def quarantine_folder(req: FolderManageRequest):
             prune_empty_directories(os.path.join(dest_dir, "ingested_audio"))
         except Exception:
             pass
+
+        if errors and not primary_new_path:
+            raise HTTPException(status_code=500, detail="Move failed: " + "; ".join(errors))
             
-        return {"status": "ok", "new_path": primary_new_path or os.path.join(quarantine_dir, os.path.basename(req.folder_path))}
+        return {
+            "status": "ok",
+            "new_path": primary_new_path or os.path.join(quarantine_dir, os.path.basename(req.folder_path)),
+            "warnings": errors if errors else None
+        }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
