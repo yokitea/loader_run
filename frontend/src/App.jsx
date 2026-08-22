@@ -247,12 +247,12 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
               </button>
             )}
 
-            {/* Delete: orphan folders, quarantine CARD folders, or quarantine ROOT (empty all) — NOT grouping folders */}
-            {(isOrphan || isQuarantineRoot || (isQuarantineCard && !isQuarantineGrouping)) && onDeleteFolder && (
+            {/* Delete: orphan folders & quarantine CARD folders only — NOT root, NOT grouping folders */}
+            {(isOrphan || (isQuarantineCard && !isQuarantineGrouping)) && onDeleteFolder && (
               <button
                 type="button"
                 onClick={() => onDeleteFolder(node)}
-                title={isQuarantineRoot ? "Empty / delete entire quarantine folder" : "Delete card folder from disk / Move to Trash"}
+                title="Delete card folder from disk / Move to Trash"
                 style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '0.65rem', padding: '0 2px' }}
                 onMouseEnter={e => e.target.style.transform = 'scale(1.2)'}
                 onMouseLeave={e => e.target.style.transform = 'scale(1)'}
