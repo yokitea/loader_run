@@ -5664,7 +5664,7 @@ function App() {
                       if (val === 'delivery' || val === 'flashdisk') setShowDeliveryModal(true);
                       else if (val === 'folder') handleOpenReport('root_folder');
                       else if (val === 'fcp') handleOpenReport('fcpxml');
-                      else if (val === 'davinci') handleOpenReport('davinci');
+                      else if (val === 'davinci') handleResolve();
                       e.target.value = '';
                     }}
                     style={{ minWidth: '190px', padding: '0.38rem 0.75rem', borderRadius: '4px', background: '#1c1c1e', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem' }}

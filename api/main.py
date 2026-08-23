@@ -4573,6 +4573,26 @@ def open_report(req: ReportActionRequest):
         file_path = _find_report_file([os.path.join(html_dir, "gallery_report.html"), os.path.join(reports_dir, "gallery_report.html")])
     elif req.report_type == 'root_folder':
         file_path = req.dest_dir
+    elif req.report_type in ['fcpxml', 'fcp', 'xml', 'nle_timeline']:
+        xml_dir = os.path.join(req.dest_dir, "export_xml")
+        os.makedirs(xml_dir, exist_ok=True)
+        try:
+            data = load_metadata_safe(req.dest_dir, "metadata.json")
+            c_list = data.get("clips", [])
+            audio_c_list = []
+            audio_meta_path = os.path.join(req.dest_dir, "audio_metadata.json")
+            if os.path.exists(audio_meta_path):
+                a_data = load_metadata_safe(req.dest_dir, "audio_metadata.json")
+                audio_c_list = a_data.get("clips", [])
+            export_fcpxml(c_list, os.path.join(xml_dir, "timeline_all.fcpxml"), ok_only=False, audio_clips_data=audio_c_list)
+            export_fcpxml(c_list, os.path.join(xml_dir, "timeline_ok.fcpxml"), ok_only=True, audio_clips_data=audio_c_list)
+            export_premiere_xml(c_list, os.path.join(xml_dir, "timeline_all.xml"), ok_only=False, audio_clips_data=audio_c_list)
+            export_premiere_xml(c_list, os.path.join(xml_dir, "timeline_ok.xml"), ok_only=True, audio_clips_data=audio_c_list)
+        except Exception as e:
+            logger.warning(f"Error updating XML exports in open_report: {e}")
+        file_path = xml_dir
+    elif req.report_type == 'davinci':
+        return run_resolve(FcpExportRequest(dest_dir=req.dest_dir, target_dir=req.dest_dir))
     else:
         raise HTTPException(status_code=400, detail="Invalid report type")
 
