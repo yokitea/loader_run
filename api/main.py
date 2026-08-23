@@ -410,9 +410,15 @@ class LicenseActivateRequest(BaseModel):
     lic_path: str
 
 def verify_license_access():
-    status = get_license_status()
-    if status["is_trial"] and status["trial_expired"]:
-        raise HTTPException(status_code=403, detail="TRIAL_EXPIRED")
+    try:
+        status = get_license_status()
+        if status and status.get("is_trial") and status.get("trial_expired"):
+            raise HTTPException(status_code=403, detail="TRIAL_EXPIRED")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.warning(f"License verification check fallback: {e}")
+        return True
     return True
 
 @app.get("/api/license/status")
@@ -2643,16 +2649,21 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 embedded_lut_path = None
                 raw_lut1_source = None
                 c_lut = None
+                c_mode = None
                 if card_lut_map and card:
                     c_lut = card_lut_map.get(card)
-                    if c_lut:
-                        if c_lut.get("mode") in ["manual", "selected", "custom"] and c_lut.get("path"):
+                    if isinstance(c_lut, dict):
+                        c_mode = c_lut.get("mode")
+                        if c_mode in ["manual", "selected", "custom"] and c_lut.get("path"):
                             raw_lut1_source = c_lut.get("path")
                             embedded_lut_path = c_lut.get("path")
-                        elif c_lut.get("mode") == "auto":
+                        elif c_mode == "auto":
                             auto_lut = find_auto_cst_lut(c.get("camera_brand") or "ARRI", c.get("log_profile"))
                             raw_lut1_source = auto_lut
                             embedded_lut_path = auto_lut
+                    elif isinstance(c_lut, str) and c_lut.strip():
+                        raw_lut1_source = c_lut.strip()
+                        embedded_lut_path = c_lut.strip()
                             
                 # Fallback 1: global LUT 1 if card-level LUT is not explicitly set
                 if not embedded_lut_path and lut:
@@ -2678,7 +2689,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 else:
                     embedded_lut_path = None
                     
-                is_proxy_graded = bool(embedded_lut_path or (c_lut.get("mode") == "auto" if card_lut_map and card and c_lut else False) or (lut and not lut2))
+                is_proxy_graded = bool(embedded_lut_path or (c_mode == "auto") or (lut and not lut2))
 
                 success = transcode_video(
                     input_path=input_path,
@@ -2687,7 +2698,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     resolution=resolution,
                     thermal_safe=thermal_safe,
                     lut_path=embedded_lut_path,
-                    auto_cst=(c_lut.get("mode") == "auto" if c_lut else True),
+                    auto_cst=(c_mode == "auto" if c_mode else True),
                     clip_info=c,
                     progress_callback=update_progress,
                     sync_audio_path=sync_audio_path,

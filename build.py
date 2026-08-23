@@ -355,6 +355,10 @@ def main():
         "--hidden-import", "numpy",
         "--hidden-import", "numpy.core",
         "--hidden-import", "numpy.fft",
+        "--hidden-import", "rsa",
+        "--hidden-import", "rsa.key",
+        "--hidden-import", "rsa.pkcs1",
+        "--hidden-import", "rsa.common",
     ]
     
     if sys.platform.startswith("darwin"):
