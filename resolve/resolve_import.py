@@ -222,18 +222,34 @@ def import_metadata_to_resolve(metadata_folder):
             
         ok_clips.sort(key=sort_key)
         
-        # Gather the corresponding MediaPoolItem objects
-        timeline_items = [imported_clips_map[os.path.abspath(c["proxy_path"])] for c in ok_clips]
-        
         print(f"Creating a Rough Cut Timeline with {len(timeline_items)} OK takes...")
         media_pool.SetCurrentFolder(root_folder)
         
-        timeline = media_pool.CreateEmptyTimeline("Rough_Cut_Timeline")
-        if timeline:
-            media_pool.AppendToTimeline(timeline_items)
-            print("Successfully created 'Rough_Cut_Timeline'!")
-        else:
-            print("Error: Failed to create Rough Cut Timeline.", file=sys.stderr)
+        # Native multi-track channel preservation in DaVinci Resolve
+        timeline = None
+        try:
+            timeline = media_pool.CreateTimelineFromClips("Rough_Cut_Timeline", timeline_items)
+            if timeline:
+                print("Successfully created 'Rough_Cut_Timeline' with native multi-track layout!")
+        except Exception as e:
+            print(f"CreateTimelineFromClips fallback: {e}")
+            
+        if not timeline:
+            timeline = media_pool.CreateEmptyTimeline("Rough_Cut_Timeline")
+            if timeline:
+                # Calculate max audio channels to add discrete tracks
+                max_ch = 1
+                for c in ok_clips:
+                    num_ch = c.get("audio_channels") or c.get("channels")
+                    if isinstance(num_ch, int) and num_ch > max_ch:
+                        max_ch = num_ch
+                curr_ch = timeline.GetTrackCount("audio")
+                for t in range(curr_ch + 1, max_ch + 1):
+                    timeline.AddTrack("audio", "mono")
+                media_pool.AppendToTimeline(timeline_items)
+                print("Successfully created 'Rough_Cut_Timeline' via AppendToTimeline!")
+            else:
+                print("Error: Failed to create Rough Cut Timeline.", file=sys.stderr)
     else:
         print("No OK clips available to assemble a timeline.", file=sys.stderr)
         

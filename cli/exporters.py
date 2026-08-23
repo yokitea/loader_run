@@ -600,19 +600,21 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
     format_res = ET.SubElement(resources, "format", id="r1", name=f"FFVideoFormat1080p{int(fps_base)}", frameDuration=frame_dur_val, width="1920", height="1080")
     
     def sec_to_fcpxml_time(sec, fps):
+        if sec == 0 or sec == 0.0:
+            return "0s"
         if abs(fps - 23.976) < 0.05 or abs(fps - 23.98) < 0.05:
             frames = round(sec * 24000 / 1001)
-            return f"{frames * 1001}/24000s"
+            return f"{frames * 1001}/24000s" if frames != 0 else "0s"
         elif abs(fps - 29.97) < 0.05:
             frames = round(sec * 30000 / 1001)
-            return f"{frames * 1001}/30000s"
+            return f"{frames * 1001}/30000s" if frames != 0 else "0s"
         elif abs(fps - 59.94) < 0.05:
             frames = round(sec * 60000 / 1001)
-            return f"{frames * 1001}/60000s"
+            return f"{frames * 1001}/60000s" if frames != 0 else "0s"
         else:
             int_fps = int(round(fps)) if fps > 0 else 24
             frames = round(sec * int_fps)
-            return f"{frames}/{int_fps}s"
+            return f"{frames}/{int_fps}s" if frames != 0 else "0s"
 
     for idx, clip in enumerate(target_clips):
         asset_id = f"r{idx+2}"
@@ -670,10 +672,13 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
             )
             ET.SubElement(a_asset_node, "media-rep", kind="original-media", src=a_url)
 
+    total_seq_sec = sum(float(c.get("duration_seconds") or 0.0) for c in target_clips)
+    total_seq_dur_str = sec_to_fcpxml_time(total_seq_sec, fps_base)
+
     library = ET.SubElement(root, "library")
     event = ET.SubElement(library, "event", name="LoaderFlow Ingest")
     project = ET.SubElement(event, "project", name="Rough Cut (OK Takes)" if ok_only else "Rough Cut (All Clips)")
-    sequence = ET.SubElement(project, "sequence", format="r1", tcStart="0s", tcFormat="NDF")
+    sequence = ET.SubElement(project, "sequence", format="r1", duration=total_seq_dur_str, tcStart="0s", tcFormat="NDF")
     spine = ET.SubElement(sequence, "spine")
     
     cumulative_offset_sec = 0.0
@@ -687,24 +692,19 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
         
         if overlaps:
             sync_clip = ET.SubElement(spine, "sync-clip", name=f"{clip['name']} Sync", offset=curr_offset_str, duration=dur_str)
-            v_start_frames = tc_to_frames(clip.get("start_tc", "00:00:00:00"), fps_base)
-            v_start_str = sec_to_fcpxml_time(v_start_frames / fps_base, fps_base)
-            ET.SubElement(sync_clip, "asset-clip", ref=asset_id, name=clip["name"], start=v_start_str, duration=dur_str, offset="0s", format="r1", tcFormat="NDF")
+            ET.SubElement(sync_clip, "asset-clip", ref=asset_id, name=clip["name"], offset="0s", start="0s", duration=dur_str)
             
             for i, ov in enumerate(overlaps):
                 a_asset_id = f"aud_r{audio_clips_data.index(ov['clip'])+1}"
-                a_start_sec = ov["start_frames"] / fps_base
-                a_start_str = sec_to_fcpxml_time(a_start_sec, fps_base)
-                
                 a_dur_sec = ov["dur_frames"] / fps_base
                 a_dur_str = sec_to_fcpxml_time(a_dur_sec, fps_base)
                 
                 off_sec = ov["offset_frames"] / fps_base
                 off_str = sec_to_fcpxml_time(off_sec, fps_base)
                 
-                ET.SubElement(sync_clip, "asset-clip", ref=a_asset_id, name=ov['clip']["name"], lane=str(-1 - i), start=a_start_str, duration=a_dur_str, offset=off_str)
+                ET.SubElement(sync_clip, "asset-clip", ref=a_asset_id, name=ov['clip']["name"], lane=str(-1 - i), offset=off_str, start="0s", duration=a_dur_str)
         else:
-            ET.SubElement(spine, "asset-clip", ref=asset_id, name=clip["name"], offset=curr_offset_str, start="0s", duration=dur_str, format="r1", tcFormat="NDF")
+            ET.SubElement(spine, "asset-clip", ref=asset_id, name=clip["name"], offset=curr_offset_str, start="0s", duration=dur_str)
             
         cumulative_offset_sec += dur_sec
 

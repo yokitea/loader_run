@@ -3081,7 +3081,8 @@ function App() {
     })
     const data = await res.json()
     if (res.ok) {
-      await showAlert("Sent to DaVinci Resolve successfully!\n" + (data.output || ''))
+      const count = clips ? clips.length : 0;
+      await showAlert(`✅ Sent to DaVinci Resolve successfully!\n\n${count} clips organized into Bins with Rough Cut Timeline created.`)
     } else {
       await showAlert("Failed to send to Resolve: " + (data.detail || 'Unknown error'))
     }
