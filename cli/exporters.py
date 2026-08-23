@@ -715,7 +715,10 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
     print(f"Exported FCPXML to: {output_path}")
 
 def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data=None):
-    """Generates an FCP7 XML (xmeml) specifically for Adobe Premiere Pro."""
+    """
+    Generates a standardized Apple FCP7 XML (xmeml v5) compliant with
+    Adobe Premiere Pro and DaVinci Resolve.
+    """
     import math
     import urllib.parse
     
@@ -734,13 +737,17 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
     timebase = int(math.ceil(fps_base))
     ntsc = "TRUE" if abs(fps_base - round(fps_base)) > 0.01 else "FALSE"
     
-    root = ET.Element("xmeml", version="4")
+    # Calculate total sequence duration
+    total_seq_frames = sum(int(c.get("duration_seconds", 0.0) * fps_base) for c in target_clips)
+    
+    root = ET.Element("xmeml", version="5")
     project = ET.SubElement(root, "project")
     ET.SubElement(project, "name").text = "LoaderFlow Premiere Export"
     children = ET.SubElement(project, "children")
     
     sequence = ET.SubElement(children, "sequence", id="sequence-1")
     ET.SubElement(sequence, "name").text = "Rough Cut (OK Takes)" if ok_only else "Rough Cut (All Clips)"
+    ET.SubElement(sequence, "duration").text = str(total_seq_frames)
     
     rate = ET.SubElement(sequence, "rate")
     ET.SubElement(rate, "timebase").text = str(timebase)
@@ -753,6 +760,10 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
     sample_char = ET.SubElement(format_tag, "samplecharacteristics")
     ET.SubElement(sample_char, "width").text = "1920"
     ET.SubElement(sample_char, "height").text = "1080"
+    ET.SubElement(sample_char, "pixelaspectratio").text = "square"
+    sc_rate = ET.SubElement(sample_char, "rate")
+    ET.SubElement(sc_rate, "timebase").text = str(timebase)
+    ET.SubElement(sc_rate, "ntsc").text = ntsc
     
     v_track = ET.SubElement(video, "track")
     
@@ -773,7 +784,9 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
     
     current_start = 0
     
-    for idx, clip in enumerate(target_clips):
+    for idx_zero, clip in enumerate(target_clips):
+        idx = idx_zero + 1  # Standard 1-based index for XML clipitems
+        
         file_path = clip.get("proxy_path") or clip.get("transcoded_path") or clip.get("ingested_path")
         if not file_path and clip.get("folder_location"):
              file_path = os.path.join(clip["folder_location"], clip["name"])
@@ -782,20 +795,27 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
              
         file_url = ""
         if file_path:
-            file_url = "file://localhost/" + urllib.parse.quote(file_path.replace("\\", "/").lstrip("/"))
+            norm_path = os.path.abspath(file_path).replace("\\", "/")
+            file_url = "file://localhost" + urllib.parse.quote(norm_path, safe="/:")
             
         dur_sec = clip.get("duration_seconds", 0.0)
         dur_frames = int(dur_sec * fps_base)
+        if dur_frames <= 0:
+            dur_frames = 1
+            
+        start_tc = clip.get("start_tc") or clip.get("timecode") or "00:00:00:00"
+        tc_frame_val = tc_to_frames(start_tc, fps_base)
         
         v_clip_id = f"clipitem-{idx}"
+        file_id = f"file-{idx}"
+        
         clipitem = ET.SubElement(v_track, "clipitem", id=v_clip_id)
         ET.SubElement(clipitem, "name").text = clip["name"]
+        ET.SubElement(clipitem, "duration").text = str(dur_frames)
         
         rate_tag = ET.SubElement(clipitem, "rate")
         ET.SubElement(rate_tag, "timebase").text = str(timebase)
         ET.SubElement(rate_tag, "ntsc").text = ntsc
-        
-        ET.SubElement(clipitem, "duration").text = str(dur_frames)
         
         # Timeline positions
         ET.SubElement(clipitem, "start").text = str(current_start)
@@ -805,16 +825,42 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
         ET.SubElement(clipitem, "in").text = "0"
         ET.SubElement(clipitem, "out").text = str(dur_frames)
         
-        file_node = ET.SubElement(clipitem, "file", id=f"file-{idx}")
+        # Full Complete File Definition
+        file_node = ET.SubElement(clipitem, "file", id=file_id)
         ET.SubElement(file_node, "name").text = clip["name"]
         ET.SubElement(file_node, "pathurl").text = file_url
+        
+        f_rate = ET.SubElement(file_node, "rate")
+        ET.SubElement(f_rate, "timebase").text = str(timebase)
+        ET.SubElement(f_rate, "ntsc").text = ntsc
+        ET.SubElement(file_node, "duration").text = str(dur_frames)
+        
+        tc_node = ET.SubElement(file_node, "timecode")
+        tc_r = ET.SubElement(tc_node, "rate")
+        ET.SubElement(tc_r, "timebase").text = str(timebase)
+        ET.SubElement(tc_r, "ntsc").text = ntsc
+        ET.SubElement(tc_node, "string").text = start_tc
+        ET.SubElement(tc_node, "frame").text = str(tc_frame_val)
+        ET.SubElement(tc_node, "displayformat").text = "NDF"
+        
+        f_media = ET.SubElement(file_node, "media")
+        f_v = ET.SubElement(f_media, "video")
+        f_v_sc = ET.SubElement(f_v, "samplecharacteristics")
+        ET.SubElement(f_v_sc, "width").text = "1920"
+        ET.SubElement(f_v_sc, "height").text = "1080"
+        
+        f_a = ET.SubElement(f_media, "audio")
+        f_a_sc = ET.SubElement(f_a, "samplecharacteristics")
+        ET.SubElement(f_a_sc, "depth").text = "16"
+        ET.SubElement(f_a_sc, "samplerate").text = "48000"
+        ET.SubElement(f_a, "channelcount").text = str(max_audio_channels)
         
         # Link video clipitem to itself
         link_v = ET.SubElement(clipitem, "link")
         ET.SubElement(link_v, "linkclipref").text = v_clip_id
         ET.SubElement(link_v, "mediatype").text = "video"
         ET.SubElement(link_v, "trackindex").text = "1"
-        ET.SubElement(link_v, "clipindex").text = str(idx + 1)
+        ET.SubElement(link_v, "clipindex").text = str(idx)
         
         # Audio clipitems and link elements for each channel
         for ch_idx in range(max_audio_channels):
@@ -825,25 +871,25 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
             ET.SubElement(link_a, "linkclipref").text = a_clip_id
             ET.SubElement(link_a, "mediatype").text = "audio"
             ET.SubElement(link_a, "trackindex").text = str(ch_idx + 1)
-            ET.SubElement(link_a, "clipindex").text = str(idx + 1)
+            ET.SubElement(link_a, "clipindex").text = str(idx)
             ET.SubElement(link_a, "groupindex").text = "1"
             
             # Create audio clipitem in corresponding audio track
             a_clipitem = ET.SubElement(a_tracks[ch_idx], "clipitem", id=a_clip_id)
             ET.SubElement(a_clipitem, "name").text = clip["name"]
+            ET.SubElement(a_clipitem, "duration").text = str(dur_frames)
             
             a_rate_tag = ET.SubElement(a_clipitem, "rate")
             ET.SubElement(a_rate_tag, "timebase").text = str(timebase)
             ET.SubElement(a_rate_tag, "ntsc").text = ntsc
             
-            ET.SubElement(a_clipitem, "duration").text = str(dur_frames)
             ET.SubElement(a_clipitem, "start").text = str(current_start)
             ET.SubElement(a_clipitem, "end").text = str(current_start + dur_frames)
             ET.SubElement(a_clipitem, "in").text = "0"
             ET.SubElement(a_clipitem, "out").text = str(dur_frames)
             
-            # Reuse file reference
-            ET.SubElement(a_clipitem, "file", id=f"file-{idx}")
+            # Reference file by id
+            ET.SubElement(a_clipitem, "file", id=file_id)
             
             # Sourcetrack channel mapping
             st = ET.SubElement(a_clipitem, "sourcetrack")
@@ -855,7 +901,7 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
             ET.SubElement(a_link_v, "linkclipref").text = v_clip_id
             ET.SubElement(a_link_v, "mediatype").text = "video"
             ET.SubElement(a_link_v, "trackindex").text = "1"
-            ET.SubElement(a_link_v, "clipindex").text = str(idx + 1)
+            ET.SubElement(a_link_v, "clipindex").text = str(idx)
         
         current_start += dur_frames
 
