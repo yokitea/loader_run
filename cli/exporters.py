@@ -634,11 +634,11 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
         dur_str = sec_to_fcpxml_time(dur_sec, fps_base)
         
         # CRITICAL: asset name MUST remain the original RAW name (clip["name"]) so that offline-to-online conforming in Resolve works perfectly!
+        # Note: In FCPXML 1.9+, src is NOT an attribute of asset. It is strictly in media-rep.
         asset_node = ET.SubElement(
             resources, "asset",
             id=asset_id,
             name=clip["name"],
-            src=file_url,
             start="0s",
             duration=dur_str,
             hasVideo="1",
@@ -664,7 +664,6 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
                 resources, "asset",
                 id=asset_id,
                 name=a_clip["name"],
-                src=a_url,
                 start="0s",
                 duration=a_dur_str,
                 hasAudio="1"
@@ -721,6 +720,7 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
     """
     import math
     import urllib.parse
+    from cli.transcoder import get_audio_channel_and_duration
     
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     
@@ -737,15 +737,30 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
     timebase = int(math.ceil(fps_base))
     ntsc = "TRUE" if abs(fps_base - round(fps_base)) > 0.01 else "FALSE"
     
+    # Calculate audio track count across clips (dynamically probing media files if needed)
+    max_audio_channels = 2
+    for clip in target_clips:
+        num_ch = clip.get("audio_channels") or clip.get("channels")
+        if not num_ch:
+            file_path = clip.get("proxy_path") or clip.get("transcoded_path") or clip.get("ingested_path")
+            if not file_path and clip.get("folder_location"):
+                file_path = os.path.join(clip["folder_location"], clip["name"])
+            if not file_path and clip.get("original_path"):
+                file_path = clip.get("original_path")
+            if file_path and os.path.exists(file_path):
+                try:
+                    num_ch, _ = get_audio_channel_and_duration(file_path)
+                    clip["audio_channels"] = num_ch
+                except Exception:
+                    num_ch = 2
+        if isinstance(num_ch, int) and num_ch > max_audio_channels:
+            max_audio_channels = num_ch
+            
     # Calculate total sequence duration
     total_seq_frames = sum(int(c.get("duration_seconds", 0.0) * fps_base) for c in target_clips)
     
     root = ET.Element("xmeml", version="5")
-    project = ET.SubElement(root, "project")
-    ET.SubElement(project, "name").text = "LoaderFlow Premiere Export"
-    children = ET.SubElement(project, "children")
-    
-    sequence = ET.SubElement(children, "sequence", id="sequence-1")
+    sequence = ET.SubElement(root, "sequence", id="sequence-1")
     ET.SubElement(sequence, "name").text = "Rough Cut (OK Takes)" if ok_only else "Rough Cut (All Clips)"
     ET.SubElement(sequence, "duration").text = str(total_seq_frames)
     
@@ -767,13 +782,6 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
     
     v_track = ET.SubElement(video, "track")
     
-    # Calculate audio track count across clips (default at least 2 channels, or up to 8/16 multi-channel)
-    max_audio_channels = 2
-    for clip in target_clips:
-        num_ch = clip.get("audio_channels") or clip.get("channels")
-        if isinstance(num_ch, int) and num_ch > max_audio_channels:
-            max_audio_channels = num_ch
-            
     audio_elem = ET.SubElement(media, "audio")
     a_format = ET.SubElement(audio_elem, "format")
     a_sample_char = ET.SubElement(a_format, "samplecharacteristics")
@@ -805,6 +813,16 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
             
         start_tc = clip.get("start_tc") or clip.get("timecode") or "00:00:00:00"
         tc_frame_val = tc_to_frames(start_tc, fps_base)
+        
+        clip_ch = clip.get("audio_channels") or clip.get("channels")
+        if not clip_ch and file_path and os.path.exists(file_path):
+            try:
+                clip_ch, _ = get_audio_channel_and_duration(file_path)
+                clip["audio_channels"] = clip_ch
+            except Exception:
+                clip_ch = 2
+        if not isinstance(clip_ch, int) or clip_ch <= 0:
+            clip_ch = 2
         
         v_clip_id = f"clipitem-{idx}"
         file_id = f"file-{idx}"
@@ -853,7 +871,7 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
         f_a_sc = ET.SubElement(f_a, "samplecharacteristics")
         ET.SubElement(f_a_sc, "depth").text = "16"
         ET.SubElement(f_a_sc, "samplerate").text = "48000"
-        ET.SubElement(f_a, "channelcount").text = str(max_audio_channels)
+        ET.SubElement(f_a, "channelcount").text = str(clip_ch)
         
         # Link video clipitem to itself
         link_v = ET.SubElement(clipitem, "link")
@@ -863,7 +881,7 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
         ET.SubElement(link_v, "clipindex").text = str(idx)
         
         # Audio clipitems and link elements for each channel
-        for ch_idx in range(max_audio_channels):
+        for ch_idx in range(clip_ch):
             a_clip_id = f"clipitem-audio-{idx}-{ch_idx+1}"
             
             # Add link inside video clipitem
