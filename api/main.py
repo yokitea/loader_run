@@ -4169,6 +4169,51 @@ def run_export_fcp(req: ExportFCPRequest):
     
     return {"status": "success", "fcpxml_ok_path": fcpxml_ok_path, "fcpxml_all_path": fcpxml_all_path}
 
+class FcpSendRequest(BaseModel):
+    dest_dir: str
+    ok_only: bool = True
+
+@app.post("/api/fcp/send")
+def send_to_fcp(req: FcpSendRequest):
+    import subprocess
+    import sys
+    
+    xml_dir = os.path.join(req.dest_dir, "export_xml")
+    os.makedirs(xml_dir, exist_ok=True)
+    
+    try:
+        data = load_metadata_safe(req.dest_dir, "metadata.json")
+        c_list = data.get("clips", [])
+        audio_c_list = []
+        audio_meta_path = os.path.join(req.dest_dir, "audio_metadata.json")
+        if os.path.exists(audio_meta_path):
+            a_data = load_metadata_safe(req.dest_dir, "audio_metadata.json")
+            audio_c_list = a_data.get("clips", [])
+        
+        fcpxml_ok_path = os.path.join(xml_dir, "timeline_ok.fcpxml")
+        fcpxml_all_path = os.path.join(xml_dir, "timeline_all.fcpxml")
+        
+        export_fcpxml(c_list, fcpxml_ok_path, ok_only=True, audio_clips_data=audio_c_list)
+        export_fcpxml(c_list, fcpxml_all_path, ok_only=False, audio_clips_data=audio_c_list)
+        
+        target_file = fcpxml_ok_path if req.ok_only else fcpxml_all_path
+        
+        if sys.platform.startswith("darwin"):
+            fcp_app = "/Applications/Final Cut Pro.app"
+            env = os.environ.copy()
+            env.pop("DYLD_LIBRARY_PATH", None)
+            env.pop("LD_LIBRARY_PATH", None)
+            if os.path.exists(fcp_app):
+                subprocess.run(["open", "-a", "Final Cut Pro", target_file], env=env)
+                return {"status": "success", "file": target_file}
+            else:
+                subprocess.run(["open", "-R", target_file], env=env)
+                return {"status": "success", "file": target_file, "message": "FCP not installed, revealed in Finder"}
+        else:
+            return {"status": "success", "file": target_file}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.get("/api/resolve/status")
 def check_resolve_status():
     import subprocess

@@ -3058,6 +3058,26 @@ function App() {
     }
   }
 
+  const handleSendToFcp = async () => {
+    if (!destDir) return;
+    try {
+      const res = await fetch('http://127.0.0.1:8000/api/fcp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dest_dir: destDir, ok_only: true })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        await showAlert("🎬 Opening Final Cut Pro with Rough Cut Timeline...");
+      } else {
+        await showAlert("Failed to send to FCP: " + (data.detail || "Unknown error"));
+      }
+    } catch (e) {
+      console.error(e);
+      await showAlert("Error sending to Final Cut Pro.");
+    }
+  };
+
   const handleResolve = async () => {
     if (!destDir) return
     
@@ -5664,17 +5684,19 @@ function App() {
                       if (!val) return;
                       if (val === 'delivery' || val === 'flashdisk') setShowDeliveryModal(true);
                       else if (val === 'folder') handleOpenReport('root_folder');
-                      else if (val === 'fcp') handleOpenReport('fcpxml');
+                      else if (val === 'fcp_send') handleSendToFcp();
                       else if (val === 'davinci') handleResolve();
+                      else if (val === 'fcp') handleOpenReport('fcpxml');
                       e.target.value = '';
                     }}
-                    style={{ minWidth: '190px', padding: '0.38rem 0.75rem', borderRadius: '4px', background: '#1c1c1e', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem' }}
+                    style={{ minWidth: '210px', padding: '0.38rem 0.75rem', borderRadius: '4px', background: '#1c1c1e', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem' }}
                   >
                     <option value="">⚙️ Export Metadata...</option>
                     <option value="delivery">📦 Export Media & Report...</option>
-                    <option value="folder">Open Folder in Finder</option>
-                    <option value="fcp">Export to Premiere / FCP (XML)</option>
-                    <option value="davinci">Send to DaVinci Resolve</option>
+                    <option value="fcp_send">🎬 Send to Final Cut Pro</option>
+                    <option value="davinci">🎨 Send to DaVinci Resolve</option>
+                    <option value="fcp">📄 Export XML / FCPXML Folder</option>
+                    <option value="folder">📁 Open Project in Finder</option>
                   </select>
                 </div>
 
