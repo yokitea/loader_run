@@ -36,7 +36,11 @@ if [ -d "/tmp/loaderflow_dist/LoaderFlow.app" ]; then
     productbuild --synthesize --package "/tmp/loaderflow_staging/LoaderFlow_component.pkg" "/tmp/loaderflow_staging/Distribution.xml"
     
     mkdir -p "/tmp/loaderflow_staging/resources"
-    cp "/Users/rush/Downloads/backup/splash_concept_tactical_1785846783608.png" "/tmp/loaderflow_staging/resources/background_orig.png"
+    if [ -f "/Users/rush/Downloads/backup/splash_concept_tactical_1785846783608.png" ]; then
+        cp "/Users/rush/Downloads/backup/splash_concept_tactical_1785846783608.png" "/tmp/loaderflow_staging/resources/background_orig.png"
+    else
+        cp "Splash_Screen.png" "/tmp/loaderflow_staging/resources/background_orig.png"
+    fi
     
     # Use macOS built-in sips to crop the image to the standard installer sidebar aspect ratio (164x314)
     orig_h=$(sips -g pixelHeight "/tmp/loaderflow_staging/resources/background_orig.png" | tail -n1 | awk '{print $2}')
