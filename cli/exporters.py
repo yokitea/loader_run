@@ -576,9 +576,9 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
 
 
 def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None):
-    """Generates an FCPXML v1.9 for Final Cut Pro and DaVinci Resolve."""
+    """Generates an FCPXML v1.9 compliant with Final Cut Pro 10.8+ and DaVinci Resolve."""
     import math
-    import urllib.parse
+    from pathlib import Path
     
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     
@@ -599,39 +599,6 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
     
     format_res = ET.SubElement(resources, "format", id="r1", name=f"FFVideoFormat1080p{int(fps_base)}", frameDuration=frame_dur_val, width="1920", height="1080")
     
-    for idx, clip in enumerate(target_clips):
-        asset_id = f"r{idx+2}"
-        
-        file_path = clip.get("proxy_path") or clip.get("transcoded_path") or clip.get("ingested_path")
-        if not file_path and clip.get("folder_location"):
-             file_path = os.path.join(clip["folder_location"], clip["name"])
-        if not file_path and clip.get("original_path"):
-             file_path = clip.get("original_path")
-             
-        file_url = ""
-        if file_path:
-            # Ensure proper URL encoding for file path
-            file_url = "file://localhost" + urllib.parse.quote(file_path)
-            
-        dur_sec = clip.get("duration_seconds", 0.0)
-        # CRITICAL: asset name MUST remain the original RAW name (clip["name"]) so that offline-to-online conforming in Resolve works perfectly!
-        asset_node = ET.SubElement(resources, "asset", id=asset_id, name=clip["name"], hasVideo="1", hasAudio="1")
-        ET.SubElement(asset_node, "media-rep", kind="original-media", src=file_url)
-
-    if audio_clips_data:
-        for idx, a_clip in enumerate(audio_clips_data):
-            asset_id = f"aud_r{idx+1}"
-            a_file_path = a_clip.get("original_path") or a_clip.get("ingested_path")
-            a_url = "file://localhost" + urllib.parse.quote(a_file_path) if a_file_path else ""
-            a_asset_node = ET.SubElement(resources, "asset", id=asset_id, name=a_clip["name"], hasAudio="1")
-            ET.SubElement(a_asset_node, "media-rep", kind="original-media", src=a_url)
-
-    library = ET.SubElement(root, "library")
-    event = ET.SubElement(library, "event", name="LoaderFlow Ingest")
-    project = ET.SubElement(event, "project", name="Rough Cut (OK Takes)" if ok_only else "Rough Cut (All Clips)")
-    sequence = ET.SubElement(project, "sequence", format="r1", tcStart="0s", tcFormat="NDF")
-    spine = ET.SubElement(sequence, "spine")
-    
     def sec_to_fcpxml_time(sec, fps):
         if abs(fps - 23.976) < 0.05 or abs(fps - 23.98) < 0.05:
             frames = round(sec * 24000 / 1001)
@@ -649,19 +616,81 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
 
     for idx, clip in enumerate(target_clips):
         asset_id = f"r{idx+2}"
-        dur_sec = clip.get("duration_seconds", 0.0)
         
-        # Calculate offset in the spine (accumulative)
-        # FCPXML spine places them back to back automatically, we just need duration
+        file_path = clip.get("proxy_path") or clip.get("transcoded_path") or clip.get("ingested_path")
+        if not file_path and clip.get("folder_location"):
+             file_path = os.path.join(clip["folder_location"], clip["name"])
+        if not file_path and clip.get("original_path"):
+             file_path = clip.get("original_path")
+             
+        file_url = ""
+        if file_path:
+            try:
+                file_url = Path(os.path.abspath(file_path)).as_uri()
+            except Exception:
+                file_url = "file://" + file_path
+            
+        dur_sec = clip.get("duration_seconds", 0.0)
         dur_str = sec_to_fcpxml_time(dur_sec, fps_base)
+        
+        # CRITICAL: asset name MUST remain the original RAW name (clip["name"]) so that offline-to-online conforming in Resolve works perfectly!
+        asset_node = ET.SubElement(
+            resources, "asset",
+            id=asset_id,
+            name=clip["name"],
+            src=file_url,
+            start="0s",
+            duration=dur_str,
+            hasVideo="1",
+            format="r1",
+            hasAudio="1"
+        )
+        ET.SubElement(asset_node, "media-rep", kind="original-media", src=file_url)
+
+    if audio_clips_data:
+        for idx, a_clip in enumerate(audio_clips_data):
+            asset_id = f"aud_r{idx+1}"
+            a_file_path = a_clip.get("original_path") or a_clip.get("ingested_path")
+            a_url = ""
+            if a_file_path:
+                try:
+                    a_url = Path(os.path.abspath(a_file_path)).as_uri()
+                except Exception:
+                    a_url = "file://" + a_file_path
+                    
+            a_dur_sec = a_clip.get("duration_seconds", 0.0)
+            a_dur_str = sec_to_fcpxml_time(a_dur_sec, fps_base)
+            a_asset_node = ET.SubElement(
+                resources, "asset",
+                id=asset_id,
+                name=a_clip["name"],
+                src=a_url,
+                start="0s",
+                duration=a_dur_str,
+                hasAudio="1"
+            )
+            ET.SubElement(a_asset_node, "media-rep", kind="original-media", src=a_url)
+
+    library = ET.SubElement(root, "library")
+    event = ET.SubElement(library, "event", name="LoaderFlow Ingest")
+    project = ET.SubElement(event, "project", name="Rough Cut (OK Takes)" if ok_only else "Rough Cut (All Clips)")
+    sequence = ET.SubElement(project, "sequence", format="r1", tcStart="0s", tcFormat="NDF")
+    spine = ET.SubElement(sequence, "spine")
+    
+    cumulative_offset_sec = 0.0
+    for idx, clip in enumerate(target_clips):
+        asset_id = f"r{idx+2}"
+        dur_sec = clip.get("duration_seconds", 0.0)
+        dur_str = sec_to_fcpxml_time(dur_sec, fps_base)
+        curr_offset_str = sec_to_fcpxml_time(cumulative_offset_sec, fps_base)
         
         overlaps = get_overlapping_audio(clip, audio_clips_data, fps_base)
         
         if overlaps:
-            sync_clip = ET.SubElement(spine, "sync-clip", name=f"{clip['name']} Sync")
+            sync_clip = ET.SubElement(spine, "sync-clip", name=f"{clip['name']} Sync", offset=curr_offset_str, duration=dur_str)
             v_start_frames = tc_to_frames(clip.get("start_tc", "00:00:00:00"), fps_base)
             v_start_str = sec_to_fcpxml_time(v_start_frames / fps_base, fps_base)
-            ET.SubElement(sync_clip, "asset-clip", ref=asset_id, name=clip["name"], start=v_start_str, duration=dur_str, offset="0s")
+            ET.SubElement(sync_clip, "asset-clip", ref=asset_id, name=clip["name"], start=v_start_str, duration=dur_str, offset="0s", format="r1", tcFormat="NDF")
             
             for i, ov in enumerate(overlaps):
                 a_asset_id = f"aud_r{audio_clips_data.index(ov['clip'])+1}"
@@ -676,7 +705,9 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
                 
                 ET.SubElement(sync_clip, "asset-clip", ref=a_asset_id, name=ov['clip']["name"], lane=str(-1 - i), start=a_start_str, duration=a_dur_str, offset=off_str)
         else:
-            ET.SubElement(spine, "asset-clip", ref=asset_id, name=clip["name"], duration=dur_str)
+            ET.SubElement(spine, "asset-clip", ref=asset_id, name=clip["name"], offset=curr_offset_str, start="0s", duration=dur_str, format="r1", tcFormat="NDF")
+            
+        cumulative_offset_sec += dur_sec
 
     xmlstr = minidom.parseString(ET.tostring(root)).toprettyxml(indent="  ")
     with open(output_path, "w", encoding="utf-8") as f:
