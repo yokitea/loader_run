@@ -23,6 +23,78 @@
   --font-mono: 'Space Mono', monospace;
 }
 
+/* ========================================================
+   THEME PALETTES (PRO SLATE, CINEMA DARK, OLED, TACTICAL)
+   ======================================================== */
+
+/* 1. Pro Slate Grey (Studio Default) */
+body.theme-slate {
+  --bg-color: #12151b;
+  --sidebar-bg: #161b22;
+  --panel-bg: #1c212a;
+  --card-bg: #181d26;
+  --border-color: #2b3342;
+  --border-hover: #3e485b;
+  --text-main: #e6edf3;
+  --text-muted: #8b949e;
+  --accent: #E86A25;
+  --accent-hover: #f28b38;
+  --accent-studio: #f59e0b;
+  --accent-studio-hover: #fbbf24;
+  --studio-glow: rgba(245, 158, 11, 0.22);
+}
+
+/* 2. Cinema Dark (Classic Signature) */
+body.theme-cinema {
+  --bg-color: #161616;
+  --sidebar-bg: #1c1c1c;
+  --panel-bg: #222222;
+  --card-bg: #1e1e1e;
+  --border-color: #383838;
+  --border-hover: #4a4a4a;
+  --text-main: #dfdfdf;
+  --text-muted: #888888;
+  --accent: #E86A25;
+  --accent-hover: #f28b38;
+  --accent-studio: #E86A25;
+  --accent-studio-hover: #f28b38;
+  --studio-glow: rgba(232, 106, 37, 0.25);
+}
+
+/* 3. OLED Deep Black (Grading Suite Zero Light-Spill) */
+body.theme-oled {
+  --bg-color: #000000;
+  --sidebar-bg: #09090b;
+  --panel-bg: #111113;
+  --card-bg: #0d0d0f;
+  --border-color: #222226;
+  --border-hover: #33333a;
+  --text-main: #ffffff;
+  --text-muted: #71717a;
+  --accent: #10b981;
+  --accent-hover: #34d399;
+  --accent-studio: #10b981;
+  --accent-studio-hover: #34d399;
+  --studio-glow: rgba(16, 185, 129, 0.25);
+}
+
+/* 4. Outdoor Tactical (High Contrast Daylight) */
+body.theme-tactical {
+  --bg-color: #1b212c;
+  --sidebar-bg: #222936;
+  --panel-bg: #283141;
+  --card-bg: #242c3b;
+  --border-color: #3e4a5c;
+  --border-hover: #52627a;
+  --text-main: #f0f6fc;
+  --text-muted: #9ba7b6;
+  --accent: #0ea5e9;
+  --accent-hover: #38bdf8;
+  --accent-studio: #38bdf8;
+  --accent-studio-hover: #7dd3fc;
+  --studio-glow: rgba(14, 165, 233, 0.25);
+}
+
 /* --- Studio Flagship Edition Badge --- */
 .badge-studio {
   display: inline-flex;
@@ -39,6 +111,13 @@
   text-transform: uppercase;
   box-shadow: 0 0 10px rgba(245, 158, 11, 0.2);
   user-select: none;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.badge-studio:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.4);
 }
 
 .badge-studio-pulse {

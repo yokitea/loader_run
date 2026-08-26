@@ -658,6 +658,30 @@ function App() {
     localStorage.setItem('loaderflow_lang', nextLang)
   }
 
+  // Multi-Theme Suite & Studio Ergonomics
+  const themesList = [
+    { id: 'theme-slate', name: 'Pro Slate Grey', desc: 'Studio Default (18% Neutral Grey)', icon: '🎛️', color: '#12151b', accent: '#f59e0b' },
+    { id: 'theme-cinema', name: 'Cinema Dark', desc: 'Classic Signature Theme', icon: '🎬', color: '#161616', accent: '#E86A25' },
+    { id: 'theme-oled', name: 'OLED Deep Black', desc: 'Zero Light-Spill Grading Suite', icon: '🌑', color: '#000000', accent: '#10b981' },
+    { id: 'theme-tactical', name: 'Outdoor Tactical', desc: 'High-Contrast Daylight Mode', icon: '☀️', color: '#1b212c', accent: '#0ea5e9' }
+  ];
+
+  const [currentTheme, setCurrentTheme] = useState(() => localStorage.getItem('loaderflow_theme') || 'theme-slate');
+  const [themeToast, setThemeToast] = useState(null);
+
+  useEffect(() => {
+    document.body.className = currentTheme;
+    localStorage.setItem('loaderflow_theme', currentTheme);
+  }, [currentTheme]);
+
+  const cycleTheme = () => {
+    const currentIndex = themesList.findIndex(t => t.id === currentTheme);
+    const nextTheme = themesList[(currentIndex + 1) % themesList.length];
+    setCurrentTheme(nextTheme.id);
+    setThemeToast(`${nextTheme.icon} Theme: ${nextTheme.name}`);
+    setTimeout(() => setThemeToast(null), 2500);
+  };
+
   const [activeTab, setActiveTab] = useState(1)
   const [workspaceSubTab, setWorkspaceSubTab] = useState('ingest') // 'ingest' | 'shoot_list' | 'transcode'
   const [galleryEpisode, setGalleryEpisode] = useState('')
@@ -3171,6 +3195,33 @@ function App() {
         />
       )}
 
+      {/* ─── Theme Switcher Floating HUD ─── */}
+      {themeToast && (
+        <div style={{
+          position: 'fixed',
+          top: '24px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          zIndex: 99999,
+          background: 'rgba(18, 21, 27, 0.94)',
+          color: '#fbbf24',
+          padding: '8px 20px',
+          borderRadius: '24px',
+          border: '1px solid rgba(245, 158, 11, 0.5)',
+          boxShadow: '0 10px 30px rgba(0,0,0,0.8)',
+          backdropFilter: 'blur(12px)',
+          fontSize: '0.82rem',
+          fontWeight: 700,
+          letterSpacing: '0.5px',
+          pointerEvents: 'none',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px'
+        }}>
+          <span>{themeToast}</span>
+        </div>
+      )}
+
       {splashState !== 'gone' && (
         <div className={`splash-screen ${splashState === 'flying' ? 'hide' : ''}`}>
           <img src="/logo.png" alt="LoaderFlow Logo" className="splash-logo" />
@@ -3185,9 +3236,14 @@ function App() {
 
       <div className="app-container">
         <div className="sidebar" style={{ width: `${sidebarWidth}px`, minWidth: `${sidebarWidth}px`, maxWidth: `${sidebarWidth}px`, flexShrink: 0 }}>
-        <div className="sidebar-header" style={{ padding: '1.75rem 1.5rem 1.25rem', borderBottom: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.5rem' }}>
-          <img src="/logo_full.png" alt="LoaderFlow Studio Suite" style={{ width: '78px', height: 'auto' }} />
-          <div className="badge-studio" title="LoaderFlow Studio Edition (Flagship PH & High-End DIT Production Suite)">
+        <div 
+          className="sidebar-header" 
+          onClick={cycleTheme}
+          title="Click to cycle Console Theme (Pro Slate Grey / Cinema Dark / OLED / Tactical)"
+          style={{ padding: '1.75rem 1.5rem 1.25rem', borderBottom: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', cursor: 'pointer' }}
+        >
+          <img src="/logo_full.png" alt="LoaderFlow Studio Suite" style={{ width: '78px', height: 'auto', pointerEvents: 'none' }} />
+          <div className="badge-studio" title="Click to cycle theme">
             <span className="badge-studio-pulse"></span>
             STUDIO EDITION
           </div>
@@ -6773,7 +6829,7 @@ function App() {
           </div>
         </div>
       )}
-      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} lang={lang} toggleLanguage={toggleLanguage} destDir={destDir} />}
+      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} lang={lang} toggleLanguage={toggleLanguage} destDir={destDir} currentTheme={currentTheme} setCurrentTheme={setCurrentTheme} themesList={themesList} />}
       
       <FilePicker 
         isOpen={pickerOpen} 
