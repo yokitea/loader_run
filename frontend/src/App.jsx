@@ -660,10 +660,10 @@ function App() {
 
   // Multi-Theme Suite & Studio Ergonomics
   const themesList = [
-    { id: 'theme-slate', name: 'Pro Slate Grey', desc: 'Studio Default (18% Neutral Grey)', icon: '🎛️', color: '#12151b', accent: '#f59e0b' },
-    { id: 'theme-cinema', name: 'Cinema Dark', desc: 'Classic Signature Theme', icon: '🎬', color: '#161616', accent: '#E86A25' },
+    { id: 'theme-slate', name: 'Pro Slate Grey', desc: 'Studio Violet Edition', icon: '🎛️', color: '#151824', accent: '#a855f7' },
+    { id: 'theme-cinema', name: 'Cinema Dark', desc: 'Classic Signature Theme', icon: '🎬', color: '#141416', accent: '#E86A25' },
     { id: 'theme-oled', name: 'OLED Deep Black', desc: 'Zero Light-Spill Grading Suite', icon: '🌑', color: '#000000', accent: '#10b981' },
-    { id: 'theme-tactical', name: 'Outdoor Tactical', desc: 'High-Contrast Daylight Mode', icon: '☀️', color: '#1b212c', accent: '#0ea5e9' }
+    { id: 'theme-tactical', name: 'Outdoor Tactical', desc: 'Daylight Soft High-Contrast', icon: '☀️', color: '#2b3340', accent: '#38bdf8' }
   ];
 
   const [currentTheme, setCurrentTheme] = useState(() => localStorage.getItem('loaderflow_theme') || 'theme-slate');
