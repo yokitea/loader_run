@@ -423,11 +423,11 @@ def main():
 
     api = AppAPI()
     window = webview.create_window(
-        'LoaderFlow', 
+        'LoaderFlow Studio', 
         f'http://127.0.0.1:8000?v={_v}', 
         width=1920, 
         height=1080,
-        background_color='#161616',
+        background_color='#12151b',
         text_select=False,
         js_api=api
     )

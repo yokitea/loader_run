@@ -125,7 +125,19 @@ import shutil
 import atexit
 import subprocess
 
-app = FastAPI(title="LoaderFlow API")
+app = FastAPI(title="LoaderFlow Studio API")
+APP_EDITION = "STUDIO"
+APP_VERSION = "2.0.0-alpha"
+
+@app.get("/api/system/edition")
+def get_system_edition():
+    return {
+        "edition": APP_EDITION,
+        "version": APP_VERSION,
+        "tagline": "Flagship Production & DIT Suite",
+        "is_studio": True
+    }
+
 metadata_lock = threading.Lock()
 
 class PowerAssertionGuard:

@@ -3185,8 +3185,12 @@ function App() {
 
       <div className="app-container">
         <div className="sidebar" style={{ width: `${sidebarWidth}px`, minWidth: `${sidebarWidth}px`, maxWidth: `${sidebarWidth}px`, flexShrink: 0 }}>
-        <div className="sidebar-header" style={{ padding: '2rem 1.5rem 1.5rem', borderBottom: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <img src="/logo_full.png" alt="LoaderFlow Data Protection Suite" style={{ width: '80px', height: 'auto' }} />
+        <div className="sidebar-header" style={{ padding: '1.75rem 1.5rem 1.25rem', borderBottom: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.5rem' }}>
+          <img src="/logo_full.png" alt="LoaderFlow Studio Suite" style={{ width: '78px', height: 'auto' }} />
+          <div className="badge-studio" title="LoaderFlow Studio Edition (Flagship PH & High-End DIT Production Suite)">
+            <span className="badge-studio-pulse"></span>
+            STUDIO EDITION
+          </div>
         </div>
         
         <div className="active-project-box" style={{ padding: '1rem', borderBottom: '1px solid var(--border-color)' }}>
@@ -3552,12 +3556,13 @@ function App() {
           </button>
         </div>
         
-        <div className="sidebar-footer" style={{ padding: '1rem', borderTop: '1px solid var(--border-color)', background: '#111' }}>
-          <div style={{ textAlign: 'center', marginBottom: '10px', color: licenseStatus?.is_licensed ? '#10b981' : '#f97316', fontSize: '11px', fontWeight: '800', letterSpacing: '1px' }}>
-            {licenseStatus?.is_licensed ? "LOADERFLOW PRO" : `TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`}
+        <div className="sidebar-footer" style={{ padding: '1rem', borderTop: '1px solid var(--border-color)', background: '#11151c' }}>
+          <div style={{ textAlign: 'center', marginBottom: '10px', color: '#fbbf24', fontSize: '11px', fontWeight: '800', letterSpacing: '1px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}>
+            <span className="badge-studio-pulse"></span>
+            {licenseStatus?.is_licensed ? `LOADERFLOW STUDIO (${licenseStatus?.tier || 'STUDIO'})` : `STUDIO TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`}
           </div>
           <button id="btn-about" onClick={() => setAboutOpen(true)} className="btn btn-about-sidebar" style={{ width: '100%', marginBottom: '8px', padding: '0.55rem', fontSize: '0.75rem', letterSpacing: '1px', fontWeight: 'bold' }}>
-            ABOUT LOADERFLOW
+            ABOUT LOADERFLOW STUDIO
           </button>
           <button onClick={handleQuit} className="btn btn-quit-sidebar" style={{ width: '100%', marginBottom: '0', padding: '0.55rem', fontSize: '0.75rem', letterSpacing: '1px', fontWeight: 'bold' }}>
             ⏻ QUIT APP
@@ -6053,8 +6058,9 @@ function App() {
           <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '640px', background: '#18181b', border: '1px solid #3f3f46', borderRadius: '12px', boxShadow: '0 20px 40px rgba(0,0,0,0.6)' }}>
             <div className="modal-header" style={{ padding: '0.85rem 1.25rem', borderBottom: '1px solid #27272a', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <img src="/logo.png" alt="LoaderFlow" style={{ width: '24px', height: '24px' }} />
-                <h3 style={{ margin: 0, fontSize: '1rem', color: '#f4f4f5', fontWeight: 600 }}>About LoaderFlow</h3>
+                <img src="/logo.png" alt="LoaderFlow Studio" style={{ width: '24px', height: '24px' }} />
+                <h3 style={{ margin: 0, fontSize: '1rem', color: '#f4f4f5', fontWeight: 600 }}>About LoaderFlow Studio</h3>
+                <span className="badge-studio" style={{ marginLeft: '4px' }}>STUDIO</span>
               </div>
               <button className="close-button" onClick={() => setAboutOpen(false)} style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', fontSize: '1.1rem', padding: 0 }}>✕</button>
             </div>
@@ -6113,34 +6119,61 @@ function App() {
                   transition: 'all 0.15s ease'
                 }}
               >
-                🛡️ Legal & Trademarks
+                ⚖️ Legal & Trademarks
               </button>
             </div>
 
-            <div className="modal-body" style={{ lineHeight: '1.45', fontSize: '12px', color: '#d4d4d8', padding: '1rem 1.25rem', maxHeight: '75vh', overflowY: 'auto' }}>
-              
-              {/* TAB 1: PRODUCT & TEAM INFO */}
-              {aboutTab === 'info' && (
-                <>
-                  <div style={{ position: 'relative', textAlign: 'center', marginBottom: '0.75rem', borderRadius: '8px', overflow: 'hidden', border: '1px solid #3f3f46', height: '135px' }}>
-                    <img src="/Pic_About_Box.png" alt="Background" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
-                    <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(to bottom, rgba(18,18,20,0.35) 0%, rgba(18,18,20,0.85) 100%)' }}></div>
-                    <div style={{ 
-                      position: 'absolute', 
+            {/* TAB 1: PRODUCT & TEAM */}
+            {aboutTab === 'info' && (
+              <div className="modal-body" style={{ padding: '1.25rem', overflowY: 'auto', maxHeight: '420px' }}>
+                <div style={{
+                  position: 'relative',
+                  borderRadius: '8px',
+                  overflow: 'hidden',
+                  marginBottom: '1rem',
+                  border: '1px solid #3f3f46',
+                  height: '140px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: '#09090b'
+                }}>
+                  <img
+                    src="/Splash_Screen.png"
+                    alt="LoaderFlow Studio Banner"
+                    style={{
+                      position: 'absolute',
                       inset: 0,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      padding: '8px 16px',
-                      textShadow: '0 3px 12px rgba(0,0,0,0.95), 0 1px 4px rgba(0,0,0,1)'
-                    }}>
-                      <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '100px', height: 'auto', marginBottom: '4px', filter: 'drop-shadow(0px 4px 10px rgba(0,0,0,0.8))' }} />
-                      <div style={{ fontSize: '0.68rem', letterSpacing: '2px', color: '#e86a25', fontWeight: 800 }}>DATA PROTECTION &amp; DIT SUITE</div>
-                      <div style={{ marginTop: '2px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.80rem' }}>Version 1.1.0-RC1 (Hardware-Aware Edition)</div>
-                      <div style={{ fontSize: '0.64rem', color: '#38bdf8', marginTop: '3px', fontWeight: 600 }}>⚡ 8MB Buffer &bull; 10ms Bus Inspector &bull; Cascading Ingest &bull; ARRI Scope Pad</div>
-                    </div>
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'cover',
+                      opacity: 0.35,
+                      filter: 'blur(2px)'
+                    }}
+                  />
+                  <div style={{
+                    position: 'absolute',
+                    inset: 0,
+                    background: 'radial-gradient(circle at center, rgba(0,0,0,0.2) 0%, rgba(9,9,11,0.85) 100%)'
+                  }} />
+                  <div style={{
+                    position: 'relative',
+                    zIndex: 1,
+                    textAlign: 'center',
+                    inset: 0,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: '8px 16px',
+                    textShadow: '0 3px 12px rgba(0,0,0,0.95), 0 1px 4px rgba(0,0,0,1)'
+                  }}>
+                    <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '100px', height: 'auto', marginBottom: '4px', filter: 'drop-shadow(0px 4px 10px rgba(0,0,0,0.8))' }} />
+                    <div style={{ fontSize: '0.68rem', letterSpacing: '2px', color: '#fbbf24', fontWeight: 800 }}>FLAGSHIP PRODUCTION &amp; DIT SUITE</div>
+                    <div style={{ marginTop: '2px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.80rem' }}>Version 2.0.0-Alpha (Studio Edition)</div>
+                    <div style={{ fontSize: '0.64rem', color: '#38bdf8', marginTop: '3px', fontWeight: 600 }}>⚡ Studio Look Lab &bull; Broadcast DeckLink &bull; SpeedFlow Bridge &bull; SDI Ingest</div>
                   </div>
+                </div>
 
                   <div style={{ background: '#27272a', padding: '0.85rem 1rem', borderRadius: '8px', marginBottom: '0.75rem', fontSize: '0.72rem', border: '1px solid #3f3f46' }}>
                     <div style={{ color: '#a1a1aa', fontWeight: 700, letterSpacing: '0.5px', fontSize: '0.66rem', textTransform: 'uppercase', marginBottom: '8px' }}>
@@ -6206,82 +6239,84 @@ function App() {
                     <strong style={{ color: '#f4f4f5', display: 'inline', marginRight: '4px' }}>🛡️ Official MHL Standard Verification:</strong>
                     Includes real-time multi-threaded xxHash64, MD5, and SHA1 checksum verification, producing official ASC Media Hash List (.mhl) reports for cinema insurance, post-production conforming &amp; laboratory handoff.
                   </div>
-                </>
+                </div>
               )}
 
               {/* TAB 2: OPEN SOURCE & THIRD-PARTY SDK LICENSES */}
               {aboutTab === 'licenses' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.73rem' }}>
-                  <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>FFmpeg &amp; FFprobe Media Engine</strong>
-                      <span style={{ fontSize: '0.65rem', color: '#10b981', background: 'rgba(16,185,129,0.15)', padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(16,185,129,0.3)' }}>LGPL v2.1+ / GPL v3.0+</span>
+                <div className="modal-body" style={{ padding: '1.25rem', overflowY: 'auto', maxHeight: '420px' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.73rem' }}>
+                    <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>FFmpeg &amp; FFprobe Media Engine</strong>
+                        <span style={{ fontSize: '0.65rem', color: '#10b981', background: 'rgba(16,185,129,0.15)', padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(16,185,129,0.3)' }}>LGPL v2.1+ / GPL v3.0+</span>
+                      </div>
+                      <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
+                        LoaderFlow uses FFmpeg and FFprobe binaries exclusively via standalone CLI subprocess execution (no static/dynamic linking). Source code is available at <a href="https://ffmpeg.org" onClick={(e) => { e.preventDefault(); openExternalUrl('https://ffmpeg.org'); }} style={{ color: '#38bdf8', textDecoration: 'underline', cursor: 'pointer' }}>https://ffmpeg.org</a>.
+                      </div>
                     </div>
-                    <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
-                      LoaderFlow uses FFmpeg and FFprobe binaries exclusively via standalone CLI subprocess execution (no static/dynamic linking). Source code is available at <a href="https://ffmpeg.org" onClick={(e) => { e.preventDefault(); openExternalUrl('https://ffmpeg.org'); }} style={{ color: '#38bdf8', textDecoration: 'underline', cursor: 'pointer' }}>https://ffmpeg.org</a>.
-                    </div>
-                  </div>
 
-                  <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>Blackmagic Design RAW SDK</strong>
-                      <span style={{ fontSize: '0.65rem', color: '#10b981', background: 'rgba(16,185,129,0.15)', padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(16,185,129,0.3)' }}>Developer SDK License</span>
+                    <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>Blackmagic Design RAW SDK</strong>
+                        <span style={{ fontSize: '0.65rem', color: '#10b981', background: 'rgba(16,185,129,0.15)', padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(16,185,129,0.3)' }}>Developer SDK License</span>
+                      </div>
+                      <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
+                        Native Blackmagic RAW integration under Developer SDK License. Blackmagic RAW™ &amp; libBlackmagicRawAPI are property of Blackmagic Design Pty. Ltd. (<a href="https://www.blackmagicdesign.com/developer" onClick={(e) => { e.preventDefault(); openExternalUrl('https://www.blackmagicdesign.com/developer'); }} style={{ color: '#38bdf8', textDecoration: 'underline', cursor: 'pointer' }}>blackmagicdesign.com</a>).
+                      </div>
                     </div>
-                    <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
-                      Native Blackmagic RAW integration under Developer SDK License. Blackmagic RAW™ &amp; libBlackmagicRawAPI are property of Blackmagic Design Pty. Ltd. (<a href="https://www.blackmagicdesign.com/developer" onClick={(e) => { e.preventDefault(); openExternalUrl('https://www.blackmagicdesign.com/developer'); }} style={{ color: '#38bdf8', textDecoration: 'underline', cursor: 'pointer' }}>blackmagicdesign.com</a>).
-                    </div>
-                  </div>
 
-                  <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>RED Digital Cinema R3D SDK</strong>
-                      <span style={{ fontSize: '0.65rem', color: '#10b981', background: 'rgba(16,185,129,0.15)', padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(16,185,129,0.3)' }}>RED SDK License Agreement</span>
+                    <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>RED Digital Cinema R3D SDK</strong>
+                        <span style={{ fontSize: '0.65rem', color: '#10b981', background: 'rgba(16,185,129,0.15)', padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(16,185,129,0.3)' }}>RED SDK License Agreement</span>
+                      </div>
+                      <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
+                        Native REDCODE decoding under RED R3D SDK License Agreement. REDCODE®, R3D®, and IPP2® are property of RED Digital Cinema, LLC (<a href="https://www.red.com" onClick={(e) => { e.preventDefault(); openExternalUrl('https://www.red.com'); }} style={{ color: '#38bdf8', textDecoration: 'underline', cursor: 'pointer' }}>red.com</a>).
+                      </div>
                     </div>
-                    <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
-                      Native REDCODE decoding under RED R3D SDK License Agreement. REDCODE®, R3D®, and IPP2® are property of RED Digital Cinema, LLC (<a href="https://www.red.com" onClick={(e) => { e.preventDefault(); openExternalUrl('https://www.red.com'); }} style={{ color: '#38bdf8', textDecoration: 'underline', cursor: 'pointer' }}>red.com</a>).
-                    </div>
-                  </div>
 
-                  <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>ARRI Reference Tool (art-cmd) &amp; SDK</strong>
-                      <span style={{ fontSize: '0.65rem', color: '#10b981', background: 'rgba(16,185,129,0.15)', padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(16,185,129,0.3)' }}>ARRI Software License</span>
+                    <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>ARRI Reference Tool (art-cmd) &amp; SDK</strong>
+                        <span style={{ fontSize: '0.65rem', color: '#10b981', background: 'rgba(16,185,129,0.15)', padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(16,185,129,0.3)' }}>ARRI Software License</span>
+                      </div>
+                      <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
+                        ARRIRAW decoding and LogC Look Management under ARRI license terms. ARRI®, ALEXA®, and LogC® are property of Arnold &amp; Richter Cine Technik GmbH &amp; Co. Betriebs KG (<a href="https://www.arri.com" onClick={(e) => { e.preventDefault(); openExternalUrl('https://www.arri.com'); }} style={{ color: '#38bdf8', textDecoration: 'underline', cursor: 'pointer' }}>arri.com</a>).
+                      </div>
                     </div>
-                    <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
-                      ARRIRAW decoding and LogC Look Management under ARRI license terms. ARRI®, ALEXA®, and LogC® are property of Arnold &amp; Richter Cine Technik GmbH &amp; Co. Betriebs KG (<a href="https://www.arri.com" onClick={(e) => { e.preventDefault(); openExternalUrl('https://www.arri.com'); }} style={{ color: '#38bdf8', textDecoration: 'underline', cursor: 'pointer' }}>arri.com</a>).
-                    </div>
-                  </div>
 
-                  <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
-                    <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>Core Application Libraries (MIT, BSD, Apache 2.0)</strong>
-                    <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
-                      &bull; <strong>FastAPI / Pydantic / Uvicorn:</strong> MIT &amp; BSD-3-Clause.<br/>
-                      &bull; <strong>python-xxhash:</strong> BSD-2-Clause (xxHash &copy; Yann Collet).<br/>
-                      &bull; <strong>pywebview:</strong> BSD-3-Clause (&copy; Roman Sirokov).<br/>
-                      &bull; <strong>React &amp; Vite:</strong> MIT License (Meta &amp; Evan You).<br/>
-                      &bull; <strong>ReportLab &amp; fpdf2:</strong> BSD &amp; LGPL Licenses.<br/>
-                      &bull; <strong>NumPy &amp; SciPy:</strong> BSD-3-Clause.
+                    <div style={{ background: '#27272a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #10b981' }}>
+                      <strong style={{ color: '#f4f4f5', fontSize: '0.80rem' }}>Core Application Libraries (MIT, BSD, Apache 2.0)</strong>
+                      <div style={{ color: '#a1a1aa', marginTop: '3px', lineHeight: '1.35' }}>
+                        &bull; <strong>FastAPI / Pydantic / Uvicorn:</strong> MIT &amp; BSD-3-Clause.<br/>
+                        &bull; <strong>python-xxhash:</strong> BSD-2-Clause (xxHash &copy; Yann Collet).<br/>
+                        &bull; <strong>pywebview:</strong> BSD-3-Clause (&copy; Roman Sirokov).<br/>
+                        &bull; <strong>React &amp; Vite:</strong> MIT License (Meta &amp; Evan You).<br/>
+                        &bull; <strong>ReportLab &amp; fpdf2:</strong> BSD &amp; LGPL Licenses.<br/>
+                        &bull; <strong>NumPy &amp; SciPy:</strong> BSD-3-Clause.
+                      </div>
                     </div>
-                  </div>
 
-                  {/* OFFLINE LEGAL & LICENSE ACCESS */}
-                  <div style={{ background: 'rgba(232, 106, 37, 0.1)', border: '1px solid rgba(232, 106, 37, 0.3)', padding: '8px 12px', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
-                    <div>
-                      <div style={{ color: '#f4f4f5', fontWeight: 600, fontSize: '0.76rem' }}>Complete Offline License Document (LICENSES.txt)</div>
-                      <div style={{ color: '#a1a1aa', fontSize: '0.66rem', marginTop: '2px' }}>Bundled in application resources for full offline compliance.</div>
-                    </div>
-                    <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
-                      <button 
-                        onClick={loadFullLicenses}
-                        disabled={loadingLicenseText}
-                        style={{ background: '#e86a25', color: '#fff', border: 'none', padding: '5px 10px', borderRadius: '4px', fontSize: '0.70rem', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                        📄 {loadingLicenseText ? 'Loading...' : 'View Full Document'}
-                      </button>
-                      <button 
-                        onClick={openLicensesFileExternally}
-                        style={{ background: '#27272a', color: '#e4e4e7', border: '1px solid #3f3f46', padding: '5px 10px', borderRadius: '4px', fontSize: '0.70rem', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                        📂 Open in Editor
-                      </button>
+                    {/* OFFLINE LEGAL & LICENSE ACCESS */}
+                    <div style={{ background: 'rgba(232, 106, 37, 0.1)', border: '1px solid rgba(232, 106, 37, 0.3)', padding: '8px 12px', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                      <div>
+                        <div style={{ color: '#f4f4f5', fontWeight: 600, fontSize: '0.76rem' }}>Complete Offline License Document (LICENSES.txt)</div>
+                        <div style={{ color: '#a1a1aa', fontSize: '0.66rem', marginTop: '2px' }}>Bundled in application resources for full offline compliance.</div>
+                      </div>
+                      <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
+                        <button 
+                          onClick={loadFullLicenses}
+                          disabled={loadingLicenseText}
+                          style={{ background: '#e86a25', color: '#fff', border: 'none', padding: '5px 10px', borderRadius: '4px', fontSize: '0.70rem', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          📄 {loadingLicenseText ? 'Loading...' : 'View Full Document'}
+                        </button>
+                        <button 
+                          onClick={openLicensesFileExternally}
+                          style={{ background: '#27272a', color: '#e4e4e7', border: '1px solid #3f3f46', padding: '5px 10px', borderRadius: '4px', fontSize: '0.70rem', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          📂 Open in Editor
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -6289,34 +6324,35 @@ function App() {
 
               {/* TAB 3: LEGAL & TRADEMARKS */}
               {aboutTab === 'legal' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.73rem', color: '#a1a1aa' }}>
-                  <div style={{ background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', padding: '10px', borderRadius: '6px' }}>
-                    <strong style={{ color: '#ef4444', display: 'block', marginBottom: '4px', fontSize: '0.8rem' }}>DISCLAIMER OF WARRANTY &amp; LIMITATION OF LIABILITY:</strong>
-                    LoaderFlow is provided "AS IS" without warranty of any kind, either express or implied, including but not limited to the implied warranties of merchantability and fitness for a particular purpose. In no event shall the authors, developers, or copyright holders be liable for any claim, damages, data loss, card corruption, or other liability arising from, out of, or in connection with the software or the use or other dealings in the software. Users must independently verify checksum hashes before re-formatting camera media.
-                  </div>
+                <div className="modal-body" style={{ padding: '1.25rem', overflowY: 'auto', maxHeight: '420px' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.73rem', color: '#a1a1aa' }}>
+                    <div style={{ background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', padding: '10px', borderRadius: '6px' }}>
+                      <strong style={{ color: '#ef4444', display: 'block', marginBottom: '4px', fontSize: '0.8rem' }}>DISCLAIMER OF WARRANTY &amp; LIMITATION OF LIABILITY:</strong>
+                      LoaderFlow is provided "AS IS" without warranty of any kind, either express or implied, including but not limited to the implied warranties of merchantability and fitness for a particular purpose. In no event shall the authors, developers, or copyright holders be liable for any claim, damages, data loss, card corruption, or other liability arising from, out of, or in connection with the software or the use or other dealings in the software. Users must independently verify checksum hashes before re-formatting camera media.
+                    </div>
 
-                  <div style={{ background: '#27272a', padding: '10px', borderRadius: '6px' }}>
-                    <strong style={{ color: '#f4f4f5', display: 'block', marginBottom: '4px', fontSize: '0.8rem' }}>TRADEMARKS &amp; BRAND ACKNOWLEDGEMENTS:</strong>
-                    All trademarks, service marks, trade names, trade dress, product names, and logos appearing in LoaderFlow are the property of their respective owners:
-                    <ul style={{ margin: '6px 0 0 16px', padding: 0 }}>
-                      <li><strong>ARRI®, ALEXA®, AMIRA®, and LogC®</strong> are registered trademarks of Arnold &amp; Richter Cine Technik GmbH &amp; Co. Betriebs KG.</li>
-                      <li><strong>RED®, REDCODE®, R3D®, and IPP2®</strong> are registered trademarks of RED Digital Cinema, LLC.</li>
-                      <li><strong>Blackmagic Design®, Blackmagic RAW™, URSA®, and DaVinci Resolve®</strong> are registered trademarks of Blackmagic Design Pty. Ltd.</li>
-                      <li><strong>Sony®, CineAlta™, Venice™, and S-Log3®</strong> are registered trademarks of Sony Group Corporation.</li>
-                      <li><strong>Canon®, EOS®, and Cinema EOS®</strong> are registered trademarks of Canon Inc.</li>
-                      <li><strong>Apple®, macOS®, ProRes®, Final Cut Pro®, and QuickTime®</strong> are registered trademarks of Apple Inc.</li>
-                      <li><strong>Adobe® and Premiere Pro®</strong> are registered trademarks of Adobe Inc.</li>
-                      <li><strong>Avid® and Media Composer®</strong> are registered trademarks of Avid Technology, Inc.</li>
-                      <li><strong>ASC® and ASC Media Hash List (ASC MHL)</strong> are trademarks of the American Society of Cinematographers.</li>
-                    </ul>
-                    <div style={{ marginTop: '8px', fontStyle: 'italic', color: '#71717a' }}>
-                      Reference to these trademarks is strictly for descriptive, identification, and technical compatibility purposes and does not imply endorsement, sponsorship, or affiliation with LoaderFlow.
+                    <div style={{ background: '#27272a', padding: '10px', borderRadius: '6px' }}>
+                      <strong style={{ color: '#f4f4f5', display: 'block', marginBottom: '4px', fontSize: '0.8rem' }}>TRADEMARKS &amp; BRAND ACKNOWLEDGEMENTS:</strong>
+                      All trademarks, service marks, trade names, trade dress, product names, and logos appearing in LoaderFlow are the property of their respective owners:
+                      <ul style={{ margin: '6px 0 0 16px', padding: 0 }}>
+                        <li><strong>ARRI®, ALEXA®, AMIRA®, and LogC®</strong> are registered trademarks of Arnold &amp; Richter Cine Technik GmbH &amp; Co. Betriebs KG.</li>
+                        <li><strong>RED®, REDCODE®, R3D®, and IPP2®</strong> are registered trademarks of RED Digital Cinema, LLC.</li>
+                        <li><strong>Blackmagic Design®, Blackmagic RAW™, URSA®, and DaVinci Resolve®</strong> are registered trademarks of Blackmagic Design Pty. Ltd.</li>
+                        <li><strong>Sony®, CineAlta™, Venice™, and S-Log3®</strong> are registered trademarks of Sony Group Corporation.</li>
+                        <li><strong>Canon®, EOS®, and Cinema EOS®</strong> are registered trademarks of Canon Inc.</li>
+                        <li><strong>Apple®, macOS®, ProRes®, Final Cut Pro®, and QuickTime®</strong> are registered trademarks of Apple Inc.</li>
+                        <li><strong>Adobe® and Premiere Pro®</strong> are registered trademarks of Adobe Inc.</li>
+                        <li><strong>Avid® and Media Composer®</strong> are registered trademarks of Avid Technology, Inc.</li>
+                        <li><strong>ASC® and ASC Media Hash List (ASC MHL)</strong> are trademarks of the American Society of Cinematographers.</li>
+                      </ul>
+                      <div style={{ marginTop: '8px', fontStyle: 'italic', color: '#71717a' }}>
+                        Reference to these trademarks is strictly for descriptive, identification, and technical compatibility purposes and does not imply endorsement, sponsorship, or affiliation with LoaderFlow.
+                      </div>
                     </div>
                   </div>
                 </div>
               )}
 
-            </div>
             <div className="modal-footer" style={{ padding: '0.85rem 1.25rem', borderTop: '1px solid #27272a', display: 'flex', justifyContent: 'flex-end' }}>
               <button className="btn btn-primary" onClick={() => setAboutOpen(false)} style={{ padding: '0.5rem 1.5rem', fontSize: '0.85rem', fontWeight: 600 }}>Close</button>
             </div>
