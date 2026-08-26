@@ -239,10 +239,95 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 ### 3. Multi-Theme Suite & Studio Colour Grading Ergonomics
 - [ ] **1-Click Logo Theme Switcher (Instant Realtime UX)**: Klik langsung pada Logo LoaderFlow (kiri atas sidebar) untuk rotasi/ganti tema secara instan secara *real-time* tanpa perlu buka menu Preference/Settings. Disertai tooltip info tema aktif & persistensi otomatis ke local config.
 - [ ] **LoaderFlow Cinema Dark (`#141416` / `#18181b` - Current Signature Dark)**: Tema gelap bawaan yang sekarang sudah aktif, gagah, nyaman, dan menjadi identitas utama LoaderFlow.
-- [ ] **Pro Slate Grey Theme (`#202023` / `#2a2a2e`)**: Opsi standar abu-abu netral 18% (Resolve/Avid cinema standard) anti-eye-fatigue untuk ruang editing gelap.
+- [ ] **Pro Slate Grey Theme (`#12151b` / `#161b22`)**: Opsi standar abu-abu netral 18% (Resolve/Avid cinema standard) anti-eye-fatigue untuk ruang editing gelap.
 - [ ] **OLED Deep Black (`#000000` / `#0f0f11`)**: Opsi hitam pekat hemat daya laptop & zero light-spill saat di samping monitor grading.
 - [ ] **Outdoor Soft Light Grey Mode (`#B4B8C0` / `#9DA2AB`)**: Opsi abu-abu terang sejuk non-glare (bukan putih murni yang menyilaukan mata dan boros baterai) dengan kontras tinggi untuk kondisi kerja di bawah sinar matahari lapangan.
 - [ ] **Zero-Overhead CSS Token Switching**: Beralih tema instan secara mulus tanpa reload halaman via CSS tokens.
 
 ---
-*Document last updated: 18 August 2026 (Version 1.0.0-stable Locked & Version 2 Studio Edition Roadmap Initialized)*
+
+## Phase 12: Stop-Based False Color & Live SDI Monitoring Engine (LoaderFlow Studio Flagship)
+*Fokus: Mengintegrasikan pembacaan eksposur berbasis $\pm\text{EV}$ (Stops) langsung dari kurva Log kamera (Scene-Referred), dipadukan dengan modul Live Monitoring SDI dan Mini Grading (ASC CDL).*
+
+**Target Milestone:** LoaderFlow Studio v1.1 / v1.2-Alpha  
+**Module Name:** `core/color_engine/stop_exposure` & `core/hardware/decklink_io`  
+**License Compliance:** Proprietary In-House (Bebas royalti pihak ketiga / Zero trademark conflict)
+
+```text
+[Camera SDI Live Feed (DeckLink Quad 2)] 
+                 │
+                 ├──> [Live Buffer / GPU Texture (Metal / CUDA / Vulkan)]
+                 │           │
+                 │           ├──> Pipeline A: Stop False Color Shader (EV Metering)
+                 │           └──> Pipeline B: ASC CDL Engine + 3D LUT (Rec.709)
+                 │                       │
+                 │                       └──> DeckLink SDI Output (Clean / Graded Preview)
+                 │
+[Ingested Clip (Shoot List Thumbnail Click)] ──> [Mini Grading Modal (CDL + Stop False Color Toggle)]
+```
+
+### 1. Workspace Placement & UX Routing
+- **Sub-Tab Baru di Panel WORKSPACE**:
+  Diletakkan tepat di paling awal sebelum `Ingest`:
+  `[ 🔴 Live Monitor & Grade ]` $\to$ `[ 📥 Ingest ]` $\to$ `[ 📋 Shoot List ]` $\to$ `[ ⚙️ Transcode ]` $\to$ `[ 📑 Report ]` $\to$ `[ 📂 Project ]`
+- **Ingested Clips Grading**:
+  Klik langsung pada thumbnail video di `Shoot List` untuk membuka modal *Quick CDL / Stop Assist Viewer* tanpa mengotori tabel utama.
+
+### 2. Color Science: Stop-Based False Color Algorithm
+Alih-alih membaca persentase IRE display gamma, modul ini menghitung *relative exposure offset* ($\Delta\text{EV}$) terhadap **18% Middle Gray ($0\text{ EV}$)**.
+
+#### A. Log De-Linearization Function per Kamera
+Menyediakan transfer function decoding ke Linear Scene Light:
+- **ARRI LogC4 / LogC3**
+- **RED Log3G10**
+- **Sony S-Log3**
+- **Blackmagic Film Gen5**
+- **Canon C-Log2 / C-Log3**
+
+#### B. Stop Calculation Formula
+$$\text{Linear Value } (Y) = \text{InverseLog}(\text{Pixel}_{\text{norm}})$$
+$$\text{Relative Stops } (\text{EV}) = \log_2\left(\frac{Y}{Y_{\text{18\% Middle Gray}}}\right)$$
+
+#### C. Discrete Zone Palette Mapping (15-Zone Scale)
+| Zone / EV Delta | Visual Representation | Target Scene Element | Hex Color Indicator |
+| :--- | :--- | :--- | :---: |
+| **$\ge +6.0\text{ EV}$** | Pure White | Extreme Sensor Clipping / Sun | `#FFFFFF` |
+| **$+4.0 \text{ s.d. } +5.0\text{ EV}$** | Bright Red | Specular Highlights | `#E60000` |
+| **$+2.0 \text{ s.d. } +3.0\text{ EV}$** | Yellow / Orange | Fair Skin Highlights / Light Reflection | `#FFA500` |
+| **$+1.0\text{ EV}$** | Warm Green / Pink | Caucasian / Asian Skin Target | `#76D7C4` |
+| **$0.0\text{ EV}$** | **Solid Neutral Gray** | **18% Middle Gray Reference Target** | `#808080` |
+| **$-1.0\text{ EV}$** | Light Teal | Shadow Transition / Dark Skin Tone | `#3498DB` |
+| **$-2.0 \text{ s.d. } -3.0\text{ EV}$** | Deep Blue | Fill Light / Deep Shadows | `#1F4E79` |
+| **$-4.0 \text{ s.d. } -5.0\text{ EV}$** | Purple / Violet | Near Black / Noise Floor | `#6C3483` |
+| **$\le -6.0\text{ EV}$** | Solid Black | Crushed Black / Sensor Underexposure | `#000000` |
+
+### 3. Mini Grading Engine (ASC CDL Standard)
+- **Parameter Operasional:**
+  - **Slope (Gain):** Per-channel RGB multiplier $[0.0 \text{ – } 2.0]$
+  - **Offset (Lift):** Per-channel RGB additive $[-0.5 \text{ – } +0.5]$
+  - **Power (Gamma):** Per-channel RGB exponent $[0.2 \text{ – } 2.0]$
+  - **Saturation:** Master color matrix $[0.0 \text{ – } 2.0]$
+- **Formula:**
+  $$\text{Color}_{\text{out}} = \left(\text{Color}_{\text{in}} \times \text{Slope} + \text{Offset}\right)^{\text{Power}}$$
+- **Interoperabilitas:**
+  - Export look ke format `.cdl` / `.edl` agar match dengan DaVinci Resolve conform pipeline.
+  - Export gabungan CDL + Base LUT ke file `.cube` (33-point / 65-point 3D LUT).
+
+### 4. Hardware I/O Integration (DeckLink Quad 2 / UltraStudio)
+- **Direct Frame Grab (Input):**
+  - Tangkap sinyal SDI menggunakan `IDeckLinkInputCallback::VideoInputFrameArrived`.
+  - Parsing *Ancillary Metadata (VANC)*: Timecode, Camera ID, Scene, Shot, Take, Record Flag.
+- **Low-Latency GPU Shading:**
+  - Frame YUV 10-bit di-upload via DMA ke VRAM GPU.
+  - Jalankan Fragment Shader (Stop False Color / CDL Grade).
+- **Live Broadcast (Output):**
+  - Jadwalkan output frame ke port DeckLink SDI terpilih untuk monitor DoP / Klien via `IDeckLinkOutput::ScheduleVideoFrame`.
+
+### 5. Implementation Roadmap for Studio
+- [ ] **Sprint 1 (Shader & Color Transform)**: Tulis GLSL/Metal compute shader untuk Log-to-Linear dan mapping formula $\Delta\text{EV}$ dengan tabel 15 zona warna.
+- [ ] **Sprint 2 (Mini Grading & Look Staging)**: Komponen UI slider ASC CDL (Slope, Offset, Power, Saturation), exporter `.cdl` / `.cube`, dan sinkronisasi ke `session_looks.json`.
+- [ ] **Sprint 3 (DeckLink SDK & UI Sub-Tab)**: Integrasi dynamic library DeckLink SDK (`libDeckLinkAPI`), pasang tab `[ 🔴 Live Monitor & Grade ]` pada sidebar workspace dan hubungkan trigger klik thumbnail `Shoot List`.
+- [ ] **Sprint 4 (QC, Packaging & Hardened Runtime)**: Stress test latency I/O (< 2 frames), validasi code signing dan notarisasi macOS.
+
+---
+*Document last updated: 27 August 2026 (Version 1.1 Lineup: LoaderFlow Pro vs LoaderFlow Studio Initialized)*
