@@ -321,9 +321,9 @@ def main():
     app_name = "LoaderFlow Studio" if is_studio else "LoaderFlow"
     bundle_name = "LoaderFlow Studio.app" if is_studio else "LoaderFlow.app"
     bundle_id = "com.cbus.loaderflow.studio" if is_studio else "com.cbus.loaderflow.v11"
-    version_title = "LoaderFlow Studio v2.0-Alpha" if is_studio else "LoaderFlow v1.1"
-    version_short = "2.0.0-Alpha" if is_studio else "1.1.0-RC1"
-    version_full = "2.0.0 (Flagship Studio Edition Alpha)" if is_studio else "1.1.0 (Hardware-Aware RC1)"
+    version_title = "LoaderFlow Studio v1.1" if is_studio else "LoaderFlow v1.1"
+    version_short = "1.1.0-Studio-Alpha" if is_studio else "1.1.0-RC1"
+    version_full = "1.1.0 (Flagship Studio Edition Alpha)" if is_studio else "1.1.0 (Hardware-Aware RC1)"
 
     # Create the pyinstaller command
     cmd = [

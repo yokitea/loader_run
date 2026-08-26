@@ -1,6 +1,6 @@
 #!/bin/bash
 echo "==================================================="
-echo "LoaderFlow Studio Edition (v2.0) Mac Build Script"
+echo "LoaderFlow Studio Edition (v1.1) Mac Build Script"
 echo "Flagship Production & High-End DIT Suite"
 echo "==================================================="
 echo ""
@@ -30,7 +30,7 @@ if [ -d "/tmp/loaderflow_dist/LoaderFlow Studio.app" ]; then
     chmod -R 755 "/tmp/loaderflow_staging/root/LoaderFlow Studio.app"
 
     echo "Running pkgbuild in /tmp for LoaderFlow Studio (Non-Relocatable Fixed Destination)..."
-    pkgbuild --root "/tmp/loaderflow_staging/root" --identifier "com.cbus.loaderflow.studio.pkg" --version "2.0.0" --install-location "/Applications" --scripts build_scripts/pkg_scripts "/tmp/loaderflow_staging/LoaderFlow_Studio_component.pkg"
+    pkgbuild --root "/tmp/loaderflow_staging/root" --identifier "com.cbus.loaderflow.studio.pkg" --version "1.1.0" --install-location "/Applications" --scripts build_scripts/pkg_scripts "/tmp/loaderflow_staging/LoaderFlow_Studio_component.pkg"
     
     echo "Adding Custom Background to Installer..."
     productbuild --synthesize --package "/tmp/loaderflow_staging/LoaderFlow_Studio_component.pkg" "/tmp/loaderflow_staging/Distribution.xml"
@@ -53,7 +53,7 @@ import xml.etree.ElementTree as ET
 tree = ET.parse('/tmp/loaderflow_staging/Distribution.xml')
 root = tree.getroot()
 title = ET.Element('title')
-title.text = 'LoaderFlow Studio v2.0 (Flagship Production Edition)'
+title.text = 'LoaderFlow Studio v1.1 (Flagship Production Edition)'
 bg = ET.Element('background', file='background.png', alignment='topleft', scaling='tofit')
 bg.set('mime-type', 'image/png')
 bg_dark = ET.Element('background-darkAqua', file='background.png', alignment='topleft', scaling='tofit')

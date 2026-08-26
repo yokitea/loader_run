@@ -150,16 +150,38 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 ---
 
-## Phase 8: Commercial Release Strategy (Monetization Tiers)
-*Fokus: Membagi produk ke dalam beberapa varian untuk menjangkau target pasar yang berbeda.*
+## Phase 8: Commercial Release Strategy (Version 1: Pro vs Studio Edition)
+*Fokus: Membagi lini produk Versi 1 ke dalam varian yang disesuaikan dengan kebutuhan alur kerja lapangan (Field) dan rumah produksi (PH / Studio).*
 
-- [x] **Tier A: LoaderFlow Pro (Version 1 - STANDARD / FIELD EDITION)**
-  - Status: **LOCKED & RELEASED (v1.0.0-stable)**.
-  - Versi *ultimate* untuk *ingest* standar lapangan, checksum verifikasi, auto CST, audio sync, dan multi-exporter.
-- [ ] **Tier B: LoaderFlow Studio (Version 2 - STUDIO EDITION)**
-  - Versi premium dengan fitur-fitur kelas atas untuk kolaborasi studio, multi-NLE interchange (Avid ALE, CMX3600 EDL, OpenTimelineIO), SpeedFlow 3-point still bridge, dan broadcast monitoring.
-- [ ] **Tier C: LoaderFlow Enterprise (The Ultimate Suite)**
-  - Menggabungkan seluruh fitur Tier A & B dengan integrasi keamanan **DIT Vault**.
+### 🏷️ Perbandingan Varian: LoaderFlow Pro vs LoaderFlow Studio (Version 1)
+
+| Fitur & Kapabilitas | 🚚 LoaderFlow Pro (v1.1) | 🎬 LoaderFlow Studio (v1.1) |
+| :--- | :---: | :---: |
+| **Target Pengguna** | DIT Lapangan, Data Wrangler, Asisten Kamera | Production House (PH), High-End DIT, Post Studio |
+| **Checksum Verification (xxHash64, MD5, SHA1)** | ✅ Ya (MHL Compliant) | ✅ Ya (MHL Compliant) |
+| **Hardware-Aware Bus Ingest & Cascading Mode** | ✅ Ya | ✅ Ya |
+| **Camera CST & RAW SDK (ARRI, RED, BRAW, Sony)** | ✅ Ya | ✅ Ya |
+| **Multi-Track Audio Sync (Timecode & FFT Correlation)** | ✅ Ya | ✅ Ya |
+| **7 Universal Exporters (HTML, PDF, CSV, FCPXML, XML)** | ✅ Ya | ✅ Ya |
+| **NLE Timeline 1-Click Conforming (Resolve, Premiere, FCP)** | ✅ Ya | ✅ Ya |
+| **🎨 Pro Slate Grey & Multi-Theme Console Ergonomics** | ❌ (Default Dark) | ✅ Ya (Slate Grey, Cinema Dark, OLED) |
+| **⚡ SpeedFlow 3-Point Rough Cut Bridge (Clapper, In, Out)** | ❌ | ✅ Ya (Instant Rough-Cut Assembly) |
+| **📺 Broadcast Monitor SDI Output (DeckLink / UltraStudio)** | ❌ | ✅ Ya (Color-Accurate Direct Feed) |
+| **🎛️ DIT Live Look Lab & Field Exposure Restoration** | ❌ | ✅ Ya (Log Domain EV Balance & CDL) |
+| **📡 Multi-Camera SDI Live Ingest & Auto-Pairing** | ❌ | ✅ Ya (Auto-Link Live Take ke Master Card) |
+| **📋 Studio Interchange (Avid .ale, CMX3600 .edl, OTIO)** | ❌ | ✅ Ya (.ale Bin Merge, .edl, .otio) |
+| **🌐 LoaderFlow Observer (Live Remote iPad/Phone Portal)** | ❌ | ✅ Ya (Cloudflare Tunnel & Hotspot Webapp) |
+
+---
+
+- [x] **Tier A: LoaderFlow Pro (Version 1.1 - FIELD / PRO EDITION)**
+  - Status: **LOCKED & STABLE (`v1.1.0-field` tag & `v1-stable` branch)**.
+  - Versi handal untuk ingest standar lapangan, checksum verifikasi, auto CST, audio sync, dan conforming NLE.
+- [ ] **Tier B: LoaderFlow Studio (Version 1.1 - FLAGSHIP STUDIO EDITION)**
+  - Status: **IN ACTIVE DEVELOPMENT (`v2-studio` branch)**.
+  - Versi *powerhouse* dengan fitur-fitur *killer* untuk Production House (PH), High-End DIT cart, integrasi SpeedFlow, Broadcast SDI DeckLink, Live Look Lab, dan live multi-cam ingest.
+- [ ] **Tier C: LoaderFlow Enterprise (The Ultimate Vault Suite)**
+  - Menggabungkan seluruh fitur Pro & Studio dengan integrasi keamanan **DIT Vault** (Auto-vaccination & ransomware protection).
 
 ---
 

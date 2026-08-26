@@ -127,7 +127,7 @@ import subprocess
 
 app = FastAPI(title="LoaderFlow Studio API")
 APP_EDITION = "STUDIO"
-APP_VERSION = "2.0.0-alpha"
+APP_VERSION = "1.1.0-Studio-Alpha"
 
 @app.get("/api/system/edition")
 def get_system_edition():
