@@ -189,44 +189,18 @@ Place any other LUTs here. These won't be auto-detected by camera brand, but can
 
 
 def check_beta_license():
-    import json
-    import base64
-    from datetime import datetime, timedelta
-    
-    app_data = os.getenv("APPDATA")
-    if not app_data:
-        app_data = os.path.expanduser("~")
-        
-    license_dir = os.path.join(app_data, "LoaderFlow")
-    os.makedirs(license_dir, exist_ok=True)
-    license_file = os.path.join(license_dir, "beta_license.dat")
-    
-    current_time = datetime.now()
-    
-    if not os.path.exists(license_file):
-        # First run! Save the current timestamp
-        expiry_date = current_time + timedelta(days=30)
-        data = {"first_run": current_time.timestamp(), "expiry": expiry_date.timestamp()}
-        # Simple obfuscation
-        b64_data = base64.b64encode(json.dumps(data).encode()).decode()
-        with open(license_file, "w") as f:
-            f.write(b64_data)
-        return True, 30
-    
     try:
-        with open(license_file, "r") as f:
-            b64_data = f.read()
-        data = json.loads(base64.b64decode(b64_data.encode()).decode())
-        expiry_time = datetime.fromtimestamp(data["expiry"])
-        
-        days_left = (expiry_time - current_time).days
-        
-        if current_time > expiry_time:
-            return False, 0
-        return True, max(0, days_left)
-    except Exception:
-        # If file is tampered, assume expired
+        from cli.license_manager import get_license_status
+        status = get_license_status()
+        if status.get("is_licensed"):
+            # Fully licensed (PRO / STUDIO lifetime)
+            return True, 999
+        if not status.get("trial_expired"):
+            return True, status.get("days_left", 30)
         return False, 0
+    except Exception as e:
+        print(f"License check fallback: {e}")
+        return True, 30
 
 def show_expired_message():
     try:

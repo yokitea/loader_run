@@ -21,6 +21,7 @@ osascript -e 'do shell script "rm -rf /Applications/LoaderFlow.app; pkgutil --fo
 echo "Removing Application Support (Engines & DB)..."
 rm -rf ~/Library/Application\ Support/LoaderFlow 2>/dev/null
 rm -rf ~/.loaderflow 2>/dev/null
+rm -rf ~/LoaderFlow 2>/dev/null
 
 echo "Wiping WebKit Local Storage & Caches..."
 rm -rf ~/Library/WebKit/LoaderFlow 2>/dev/null
