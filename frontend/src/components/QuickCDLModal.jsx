@@ -2868,65 +2868,71 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               )}
             </div>
 
-            {/* LUT Dropdown & FilePicker Controls (Same as Transcode tab) */}
+            {/* LUT Dropdown & FilePicker Controls (Identical to Stills / Transcode template) */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <select
-                  value={customLutEnabled ? (customLutPath || 'custom') : 'none'}
-                  onChange={e => {
-                    const val = e.target.value;
-                    if (val === 'none') {
-                      handleUnloadCube();
-                    } else if (val === 'custom') {
-                      setCustomLutMode('custom');
-                      setFilePickerOpen(true);
-                    } else {
-                      handleSelectLutPath(val);
-                    }
-                  }}
-                  style={{
-                    flex: 1,
-                    padding: '5px 8px',
-                    borderRadius: '4px',
-                    background: '#12151b',
-                    color: customLutEnabled ? '#38bdf8' : '#f8fafc',
-                    border: '1px solid #334155',
-                    fontSize: '0.75rem',
-                    fontWeight: customLutEnabled ? 700 : 500,
-                    outline: 'none',
-                    minWidth: 0
-                  }}
-                >
-                  <option value="none">None (Clean CDL / No 3D LUT)</option>
-                  {availableLuts.map((l, i) => (
-                    <option key={i} value={l.path}>{l.name}</option>
-                  ))}
-                  <option value="custom">Custom .cube File...</option>
-                </select>
+              <select
+                value={customLutPath && !availableLuts.find(l => l.path === customLutPath) ? 'custom_file' : (customLutEnabled ? (customLutPath || 'none') : 'none')}
+                onChange={e => {
+                  const val = e.target.value;
+                  if (val === 'none' || val === '') {
+                    handleUnloadCube();
+                  } else if (val === 'custom_file' || val === 'custom') {
+                    setCustomLutMode('custom');
+                    setFilePickerOpen(true);
+                  } else {
+                    handleSelectLutPath(val);
+                  }
+                }}
+                style={{
+                  width: '100%',
+                  padding: '0.45rem 0.65rem',
+                  borderRadius: '8px',
+                  background: '#12151b',
+                  color: customLutEnabled ? '#38bdf8' : '#f8fafc',
+                  border: '1px solid #334155',
+                  fontSize: '0.78rem',
+                  fontWeight: customLutEnabled ? 700 : 500,
+                  outline: 'none'
+                }}
+              >
+                <option value="none">None (Optional)</option>
+                {availableLuts.map((l, i) => (
+                  <option key={i} value={l.path}>{l.name}</option>
+                ))}
+                <option value="custom_file">Custom LUT File...</option>
+              </select>
 
-                <button
-                  type="button"
-                  onClick={() => setFilePickerOpen(true)}
-                  style={{
-                    padding: '5px 10px',
-                    fontSize: '0.72rem',
-                    fontWeight: 700,
-                    background: '#1e2430',
-                    border: '1px solid #475569',
-                    color: '#cbd5e1',
-                    borderRadius: '4px',
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                    transition: 'all 0.15s'
-                  }}
-                  title="Browse .cube file using FilePicker"
-                >
-                  📁 Browse...
-                </button>
-              </div>
+              {customLutPath && !availableLuts.find(l => l.path === customLutPath) && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.25rem' }}>
+                  <input 
+                    type="text" 
+                    autoComplete="off" 
+                    spellCheck="false" 
+                    value={customLutPath} 
+                    readOnly 
+                    style={{ flex: 1, fontSize: '0.75rem', padding: '0.35rem 0.5rem', borderRadius: '6px', background: '#09090b', border: '1px solid #334155', color: '#cbd5e1' }} 
+                  />
+                  <button 
+                    type="button"
+                    className="btn btn-secondary" 
+                    style={{ padding: '0.35rem 0.65rem', fontSize: '0.72rem', borderRadius: '6px' }} 
+                    onClick={() => setFilePickerOpen(true)}
+                  >
+                    Browse
+                  </button>
+                  <button 
+                    type="button"
+                    className="btn btn-secondary" 
+                    style={{ padding: '0.35rem 0.65rem', fontSize: '0.72rem', borderRadius: '6px', color: '#f87171' }} 
+                    onClick={handleUnloadCube}
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
 
               {customLutEnabled && (
-                <div style={{ marginTop: '2px' }}>
+                <div style={{ marginTop: '4px' }}>
                   <PrimarySlider
                     label="🎚️ LUT Mix / Opacity"
                     value={customLutMix}
