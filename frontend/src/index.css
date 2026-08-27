@@ -27,21 +27,21 @@
    THEME PALETTES (PRO SLATE, CINEMA DARK, OLED, TACTICAL)
    ======================================================== */
 
-/* 1. Pro Slate Grey (Studio Violet Edition) */
+/* 1. Pro Slate Grey (Studio Titanium Slate Edition) */
 body.theme-slate {
-  --bg-color: #151824;
-  --sidebar-bg: #1c2130;
-  --panel-bg: #222838;
-  --card-bg: #1f2433;
-  --border-color: #323b52;
-  --border-hover: #475475;
+  --bg-color: #12151b;
+  --sidebar-bg: #161b22;
+  --panel-bg: #1c212a;
+  --card-bg: #181d26;
+  --border-color: #2b3342;
+  --border-hover: #3e485b;
   --text-main: #f1f5f9;
   --text-muted: #94a3b8;
-  --accent: #a855f7;          /* Studio Royal Violet */
-  --accent-hover: #c084fc;
-  --accent-studio: #a855f7;
-  --accent-studio-hover: #c084fc;
-  --studio-glow: rgba(168, 85, 247, 0.35);
+  --accent: #64748b;          /* Studio Titanium Slate Grey */
+  --accent-hover: #94a3b8;
+  --accent-studio: #64748b;
+  --accent-studio-hover: #94a3b8;
+  --studio-glow: rgba(148, 163, 184, 0.25);
 }
 
 /* 2. Cinema Dark (Classic Signature Orange) */
