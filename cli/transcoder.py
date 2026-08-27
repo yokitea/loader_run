@@ -261,7 +261,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             print(f"Failed to start RED transcoder for {input_path}: {e}", file=sys.stderr)
             return False
     elif is_arri:
-        if not lut_path:
+        if not lut_path and auto_cst:
             try:
                 from api.main import find_auto_cst_lut
                 lut_path = find_auto_cst_lut("ARRI", clip_info.get("log_profile") if clip_info else "LOGC4")

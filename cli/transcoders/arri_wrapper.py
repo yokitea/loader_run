@@ -238,62 +238,99 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
     if progress_callback:
         progress_callback(10)
 
-    # 1. Attempt with --embedded-look (applies custom in-camera look if present)
-    cmd = [
-        art_cmd, "process",
-        "--input", input_path,
-        "--output", intermediate_base,
-        "--video-codec", codec,
-        "--render-platform", render_platform,
-        "--embedded-look",
-        "--deflip"
-    ]
-    
-    # Check if a custom ARRI look file (.aml, .alf4, .alf4c) was provided directly
-    if lut_path and str(lut_path).lower().endswith(('.aml', '.alf4', '.alf4c')) and os.path.exists(lut_path):
-        cmd.extend(["--arri-look-file", str(lut_path)])
+    is_flat_log = (not auto_cst and not lut_path)
 
-    print(f"[ARRI Wrapper] Running art-cmd (Metal GPU: {render_platform}): {' '.join(cmd)}")
-    
-    res = subprocess.run(cmd, capture_output=True, text=True)
-
-    # If --embedded-look fails because clip has no embedded look in metadata, fallback to standard Rec709 target colorspace
-    needs_fallback = False
-    if res.returncode != 0 or "no valid embedded look" in (res.stderr or "").lower() or "no valid embedded look" in (res.stdout or "").lower():
-        needs_fallback = True
-    elif not os.path.exists(intermediate_file):
-        found = False
-        if os.path.exists(intermediate_base):
-            found_files = [os.path.join(intermediate_base, f) for f in os.listdir(intermediate_base) if f.lower().endswith(('.mxf', '.mov', '.mp4'))]
-            if found_files:
-                found = True
-        if not found:
-            needs_fallback = True
-
-    if needs_fallback:
-        print(f"[ARRI Wrapper] No embedded look found in metadata. Retrying with standard Rec.709/BT.1886 baseline...")
-        if os.path.exists(intermediate_base):
-            try:
-                shutil.rmtree(intermediate_base)
-            except:
-                pass
-        
-        fallback_cmd = [
+    if is_flat_log:
+        # User requested pure flat camera LOG (None / As Source)
+        # Try LogC4 target colorspace first, fallback to LogC3 if older camera
+        cmd = [
             art_cmd, "process",
             "--input", input_path,
             "--output", intermediate_base,
             "--video-codec", codec,
             "--render-platform", render_platform,
-            "--target-colorspace", "Rec.709/D65/BT.1886",
+            "--target-colorspace", "AWG4/D65/LogC4",
             "--deflip"
         ]
+        print(f"[ARRI Wrapper] Running art-cmd (Flat LogC4, Metal GPU: {render_platform}): {' '.join(cmd)}")
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0 or not os.path.exists(intermediate_file):
+            # Try LogC3 for ALEXA Mini LF / older cameras
+            if os.path.exists(intermediate_base):
+                try:
+                    shutil.rmtree(intermediate_base)
+                except:
+                    pass
+            cmd_c3 = [
+                art_cmd, "process",
+                "--input", input_path,
+                "--output", intermediate_base,
+                "--video-codec", codec,
+                "--render-platform", render_platform,
+                "--target-colorspace", "AWG3/D65/LogC3",
+                "--deflip"
+            ]
+            print(f"[ARRI Wrapper] Running fallback art-cmd (Flat LogC3, Metal GPU: {render_platform}): {' '.join(cmd_c3)}")
+            res = subprocess.run(cmd_c3, capture_output=True, text=True)
+            if res.returncode != 0 and not os.path.exists(intermediate_file):
+                raise RuntimeError(f"art-cmd flat decode failed with code {res.returncode}:\n{res.stderr}")
+    else:
+        # Graded / Rec709 development requested
+        cmd = [
+            art_cmd, "process",
+            "--input", input_path,
+            "--output", intermediate_base,
+            "--video-codec", codec,
+            "--render-platform", render_platform,
+            "--embedded-look",
+            "--deflip"
+        ]
+        
+        # Check if a custom ARRI look file (.aml, .alf4, .alf4c) was provided directly
         if lut_path and str(lut_path).lower().endswith(('.aml', '.alf4', '.alf4c')) and os.path.exists(lut_path):
-            fallback_cmd.extend(["--arri-look-file", str(lut_path)])
+            cmd.extend(["--arri-look-file", str(lut_path)])
+
+        print(f"[ARRI Wrapper] Running art-cmd (Embedded Look, Metal GPU: {render_platform}): {' '.join(cmd)}")
+        
+        res = subprocess.run(cmd, capture_output=True, text=True)
+
+        # If --embedded-look fails because clip has no embedded look in metadata, fallback to standard Rec709 target colorspace
+        needs_fallback = False
+        if res.returncode != 0 or "no valid embedded look" in (res.stderr or "").lower() or "no valid embedded look" in (res.stdout or "").lower():
+            needs_fallback = True
+        elif not os.path.exists(intermediate_file):
+            found = False
+            if os.path.exists(intermediate_base):
+                found_files = [os.path.join(intermediate_base, f) for f in os.listdir(intermediate_base) if f.lower().endswith(('.mxf', '.mov', '.mp4'))]
+                if found_files:
+                    found = True
+            if not found:
+                needs_fallback = True
+
+        if needs_fallback:
+            print(f"[ARRI Wrapper] No embedded look found in metadata. Retrying with standard Rec.709/BT.1886 baseline...")
+            if os.path.exists(intermediate_base):
+                try:
+                    shutil.rmtree(intermediate_base)
+                except:
+                    pass
             
-        print(f"[ARRI Wrapper] Running fallback art-cmd (Metal GPU: {render_platform}): {' '.join(fallback_cmd)}")
-        res_fb = subprocess.run(fallback_cmd, capture_output=True, text=True)
-        if res_fb.returncode != 0 and not os.path.exists(intermediate_file):
-            raise RuntimeError(f"art-cmd failed with code {res_fb.returncode}:\n{res_fb.stderr}")
+            fallback_cmd = [
+                art_cmd, "process",
+                "--input", input_path,
+                "--output", intermediate_base,
+                "--video-codec", codec,
+                "--render-platform", render_platform,
+                "--target-colorspace", "Rec.709/D65/BT.1886",
+                "--deflip"
+            ]
+            if lut_path and str(lut_path).lower().endswith(('.aml', '.alf4', '.alf4c')) and os.path.exists(lut_path):
+                fallback_cmd.extend(["--arri-look-file", str(lut_path)])
+                
+            print(f"[ARRI Wrapper] Running fallback art-cmd (Rec.709 baseline, Metal GPU: {render_platform}): {' '.join(fallback_cmd)}")
+            res_fb = subprocess.run(fallback_cmd, capture_output=True, text=True)
+            if res_fb.returncode != 0 and not os.path.exists(intermediate_file):
+                raise RuntimeError(f"art-cmd failed with code {res_fb.returncode}:\n{res_fb.stderr}")
 
     if progress_callback:
         progress_callback(48)
