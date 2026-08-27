@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
-import { FileEdit, ShieldCheck, RefreshCw, Film, Search, FileText, ClipboardList, Clapperboard, Globe, Save, FolderOpen, Video, Calendar, ListVideo, Image, Share2 } from 'lucide-react'
+import { FileEdit, ShieldCheck, RefreshCw, Film, Search, FileText, ClipboardList, Clapperboard, Globe, Save, FolderOpen, Video, Calendar, ListVideo, Image, Share2, Activity, HardDrive, Clock } from 'lucide-react'
 import FilePicker from './components/FilePicker'
 import Settings from './components/Settings'
 import { useAppModal } from './components/AppModal'
@@ -1399,6 +1399,75 @@ function App() {
 
   const syncedClipsCount = useMemo(() => {
     return (clips || []).filter(c => Boolean(c.sync_audio_path || c.synced_audio_path || c.audio_path)).length;
+  }, [clips]);
+
+  const projectTelemetry = useMemo(() => {
+    if (!clips || clips.length === 0) {
+      return {
+        totalCards: 0,
+        totalClips: 0,
+        totalDurationStr: "00:00:00",
+        totalSizeStr: "0.0 GB",
+        proxyReadyCount: 0,
+        proxyPercent: 0,
+        okTakesCount: 0,
+        soundSyncCount: 0
+      };
+    }
+
+    const uniqueCards = Array.from(new Set(clips.map(c => c.card).filter(Boolean)));
+    const totalClips = clips.length;
+
+    let totalSeconds = 0;
+    let totalBytes = 0;
+    let proxiesReady = 0;
+    let okTakes = 0;
+    let soundSync = 0;
+
+    clips.forEach(c => {
+      const dur = parseFloat(c.duration || c.duration_seconds) || 0;
+      totalSeconds += dur;
+
+      const sz = parseFloat(c.size_bytes || c.size) || 0;
+      totalBytes += sz;
+
+      if (c.proxy_path || c.proxy_path_symlink) {
+        proxiesReady++;
+      }
+
+      if (c.rating === 'OK') {
+        okTakes++;
+      }
+
+      if (c.audio_synced || c.synced_audio_path || c.sync_audio_path || c.audio_path) {
+        soundSync++;
+      }
+    });
+
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = Math.floor(totalSeconds % 60);
+    const totalDurationStr = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+
+    let totalSizeStr = "0.0 GB";
+    if (totalBytes >= 1024 * 1024 * 1024 * 1024) {
+      totalSizeStr = `${(totalBytes / (1024 * 1024 * 1024 * 1024)).toFixed(2)} TB`;
+    } else {
+      totalSizeStr = `${(totalBytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+    }
+
+    const proxyPercent = totalClips > 0 ? Math.round((proxiesReady / totalClips) * 100) : 0;
+
+    return {
+      totalCards: uniqueCards.length,
+      totalClips,
+      totalDurationStr,
+      totalSizeStr,
+      proxyReadyCount: proxiesReady,
+      proxyPercent,
+      okTakesCount: okTakes,
+      soundSyncCount: soundSync
+    };
   }, [clips]);
 
   useEffect(() => {
@@ -3765,6 +3834,76 @@ function App() {
                 </div>
               </div>
               </div>
+          </div>
+
+          {/* ─── Project Overview & Summary Telemetry ─── */}
+          <div className="panel" style={{ marginTop: '1rem', padding: '1rem 1.25rem' }}>
+            <div className="panel-header" style={{ marginBottom: '0.75rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <Activity size={20} className="panel-header-icon" style={{ color: '#38bdf8' }} />
+                <h2 style={{ fontSize: '1rem', letterSpacing: '0.05em' }}>Project Overview & Summary</h2>
+              </div>
+              <span style={{ fontSize: '0.75rem', fontWeight: 700, color: destDir ? '#4ade80' : 'var(--text-muted)', background: destDir ? 'rgba(34, 197, 94, 0.15)' : 'transparent', border: destDir ? '1px solid rgba(34, 197, 94, 0.3)' : 'none', padding: '2px 8px', borderRadius: '4px' }}>
+                {destDir ? '🟢 Project Active' : '⚪ No Project Loaded'}
+              </span>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem' }}>
+              {/* Stat 1: Total Rolls & Clips */}
+              <div style={{ background: '#12151b', padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <span style={{ fontSize: '0.68rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>📦 Cards & Master Clips</span>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
+                  <span style={{ fontSize: '1.3rem', fontWeight: 900, color: '#f8fafc' }}>{projectTelemetry.totalCards}</span>
+                  <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>Cards</span>
+                  <span style={{ fontSize: '0.9rem', color: '#64748b' }}>•</span>
+                  <span style={{ fontSize: '1.1rem', fontWeight: 800, color: '#38bdf8' }}>{projectTelemetry.totalClips}</span>
+                  <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>Clips</span>
+                </div>
+              </div>
+
+              {/* Stat 2: Total Duration */}
+              <div style={{ background: '#12151b', padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <span style={{ fontSize: '0.68rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>⏱️ Total Footage Runtime</span>
+                <div style={{ fontSize: '1.3rem', fontWeight: 900, fontFamily: 'monospace', color: '#fbbf24' }}>
+                  {projectTelemetry.totalDurationStr}
+                </div>
+              </div>
+
+              {/* Stat 3: Master Storage */}
+              <div style={{ background: '#12151b', padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <span style={{ fontSize: '0.68rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>💾 Ingested Master Storage</span>
+                <div style={{ fontSize: '1.3rem', fontWeight: 900, color: '#a855f7' }}>
+                  {projectTelemetry.totalSizeStr}
+                </div>
+              </div>
+
+              {/* Stat 4: Proxy Completion */}
+              <div style={{ background: '#12151b', padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.68rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>⚡ Proxy Readiness</span>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 800, color: projectTelemetry.proxyPercent === 100 ? '#4ade80' : '#38bdf8' }}>
+                    {projectTelemetry.proxyReadyCount}/{projectTelemetry.totalClips} ({projectTelemetry.proxyPercent}%)
+                  </span>
+                </div>
+                <div style={{ width: '100%', height: '6px', background: '#262626', borderRadius: '3px', overflow: 'hidden' }}>
+                  <div style={{ width: `${projectTelemetry.proxyPercent}%`, height: '100%', background: projectTelemetry.proxyPercent === 100 ? '#22c55e' : 'linear-gradient(90deg, #38bdf8, #818cf8)', transition: 'width 0.3s ease' }} />
+                </div>
+              </div>
+
+              {/* Stat 5: Rating & Sync Status */}
+              <div style={{ background: '#12151b', padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <span style={{ fontSize: '0.68rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>🎯 Editorial Selection</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span style={{ fontSize: '0.82rem', color: '#4ade80', fontWeight: 700 }}>
+                    ⭐ {projectTelemetry.okTakesCount} OK Takes
+                  </span>
+                  <span style={{ fontSize: '0.8rem', color: '#64748b' }}>•</span>
+                  <span style={{ fontSize: '0.82rem', color: '#38bdf8', fontWeight: 700 }}>
+                    🎙️ {projectTelemetry.soundSyncCount} Synced
+                  </span>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
