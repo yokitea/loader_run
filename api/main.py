@@ -142,32 +142,47 @@ except ImportError as _ce_err:
 
 # ─── Runtime Edition Detection ───────────────────────────────────────────────
 def _detect_edition() -> str:
-    """Detect whether running as Studio or Pro based on app bundle name / native dir."""
-    # 1) Check executable/bundle path for 'Studio' in name
-    exe_path = sys.executable or ""
-    if "LoaderFlow Studio" in exe_path or "LoaderFlow Studio" in os.path.abspath(exe_path):
-        return "STUDIO"
-    # 2) Check MEIPASS (PyInstaller) for native/ decklink directory (Studio-only)
-    base = getattr(sys, '_MEIPASS', None) or get_base_path()
-    if os.path.isdir(os.path.join(base, 'native')):
-        return "STUDIO"
-    # 3) Check macOS app bundle name via CFBundleName
+    """Detect whether running as Studio or Pro.
+    start_app.py sets LOADERFLOW_EDITION env var before uvicorn starts,
+    so this is the authoritative source. Fallbacks exist for edge cases.
+    """
+    # 1) Env var set by start_app.py at launch (primary source of truth)
+    env_ed = os.environ.get('LOADERFLOW_EDITION', '').upper().strip()
+    if env_ed in ('STUDIO', 'PRO'):
+        return env_ed
+
+    # 2) Frozen PyInstaller: check executable name
+    if getattr(sys, 'frozen', False):
+        exe = os.path.basename(sys.executable) or ''
+        if 'Studio' in exe or 'studio' in exe:
+            return 'STUDIO'
+        # Check _MEIPASS for decklink (Studio-only), NOT just 'native/'
+        meipass = getattr(sys, '_MEIPASS', '')
+        if meipass and os.path.isdir(os.path.join(meipass, 'native', 'decklink')):
+            return 'STUDIO'
+        return 'PRO'
+
+    # 3) macOS app bundle CFBundleName
     try:
         import plistlib, pathlib
         bundle = pathlib.Path(sys.executable).parents[3]  # <App>.app
         plist_path = bundle / 'Contents' / 'Info.plist'
         if plist_path.exists():
             info = plistlib.loads(plist_path.read_bytes())
-            bundle_name = info.get('CFBundleName', '')
-            if 'Studio' in bundle_name:
-                return "STUDIO"
+            if 'Studio' in info.get('CFBundleName', ''):
+                return 'STUDIO'
     except Exception:
         pass
-    # 4) Env override (for dev mode)
-    env_ed = os.environ.get('LOADERFLOW_EDITION', '').upper()
-    if env_ed in ('STUDIO', 'PRO'):
-        return env_ed
-    return "PRO"
+
+    # 4) Dev mode sentinel file
+    try:
+        sentinel = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'EDITION_STUDIO')
+        if os.path.exists(sentinel):
+            return 'STUDIO'
+    except Exception:
+        pass
+
+    return 'PRO'
 
 APP_EDITION = _detect_edition()
 APP_VERSION = "1.1.0-Studio-Alpha" if APP_EDITION == "STUDIO" else "1.1.0"

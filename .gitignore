@@ -27,3 +27,4 @@ scratch/
 *.lib
 node_modules/
 venv_pdf/
+EDITION_STUDIO
