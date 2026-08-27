@@ -214,27 +214,161 @@ def export_cdl_file(cdl: CDLParams, output_path: str) -> str:
     return output_path
 
 
-# ─── .CUBE 3D LUT EXPORT ───
+# ─── .CUBE 3D LUT EXPORT (COMPOSITE SHOW LUT) ───
+
+def load_cube_lut(cube_path: str):
+    """
+    Parse a standard .cube 3D LUT file into a NumPy array of shape (S, S, S, 3).
+    Returns dict with {array, size, domain_min, domain_max} or None on error.
+    """
+    if not cube_path or not os.path.exists(cube_path):
+        return None
+    try:
+        import numpy as np
+        size = 33
+        data_points = []
+        domain_min = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        domain_max = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+
+        with open(cube_path, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split()
+                if parts[0].upper() == "LUT_3D_SIZE":
+                    size = int(parts[1])
+                elif parts[0].upper() == "DOMAIN_MIN":
+                    domain_min = np.array([float(x) for x in parts[1:4]], dtype=np.float32)
+                elif parts[0].upper() == "DOMAIN_MAX":
+                    domain_max = np.array([float(x) for x in parts[1:4]], dtype=np.float32)
+                elif parts[0].upper() in ("TITLE", "LUT_1D_SIZE", "LUT_1D_INPUT_RANGE"):
+                    continue
+                elif len(parts) >= 3:
+                    try:
+                        r, g, b = float(parts[0]), float(parts[1]), float(parts[2])
+                        data_points.append((r, g, b))
+                    except ValueError:
+                        continue
+
+        if len(data_points) == size * size * size:
+            lut_array = np.array(data_points, dtype=np.float32).reshape((size, size, size, 3))
+            return {
+                "array": lut_array,
+                "size": size,
+                "domain_min": domain_min,
+                "domain_max": domain_max
+            }
+    except Exception as e:
+        print(f"[Warning] Failed to load .cube LUT {cube_path}: {e}")
+    return None
+
+
+def sample_lut3d_np(lut_info: dict, rgb_coords: "np.ndarray") -> "np.ndarray":
+    """
+    Trilinear interpolation for an array of RGB coordinates shaped (N, 3) in [0, 1].
+    Returns interpolated RGB array shaped (N, 3).
+    """
+    import numpy as np
+    lut = lut_info["array"]
+    size = lut_info["size"]
+    d_min = lut_info["domain_min"]
+    d_max = lut_info["domain_max"]
+
+    # Normalize coords to [0, size - 1]
+    norm_coords = (rgb_coords - d_min) / (d_max - d_min + 1e-7)
+    norm_coords = np.clip(norm_coords, 0.0, 1.0) * (size - 1)
+
+    r = norm_coords[:, 0]
+    g = norm_coords[:, 1]
+    b = norm_coords[:, 2]
+
+    r0 = np.floor(r).astype(np.int32)
+    r1 = np.clip(r0 + 1, 0, size - 1)
+    g0 = np.floor(g).astype(np.int32)
+    g1 = np.clip(g0 + 1, 0, size - 1)
+    b0 = np.floor(b).astype(np.int32)
+    b1 = np.clip(b0 + 1, 0, size - 1)
+
+    dr = (r - r0)[:, np.newaxis]
+    dg = (g - g0)[:, np.newaxis]
+    db = (b - b0)[:, np.newaxis]
+
+    c000 = lut[r0, g0, b0]
+    c001 = lut[r0, g0, b1]
+    c010 = lut[r0, g1, b0]
+    c011 = lut[r0, g1, b1]
+    c100 = lut[r1, g0, b0]
+    c101 = lut[r1, g0, b1]
+    c110 = lut[r1, g1, b0]
+    c111 = lut[r1, g1, b1]
+
+    # Interpolate B
+    c00 = c000 * (1.0 - db) + c001 * db
+    c01 = c010 * (1.0 - db) + c011 * db
+    c10 = c100 * (1.0 - db) + c101 * db
+    c11 = c110 * (1.0 - db) + c111 * db
+
+    # Interpolate G
+    c0 = c00 * (1.0 - dg) + c01 * dg
+    c1 = c10 * (1.0 - dg) + c11 * dg
+
+    # Interpolate R
+    out = c0 * (1.0 - dr) + c1 * dr
+    return out
+
 
 def generate_cube_3d(cdl: CDLParams, size: int = 33) -> List[Tuple[float, float, float]]:
     """
-    Generate a 3D LUT table by applying CDL to each lattice point.
-    Returns list of (R, G, B) output values in .cube file order
+    Generate an all-in-one Show 3D LUT table by composite-evaluating:
+    1. Base Technical 3D LUT (if custom_lut_path is specified, with custom_lut_mix)
+    2. ASC CDL & Primary corrections (Exposure EV, Contrast, Lift/Gamma/Gain, Saturation, Temp/Tint)
+    
+    Returns list of (R, G, B) output values in standard .cube file order
     (B-fastest, G-medium, R-slowest iteration).
-
-    size: lattice size (17, 33, or 65 — 33 is standard for Resolve)
     """
-    lut = []
-    step = 1.0 / (size - 1)
-    for r_i in range(size):
-        for g_i in range(size):
-            for b_i in range(size):
-                r_in = r_i * step
-                g_in = g_i * step
-                b_in = b_i * step
-                r_out, g_out, b_out = apply_cdl_rgb(r_in, g_in, b_in, cdl)
-                lut.append((r_out, g_out, b_out))
-    return lut
+    try:
+        import numpy as np
+        grid = np.linspace(0.0, 1.0, size, dtype=np.float32)
+        R, G, B = np.meshgrid(grid, grid, grid, indexing='ij')
+        rgb_coords = np.stack([R.reshape(-1), G.reshape(-1), B.reshape(-1)], axis=-1)
+
+        # Step 1: Base Technical 3D LUT interpolation (e.g. S-Log3 -> Rec.709)
+        base_lut_info = None
+        if cdl.custom_lut_path and os.path.exists(cdl.custom_lut_path):
+            base_lut_info = load_cube_lut(cdl.custom_lut_path)
+
+        if base_lut_info is not None:
+            sampled_base = sample_lut3d_np(base_lut_info, rgb_coords)
+            mix = max(0.0, min(1.0, float(cdl.custom_lut_mix)))
+            if mix < 1.0:
+                working_rgb = (1.0 - mix) * rgb_coords + mix * sampled_base
+            else:
+                working_rgb = sampled_base
+        else:
+            working_rgb = rgb_coords
+
+        # Step 2: Apply ASC CDL & Primaries
+        lut = []
+        for i in range(len(working_rgb)):
+            r_in, g_in, b_in = float(working_rgb[i, 0]), float(working_rgb[i, 1]), float(working_rgb[i, 2])
+            r_out, g_out, b_out = apply_cdl_rgb(r_in, g_in, b_in, cdl)
+            lut.append((r_out, g_out, b_out))
+        return lut
+    except Exception as e:
+        print(f"[Warning] NumPy 3D LUT generator fallback: {e}")
+        # Pure Python Fallback
+        lut = []
+        step = 1.0 / (size - 1)
+        for r_i in range(size):
+            for g_i in range(size):
+                for b_i in range(size):
+                    r_in = r_i * step
+                    g_in = g_i * step
+                    b_in = b_i * step
+                    r_out, g_out, b_out = apply_cdl_rgb(r_in, g_in, b_in, cdl)
+                    lut.append((r_out, g_out, b_out))
+        return lut
 
 
 def export_cube_file(cdl: CDLParams, output_path: str, size: int = 33) -> str:
@@ -252,6 +386,7 @@ def export_cube_file(cdl: CDLParams, output_path: str, size: int = 33) -> str:
         f"# Offset: {cdl.offset[0]:.4f} {cdl.offset[1]:.4f} {cdl.offset[2]:.4f}",
         f"# Power:  {cdl.power[0]:.4f} {cdl.power[1]:.4f} {cdl.power[2]:.4f}",
         f"# Saturation: {cdl.saturation:.4f}",
+        f"# Base LUT: {cdl.custom_lut_name or 'None'}",
         f"LUT_3D_SIZE {size}",
         "DOMAIN_MIN 0.0 0.0 0.0",
         "DOMAIN_MAX 1.0 1.0 1.0",

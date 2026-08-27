@@ -354,21 +354,36 @@ async def color_lut_export_cube(body: CDLExportRequest):
     if not _COLOR_ENGINE_AVAILABLE:
         raise HTTPException(status_code=503, detail="Color Engine module not available")
     try:
-        size = body.lut_size if body.lut_size in (17, 33, 65) else 33
+        # Resolve custom base 3D LUT path if present
+        resolved_lut_path = body.custom_lut_path
+        if not resolved_lut_path and body.custom_lut_name:
+            lib_dir = get_lut_library_dir()
+            cand = os.path.join(lib_dir, body.custom_lut_name)
+            if os.path.exists(cand):
+                resolved_lut_path = cand
+            else:
+                root_proj = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                bundled_cand = os.path.join(root_proj, "frontend", "public", "luts", body.custom_lut_name)
+                if os.path.exists(bundled_cand):
+                    resolved_lut_path = bundled_cand
+
         cdl = CDLParams(
-            slope       = tuple(body.slope or [1.0, 1.0, 1.0]),
-            offset      = tuple(body.offset or [0.0, 0.0, 0.0]),
-            power       = tuple(body.power or [1.0, 1.0, 1.0]),
-            saturation  = body.saturation if body.saturation is not None else 1.0,
-            exposure    = body.exposure if body.exposure is not None else 0.0,
-            contrast    = body.contrast if body.contrast is not None else 1.0,
-            pivot       = body.pivot if body.pivot is not None else 0.18,
-            temperature = body.temperature if body.temperature is not None else 0.0,
-            tint        = body.tint if body.tint is not None else 0.0,
-            highlights  = body.highlights if body.highlights is not None else 0.0,
-            shadows     = body.shadows if body.shadows is not None else 0.0,
-            clip_name   = body.clip_name or body.clip_id,
-            log_format  = body.log_format or "",
+            slope           = tuple(body.slope or [1.0, 1.0, 1.0]),
+            offset          = tuple(body.offset or [0.0, 0.0, 0.0]),
+            power           = tuple(body.power or [1.0, 1.0, 1.0]),
+            saturation      = body.saturation if body.saturation is not None else 1.0,
+            exposure        = body.exposure if body.exposure is not None else 0.0,
+            contrast        = body.contrast if body.contrast is not None else 1.0,
+            pivot           = body.pivot if body.pivot is not None else 0.18,
+            temperature     = body.temperature if body.temperature is not None else 0.0,
+            tint            = body.tint if body.tint is not None else 0.0,
+            highlights      = body.highlights if body.highlights is not None else 0.0,
+            shadows         = body.shadows if body.shadows is not None else 0.0,
+            clip_name       = body.clip_name or body.clip_id,
+            log_format      = body.log_format or "",
+            custom_lut_name = body.custom_lut_name,
+            custom_lut_path = resolved_lut_path,
+            custom_lut_mix  = body.custom_lut_mix if body.custom_lut_mix is not None else 1.0,
         )
         safe_name = (body.clip_name or body.clip_id).replace("/", "_").replace(" ", "_")
         out_path = os.path.join(body.dest_dir, "cdl_exports", f"{safe_name}_{size}pt.cube")
