@@ -224,36 +224,92 @@ def is_1d_lut(lut_path):
 
 
 def clean_ffmpeg_lut(lut_path, dest_dir=None):
-    if not lut_path:
+    if not lut_path or str(lut_path).strip() in ("", "none", "null", "undefined"):
         return None
-    # Resolve relative LUT path
-    if not os.path.isabs(lut_path):
+        
+    p = str(lut_path).strip()
+    resolved_path = None
+    
+    # 1. Absolute path check
+    if os.path.isabs(p) and os.path.exists(p):
+        resolved_path = p
+        
+    # 2. Check dest_dir / project folder
+    if not resolved_path and dest_dir:
+        for cand in [
+            os.path.join(dest_dir, p),
+            os.path.join(dest_dir, f"{p}.cube"),
+            os.path.join(dest_dir, "LUTs", p),
+            os.path.join(dest_dir, "LUTs", f"{p}.cube"),
+            os.path.join(dest_dir, "cdl_exports", p),
+            os.path.join(dest_dir, "cdl_exports", f"{p}.cube"),
+        ]:
+            if os.path.exists(cand):
+                resolved_path = cand
+                break
+                
+    # 3. Check LoaderFlow_LUTs library dir
+    if not resolved_path:
         luts_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs") if sys.platform.startswith("darwin") else os.path.expanduser("~/Videos/LoaderFlow_LUTs")
-        cand1 = os.path.join(luts_dir, lut_path)
-        if os.path.exists(cand1):
-            lut_path = cand1
-        elif dest_dir:
-            cand2 = os.path.join(dest_dir, lut_path)
-            cand3 = os.path.join(dest_dir, "LUTs", lut_path)
-            if os.path.exists(cand2):
-                lut_path = cand2
-            elif os.path.exists(cand3):
-                lut_path = cand3
+        for cand in [
+            os.path.join(luts_dir, p),
+            os.path.join(luts_dir, f"{p}.cube"),
+            os.path.join(luts_dir, "Custom", p),
+            os.path.join(luts_dir, "Custom", f"{p}.cube"),
+            os.path.join(luts_dir, "Custom", "User_Graded", p),
+            os.path.join(luts_dir, "Custom", "User_Graded", f"{p}.cube"),
+        ]:
+            if os.path.exists(cand):
+                resolved_path = cand
+                break
+                
+        # 4. Search recursively by filename or basename with .cube
+        if not resolved_path and os.path.exists(luts_dir):
+            base = os.path.basename(p)
+            base_cube = base if base.lower().endswith(".cube") else f"{base}.cube"
+            for root, _, files in os.walk(luts_dir):
+                if base in files:
+                    resolved_path = os.path.join(root, base)
+                    break
+                elif base_cube in files:
+                    resolved_path = os.path.join(root, base_cube)
+                    break
 
-    if not os.path.exists(lut_path):
+    # 5. Check bundled luts in app bundle / repo
+    if not resolved_path:
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        base = os.path.basename(p)
+        base_cube = base if base.lower().endswith(".cube") else f"{base}.cube"
+        for bundled_root in [
+            os.path.join(repo_root, "frontend", "public", "luts"),
+            getattr(sys, "_MEIPASS", "") and os.path.join(sys._MEIPASS, "frontend", "dist", "luts"),
+            os.path.join(os.path.dirname(sys.executable), "frontend", "dist", "luts"),
+            os.path.join(os.path.dirname(sys.executable), "..", "Resources", "frontend", "dist", "luts"),
+        ]:
+            if bundled_root and os.path.exists(bundled_root):
+                for root, _, files in os.walk(bundled_root):
+                    if base in files:
+                        resolved_path = os.path.join(root, base)
+                        break
+                    elif base_cube in files:
+                        resolved_path = os.path.join(root, base_cube)
+                        break
+                if resolved_path:
+                    break
+
+    if not resolved_path or not os.path.exists(resolved_path):
         return None
+
     try:
         import uuid
         import tempfile
-        base_name, ext = os.path.splitext(os.path.basename(lut_path))
+        base_name, ext = os.path.splitext(os.path.basename(resolved_path))
         if not ext:
             ext = ".cube"
         clean_path = os.path.join(tempfile.gettempdir(), f"{base_name}_cleaned_{uuid.uuid4().hex[:6]}{ext}")
-        with open(lut_path, 'r', encoding='utf-8', errors='ignore') as f_in:
+        with open(resolved_path, 'r', encoding='utf-8', errors='ignore') as f_in:
             with open(clean_path, 'w', encoding='utf-8') as f_out:
                 for line in f_in:
-                    # FFmpeg lut3d / lut1d chokes on these headers exported by DaVinci Resolve in .cube files
-                    # Keep LUT_3D_SIZE and LUT_1D_SIZE intact!
                     stripped = line.strip()
                     if ext == ".cube" and (stripped.startswith("LUT_3D_INPUT_RANGE") or stripped.startswith("LUT_1D_INPUT_RANGE") or stripped.startswith("TITLE")):
                         f_out.write(f"# {line}")
@@ -261,8 +317,8 @@ def clean_ffmpeg_lut(lut_path, dest_dir=None):
                         f_out.write(line)
         return clean_path
     except Exception as e:
-        print(f"Warning: Failed to clean LUT {lut_path}: {e}")
-        return lut_path
+        print(f"Warning: Failed to clean LUT {resolved_path}: {e}")
+        return resolved_path
 
 
 def setup_uuid_for_clips(clips):
