@@ -372,7 +372,7 @@ def main():
         "--hidden-import", "rsa.key",
         "--hidden-import", "rsa.pkcs1",
         "--hidden-import", "rsa.common",
-    ]
+    ])
     
     if sys.platform.startswith("darwin"):
         cmd.extend(["--codesign-identity", "-", "--osx-entitlements-file", entitlements_path])
