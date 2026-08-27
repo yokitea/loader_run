@@ -267,10 +267,11 @@ def load_cube_lut(cube_path: str):
 def sample_lut3d_np(lut_info: dict, rgb_coords: "np.ndarray") -> "np.ndarray":
     """
     Trilinear interpolation for an array of RGB coordinates shaped (N, 3) in [0, 1].
+    Standard .cube format stores data with B slowest (axis 0), G medium (axis 1), R fastest (axis 2).
     Returns interpolated RGB array shaped (N, 3).
     """
     import numpy as np
-    lut = lut_info["array"]
+    lut = lut_info["array"] # Shape: (size_B, size_G, size_R, 3)
     size = lut_info["size"]
     d_min = lut_info["domain_min"]
     d_max = lut_info["domain_max"]
@@ -294,80 +295,87 @@ def sample_lut3d_np(lut_info: dict, rgb_coords: "np.ndarray") -> "np.ndarray":
     dg = (g - g0)[:, np.newaxis]
     db = (b - b0)[:, np.newaxis]
 
-    c000 = lut[r0, g0, b0]
-    c001 = lut[r0, g0, b1]
-    c010 = lut[r0, g1, b0]
-    c011 = lut[r0, g1, b1]
-    c100 = lut[r1, g0, b0]
-    c101 = lut[r1, g0, b1]
-    c110 = lut[r1, g1, b0]
-    c111 = lut[r1, g1, b1]
+    # In array shape (B, G, R, 3):
+    c000 = lut[b0, g0, r0]
+    c001 = lut[b0, g0, r1]
+    c010 = lut[b0, g1, r0]
+    c011 = lut[b0, g1, r1]
+    c100 = lut[b1, g0, r0]
+    c101 = lut[b1, g0, r1]
+    c110 = lut[b1, g1, r0]
+    c111 = lut[b1, g1, r1]
 
-    # Interpolate B
-    c00 = c000 * (1.0 - db) + c001 * db
-    c01 = c010 * (1.0 - db) + c011 * db
-    c10 = c100 * (1.0 - db) + c101 * db
-    c11 = c110 * (1.0 - db) + c111 * db
+    # Interpolate along R
+    c00 = c000 * (1.0 - dr) + c001 * dr
+    c01 = c010 * (1.0 - dr) + c011 * dr
+    c10 = c100 * (1.0 - dr) + c101 * dr
+    c11 = c110 * (1.0 - dr) + c111 * dr
 
-    # Interpolate G
+    # Interpolate along G
     c0 = c00 * (1.0 - dg) + c01 * dg
     c1 = c10 * (1.0 - dg) + c11 * dg
 
-    # Interpolate R
-    out = c0 * (1.0 - dr) + c1 * dr
+    # Interpolate along B
+    out = c0 * (1.0 - db) + c1 * db
     return out
 
 
 def generate_cube_3d(cdl: CDLParams, size: int = 33) -> List[Tuple[float, float, float]]:
     """
-    Generate an all-in-one Show 3D LUT table by composite-evaluating:
-    1. Base Technical 3D LUT (if custom_lut_path is specified, with custom_lut_mix)
-    2. ASC CDL & Primary corrections (Exposure EV, Contrast, Lift/Gamma/Gain, Saturation, Temp/Tint)
+    Generate an all-in-one Show 3D LUT table matching the Live Inspector WebGL shader:
+    1. Apply ASC CDL & Primary corrections to RAW lattice coordinates
+    2. Sample Base Technical 3D LUT (if custom_lut_path is specified, with custom_lut_mix)
     
     Returns list of (R, G, B) output values in standard .cube file order
-    (B-fastest, G-medium, R-slowest iteration).
+    (R-fastest, G-medium, B-slowest iteration).
     """
     try:
         import numpy as np
         grid = np.linspace(0.0, 1.0, size, dtype=np.float32)
-        R, G, B = np.meshgrid(grid, grid, grid, indexing='ij')
-        rgb_coords = np.stack([R.reshape(-1), G.reshape(-1), B.reshape(-1)], axis=-1)
+        # In .cube format: B slowest, G medium, R fastest
+        B_grid, G_grid, R_grid = np.meshgrid(grid, grid, grid, indexing='ij')
+        rgb_coords = np.stack([R_grid.reshape(-1), G_grid.reshape(-1), B_grid.reshape(-1)], axis=-1)
 
-        # Step 1: Base Technical 3D LUT interpolation (e.g. S-Log3 -> Rec.709)
+        # Step 1: Apply ASC CDL & Primaries to RAW input signal
+        cdl_applied = np.zeros_like(rgb_coords)
+        for i in range(len(rgb_coords)):
+            r_in, g_in, b_in = float(rgb_coords[i, 0]), float(rgb_coords[i, 1]), float(rgb_coords[i, 2])
+            cdl_applied[i] = apply_cdl_rgb(r_in, g_in, b_in, cdl)
+
+        # Step 2: Base Technical 3D LUT interpolation (e.g. S-Log3 -> Rec.709, BMD Film -> Rec.709)
         base_lut_info = None
         if cdl.custom_lut_path and os.path.exists(cdl.custom_lut_path):
             base_lut_info = load_cube_lut(cdl.custom_lut_path)
 
         if base_lut_info is not None:
-            sampled_base = sample_lut3d_np(base_lut_info, rgb_coords)
+            sampled_base = sample_lut3d_np(base_lut_info, cdl_applied)
             mix = max(0.0, min(1.0, float(cdl.custom_lut_mix)))
             if mix < 1.0:
-                working_rgb = (1.0 - mix) * rgb_coords + mix * sampled_base
+                working_rgb = (1.0 - mix) * cdl_applied + mix * sampled_base
             else:
                 working_rgb = sampled_base
         else:
-            working_rgb = rgb_coords
+            working_rgb = cdl_applied
 
-        # Step 2: Apply ASC CDL & Primaries
-        lut = []
-        for i in range(len(working_rgb)):
-            r_in, g_in, b_in = float(working_rgb[i, 0]), float(working_rgb[i, 1]), float(working_rgb[i, 2])
-            r_out, g_out, b_out = apply_cdl_rgb(r_in, g_in, b_in, cdl)
-            lut.append((r_out, g_out, b_out))
+        lut = [(float(working_rgb[i, 0]), float(working_rgb[i, 1]), float(working_rgb[i, 2])) for i in range(len(working_rgb))]
         return lut
     except Exception as e:
         print(f"[Warning] NumPy 3D LUT generator fallback: {e}")
-        # Pure Python Fallback
+        # Pure Python Fallback (B slowest, G medium, R fastest)
+        base_lut_info = None
+        if cdl.custom_lut_path and os.path.exists(cdl.custom_lut_path):
+            base_lut_info = load_cube_lut(cdl.custom_lut_path)
+            
         lut = []
         step = 1.0 / (size - 1)
-        for r_i in range(size):
+        for b_i in range(size):
             for g_i in range(size):
-                for b_i in range(size):
+                for r_i in range(size):
                     r_in = r_i * step
                     g_in = g_i * step
                     b_in = b_i * step
-                    r_out, g_out, b_out = apply_cdl_rgb(r_in, g_in, b_in, cdl)
-                    lut.append((r_out, g_out, b_out))
+                    r_cdl, g_cdl, b_cdl = apply_cdl_rgb(r_in, g_in, b_in, cdl)
+                    lut.append((r_cdl, g_cdl, b_cdl))
         return lut
 
 
