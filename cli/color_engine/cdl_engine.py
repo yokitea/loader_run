@@ -256,6 +256,41 @@ def export_cube_file(cdl: CDLParams, output_path: str, size: int = 33) -> str:
     return output_path
 
 
+# ─── BLACKMAGIC RAW (.braw) .SIDECAR EXPORT ───
+
+def export_braw_sidecar_file(cdl: CDLParams, output_path: str, iso: int = 800, kelvin: int = 5600, tint: int = 0) -> str:
+    """
+    Write a standard Blackmagic RAW .sidecar JSON file.
+    Compatible with: DaVinci Resolve (Camera RAW tab auto-load), BRAW Player, Premiere BRAW plugin.
+    
+    Returns the path written.
+    """
+    final_kelvin = int(kelvin + (cdl.temperature * 2000.0))
+    final_kelvin = max(2000, min(50000, final_kelvin))
+    final_tint = int(tint + round(cdl.tint * 50.0))
+    final_tint = max(-50, min(50, final_tint))
+
+    sidecar_data = {
+        "schema_version": 1,
+        "clip_settings": {
+            "exposure": round(float(cdl.exposure), 4),
+            "white_balance_kelvin": final_kelvin,
+            "white_balance_tint": final_tint,
+            "iso": int(iso),
+            "color_space": "Blackmagic Design",
+            "gamma": "Blackmagic Design Film",
+            "highlight_recovery": 1 if cdl.highlights < -0.05 else 0,
+            "tone_curve_contrast": round(float(cdl.contrast), 4),
+            "tone_curve_saturation": round(float(cdl.saturation), 4)
+        }
+    }
+
+    os.makedirs(os.path.dirname(output_path) if os.path.dirname(output_path) else ".", exist_ok=True)
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(sidecar_data, f, indent=2)
+    return output_path
+
+
 # ─── SESSION LOOKS MANAGER ───
 
 def load_session_looks(dest_dir: str) -> dict:

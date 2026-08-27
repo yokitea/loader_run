@@ -1242,6 +1242,32 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
   };
 
+  const handleExportSidecar = async () => {
+    setExporting('sidecar');
+    setExportResult(null);
+    try {
+      const res = await fetch(`${API}/api/color/braw/export_sidecar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...buildCDLPayload(),
+          ingested_path: clip.ingested_path || '',
+          iso: clip.iso || 800,
+          kelvin: clip.kelvin || 5600
+        })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail);
+      setExportResult({ ok: true, msg: `BRAW .sidecar Exported: ${d.path}` });
+    } catch (err) {
+      setExportResult({ ok: false, msg: err.message });
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const isBraw = (clip.ingested_path || clip.name || '').toLowerCase().endsWith('.braw') || logFormat === 'bmd_gen5' || (clip.camera_model && clip.camera_model.toUpperCase().includes('BLACKMAGIC'));
+
   return (
     <div
       style={{
@@ -2154,6 +2180,29 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
         {/* Right: Export & Save Buttons */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {isBraw && (
+            <button
+              onClick={handleExportSidecar}
+              disabled={!!exporting}
+              style={{
+                padding: '0.5rem 1rem',
+                fontSize: '0.8rem',
+                fontWeight: 800,
+                borderRadius: '6px',
+                border: '1px solid #f97316',
+                background: 'rgba(249, 115, 22, 0.2)',
+                color: '#fb923c',
+                cursor: exporting ? 'not-allowed' : 'pointer',
+                opacity: exporting === 'sidecar' ? 0.6 : 1,
+                transition: 'all 0.15s',
+                boxShadow: '0 0 12px rgba(249, 115, 22, 0.3)'
+              }}
+              title="Generate Blackmagic RAW .sidecar metadata file beside RAW master for DaVinci Resolve auto-conforming"
+            >
+              {exporting === 'sidecar' ? '⏳ Exporting...' : '🎥 Export .sidecar'}
+            </button>
+          )}
+
           <button
             onClick={handleExportCDL}
             disabled={!!exporting}

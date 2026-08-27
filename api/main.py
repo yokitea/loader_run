@@ -132,7 +132,7 @@ try:
         get_supported_formats, ZONE_PALETTE
     )
     from cli.color_engine.cdl_engine import (
-        CDLParams, export_cdl_file, export_cube_file,
+        CDLParams, export_cdl_file, export_cube_file, export_braw_sidecar_file,
         load_session_looks, save_session_look, get_clip_look
     )
     _COLOR_ENGINE_AVAILABLE = True
@@ -329,6 +329,75 @@ async def color_lut_export_cube(body: CDLExportRequest):
     except Exception as e:
         logger.error(f"[ColorEngine] lut_export_cube error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+class BRAWExportRequest(BaseModel):
+    dest_dir: str
+    clip_id: str
+    clip_name: Optional[str] = ""
+    ingested_path: Optional[str] = ""
+    slope: Optional[List[float]] = [1.0, 1.0, 1.0]
+    offset: Optional[List[float]] = [0.0, 0.0, 0.0]
+    power: Optional[List[float]] = [1.0, 1.0, 1.0]
+    saturation: Optional[float] = 1.0
+    exposure: Optional[float] = 0.0
+    contrast: Optional[float] = 1.0
+    pivot: Optional[float] = 0.18
+    temperature: Optional[float] = 0.0
+    tint: Optional[float] = 0.0
+    highlights: Optional[float] = 0.0
+    shadows: Optional[float] = 0.0
+    log_format: Optional[str] = ""
+    iso: Optional[int] = 800
+    kelvin: Optional[int] = 5600
+
+@app.post("/api/color/braw/export_sidecar")
+async def color_braw_export_sidecar(body: BRAWExportRequest):
+    """
+    Generate and save a .sidecar file for Blackmagic RAW footage.
+    Places the .sidecar file both:
+    1. Directly beside the ingested RAW master (for automatic DaVinci Resolve Camera RAW conforming)
+    2. In dest_dir/cdl_exports/ for delivery handoff.
+    """
+    if not _COLOR_ENGINE_AVAILABLE:
+        raise HTTPException(status_code=503, detail="Color Engine module not available")
+    try:
+        cdl = CDLParams(
+            slope       = tuple(body.slope or [1.0, 1.0, 1.0]),
+            offset      = tuple(body.offset or [0.0, 0.0, 0.0]),
+            power       = tuple(body.power or [1.0, 1.0, 1.0]),
+            saturation  = body.saturation if body.saturation is not None else 1.0,
+            exposure    = body.exposure if body.exposure is not None else 0.0,
+            contrast    = body.contrast if body.contrast is not None else 1.0,
+            pivot       = body.pivot if body.pivot is not None else 0.18,
+            temperature = body.temperature if body.temperature is not None else 0.0,
+            tint        = body.tint if body.tint is not None else 0.0,
+            highlights  = body.highlights if body.highlights is not None else 0.0,
+            shadows     = body.shadows if body.shadows is not None else 0.0,
+            clip_name   = body.clip_name or body.clip_id,
+            log_format  = body.log_format or "bmd_gen5",
+        )
+        safe_name = (body.clip_name or body.clip_id).replace("/", "_").replace(" ", "_")
+        
+        written_paths = []
+        
+        # 1. Write next to master ingested RAW if path exists
+        if body.ingested_path and os.path.exists(body.ingested_path):
+            base_raw = os.path.splitext(body.ingested_path)[0]
+            raw_sidecar = f"{base_raw}.sidecar"
+            export_braw_sidecar_file(cdl, raw_sidecar, iso=body.iso or 800, kelvin=body.kelvin or 5600)
+            written_paths.append(raw_sidecar)
+            
+        # 2. Write to project cdl_exports directory
+        out_path = os.path.join(body.dest_dir, "cdl_exports", f"{safe_name}.sidecar")
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        export_braw_sidecar_file(cdl, out_path, iso=body.iso or 800, kelvin=body.kelvin or 5600)
+        written_paths.append(out_path)
+
+        return {"ok": True, "path": written_paths[0] if written_paths else out_path, "all_paths": written_paths}
+    except Exception as e:
+        logger.error(f"[ColorEngine] braw_export_sidecar error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 
 metadata_lock = threading.Lock()
