@@ -463,6 +463,7 @@ function App() {
   const [srcDir, setSrcDir] = useState(localStorage.getItem("srcDir") || "")
   const [srcDir2, setSrcDir2] = useState(localStorage.getItem("srcDir2") || "")
   const [destDir, setDestDir] = useState(localStorage.getItem("destDir") || "")
+  const [storageTelemetry, setStorageTelemetry] = useState(null)
   const [lutDir, setLutDir] = useState('')
   const [lut2Dir, setLut2Dir] = useState('')
   const [engine, setEngine] = useState('ffmpeg')
@@ -1401,6 +1402,26 @@ function App() {
     return (clips || []).filter(c => Boolean(c.sync_audio_path || c.synced_audio_path || c.audio_path)).length;
   }, [clips]);
 
+  const fetchStorageTelemetry = useCallback(async () => {
+    if (!destDir) {
+      setStorageTelemetry(null);
+      return;
+    }
+    try {
+      const res = await fetch(`http://127.0.0.1:8000/api/project/storage_telemetry?dest_dir=${encodeURIComponent(destDir)}`);
+      if (res.ok) {
+        const data = await res.json();
+        setStorageTelemetry(data);
+      }
+    } catch (e) {
+      console.warn("Storage telemetry error:", e);
+    }
+  }, [destDir]);
+
+  useEffect(() => {
+    fetchStorageTelemetry();
+  }, [destDir, clips, isCompleted, activeTab, fetchStorageTelemetry]);
+
   const projectTelemetry = useMemo(() => {
     if (!clips || clips.length === 0) {
       return {
@@ -1415,6 +1436,17 @@ function App() {
       };
     }
 
+    const parseBytes = (val) => {
+      if (typeof val === 'number') return val;
+      if (!val) return 0;
+      const str = String(val).trim().toUpperCase();
+      if (str.endsWith('TB')) return (parseFloat(str) || 0) * 1024 * 1024 * 1024 * 1024;
+      if (str.endsWith('GB')) return (parseFloat(str) || 0) * 1024 * 1024 * 1024;
+      if (str.endsWith('MB')) return (parseFloat(str) || 0) * 1024 * 1024;
+      if (str.endsWith('KB')) return (parseFloat(str) || 0) * 1024;
+      return parseFloat(str) || 0;
+    };
+
     const uniqueCards = Array.from(new Set(clips.map(c => c.card).filter(Boolean)));
     const totalClips = clips.length;
 
@@ -1428,7 +1460,7 @@ function App() {
       const dur = parseFloat(c.duration || c.duration_seconds) || 0;
       totalSeconds += dur;
 
-      const sz = parseFloat(c.size_bytes || c.size) || 0;
+      let sz = parseBytes(c.size_bytes) || parseBytes(c.size) || ((parseFloat(c.size_mb || c.file_size_mb) || 0) * 1024 * 1024);
       totalBytes += sz;
 
       if (c.proxy_path || c.proxy_path_symlink) {
@@ -3869,11 +3901,24 @@ function App() {
                 </div>
               </div>
 
-              {/* Stat 3: Master Storage */}
+              {/* Stat 3: Master Storage & Drive Capacity */}
               <div style={{ background: '#12151b', padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                 <span style={{ fontSize: '0.68rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>💾 Ingested Master Storage</span>
-                <div style={{ fontSize: '1.3rem', fontWeight: 900, color: '#a855f7' }}>
-                  {projectTelemetry.totalSizeStr}
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
+                  <span style={{ fontSize: '1.3rem', fontWeight: 900, color: '#a855f7' }}>
+                    {storageTelemetry?.raw_master_formatted || storageTelemetry?.project_total_formatted || projectTelemetry.totalSizeStr}
+                  </span>
+                  {storageTelemetry?.project_total_formatted && storageTelemetry.raw_master_formatted !== storageTelemetry.project_total_formatted && (
+                    <span style={{ fontSize: '0.72rem', color: '#64748b' }} title="Total Project Folder Size (RAW + Proxies + Audio + Stills)">
+                      (Tot: {storageTelemetry.project_total_formatted})
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: '0.68rem', color: '#94a3b8', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <HardDrive size={11} style={{ color: '#38bdf8' }} />
+                  <span>
+                    {storageTelemetry?.disk_free_formatted ? `Free: ${storageTelemetry.disk_free_formatted} / ${storageTelemetry.disk_total_formatted}` : "Scanning volume..."}
+                  </span>
                 </div>
               </div>
 
