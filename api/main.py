@@ -2997,9 +2997,19 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 if not embedded_lut_path:
                     c_brand = c.get("camera_brand")
                     c_log = c.get("log_profile")
-                    if not c_brand and input_path and is_arri_file(input_path):
-                        c_brand = "ARRI"
-                        c_log = "LOGC4"
+                    if not c_brand and input_path:
+                        if is_arri_file(input_path):
+                            c_brand = "ARRI"
+                            c_log = "LOGC4"
+                        else:
+                            try:
+                                from cli.ingest import detect_camera_brand_and_log
+                                probed_brand, probed_log = detect_camera_brand_and_log(input_path)
+                                if probed_brand:
+                                    c_brand = probed_brand
+                                    c_log = probed_log
+                            except Exception:
+                                pass
                     if c_brand:
                         auto_lut = find_auto_cst_lut(c_brand, c_log)
                         if auto_lut:

@@ -344,7 +344,15 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         vf_filters.append(f"{lut_filter_name}='{escaped_lut}'")
     elif auto_cst and not (is_r3d or is_braw or is_arri):
         brand = clip_info.get("camera_brand", "") if clip_info else ""
-        print(f"WARNING: No official LUT found for {brand}. Using inaccurate generic curve fallback. Please add official LUTs to LoaderFlow_LUTs folder.", file=sys.stderr)
+        if not brand and input_path:
+            try:
+                from cli.ingest import detect_camera_brand_and_log
+                detected_brand, _ = detect_camera_brand_and_log(input_path)
+                if detected_brand:
+                    brand = detected_brand
+            except Exception:
+                pass
+        print(f"WARNING: No official LUT found for {brand or 'Generic'}. Using inaccurate generic curve fallback. Please add official LUTs to LoaderFlow_LUTs folder.", file=sys.stderr)
         # Fallback pseudo-log to rec709 curve (use curves=m which correctly forces RGB conversion and avoids YUV chroma distortion that curves=all or eq causes on 10-bit DJI footage)
         vf_filters.append("curves=m='0/0.05 0.2/0.1 0.4/0.3 0.6/0.6 0.8/0.85 1/1'")
 
@@ -564,7 +572,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             stderr_thread.start()
             
             last_progress_time = time.time()
-            timeout_seconds = 30.0  # 30 seconds of no output from ffmpeg = timeout
+            timeout_seconds = 180.0  # 180 seconds of no output from ffmpeg = timeout (prevents premature kill on heavy 4K/6K/8K 60fps files)
             
             while True:
                 try:
