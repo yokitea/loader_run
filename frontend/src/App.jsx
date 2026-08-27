@@ -5353,17 +5353,60 @@ function App() {
                             >✕ Close</button>
                           </div>
                         ) : getClipThumbnailUrl(clip) ? (
-                          <div style={{ position: 'relative' }}>
+                          <div 
+                            style={{ position: 'relative', cursor: 'pointer', overflow: 'hidden', borderRadius: '4px' }}
+                            onClick={() => setColorInspectorClip(clip)}
+                            title="Click thumbnail to open Exposure, Scopes & CDL Inspector"
+                          >
                             <img 
                               src={getClipThumbnailUrl(clip)} 
                               alt={clip.name} 
                               className="clip-img" 
+                              style={{ transition: 'transform 0.2s ease', display: 'block' }}
+                              onMouseEnter={e => { e.currentTarget.style.transform = 'scale(1.03)'; }}
+                              onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1.0)'; }}
                               onError={(e) => {
                                 if (clip.ingest_still_path && !e.target.src.includes(encodeURIComponent(clip.ingest_still_path))) {
                                   e.target.src = `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.ingest_still_path)}`;
                                 }
                               }}
                             />
+                            <div style={{
+                              position: 'absolute',
+                              bottom: '6px',
+                              left: '6px',
+                              background: 'rgba(8, 10, 14, 0.85)',
+                              backdropFilter: 'blur(4px)',
+                              border: '1px solid rgba(255,255,255,0.15)',
+                              color: '#38bdf8',
+                              fontSize: '0.68rem',
+                              fontWeight: 700,
+                              padding: '2px 6px',
+                              borderRadius: '4px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              pointerEvents: 'none'
+                            }}>
+                              <span>🎨 Inspector</span>
+                            </div>
+                            {sessionLooks[clip.id || clip.name] && (
+                              <div style={{
+                                position: 'absolute',
+                                top: '6px',
+                                right: '6px',
+                                background: 'rgba(168, 85, 247, 0.9)',
+                                color: '#ffffff',
+                                fontSize: '0.65rem',
+                                fontWeight: 800,
+                                padding: '1px 6px',
+                                borderRadius: '3px',
+                                boxShadow: '0 2px 6px rgba(0,0,0,0.5)',
+                                pointerEvents: 'none'
+                              }}>
+                                ● CDL GRADED
+                              </div>
+                            )}
                           </div>
                         ) : clip.moved_to ? (
                           <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', color: '#64748b', background: '#0f172a', border: '1px dashed #334155' }}>
@@ -5407,7 +5450,7 @@ function App() {
                                 {clip.proxy_path || clip.proxy_path_symlink ? (
                                   <span style={{ 
                                     padding: '2px 6px', fontSize: '0.65rem', fontWeight: 800, 
-                                    background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', 
+                                    background: 'rgba(160, 185, 129, 0.15)', color: '#34d399', 
                                     border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: '3px',
                                     display: 'inline-flex', alignItems: 'center', gap: '4px',
                                     whiteSpace: 'nowrap'
@@ -5450,19 +5493,6 @@ function App() {
                                     setFloatingPreviewClip(clip);
                                   }}
                                 >🪟 Float</button>
-                                <button
-                                  className="btn btn-secondary"
-                                  title="Quick CDL Grade & Stop False Color Exposure Inspector"
-                                  style={{
-                                    padding: '0.2rem 0.5rem', fontSize: '0.75rem',
-                                    backgroundColor: sessionLooks[clip.id || clip.name] ? 'rgba(168, 85, 247, 0.2)' : '#1e293b',
-                                    border: sessionLooks[clip.id || clip.name] ? '1px solid rgba(168, 85, 247, 0.5)' : undefined,
-                                    color: sessionLooks[clip.id || clip.name] ? '#c084fc' : undefined,
-                                    opacity: (clip.lut1_still || clip.ingest_still_path || (clip.stills && (clip.stills.lut1 || clip.stills.log))) ? 1 : 0.35,
-                                    cursor: 'pointer'
-                                  }}
-                                  onClick={() => setColorInspectorClip(clip)}
-                                >🎨 Grade{sessionLooks[clip.id || clip.name] ? ' ●' : ''}</button>
                                 <button
                                   className="btn btn-danger"
                                   style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', backgroundColor: '#7f1d1d', color: '#fca5a5' }}
@@ -6046,17 +6076,60 @@ function App() {
                         >✕ Close</button>
                       </div>
                     ) : getClipThumbnailUrl(clip) ? (
-                      <div style={{ position: 'relative' }}>
+                      <div 
+                        style={{ position: 'relative', cursor: 'pointer', overflow: 'hidden', borderRadius: '4px' }}
+                        onClick={() => setColorInspectorClip(clip)}
+                        title="Click thumbnail to open Exposure, Scopes & CDL Inspector"
+                      >
                         <img 
                           src={getClipThumbnailUrl(clip)} 
                           alt={clip.name} 
                           className="clip-img" 
+                          style={{ transition: 'transform 0.2s ease', display: 'block' }}
+                          onMouseEnter={e => { e.currentTarget.style.transform = 'scale(1.03)'; }}
+                          onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1.0)'; }}
                           onError={(e) => {
                             if (clip.ingest_still_path && !e.target.src.includes(encodeURIComponent(clip.ingest_still_path))) {
                               e.target.src = `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.ingest_still_path)}`;
                             }
                           }}
                         />
+                        <div style={{
+                          position: 'absolute',
+                          bottom: '6px',
+                          left: '6px',
+                          background: 'rgba(8, 10, 14, 0.85)',
+                          backdropFilter: 'blur(4px)',
+                          border: '1px solid rgba(255,255,255,0.15)',
+                          color: '#38bdf8',
+                          fontSize: '0.65rem',
+                          fontWeight: 700,
+                          padding: '2px 5px',
+                          borderRadius: '4px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '3px',
+                          pointerEvents: 'none'
+                        }}>
+                          <span>🎨 Inspector</span>
+                        </div>
+                        {sessionLooks[clip.id || clip.name] && (
+                          <div style={{
+                            position: 'absolute',
+                            top: '6px',
+                            right: '6px',
+                            background: 'rgba(168, 85, 247, 0.9)',
+                            color: '#ffffff',
+                            fontSize: '0.62rem',
+                            fontWeight: 800,
+                            padding: '1px 5px',
+                            borderRadius: '3px',
+                            boxShadow: '0 2px 6px rgba(0,0,0,0.5)',
+                            pointerEvents: 'none'
+                          }}>
+                            ● CDL
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#333' }}>No Still</div>
