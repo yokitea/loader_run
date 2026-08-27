@@ -1422,7 +1422,7 @@ function App() {
 
   useEffect(() => {
     fetchStorageTelemetry();
-  }, [destDir, clips, isCompleted, activeTab, fetchStorageTelemetry]);
+  }, [destDir, clips, activeTab, fetchStorageTelemetry]);
 
   const projectTelemetry = useMemo(() => {
     if (!clips || clips.length === 0) {
