@@ -20,49 +20,76 @@ from dataclasses import dataclass, field
 
 @dataclass
 class CDLParams:
-    """ASC CDL Color Decision parameters. All channels are R, G, B tuples."""
-    slope:      Tuple[float, float, float] = (1.0, 1.0, 1.0)   # Gain / Highlights
-    offset:     Tuple[float, float, float] = (0.0, 0.0, 0.0)   # Lift / Blacks
-    power:      Tuple[float, float, float] = (1.0, 1.0, 1.0)   # Gamma / Midtones
-    saturation: float = 1.0                                      # Global saturation
-    clip_name:  str = ""
-    notes:      str = ""
-    log_format: str = ""
+    """ASC CDL & Primary Color Decision parameters."""
+    slope:       Tuple[float, float, float] = (1.0, 1.0, 1.0)   # Gain / Highlights
+    offset:      Tuple[float, float, float] = (0.0, 0.0, 0.0)   # Lift / Blacks
+    power:       Tuple[float, float, float] = (1.0, 1.0, 1.0)   # Gamma / Midtones
+    saturation:  float = 1.0                                      # Global saturation
+    exposure:    float = 0.0                                      # Stops / EV offset
+    contrast:    float = 1.0                                      # Contrast multiplier
+    pivot:       float = 0.18                                     # Contrast center
+    temperature: float = 0.0                                      # Kelvin warmth (-1 to 1)
+    tint:        float = 0.0                                      # Green/Magenta (-1 to 1)
+    highlights:  float = 0.0                                      # Soft rolloff (-1 to 1)
+    shadows:     float = 0.0                                      # Shadow lift (-1 to 1)
+    clip_name:   str = ""
+    notes:       str = ""
+    log_format:  str = ""
 
     def to_dict(self) -> dict:
         return {
-            "slope":      list(self.slope),
-            "offset":     list(self.offset),
-            "power":      list(self.power),
-            "saturation": self.saturation,
-            "clip_name":  self.clip_name,
-            "notes":      self.notes,
-            "log_format": self.log_format,
+            "slope":       list(self.slope),
+            "offset":      list(self.offset),
+            "power":       list(self.power),
+            "saturation":  self.saturation,
+            "exposure":    self.exposure,
+            "contrast":    self.contrast,
+            "pivot":       self.pivot,
+            "temperature": self.temperature,
+            "tint":        self.tint,
+            "highlights":  self.highlights,
+            "shadows":     self.shadows,
+            "clip_name":   self.clip_name,
+            "notes":       self.notes,
+            "log_format":  self.log_format,
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> "CDLParams":
         return cls(
-            slope      = tuple(d.get("slope",      [1.0, 1.0, 1.0])),
-            offset     = tuple(d.get("offset",     [0.0, 0.0, 0.0])),
-            power      = tuple(d.get("power",      [1.0, 1.0, 1.0])),
-            saturation = float(d.get("saturation", 1.0)),
-            clip_name  = d.get("clip_name", ""),
-            notes      = d.get("notes", ""),
-            log_format = d.get("log_format", ""),
+            slope       = tuple(d.get("slope",       [1.0, 1.0, 1.0])),
+            offset      = tuple(d.get("offset",      [0.0, 0.0, 0.0])),
+            power       = tuple(d.get("power",       [1.0, 1.0, 1.0])),
+            saturation  = float(d.get("saturation",  1.0)),
+            exposure    = float(d.get("exposure",    0.0)),
+            contrast    = float(d.get("contrast",    1.0)),
+            pivot       = float(d.get("pivot",       0.18)),
+            temperature = float(d.get("temperature", 0.0)),
+            tint        = float(d.get("tint",        0.0)),
+            highlights  = float(d.get("highlights",  0.0)),
+            shadows     = float(d.get("shadows",     0.0)),
+            clip_name   = d.get("clip_name", ""),
+            notes       = d.get("notes", ""),
+            log_format  = d.get("log_format", ""),
         )
 
     def is_neutral(self) -> bool:
         """Returns True if all params are at default (no grade applied)."""
         return (
-            self.slope      == (1.0, 1.0, 1.0) and
-            self.offset     == (0.0, 0.0, 0.0) and
-            self.power      == (1.0, 1.0, 1.0) and
-            self.saturation == 1.0
+            self.slope       == (1.0, 1.0, 1.0) and
+            self.offset      == (0.0, 0.0, 0.0) and
+            self.power       == (1.0, 1.0, 1.0) and
+            self.saturation  == 1.0 and
+            self.exposure    == 0.0 and
+            self.contrast    == 1.0 and
+            self.temperature == 0.0 and
+            self.tint        == 0.0 and
+            self.highlights  == 0.0 and
+            self.shadows     == 0.0
         )
 
 
-# ─── ASC CDL MATH ───
+# ─── ASC CDL & PRIMARY MATH ───
 
 def _clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
     return max(lo, min(hi, v))
@@ -81,14 +108,55 @@ def apply_cdl_channel(v: float, slope: float, offset: float, power: float) -> fl
 
 def apply_cdl_rgb(r: float, g: float, b: float, cdl: CDLParams) -> Tuple[float, float, float]:
     """
-    Apply full ASC CDL (Slope, Offset, Power, Saturation) to an RGB pixel (normalized 0–1).
+    Apply full Primary corrections + ASC CDL (Slope, Offset, Power, Saturation) to an RGB pixel (normalized 0–1).
     """
-    # 1. SOP per channel
-    r2 = apply_cdl_channel(r, cdl.slope[0], cdl.offset[0], cdl.power[0])
-    g2 = apply_cdl_channel(g, cdl.slope[1], cdl.offset[1], cdl.power[1])
-    b2 = apply_cdl_channel(b, cdl.slope[2], cdl.offset[2], cdl.power[2])
+    # 1. White Balance: Temperature & Tint
+    if cdl.temperature != 0.0 or cdl.tint != 0.0:
+        r *= (1.0 + cdl.temperature * 0.4 + cdl.tint * 0.2)
+        g *= (1.0 - cdl.tint * 0.4)
+        b *= (1.0 - cdl.temperature * 0.4 + cdl.tint * 0.2)
+        r, g, b = _clamp(r), _clamp(g), _clamp(b)
 
-    # 2. Saturation: luma-weighted desaturation
+    # 2. Exposure (Stops)
+    if cdl.exposure != 0.0:
+        exp_mult = 2.0 ** cdl.exposure
+        r *= exp_mult
+        g *= exp_mult
+        b *= exp_mult
+
+    # 3. ASC CDL Slope & Offset
+    r2 = _clamp(r * cdl.slope[0] + cdl.offset[0])
+    g2 = _clamp(g * cdl.slope[1] + cdl.offset[1])
+    b2 = _clamp(b * cdl.slope[2] + cdl.offset[2])
+
+    # 4. Contrast around Pivot
+    if cdl.contrast != 1.0:
+        r2 = _clamp((r2 - cdl.pivot) * cdl.contrast + cdl.pivot)
+        g2 = _clamp((g2 - cdl.pivot) * cdl.contrast + cdl.pivot)
+        b2 = _clamp((b2 - cdl.pivot) * cdl.contrast + cdl.pivot)
+
+    # 5. ASC CDL Power (Gamma)
+    if cdl.power[0] != 1.0 and r2 > 0: r2 = r2 ** cdl.power[0]
+    if cdl.power[1] != 1.0 and g2 > 0: g2 = g2 ** cdl.power[1]
+    if cdl.power[2] != 1.0 and b2 > 0: b2 = b2 ** cdl.power[2]
+    r2, g2, b2 = _clamp(r2), _clamp(g2), _clamp(b2)
+
+    # 6. Highlights / Shadows recovery
+    if cdl.shadows != 0.0:
+        l = (r2 + g2 + b2) / 3.0
+        mask = max(0.0, 1.0 - (l / 0.4))
+        r2 += cdl.shadows * 0.2 * mask
+        g2 += cdl.shadows * 0.2 * mask
+        b2 += cdl.shadows * 0.2 * mask
+    if cdl.highlights != 0.0:
+        l = (r2 + g2 + b2) / 3.0
+        mask = max(0.0, (l - 0.6) / 0.4)
+        r2 += cdl.highlights * 0.2 * mask
+        g2 += cdl.highlights * 0.2 * mask
+        b2 += cdl.highlights * 0.2 * mask
+    r2, g2, b2 = _clamp(r2), _clamp(g2), _clamp(b2)
+
+    # 7. Saturation (Rec.709 luma weighted)
     if cdl.saturation != 1.0:
         luma = 0.2126 * r2 + 0.7152 * g2 + 0.0722 * b2
         r2 = _clamp(luma + cdl.saturation * (r2 - luma))

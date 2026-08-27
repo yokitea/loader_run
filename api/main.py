@@ -171,6 +171,13 @@ class CDLSaveRequest(BaseModel):
     offset: Optional[List[float]] = [0.0, 0.0, 0.0]
     power: Optional[List[float]] = [1.0, 1.0, 1.0]
     saturation: Optional[float] = 1.0
+    exposure: Optional[float] = 0.0
+    contrast: Optional[float] = 1.0
+    pivot: Optional[float] = 0.18
+    temperature: Optional[float] = 0.0
+    tint: Optional[float] = 0.0
+    highlights: Optional[float] = 0.0
+    shadows: Optional[float] = 0.0
     log_format: Optional[str] = ""
     notes: Optional[str] = ""
 
@@ -182,6 +189,13 @@ class CDLExportRequest(BaseModel):
     offset: Optional[List[float]] = [0.0, 0.0, 0.0]
     power: Optional[List[float]] = [1.0, 1.0, 1.0]
     saturation: Optional[float] = 1.0
+    exposure: Optional[float] = 0.0
+    contrast: Optional[float] = 1.0
+    pivot: Optional[float] = 0.18
+    temperature: Optional[float] = 0.0
+    tint: Optional[float] = 0.0
+    highlights: Optional[float] = 0.0
+    shadows: Optional[float] = 0.0
     log_format: Optional[str] = ""
     lut_size: Optional[int] = 33   # 17, 33, or 65
 
@@ -232,13 +246,20 @@ async def color_cdl_save(body: CDLSaveRequest):
         raise HTTPException(status_code=503, detail="Color Engine module not available")
     try:
         cdl = CDLParams(
-            slope      = tuple(body.slope or [1.0, 1.0, 1.0]),
-            offset     = tuple(body.offset or [0.0, 0.0, 0.0]),
-            power      = tuple(body.power or [1.0, 1.0, 1.0]),
-            saturation = body.saturation or 1.0,
-            clip_name  = body.clip_name or body.clip_id,
-            log_format = body.log_format or "",
-            notes      = body.notes or "",
+            slope       = tuple(body.slope or [1.0, 1.0, 1.0]),
+            offset      = tuple(body.offset or [0.0, 0.0, 0.0]),
+            power       = tuple(body.power or [1.0, 1.0, 1.0]),
+            saturation  = body.saturation if body.saturation is not None else 1.0,
+            exposure    = body.exposure if body.exposure is not None else 0.0,
+            contrast    = body.contrast if body.contrast is not None else 1.0,
+            pivot       = body.pivot if body.pivot is not None else 0.18,
+            temperature = body.temperature if body.temperature is not None else 0.0,
+            tint        = body.tint if body.tint is not None else 0.0,
+            highlights  = body.highlights if body.highlights is not None else 0.0,
+            shadows     = body.shadows if body.shadows is not None else 0.0,
+            clip_name   = body.clip_name or body.clip_id,
+            log_format  = body.log_format or "",
+            notes       = body.notes or "",
         )
         ok = save_session_look(body.dest_dir, body.clip_id, cdl)
         if not ok:
@@ -255,12 +276,19 @@ async def color_cdl_export(body: CDLExportRequest):
         raise HTTPException(status_code=503, detail="Color Engine module not available")
     try:
         cdl = CDLParams(
-            slope      = tuple(body.slope or [1.0, 1.0, 1.0]),
-            offset     = tuple(body.offset or [0.0, 0.0, 0.0]),
-            power      = tuple(body.power or [1.0, 1.0, 1.0]),
-            saturation = body.saturation or 1.0,
-            clip_name  = body.clip_name or body.clip_id,
-            log_format = body.log_format or "",
+            slope       = tuple(body.slope or [1.0, 1.0, 1.0]),
+            offset      = tuple(body.offset or [0.0, 0.0, 0.0]),
+            power       = tuple(body.power or [1.0, 1.0, 1.0]),
+            saturation  = body.saturation if body.saturation is not None else 1.0,
+            exposure    = body.exposure if body.exposure is not None else 0.0,
+            contrast    = body.contrast if body.contrast is not None else 1.0,
+            pivot       = body.pivot if body.pivot is not None else 0.18,
+            temperature = body.temperature if body.temperature is not None else 0.0,
+            tint        = body.tint if body.tint is not None else 0.0,
+            highlights  = body.highlights if body.highlights is not None else 0.0,
+            shadows     = body.shadows if body.shadows is not None else 0.0,
+            clip_name   = body.clip_name or body.clip_id,
+            log_format  = body.log_format or "",
         )
         safe_name = (body.clip_name or body.clip_id).replace("/", "_").replace(" ", "_")
         out_path = os.path.join(body.dest_dir, "cdl_exports", f"{safe_name}.cdl")
@@ -279,12 +307,19 @@ async def color_lut_export_cube(body: CDLExportRequest):
     try:
         size = body.lut_size if body.lut_size in (17, 33, 65) else 33
         cdl = CDLParams(
-            slope      = tuple(body.slope or [1.0, 1.0, 1.0]),
-            offset     = tuple(body.offset or [0.0, 0.0, 0.0]),
-            power      = tuple(body.power or [1.0, 1.0, 1.0]),
-            saturation = body.saturation or 1.0,
-            clip_name  = body.clip_name or body.clip_id,
-            log_format = body.log_format or "",
+            slope       = tuple(body.slope or [1.0, 1.0, 1.0]),
+            offset      = tuple(body.offset or [0.0, 0.0, 0.0]),
+            power       = tuple(body.power or [1.0, 1.0, 1.0]),
+            saturation  = body.saturation if body.saturation is not None else 1.0,
+            exposure    = body.exposure if body.exposure is not None else 0.0,
+            contrast    = body.contrast if body.contrast is not None else 1.0,
+            pivot       = body.pivot if body.pivot is not None else 0.18,
+            temperature = body.temperature if body.temperature is not None else 0.0,
+            tint        = body.tint if body.tint is not None else 0.0,
+            highlights  = body.highlights if body.highlights is not None else 0.0,
+            shadows     = body.shadows if body.shadows is not None else 0.0,
+            clip_name   = body.clip_name or body.clip_id,
+            log_format  = body.log_format or "",
         )
         safe_name = (body.clip_name or body.clip_id).replace("/", "_").replace(" ", "_")
         out_path = os.path.join(body.dest_dir, "cdl_exports", f"{safe_name}_{size}pt.cube")

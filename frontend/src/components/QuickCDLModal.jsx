@@ -23,7 +23,7 @@ const LOG_FORMAT_INDEX = {
   'canon_clog3': 6,
 };
 
-// ─── WebGL Shaders for 60fps Real-Time ASC CDL & False Color ───
+// ─── WebGL Shaders for 60fps Real-Time ASC CDL, Primaries & False Color ───
 const VS_SOURCE = `
 attribute vec2 a_position;
 attribute vec2 a_texCoord;
@@ -38,11 +38,23 @@ const FS_SOURCE = `
 precision highp float;
 varying vec2 v_texCoord;
 uniform sampler2D u_image;
-uniform vec3 u_slope;
-uniform vec3 u_offset;
-uniform vec3 u_power;
-uniform float u_saturation;
-uniform int u_viewMode; // 0: Normal CDL, 1: LOG, 2: False Color
+
+// Primary Controls
+uniform float u_exposure;     // EV stops (-4.0 to +4.0)
+uniform float u_contrast;     // Contrast multiplier (1.0 = normal)
+uniform float u_pivot;        // Contrast center (default 0.18)
+uniform float u_temperature;  // Kelvin warmth (-1.0 to +1.0)
+uniform float u_tint;         // Green/Magenta (-1.0 to +1.0)
+uniform float u_highlights;   // Soft rolloff (-1.0 to +1.0)
+uniform float u_shadows;      // Shadow lift (-1.0 to +1.0)
+
+// ASC CDL SOP
+uniform vec3 u_slope;         // Gain
+uniform vec3 u_offset;        // Lift
+uniform vec3 u_power;         // Gamma
+uniform float u_saturation;   // Global Saturation
+
+uniform int u_viewMode;       // 0: Normal CDL, 1: LOG, 2: False Color
 uniform int u_logFormat;
 uniform int u_bypass;
 
@@ -73,7 +85,7 @@ float decodeLog(float v, int fmt) {
     }
     if (fmt == 5 || fmt == 6) { // Canon C-Log2 / C-Log3
         if (v < 0.09286) return max(0.0, -(pow(10.0, (0.09286 - v) / 0.24136)) * 0.135529 + 0.135529);
-        return max(0.0, (pow(10.0, (v - 0.09286) / 0.24136)) * 0.135529 - 0.135529);
+        return max(0.0, (pow(10.0, (v - 0.24136)) * 0.135529 - 0.135529));
     }
     return v;
 }
@@ -95,17 +107,48 @@ void main() {
     vec3 cdl = color.rgb;
 
     if (u_bypass == 0 && u_viewMode != 1) {
-        // 1. Slope & Offset
-        cdl = cdl * u_slope + u_offset;
-        cdl = clamp(cdl, 0.0, 1.0);
+        // 1. White Balance: Temperature & Tint
+        if (u_temperature != 0.0 || u_tint != 0.0) {
+            cdl.r *= (1.0 + u_temperature * 0.4 + u_tint * 0.2);
+            cdl.g *= (1.0 - u_tint * 0.4);
+            cdl.b *= (1.0 - u_temperature * 0.4 + u_tint * 0.2);
+            cdl = clamp(cdl, 0.0, 1.0);
+        }
 
-        // 2. Power (Gamma)
+        // 2. Exposure (Stops multiplier)
+        if (u_exposure != 0.0) {
+            cdl *= pow(2.0, u_exposure);
+        }
+
+        // 3. Slope & Offset
+        cdl = cdl * u_slope + u_offset;
+        cdl = max(vec3(0.0), cdl);
+
+        // 4. Contrast around Pivot
+        if (u_contrast != 1.0) {
+            cdl = (cdl - u_pivot) * u_contrast + u_pivot;
+            cdl = max(vec3(0.0), cdl);
+        }
+
+        // 5. Power (Gamma)
         if (u_power.r != 1.0 && cdl.r > 0.0) cdl.r = pow(cdl.r, u_power.r);
         if (u_power.g != 1.0 && cdl.g > 0.0) cdl.g = pow(cdl.g, u_power.g);
         if (u_power.b != 1.0 && cdl.b > 0.0) cdl.b = pow(cdl.b, u_power.b);
         cdl = clamp(cdl, 0.0, 1.0);
 
-        // 3. Saturation (Rec.709 luma weighted)
+        // 6. Highlights & Shadows Recovery
+        float avgLuma = (cdl.r + cdl.g + cdl.b) / 3.0;
+        if (u_shadows != 0.0) {
+            float sMask = max(0.0, 1.0 - (avgLuma / 0.4));
+            cdl += u_shadows * 0.2 * sMask;
+        }
+        if (u_highlights != 0.0) {
+            float hMask = max(0.0, (avgLuma - 0.6) / 0.4);
+            cdl += u_highlights * 0.2 * hMask;
+        }
+        cdl = clamp(cdl, 0.0, 1.0);
+
+        // 7. Saturation (Rec.709 luma weighted)
         if (u_saturation != 1.0) {
             float luma = 0.2126 * cdl.r + 0.7152 * cdl.g + 0.0722 * cdl.b;
             cdl = clamp(luma + u_saturation * (cdl - luma), 0.0, 1.0);
@@ -125,34 +168,208 @@ void main() {
 }
 `;
 
-function CDLSlider({ label, value, min, max, step, onChange, color = 'var(--accent)' }) {
+// ─── Interactive 3-Way Color Wheel Component ───
+function ColorWheel({ label, color, rgb, master, minMaster, maxMaster, stepMaster, onRGBChange, onMasterChange, onReset }) {
+  const wheelRef = useRef(null);
+  const isDragging = useRef(false);
+
+  // Convert RGB relative balance to X, Y coordinates inside the wheel
+  // Center is [0, 0], R is top-left, G is top-right, B is bottom
+  const r = rgb[0] - 1.0;
+  const g = rgb[1] - 1.0;
+  const b = rgb[2] - 1.0;
+
+  // Projection of RGB onto 2D plane:
+  // X = (G - R) * 0.866
+  // Y = B - (R + G) * 0.5
+  const posX = Math.max(-1, Math.min(1, (g - r) * 1.8));
+  const posY = Math.max(-1, Math.min(1, (b - (r + g) * 0.5) * 1.8));
+
+  const handlePointerDown = (e) => {
+    isDragging.current = true;
+    updatePuckFromEvent(e);
+    window.addEventListener('pointermove', updatePuckFromEvent);
+    window.addEventListener('pointerup', handlePointerUp);
+  };
+
+  const handlePointerUp = () => {
+    isDragging.current = false;
+    window.removeEventListener('pointermove', updatePuckFromEvent);
+    window.removeEventListener('pointerup', handlePointerUp);
+  };
+
+  const updatePuckFromEvent = (e) => {
+    if (!wheelRef.current) return;
+    const rect = wheelRef.current.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+    const radius = rect.width / 2;
+
+    let dx = (e.clientX - centerX) / radius;
+    let dy = (e.clientY - centerY) / radius;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+
+    if (dist > 1.0) {
+      dx /= dist;
+      dy /= dist;
+    }
+
+    // Convert (dx, dy) back to RGB tint shifts
+    // Angle in radians:
+    const angle = Math.atan2(dy, dx);
+    const intensity = Math.min(1.0, dist) * 0.35; // Maximum tint shift
+
+    const shiftR = -dx * 0.5 - dy * 0.5;
+    const shiftG =  dx * 0.5 - dy * 0.5;
+    const shiftB =  dy * 0.8;
+
+    const baseMaster = (rgb[0] + rgb[1] + rgb[2]) / 3.0;
+    const newR = Math.max(0, parseFloat((baseMaster + shiftR * intensity).toFixed(3)));
+    const newG = Math.max(0, parseFloat((baseMaster + shiftG * intensity).toFixed(3)));
+    const newB = Math.max(0, parseFloat((baseMaster + shiftB * intensity).toFixed(3)));
+
+    onRGBChange([newR, newG, newB]);
+  };
+
+  return (
+    <div style={{
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+      background: 'var(--card-bg)',
+      padding: '10px 8px',
+      borderRadius: '8px',
+      border: '1px solid var(--border-color)',
+      flex: 1,
+      minWidth: '100px'
+    }}>
+      {/* Title */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', marginBottom: '6px' }}>
+        <span style={{ fontSize: '0.72rem', fontWeight: 800, color, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+          {label}
+        </span>
+        <button
+          onClick={onReset}
+          style={{ fontSize: '0.65rem', background: 'none', border: 'none', color: '#64748b', cursor: 'pointer', padding: 0 }}
+          title="Reset this wheel to default"
+        >
+          ↺
+        </button>
+      </div>
+
+      {/* Wheel Disc */}
+      <div
+        ref={wheelRef}
+        onPointerDown={handlePointerDown}
+        onDoubleClick={onReset}
+        style={{
+          width: '90px',
+          height: '90px',
+          borderRadius: '50%',
+          background: 'radial-gradient(circle at center, #181d26 20%, transparent 68%), conic-gradient(from 90deg, #ff3b30, #ffcc00, #34c759, #00c7be, #007aff, #af52de, #ff2d55, #ff3b30)',
+          position: 'relative',
+          cursor: 'crosshair',
+          border: '1px solid rgba(255,255,255,0.12)',
+          boxShadow: 'inset 0 0 12px rgba(0,0,0,0.8), 0 4px 12px rgba(0,0,0,0.5)',
+          marginBottom: '8px'
+        }}
+      >
+        {/* Crosshair guidelines */}
+        <div style={{ position: 'absolute', top: '50%', left: '15%', right: '15%', height: '1px', background: 'rgba(255,255,255,0.15)', pointerEvents: 'none' }} />
+        <div style={{ position: 'absolute', left: '50%', top: '15%', bottom: '15%', width: '1px', background: 'rgba(255,255,255,0.15)', pointerEvents: 'none' }} />
+
+        {/* Center Origin Dot */}
+        <div style={{ position: 'absolute', top: '50%', left: '50%', width: '4px', height: '4px', background: 'rgba(255,255,255,0.3)', borderRadius: '50%', transform: 'translate(-50%, -50%)', pointerEvents: 'none' }} />
+
+        {/* Draggable Puck Indicator */}
+        <div
+          style={{
+            position: 'absolute',
+            top: `${50 + posY * 42}%`,
+            left: `${50 + posX * 42}%`,
+            width: '10px',
+            height: '10px',
+            borderRadius: '50%',
+            background: color,
+            border: '2px solid #ffffff',
+            boxShadow: '0 0 6px rgba(0,0,0,0.9), 0 0 4px ' + color,
+            transform: 'translate(-50%, -50%)',
+            pointerEvents: 'none'
+          }}
+        />
+      </div>
+
+      {/* Master Brightness Track */}
+      <div style={{ width: '100%', marginTop: '2px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '9px', color: '#64748b', marginBottom: '2px' }}>
+          <span>Master</span>
+          <span style={{ fontFamily: 'monospace', color: '#cbd5e1' }}>{Number(master).toFixed(2)}</span>
+        </div>
+        <input
+          type="range"
+          min={minMaster}
+          max={maxMaster}
+          step={stepMaster}
+          value={master}
+          onChange={e => onMasterChange(parseFloat(e.target.value))}
+          style={{
+            width: '100%',
+            height: '4px',
+            appearance: 'none',
+            background: '#2b3342',
+            borderRadius: '2px',
+            cursor: 'pointer',
+            outline: 'none',
+            border: 'none'
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function PrimarySlider({ label, value, min, max, step, defaultValue = 0, unit = '', color = 'var(--accent)', onChange, onReset }) {
   return (
     <div style={{ marginBottom: '8px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', color: '#94a3b8', marginBottom: '3px' }}>
-        <span style={{ fontWeight: 600 }}>{label}</span>
-        <input
-          type="number"
-          min={min}
-          max={max}
-          step={step}
-          value={value}
-          onChange={e => {
-            const v = parseFloat(e.target.value);
-            if (!isNaN(v)) onChange(v);
-          }}
-          style={{
-            width: '64px',
-            padding: '2px 4px',
-            fontSize: '11px',
-            fontFamily: 'monospace',
-            textAlign: 'right',
-            background: '#12151b',
-            border: '1px solid #334155',
-            borderRadius: '3px',
-            color: '#f8fafc',
-            outline: 'none'
-          }}
-        />
+        <span style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
+          {label}
+          {value !== defaultValue && (
+            <button
+              onClick={onReset}
+              style={{ fontSize: '9px', background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', padding: 0 }}
+              title="Reset to default"
+            >
+              ↺
+            </button>
+          )}
+        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
+          <input
+            type="number"
+            min={min}
+            max={max}
+            step={step}
+            value={value}
+            onChange={e => {
+              const v = parseFloat(e.target.value);
+              if (!isNaN(v)) onChange(v);
+            }}
+            style={{
+              width: '56px',
+              padding: '1px 4px',
+              fontSize: '11px',
+              fontFamily: 'monospace',
+              textAlign: 'right',
+              background: '#12151b',
+              border: '1px solid #334155',
+              borderRadius: '3px',
+              color: '#f8fafc',
+              outline: 'none'
+            }}
+          />
+          {unit && <span style={{ fontSize: '10px', color: '#64748b' }}>{unit}</span>}
+        </div>
       </div>
       <input
         type="range"
@@ -181,18 +398,30 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const [viewMode, setViewMode] = useState('lut1');
   const [bypass, setBypass] = useState(false);
 
+  // ─── Grading Panel Sub-Tab: 'wheels' | 'primaries' | 'numbers' ───
+  const [gradeTab, setGradeTab] = useState('wheels');
+
   // ─── Log Format ───
   const [formats, setFormats] = useState(FALLBACK_FORMATS);
   const [logFormat, setLogFormat] = useState('');
   const [logFormatDetected, setLogFormatDetected] = useState(false);
 
-  // ─── CDL Params ───
-  const [slope,      setSlope]      = useState([1.0, 1.0, 1.0]);
-  const [offset,     setOffset]     = useState([0.0, 0.0, 0.0]);
-  const [power,      setPower]      = useState([1.0, 1.0, 1.0]);
-  const [saturation, setSaturation] = useState(1.0);
-  const [notes,      setNotes]      = useState('');
-  const [isDirty,    setIsDirty]    = useState(false);
+  // ─── Primary Standard Color Correction Controls ───
+  const [exposure,    setExposure]    = useState(0.0);   // EV Stops (-4.0 to +4.0)
+  const [contrast,    setContrast]    = useState(1.0);   // Contrast (0.0 to 2.0)
+  const [pivot,       setPivot]       = useState(0.18);  // Pivot (0.0 to 1.0)
+  const [temperature, setTemperature] = useState(0.0);   // Kelvin (-1.0 to 1.0)
+  const [tint,        setTint]        = useState(0.0);   // Tint (-1.0 to 1.0)
+  const [highlights,  setHighlights]  = useState(0.0);   // Highlights (-1.0 to 1.0)
+  const [shadows,     setShadows]     = useState(0.0);   // Shadows (-1.0 to 1.0)
+  const [saturation,  setSaturation]  = useState(1.0);   // Saturation (0.0 to 2.0)
+
+  // ─── ASC CDL 3-Way Wheels / SOP ───
+  const [slope,  setSlope]  = useState([1.0, 1.0, 1.0]); // Gain
+  const [offset, setOffset] = useState([0.0, 0.0, 0.0]); // Lift
+  const [power,  setPower]  = useState([1.0, 1.0, 1.0]); // Gamma
+  const [notes,  setNotes]  = useState('');
+  const [isDirty, setIsDirty] = useState(false);
 
   // ─── EV Analysis ───
   const [analysis,     setAnalysis]     = useState(null);
@@ -270,6 +499,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             setOffset(look.offset || [0.0, 0.0, 0.0]);
             setPower(look.power || [1.0, 1.0, 1.0]);
             setSaturation(look.saturation ?? 1.0);
+            setExposure(look.exposure ?? 0.0);
+            setContrast(look.contrast ?? 1.0);
+            setPivot(look.pivot ?? 0.18);
+            setTemperature(look.temperature ?? 0.0);
+            setTint(look.tint ?? 0.0);
+            setHighlights(look.highlights ?? 0.0);
+            setShadows(look.shadows ?? 0.0);
             setNotes(look.notes || '');
             if (look.log_format) setLogFormat(look.log_format);
           }
@@ -291,7 +527,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
     glContextRef.current = gl;
 
-    // Compile Vertex Shader
     const vs = gl.createShader(gl.VERTEX_SHADER);
     gl.shaderSource(vs, VS_SOURCE);
     gl.compileShader(vs);
@@ -300,7 +535,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       return false;
     }
 
-    // Compile Fragment Shader
     const fs = gl.createShader(gl.FRAGMENT_SHADER);
     gl.shaderSource(fs, FS_SOURCE);
     gl.compileShader(fs);
@@ -309,7 +543,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       return false;
     }
 
-    // Link Program
     const program = gl.createProgram();
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
@@ -322,7 +555,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     gl.useProgram(program);
     glProgramRef.current = program;
 
-    // Setup Quad geometry
     const positionBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
@@ -338,7 +570,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     gl.enableVertexAttribArray(aPos);
     gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
 
-    // Setup Texture coordinates (flip Y for WebGL)
     const texCoordBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, texCoordBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
@@ -354,7 +585,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     gl.enableVertexAttribArray(aTex);
     gl.vertexAttribPointer(aTex, 2, gl.FLOAT, false, 0, 0);
 
-    // Create Texture
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -378,27 +608,27 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     gl.useProgram(program);
 
     // Update Uniforms
-    const uSlope = gl.getUniformLocation(program, 'u_slope');
-    const uOffset = gl.getUniformLocation(program, 'u_offset');
-    const uPower = gl.getUniformLocation(program, 'u_power');
-    const uSat = gl.getUniformLocation(program, 'u_saturation');
-    const uViewMode = gl.getUniformLocation(program, 'u_viewMode');
-    const uLogFormat = gl.getUniformLocation(program, 'u_logFormat');
-    const uBypass = gl.getUniformLocation(program, 'u_bypass');
+    gl.uniform1f(gl.getUniformLocation(program, 'u_exposure'), exposure);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_contrast'), contrast);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_pivot'), pivot);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_temperature'), temperature);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_tint'), tint);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_highlights'), highlights);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_shadows'), shadows);
 
-    gl.uniform3f(uSlope, slope[0], slope[1], slope[2]);
-    gl.uniform3f(uOffset, offset[0], offset[1], offset[2]);
-    gl.uniform3f(uPower, power[0], power[1], power[2]);
-    gl.uniform1f(uSat, saturation);
-    gl.uniform1i(uViewMode, viewMode === 'false_color' ? 2 : (viewMode === 'log' ? 1 : 0));
-    gl.uniform1i(uLogFormat, LOG_FORMAT_INDEX[logFormat] ?? 2);
-    gl.uniform1i(uBypass, bypass ? 1 : 0);
+    gl.uniform3f(gl.getUniformLocation(program, 'u_slope'), slope[0], slope[1], slope[2]);
+    gl.uniform3f(gl.getUniformLocation(program, 'u_offset'), offset[0], offset[1], offset[2]);
+    gl.uniform3f(gl.getUniformLocation(program, 'u_power'), power[0], power[1], power[2]);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_saturation'), saturation);
 
-    // Bind texture and draw
+    gl.uniform1i(gl.getUniformLocation(program, 'u_viewMode'), viewMode === 'false_color' ? 2 : (viewMode === 'log' ? 1 : 0));
+    gl.uniform1i(gl.getUniformLocation(program, 'u_logFormat'), LOG_FORMAT_INDEX[logFormat] ?? 2);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_bypass'), bypass ? 1 : 0);
+
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
-  }, [slope, offset, power, saturation, viewMode, logFormat, bypass]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, logFormat, bypass]);
 
   // ─── Load Image onto WebGL Texture ───
   useEffect(() => {
@@ -433,10 +663,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     img.src = stillUrl;
   }, [viewMode, clip]);
 
-  // ─── Re-render when parameters change ───
   useEffect(() => {
     renderWebGL();
-  }, [slope, offset, power, saturation, viewMode, logFormat, bypass, renderWebGL]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, logFormat, bypass, renderWebGL]);
 
   // ─── Keyboard Navigation ───
   useEffect(() => {
@@ -461,7 +690,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [slope, offset, power, saturation, notes, logFormat, destDir, clipId]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId]);
 
   // ─── Run EV analysis ───
   const runAnalysis = useCallback(async (forcedLogFormat) => {
@@ -497,23 +726,37 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   const markDirty = () => { setIsDirty(true); setSaveResult(null); setExportResult(null); };
 
-  const resetNeutral = () => {
+  const resetAllNeutral = () => {
+    setExposure(0.0);
+    setContrast(1.0);
+    setPivot(0.18);
+    setTemperature(0.0);
+    setTint(0.0);
+    setHighlights(0.0);
+    setShadows(0.0);
+    setSaturation(1.0);
     setSlope([1.0, 1.0, 1.0]);
     setOffset([0.0, 0.0, 0.0]);
     setPower([1.0, 1.0, 1.0]);
-    setSaturation(1.0);
     markDirty();
   };
 
   const buildCDLPayload = () => ({
-    dest_dir:   destDir,
-    clip_id:    clipId,
-    clip_name:  clip.name,
+    dest_dir:    destDir,
+    clip_id:     clipId,
+    clip_name:   clip.name,
+    exposure,
+    contrast,
+    pivot,
+    temperature,
+    tint,
+    highlights,
+    shadows,
     slope,
     offset,
     power,
     saturation,
-    log_format: logFormat,
+    log_format:  logFormat,
     notes,
   });
 
@@ -528,7 +771,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.detail);
-      setSaveResult({ ok: true, msg: 'CDL saved to session_looks.json' });
+      setSaveResult({ ok: true, msg: 'Grade & CDL saved to session_looks.json' });
       setIsDirty(false);
       if (onLookSaved) onLookSaved(clipId);
     } catch (err) {
@@ -727,7 +970,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               color: bypass ? '#fbbf24' : '#94a3b8',
               cursor: 'pointer'
             }}
-            title="Toggle Bypass CDL Grading [B]"
+            title="Toggle Bypass Grading [B]"
           >
             {bypass ? '👁️ UN-BYPASS' : '🚫 BYPASS [B]'}
           </button>
@@ -755,9 +998,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       {/* ─── Main Content Split (Full Height) ─── */}
       <div style={{ display: 'flex', flex: 1, overflow: 'hidden', minHeight: 0 }}>
 
-        {/* ─── Left Canvas Area (~70% Width) ─── */}
+        {/* ─── Left Canvas Area (~66% Width) ─── */}
         <div style={{
-          flex: '1 1 70%',
+          flex: '1 1 66%',
           display: 'flex',
           flexDirection: 'column',
           background: '#040507',
@@ -771,7 +1014,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            padding: '1.25rem',
+            padding: '1rem',
             overflow: 'hidden',
             position: 'relative'
           }}>
@@ -790,8 +1033,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             {/* In-Canvas HUD Badge */}
             <div style={{
               position: 'absolute',
-              top: '1.5rem',
-              left: '1.5rem',
+              top: '1.25rem',
+              left: '1.25rem',
               background: 'rgba(18, 21, 27, 0.85)',
               border: '1px solid rgba(255,255,255,0.1)',
               backdropFilter: 'blur(8px)',
@@ -805,7 +1048,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               boxShadow: '0 4px 16px rgba(0,0,0,0.6)'
             }}>
               <span style={{ fontWeight: 700, color: viewMode === 'false_color' ? '#fbbf24' : '#38bdf8' }}>
-                {viewMode === 'lut1' ? '🎬 Production Look (LUT 1 + CDL Live)' : viewMode === 'log' ? '📷 Camera Log RAW Frame' : '⚡ 15-Zone Stop False Color (Live EV)'}
+                {viewMode === 'lut1' ? '🎬 Production Look (LUT 1 + Primary Grade)' : viewMode === 'log' ? '📷 Camera Log RAW Frame' : '⚡ 15-Zone Stop False Color (Live EV)'}
               </span>
               {bypass && (
                 <span style={{ color: '#f59e0b', fontWeight: 800, fontSize: '0.7rem', background: 'rgba(245, 158, 11, 0.2)', padding: '1px 6px', borderRadius: '3px' }}>
@@ -815,14 +1058,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             </div>
           </div>
 
-          {/* ─── Bottom EV Telemetry Panel (When in False Color or Log mode) ─── */}
+          {/* ─── Bottom EV Telemetry Panel ─── */}
           <div style={{
             background: '#0e1117',
             borderTop: '1px solid var(--border-color)',
-            padding: '12px 20px',
+            padding: '10px 18px',
             display: 'flex',
             flexDirection: 'column',
-            gap: '10px'
+            gap: '8px'
           }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem' }}>
               {/* Camera Log Format Selector */}
@@ -837,12 +1080,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                     runAnalysis(e.target.value);
                   }}
                   style={{
-                    fontSize: '0.8rem',
-                    padding: '4px 10px',
+                    fontSize: '0.78rem',
+                    padding: '3px 8px',
                     background: '#161b22',
                     color: '#f8fafc',
                     border: '1px solid #334155',
-                    borderRadius: '6px',
+                    borderRadius: '4px',
                     outline: 'none',
                     fontWeight: 600
                   }}
@@ -853,7 +1096,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   ))}
                 </select>
                 {logFormatDetected && (
-                  <span style={{ fontSize: '0.7rem', color: '#34d399', fontWeight: 700, background: 'rgba(52, 211, 153, 0.15)', padding: '2px 8px', borderRadius: '4px' }}>
+                  <span style={{ fontSize: '0.68rem', color: '#34d399', fontWeight: 700, background: 'rgba(52, 211, 153, 0.15)', padding: '2px 6px', borderRadius: '4px' }}>
                     ✓ Auto-Detected
                   </span>
                 )}
@@ -861,8 +1104,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   onClick={() => runAnalysis(logFormat)}
                   disabled={!logFormat || analyzing}
                   style={{
-                    padding: '4px 12px',
-                    fontSize: '0.75rem',
+                    padding: '3px 10px',
+                    fontSize: '0.72rem',
                     fontWeight: 700,
                     borderRadius: '4px',
                     border: '1px solid #38bdf8',
@@ -878,18 +1121,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
               {/* EV Metrics readout */}
               {analysis && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                   {analysis.warning_overexposed && (
-                    <span style={{ fontSize: '0.75rem', background: 'rgba(239, 68, 68, 0.25)', color: '#fca5a5', border: '1px solid #ef4444', padding: '3px 8px', borderRadius: '4px', fontWeight: 800 }}>
-                      ⚠️ HIGHLIGHT CLIPPING
+                    <span style={{ fontSize: '0.7rem', background: 'rgba(239, 68, 68, 0.25)', color: '#fca5a5', border: '1px solid #ef4444', padding: '2px 6px', borderRadius: '4px', fontWeight: 800 }}>
+                      ⚠️ OVER
                     </span>
                   )}
                   {analysis.warning_underexposed && (
-                    <span style={{ fontSize: '0.75rem', background: 'rgba(108, 52, 131, 0.3)', color: '#d8b4fe', border: '1px solid #a855f7', padding: '3px 8px', borderRadius: '4px', fontWeight: 800 }}>
-                      ⚠️ CRUSHED BLACKS
+                    <span style={{ fontSize: '0.7rem', background: 'rgba(108, 52, 131, 0.3)', color: '#d8b4fe', border: '1px solid #a855f7', padding: '2px 6px', borderRadius: '4px', fontWeight: 800 }}>
+                      ⚠️ CRUSH
                     </span>
                   )}
-                  <div style={{ fontSize: '0.78rem', color: '#94a3b8', display: 'flex', gap: '10px' }}>
+                  <div style={{ fontSize: '0.75rem', color: '#94a3b8', display: 'flex', gap: '8px' }}>
                     <span>Avg: <strong style={{ color: '#f8fafc', fontFamily: 'monospace' }}>{analysis.avg_ev > 0 ? '+' : ''}{analysis.avg_ev} EV</strong></span>
                     <span>Peak: <strong style={{ color: '#f8fafc', fontFamily: 'monospace' }}>{analysis.peak_ev > 0 ? '+' : ''}{analysis.peak_ev} EV</strong></span>
                     <span>Shadow: <strong style={{ color: '#f8fafc', fontFamily: 'monospace' }}>{analysis.shadow_ev > 0 ? '+' : ''}{analysis.shadow_ev} EV</strong></span>
@@ -899,15 +1142,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             </div>
 
             {analyzeError && (
-              <div style={{ fontSize: '0.75rem', color: '#f87171', background: 'rgba(239, 68, 68, 0.1)', padding: '6px 10px', borderRadius: '4px', border: '1px solid rgba(239, 68, 68, 0.3)' }}>
+              <div style={{ fontSize: '0.75rem', color: '#f87171', background: 'rgba(239, 68, 68, 0.1)', padding: '4px 8px', borderRadius: '4px', border: '1px solid rgba(239, 68, 68, 0.3)' }}>
                 ⚠️ {analyzeError}
               </div>
             )}
 
             {/* 15-Zone False Color Bar Chart */}
             {analysis && analysis.zone_breakdown && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <div style={{ display: 'flex', gap: '3px', alignItems: 'flex-end', height: '42px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                <div style={{ display: 'flex', gap: '3px', alignItems: 'flex-end', height: '36px' }}>
                   {analysis.zone_breakdown.map((zone, i) => (
                     <div
                       key={i}
@@ -924,8 +1167,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                       <div
                         style={{
                           width: '100%',
-                          height: `${Math.max(zone.pct * 3.5, zone.pct > 0 ? 3 : 0)}px`,
-                          maxHeight: '42px',
+                          height: `${Math.max(zone.pct * 3.0, zone.pct > 0 ? 2 : 0)}px`,
+                          maxHeight: '36px',
                           background: zone.hex,
                           border: zone.hex === '#FFFFFF' ? '1px solid #666' : 'none',
                           borderRadius: '2px 2px 0 0',
@@ -936,28 +1179,27 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   ))}
                 </div>
 
-                {/* Zone Color Strips + Labels */}
                 <div style={{ display: 'flex', gap: '3px' }}>
                   {analysis.zone_breakdown.map((zone, i) => (
                     <div key={i} style={{ flex: 1, textAlign: 'center' }}>
                       <div style={{
                         width: '100%',
-                        height: '7px',
+                        height: '6px',
                         background: zone.hex,
                         border: zone.hex === '#FFFFFF' ? '1px solid #555' : 'none',
                         borderRadius: '2px'
                       }} />
-                      <div style={{ fontSize: '0.65rem', color: '#94a3b8', marginTop: '2px', fontWeight: 600 }}>
+                      <div style={{ fontSize: '0.62rem', color: '#94a3b8', marginTop: '1px', fontWeight: 600 }}>
                         {zone.pct}%
                       </div>
-                      <div style={{ fontSize: '0.6rem', color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      <div style={{ fontSize: '0.58rem', color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                         {zone.label}
                       </div>
                     </div>
                   ))}
                 </div>
 
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.65rem', color: '#64748b', marginTop: '2px', fontWeight: 700 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.62rem', color: '#64748b', marginTop: '1px', fontWeight: 700 }}>
                   <span>◀ −6 EV (Clip Black)</span>
                   <span style={{ color: '#94a3b8' }}>0 EV (18% Neutral Gray Anchor)</span>
                   <span>+6 EV (Clip White) ▶</span>
@@ -967,109 +1209,347 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           </div>
         </div>
 
-        {/* ─── Right Console Area (~30% Width, Min 360px) ─── */}
+        {/* ─── Right Console Area (~34% Width, 420px) ─── */}
         <div style={{
-          flex: '0 0 380px',
-          width: '380px',
+          flex: '0 0 420px',
+          width: '420px',
           background: 'var(--panel-bg)',
           display: 'flex',
           flexDirection: 'column',
-          padding: '1.25rem',
+          padding: '1.2rem',
           overflowY: 'auto',
           gap: '12px'
         }}>
-          {/* Header */}
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            borderBottom: '1px solid var(--border-color)',
-            paddingBottom: '0.6rem'
-          }}>
-            <span style={{ fontSize: '0.85rem', fontWeight: 800, color: 'var(--accent)', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
-              ASC CDL MINI GRADING
-            </span>
+          {/* Header & Mode Tabs */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem' }}>
+            <div style={{ display: 'flex', gap: '4px', background: '#12151b', padding: '2px', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
+              <button
+                onClick={() => setGradeTab('wheels')}
+                style={{
+                  padding: '4px 10px',
+                  fontSize: '0.72rem',
+                  fontWeight: 700,
+                  borderRadius: '4px',
+                  border: 'none',
+                  cursor: 'pointer',
+                  background: gradeTab === 'wheels' ? 'var(--accent)' : 'transparent',
+                  color: gradeTab === 'wheels' ? '#fff' : 'var(--text-muted)'
+                }}
+              >
+                🎛️ Color Wheels
+              </button>
+              <button
+                onClick={() => setGradeTab('primaries')}
+                style={{
+                  padding: '4px 10px',
+                  fontSize: '0.72rem',
+                  fontWeight: 700,
+                  borderRadius: '4px',
+                  border: 'none',
+                  cursor: 'pointer',
+                  background: gradeTab === 'primaries' ? 'var(--accent)' : 'transparent',
+                  color: gradeTab === 'primaries' ? '#fff' : 'var(--text-muted)'
+                }}
+              >
+                🎚️ Primaries
+              </button>
+              <button
+                onClick={() => setGradeTab('numbers')}
+                style={{
+                  padding: '4px 10px',
+                  fontSize: '0.72rem',
+                  fontWeight: 700,
+                  borderRadius: '4px',
+                  border: 'none',
+                  cursor: 'pointer',
+                  background: gradeTab === 'numbers' ? 'var(--accent)' : 'transparent',
+                  color: gradeTab === 'numbers' ? '#fff' : 'var(--text-muted)'
+                }}
+              >
+                📊 RGB Numbers
+              </button>
+            </div>
+
             <button
-              onClick={resetNeutral}
+              onClick={resetAllNeutral}
               style={{
                 fontSize: '0.72rem',
-                padding: '3px 8px',
+                padding: '4px 8px',
                 background: '#1e2430',
                 border: '1px solid var(--border-color)',
                 borderRadius: '4px',
                 color: 'var(--text-muted)',
                 cursor: 'pointer'
               }}
-              title="Reset all parameters to default neutral"
+              title="Reset all grading adjustments to default"
             >
-              ↺ Reset
+              ↺ Reset All
             </button>
           </div>
 
-          {/* ─── SLOPE ─── */}
+          {/* ─── SECTION 1: PRIMARY EXPOSURE & CONTRAST (Always accessible) ─── */}
           <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-            <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '6px' }}>
-              SLOPE (Gain / Highlights)
+            <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#fbbf24', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '8px' }}>
+              EXPOSURE &amp; CONTRAST
             </div>
-            {['R', 'G', 'B'].map((ch, i) => (
-              <CDLSlider
-                key={`slope-${ch}`}
-                label={`Slope ${ch}`}
-                value={slope[i]}
-                min={0.0} max={3.0} step={0.001}
-                color={ch === 'R' ? '#f87171' : ch === 'G' ? '#4ade80' : '#60a5fa'}
-                onChange={v => { const a = [...slope]; a[i] = v; setSlope(a); markDirty(); }}
-              />
-            ))}
-          </div>
 
-          {/* ─── OFFSET ─── */}
-          <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-            <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '6px' }}>
-              OFFSET (Lift / Blacks)
-            </div>
-            {['R', 'G', 'B'].map((ch, i) => (
-              <CDLSlider
-                key={`offset-${ch}`}
-                label={`Offset ${ch}`}
-                value={offset[i]}
-                min={-0.5} max={0.5} step={0.001}
-                color={ch === 'R' ? '#f87171' : ch === 'G' ? '#4ade80' : '#60a5fa'}
-                onChange={v => { const a = [...offset]; a[i] = v; setOffset(a); markDirty(); }}
-              />
-            ))}
-          </div>
+            {/* Exposure */}
+            <PrimarySlider
+              label="☀️ Exposure"
+              value={exposure}
+              min={-4.0}
+              max={4.0}
+              step={0.01}
+              defaultValue={0.0}
+              unit="EV"
+              color="#fbbf24"
+              onChange={v => { setExposure(v); markDirty(); }}
+              onReset={() => { setExposure(0.0); markDirty(); }}
+            />
 
-          {/* ─── POWER ─── */}
-          <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-            <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '6px' }}>
-              POWER (Gamma / Midtones)
-            </div>
-            {['R', 'G', 'B'].map((ch, i) => (
-              <CDLSlider
-                key={`power-${ch}`}
-                label={`Power ${ch}`}
-                value={power[i]}
-                min={0.1} max={3.0} step={0.001}
-                color={ch === 'R' ? '#f87171' : ch === 'G' ? '#4ade80' : '#60a5fa'}
-                onChange={v => { const a = [...power]; a[i] = v; setPower(a); markDirty(); }}
-              />
-            ))}
-          </div>
+            {/* Contrast */}
+            <PrimarySlider
+              label="🌓 Contrast"
+              value={contrast}
+              min={0.0}
+              max={2.0}
+              step={0.01}
+              defaultValue={1.0}
+              color="#38bdf8"
+              onChange={v => { setContrast(v); markDirty(); }}
+              onReset={() => { setContrast(1.0); markDirty(); }}
+            />
 
-          {/* ─── SATURATION ─── */}
-          <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-            <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '6px' }}>
-              SATURATION (Color Depth)
-            </div>
-            <CDLSlider
-              label="Saturation"
-              value={saturation}
-              min={0.0} max={2.0} step={0.001}
-              color="#c084fc"
-              onChange={v => { setSaturation(v); markDirty(); }}
+            {/* Pivot */}
+            <PrimarySlider
+              label="⚖️ Pivot"
+              value={pivot}
+              min={0.0}
+              max={1.0}
+              step={0.01}
+              defaultValue={0.18}
+              color="#94a3b8"
+              onChange={v => { setPivot(v); markDirty(); }}
+              onReset={() => { setPivot(0.18); markDirty(); }}
             />
           </div>
+
+          {/* ─── TAB 1: 3-WAY COLOR WHEELS (Lift / Gamma / Gain) ─── */}
+          {gradeTab === 'wheels' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'flex', gap: '8px', justifyContent: 'space-between' }}>
+                {/* LIFT WHEEL */}
+                <ColorWheel
+                  label="🌑 Lift"
+                  color="#60a5fa"
+                  rgb={offset.map(v => v + 1.0)}
+                  master={(offset[0] + offset[1] + offset[2]) / 3.0}
+                  minMaster={-0.5}
+                  maxMaster={0.5}
+                  stepMaster={0.005}
+                  onRGBChange={newRGB => {
+                    setOffset([newRGB[0] - 1.0, newRGB[1] - 1.0, newRGB[2] - 1.0]);
+                    markDirty();
+                  }}
+                  onMasterChange={newM => {
+                    const diff = newM - ((offset[0] + offset[1] + offset[2]) / 3.0);
+                    setOffset([offset[0] + diff, offset[1] + diff, offset[2] + diff]);
+                    markDirty();
+                  }}
+                  onReset={() => { setOffset([0.0, 0.0, 0.0]); markDirty(); }}
+                />
+
+                {/* GAMMA WHEEL */}
+                <ColorWheel
+                  label="🌗 Gamma"
+                  color="#4ade80"
+                  rgb={power}
+                  master={(power[0] + power[1] + power[2]) / 3.0}
+                  minMaster={0.2}
+                  maxMaster={2.5}
+                  stepMaster={0.01}
+                  onRGBChange={newRGB => { setPower(newRGB); markDirty(); }}
+                  onMasterChange={newM => {
+                    const diff = newM - ((power[0] + power[1] + power[2]) / 3.0);
+                    setPower([Math.max(0.1, power[0] + diff), Math.max(0.1, power[1] + diff), Math.max(0.1, power[2] + diff)]);
+                    markDirty();
+                  }}
+                  onReset={() => { setPower([1.0, 1.0, 1.0]); markDirty(); }}
+                />
+
+                {/* GAIN WHEEL */}
+                <ColorWheel
+                  label="🌕 Gain"
+                  color="#f87171"
+                  rgb={slope}
+                  master={(slope[0] + slope[1] + slope[2]) / 3.0}
+                  minMaster={0.0}
+                  maxMaster={2.5}
+                  stepMaster={0.01}
+                  onRGBChange={newRGB => { setSlope(newRGB); markDirty(); }}
+                  onMasterChange={newM => {
+                    const diff = newM - ((slope[0] + slope[1] + slope[2]) / 3.0);
+                    setSlope([Math.max(0.0, slope[0] + diff), Math.max(0.0, slope[1] + diff), Math.max(0.0, slope[2] + diff)]);
+                    markDirty();
+                  }}
+                  onReset={() => { setSlope([1.0, 1.0, 1.0]); markDirty(); }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* ─── TAB 2: PRIMARY COLOR CORRECTION SLIDERS ─── */}
+          {gradeTab === 'primaries' && (
+            <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '4px' }}>
+                WHITE BALANCE &amp; TONE
+              </div>
+
+              {/* Temperature */}
+              <PrimarySlider
+                label="🌡️ Temperature (Warm / Cool)"
+                value={temperature}
+                min={-1.0}
+                max={1.0}
+                step={0.01}
+                defaultValue={0.0}
+                color="#f97316"
+                onChange={v => { setTemperature(v); markDirty(); }}
+                onReset={() => { setTemperature(0.0); markDirty(); }}
+              />
+
+              {/* Tint */}
+              <PrimarySlider
+                label="🎨 Tint (Magenta / Green)"
+                value={tint}
+                min={-1.0}
+                max={1.0}
+                step={0.01}
+                defaultValue={0.0}
+                color="#ec4899"
+                onChange={v => { setTint(v); markDirty(); }}
+                onReset={() => { setTint(0.0); markDirty(); }}
+              />
+
+              {/* Highlights */}
+              <PrimarySlider
+                label="💡 Highlights Rolloff"
+                value={highlights}
+                min={-1.0}
+                max={1.0}
+                step={0.01}
+                defaultValue={0.0}
+                color="#fef08a"
+                onChange={v => { setHighlights(v); markDirty(); }}
+                onReset={() => { setHighlights(0.0); markDirty(); }}
+              />
+
+              {/* Shadows */}
+              <PrimarySlider
+                label="🌑 Shadows Lift / Recovery"
+                value={shadows}
+                min={-1.0}
+                max={1.0}
+                step={0.01}
+                defaultValue={0.0}
+                color="#6366f1"
+                onChange={v => { setShadows(v); markDirty(); }}
+                onReset={() => { setShadows(0.0); markDirty(); }}
+              />
+
+              {/* Saturation */}
+              <PrimarySlider
+                label="🌈 Saturation"
+                value={saturation}
+                min={0.0}
+                max={2.0}
+                step={0.01}
+                defaultValue={1.0}
+                color="#c084fc"
+                onChange={v => { setSaturation(v); markDirty(); }}
+                onReset={() => { setSaturation(1.0); markDirty(); }}
+              />
+            </div>
+          )}
+
+          {/* ─── TAB 3: EXACT ASC CDL RGB SLIDERS ─── */}
+          {gradeTab === 'numbers' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {/* SLOPE */}
+              <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '6px' }}>
+                  SLOPE (Gain / Highlights)
+                </div>
+                {['R', 'G', 'B'].map((ch, i) => (
+                  <PrimarySlider
+                    key={`slope-${ch}`}
+                    label={`Slope ${ch}`}
+                    value={slope[i]}
+                    min={0.0} max={3.0} step={0.001}
+                    defaultValue={1.0}
+                    color={ch === 'R' ? '#f87171' : ch === 'G' ? '#4ade80' : '#60a5fa'}
+                    onChange={v => { const a = [...slope]; a[i] = v; setSlope(a); markDirty(); }}
+                    onReset={() => { const a = [...slope]; a[i] = 1.0; setSlope(a); markDirty(); }}
+                  />
+                ))}
+              </div>
+
+              {/* OFFSET */}
+              <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '6px' }}>
+                  OFFSET (Lift / Blacks)
+                </div>
+                {['R', 'G', 'B'].map((ch, i) => (
+                  <PrimarySlider
+                    key={`offset-${ch}`}
+                    label={`Offset ${ch}`}
+                    value={offset[i]}
+                    min={-0.5} max={0.5} step={0.001}
+                    defaultValue={0.0}
+                    color={ch === 'R' ? '#f87171' : ch === 'G' ? '#4ade80' : '#60a5fa'}
+                    onChange={v => { const a = [...offset]; a[i] = v; setOffset(a); markDirty(); }}
+                    onReset={() => { const a = [...offset]; a[i] = 0.0; setOffset(a); markDirty(); }}
+                  />
+                ))}
+              </div>
+
+              {/* POWER */}
+              <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '6px' }}>
+                  POWER (Gamma / Midtones)
+                </div>
+                {['R', 'G', 'B'].map((ch, i) => (
+                  <PrimarySlider
+                    key={`power-${ch}`}
+                    label={`Power ${ch}`}
+                    value={power[i]}
+                    min={0.1} max={3.0} step={0.001}
+                    defaultValue={1.0}
+                    color={ch === 'R' ? '#f87171' : ch === 'G' ? '#4ade80' : '#60a5fa'}
+                    onChange={v => { const a = [...power]; a[i] = v; setPower(a); markDirty(); }}
+                    onReset={() => { const a = [...power]; a[i] = 1.0; setPower(a); markDirty(); }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ─── Global Saturation (always visible under wheels) ─── */}
+          {gradeTab === 'wheels' && (
+            <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+              <PrimarySlider
+                label="🌈 Saturation"
+                value={saturation}
+                min={0.0}
+                max={2.0}
+                step={0.01}
+                defaultValue={1.0}
+                color="#c084fc"
+                onChange={v => { setSaturation(v); markDirty(); }}
+                onReset={() => { setSaturation(1.0); markDirty(); }}
+              />
+            </div>
+          )}
 
           {/* ─── Colorist Notes ─── */}
           <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
@@ -1125,7 +1605,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           )}
           {!saveResult && !exportResult && (
             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              Keyboard shortcuts: <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>1</kbd> LUT1 · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>2</kbd> LOG · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>3</kbd> False Color · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>B</kbd> Bypass · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>Esc</kbd> Close
+              Shortcuts: <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>1</kbd> LUT1 · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>2</kbd> LOG · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>3</kbd> False Color · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>B</kbd> Bypass · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>Esc</kbd> Close
             </span>
           )}
         </div>
