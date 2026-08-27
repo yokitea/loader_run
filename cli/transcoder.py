@@ -181,7 +181,10 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             dec_h = braw_info["height"]
             fps = braw_info.get("framerate", 24)
             
-            decode_cmd = get_braw_decode_command(input_path, auto_cst=auto_cst)
+            # When a 3D LUT (Show LUT / Technical LUT) is applied by FFmpeg, decode BRAW in pure Log (BMDFilm)
+            # so the 3D LUT operates on the original Log signal without double-CST gamma distortion.
+            braw_cst = False if lut_path else auto_cst
+            decode_cmd = get_braw_decode_command(input_path, auto_cst=braw_cst)
             raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             
             cmd.extend([
@@ -241,7 +244,9 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             from pathlib import Path
             lib_path = str(_find_r3d_lib_path(Path(transcoder_path)))
             decode_cmd = [transcoder_path, "--decode", input_path, "--res", res_str, "--libpath", lib_path]
-            if auto_cst:
+            # When a 3D LUT is applied by FFmpeg, decode RED in pure Log3G10 without CST
+            r3d_cst = False if lut_path else auto_cst
+            if r3d_cst:
                 decode_cmd.append("--cst")
                 
             env = os.environ.copy()

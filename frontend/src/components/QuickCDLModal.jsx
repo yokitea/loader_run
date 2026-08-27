@@ -1088,7 +1088,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   };
 
   const getDisplayStillUrl = () => {
-    const path = viewMode === 'log' ? getLogStillPath() : getStillPath();
+    const isRawOrLog = isBraw || Boolean(logFormat) || (clip.camera_model && !['REC709', 'STANDARD'].includes((clip.color_space || '').toUpperCase()));
+    const path = isRawOrLog ? (getLogStillPath() || getStillPath()) : (viewMode === 'log' ? getLogStillPath() : getStillPath());
     if (!path) return null;
     return `${API}/api/file?path=${encodeURIComponent(path)}`;
   };
