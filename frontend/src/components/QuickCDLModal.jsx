@@ -999,6 +999,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   // ─── Export State ───
   const [exporting,    setExporting]    = useState(null);
   const [exportResult, setExportResult] = useState(null);
+  const [lastExported, setLastExported] = useState(null);
   const [saving,       setSaving]       = useState(false);
   const [saveResult,   setSaveResult]   = useState(null);
 
@@ -1871,10 +1872,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         body: JSON.stringify(buildCDLPayload())
       });
       const d = await res.json();
-      if (!res.ok) throw new Error(d.detail);
-      setExportResult({ ok: true, msg: `CDL Exported: ${d.path}` });
+      if (!res.ok) throw new Error(d.detail || 'Export failed');
+      const fileName = d.path ? d.path.split('/').pop() : 'grade.cdl';
+      setExportResult({ ok: true, msg: `CDL XML Exported: ${fileName}` });
+      setPlaybackToast(`✅ CDL Exported: ${fileName}`);
+      setTimeout(() => setPlaybackToast(null), 5000);
+      setLastExported('cdl');
+      setTimeout(() => setLastExported(null), 3000);
     } catch (err) {
       setExportResult({ ok: false, msg: err.message });
+      setPlaybackToast(`❌ Export failed: ${err.message}`);
+      setTimeout(() => setPlaybackToast(null), 5000);
     } finally {
       setExporting(null);
     }
@@ -1884,14 +1892,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     setExporting(`cube${size}`);
     setExportResult(null);
     try {
+      const payload = { ...buildCDLPayload(), lut_size: size };
       const res = await fetch(`${API}/api/color/lut/export_cube`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...buildCDLPayload(), lut_size: size })
+        body: JSON.stringify(payload)
       });
       const d = await res.json();
-      if (!res.ok) throw new Error(d.detail);
-      setExportResult({ ok: true, msg: `3D LUT (${size}pt) Exported to Project & Library: ${d.library_name || d.path}` });
+      if (!res.ok) throw new Error(d.detail || 'Export failed');
+      const targetName = d.library_name || (d.path ? d.path.split('/').pop() : `LUT_${size}pt.cube`);
+      setExportResult({ ok: true, msg: `3D LUT (${size}pt) Exported: ${targetName}` });
+      setPlaybackToast(`✅ 3D LUT (${size}pt) Saved to ${targetName}!`);
+      setTimeout(() => setPlaybackToast(null), 5000);
+      setLastExported(`cube${size}`);
+      setTimeout(() => setLastExported(null), 3000);
       try {
         const lutsRes = await fetch(`${API}/api/luts`);
         const lutsData = await lutsRes.json();
@@ -1899,6 +1913,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       } catch (e) {}
     } catch (err) {
       setExportResult({ ok: false, msg: err.message });
+      setPlaybackToast(`❌ Export failed: ${err.message}`);
+      setTimeout(() => setPlaybackToast(null), 5000);
     } finally {
       setExporting(null);
     }
@@ -1919,10 +1935,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         })
       });
       const d = await res.json();
-      if (!res.ok) throw new Error(d.detail);
-      setExportResult({ ok: true, msg: `BRAW .sidecar Exported: ${d.path}` });
+      if (!res.ok) throw new Error(d.detail || 'Export failed');
+      const fileName = d.path ? d.path.split('/').pop() : '.sidecar';
+      setExportResult({ ok: true, msg: `BRAW .sidecar Exported: ${fileName}` });
+      setPlaybackToast(`✅ BRAW .sidecar Exported: ${fileName}!`);
+      setTimeout(() => setPlaybackToast(null), 5000);
+      setLastExported('sidecar');
+      setTimeout(() => setLastExported(null), 3000);
     } catch (err) {
       setExportResult({ ok: false, msg: err.message });
+      setPlaybackToast(`❌ Export failed: ${err.message}`);
+      setTimeout(() => setPlaybackToast(null), 5000);
     } finally {
       setExporting(null);
     }
@@ -3346,17 +3369,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 fontSize: '0.8rem',
                 fontWeight: 800,
                 borderRadius: '6px',
-                border: '1px solid #f97316',
-                background: 'rgba(249, 115, 22, 0.2)',
-                color: '#fb923c',
+                border: lastExported === 'sidecar' ? '1px solid #34d399' : '1px solid #f97316',
+                background: lastExported === 'sidecar' ? 'rgba(52, 211, 153, 0.25)' : 'rgba(249, 115, 22, 0.2)',
+                color: lastExported === 'sidecar' ? '#34d399' : '#fb923c',
                 cursor: exporting ? 'not-allowed' : 'pointer',
                 opacity: exporting === 'sidecar' ? 0.6 : 1,
                 transition: 'all 0.15s',
-                boxShadow: '0 0 12px rgba(249, 115, 22, 0.3)'
+                boxShadow: lastExported === 'sidecar' ? '0 0 16px rgba(52, 211, 153, 0.5)' : '0 0 12px rgba(249, 115, 22, 0.3)'
               }}
               title="Generate Blackmagic RAW .sidecar metadata file beside RAW master for DaVinci Resolve auto-conforming"
             >
-              {exporting === 'sidecar' ? '⏳ Exporting...' : '🎥 Export .sidecar'}
+              {exporting === 'sidecar' ? '⏳ Exporting...' : (lastExported === 'sidecar' ? '✅ Exported .sidecar!' : '🎥 Export .sidecar')}
             </button>
           )}
 
@@ -3368,15 +3391,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               fontSize: '0.8rem',
               fontWeight: 700,
               borderRadius: '6px',
-              border: '1px solid #334155',
-              background: '#1e2430',
-              color: '#f8fafc',
+              border: lastExported === 'cdl' ? '1px solid #34d399' : '1px solid #334155',
+              background: lastExported === 'cdl' ? 'rgba(52, 211, 153, 0.25)' : '#1e2430',
+              color: lastExported === 'cdl' ? '#34d399' : '#f8fafc',
               cursor: exporting ? 'not-allowed' : 'pointer',
               opacity: exporting === 'cdl' ? 0.6 : 1,
+              boxShadow: lastExported === 'cdl' ? '0 0 16px rgba(52, 211, 153, 0.5)' : 'none',
               transition: 'all 0.15s'
             }}
           >
-            {exporting === 'cdl' ? '⏳ Exporting...' : '📄 Export .cdl'}
+            {exporting === 'cdl' ? '⏳ Exporting...' : (lastExported === 'cdl' ? '✅ Exported .cdl!' : '📄 Export .cdl')}
           </button>
 
           <button
@@ -3387,15 +3411,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               fontSize: '0.8rem',
               fontWeight: 700,
               borderRadius: '6px',
-              border: '1px solid #334155',
-              background: '#1e2430',
-              color: '#f8fafc',
+              border: lastExported === 'cube33' ? '1px solid #34d399' : '1px solid #334155',
+              background: lastExported === 'cube33' ? 'rgba(52, 211, 153, 0.25)' : '#1e2430',
+              color: lastExported === 'cube33' ? '#34d399' : '#f8fafc',
               cursor: exporting ? 'not-allowed' : 'pointer',
               opacity: exporting === 'cube33' ? 0.6 : 1,
+              boxShadow: lastExported === 'cube33' ? '0 0 16px rgba(52, 211, 153, 0.5)' : 'none',
               transition: 'all 0.15s'
             }}
           >
-            {exporting === 'cube33' ? '⏳ Exporting...' : '🎞️ Export .cube 33x33'}
+            {exporting === 'cube33' ? '⏳ Exporting...' : (lastExported === 'cube33' ? '✅ Exported 33x33!' : '🎞️ Export .cube 33x33')}
           </button>
 
           <button
@@ -3406,15 +3431,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               fontSize: '0.8rem',
               fontWeight: 700,
               borderRadius: '6px',
-              border: '1px solid #334155',
-              background: '#1e2430',
-              color: '#f8fafc',
+              border: lastExported === 'cube65' ? '1px solid #34d399' : '1px solid #334155',
+              background: lastExported === 'cube65' ? 'rgba(52, 211, 153, 0.25)' : '#1e2430',
+              color: lastExported === 'cube65' ? '#34d399' : '#f8fafc',
               cursor: exporting ? 'not-allowed' : 'pointer',
               opacity: exporting === 'cube65' ? 0.6 : 1,
+              boxShadow: lastExported === 'cube65' ? '0 0 16px rgba(52, 211, 153, 0.5)' : 'none',
               transition: 'all 0.15s'
             }}
           >
-            {exporting === 'cube65' ? '⏳ Exporting...' : '🎞️ .cube 65x65'}
+            {exporting === 'cube65' ? '⏳ Exporting...' : (lastExported === 'cube65' ? '✅ Exported 65x65!' : '🎞️ .cube 65x65')}
           </button>
 
           <button
@@ -3434,7 +3460,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               transition: 'all 0.15s'
             }}
           >
-            {saving ? '💾 Saving...' : '💾 Save to Session'}
+            {saving ? '⏳ Saving...' : '💾 Save to Session'}
           </button>
         </div>
       </div>

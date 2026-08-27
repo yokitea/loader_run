@@ -318,6 +318,46 @@ async def color_cdl_save(body: CDLSaveRequest):
         logger.error(f"[ColorEngine] cdl_save error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+def resolve_lut_file_path(path_or_name: Optional[str]) -> Optional[str]:
+    """Robust resolution of 3D LUT paths across absolute, library, Custom, and bundled directories."""
+    if not path_or_name or str(path_or_name).strip() in ("", "none", "null", "undefined"):
+        return None
+    p = str(path_or_name).strip()
+    
+    # 1. Absolute path check
+    if os.path.isabs(p) and os.path.exists(p):
+        return p
+        
+    lib_dir = get_lut_library_dir()
+    
+    # 2. Direct relative path under lib_dir
+    cand1 = os.path.join(lib_dir, p)
+    if os.path.exists(cand1):
+        return cand1
+        
+    # 3. Inside lib_dir/Custom/
+    cand2 = os.path.join(lib_dir, "Custom", p)
+    if os.path.exists(cand2):
+        return cand2
+        
+    # 4. Search by basename across lib_dir tree
+    base = os.path.basename(p)
+    if os.path.exists(lib_dir):
+        for root, _, files in os.walk(lib_dir):
+            if base in files:
+                return os.path.join(root, base)
+                
+    # 5. Bundled technical LUTs
+    root_proj = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    bundled_cand = os.path.join(root_proj, "frontend", "public", "luts", p)
+    if os.path.exists(bundled_cand):
+        return bundled_cand
+    bundled_base = os.path.join(root_proj, "frontend", "public", "luts", base)
+    if os.path.exists(bundled_base):
+        return bundled_base
+        
+    return None
+
 @app.post("/api/color/cdl/export")
 async def color_cdl_export(body: CDLExportRequest):
     """Generate and save a .cdl XML file to the project folder."""
@@ -340,7 +380,8 @@ async def color_cdl_export(body: CDLExportRequest):
             log_format  = body.log_format or "",
         )
         safe_name = (body.clip_name or body.clip_id).replace("/", "_").replace(" ", "_")
-        out_path = os.path.join(body.dest_dir, "cdl_exports", f"{safe_name}.cdl")
+        dest = body.dest_dir or os.path.expanduser("~/Movies/LoaderFlow_Exports")
+        out_path = os.path.join(dest, "cdl_exports", f"{safe_name}.cdl")
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         export_cdl_file(cdl, out_path)
         return {"ok": True, "path": out_path}
@@ -354,18 +395,10 @@ async def color_lut_export_cube(body: CDLExportRequest):
     if not _COLOR_ENGINE_AVAILABLE:
         raise HTTPException(status_code=503, detail="Color Engine module not available")
     try:
-        # Resolve custom base 3D LUT path if present
-        resolved_lut_path = body.custom_lut_path
-        if not resolved_lut_path and body.custom_lut_name:
-            lib_dir = get_lut_library_dir()
-            cand = os.path.join(lib_dir, body.custom_lut_name)
-            if os.path.exists(cand):
-                resolved_lut_path = cand
-            else:
-                root_proj = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                bundled_cand = os.path.join(root_proj, "frontend", "public", "luts", body.custom_lut_name)
-                if os.path.exists(bundled_cand):
-                    resolved_lut_path = bundled_cand
+        size = body.lut_size if body.lut_size in (17, 33, 65) else 33
+        
+        # Robust resolution of custom base 3D LUT
+        resolved_lut_path = resolve_lut_file_path(body.custom_lut_path or body.custom_lut_name)
 
         cdl = CDLParams(
             slope           = tuple(body.slope or [1.0, 1.0, 1.0]),
@@ -386,7 +419,8 @@ async def color_lut_export_cube(body: CDLExportRequest):
             custom_lut_mix  = body.custom_lut_mix if body.custom_lut_mix is not None else 1.0,
         )
         safe_name = (body.clip_name or body.clip_id).replace("/", "_").replace(" ", "_")
-        out_path = os.path.join(body.dest_dir, "cdl_exports", f"{safe_name}_{size}pt.cube")
+        dest = body.dest_dir or os.path.expanduser("~/Movies/LoaderFlow_Exports")
+        out_path = os.path.join(dest, "cdl_exports", f"{safe_name}_{size}pt.cube")
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         export_cube_file(cdl, out_path, size=size)
 
