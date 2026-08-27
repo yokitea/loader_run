@@ -25,6 +25,7 @@ MIDDLE_GRAY_LOG = {
 
 # Pre-computed linear scene value of the middle gray anchor per format
 # Populated after decoder functions are defined (see _init_gray_linears below)
+MIDDLE_GRAY_LINEAR = 0.18
 _GRAY_LINEAR: dict = {}
 
 
@@ -318,7 +319,7 @@ def analyze_still_image(image_path: str, log_format: str, sample_step: int = 4) 
         "shadow_ev": round(shadow_ev, 3),
         "warning_overexposed": clip_white_pct > 5.0,
         "warning_underexposed": clip_black_pct > 5.0,
-        "middle_gray_anchor": MIDDLE_GRAY_LINEAR,
+        "middle_gray_anchor": _GRAY_LINEAR.get(log_format, 0.18),
         "total_pixels_sampled": sampled,
     }
 
