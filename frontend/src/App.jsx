@@ -3671,7 +3671,8 @@ function App() {
                     color: projectType === 'movie' ? '#fff' : '#a3a3a3',
                     border: projectType === 'movie' ? '1px solid #E86A25' : '1px solid #404040',
                     fontWeight: 'bold',
-                    letterSpacing: '1px'
+                    letterSpacing: '1px',
+                    borderRadius: '10px'
                   }}
                   onClick={() => setProjectType('movie')}
                 >
@@ -3686,7 +3687,8 @@ function App() {
                     color: projectType === 'series' ? '#fff' : '#a3a3a3',
                     border: projectType === 'series' ? '1px solid #E86A25' : '1px solid #404040',
                     fontWeight: 'bold',
-                    letterSpacing: '1px'
+                    letterSpacing: '1px',
+                    borderRadius: '10px'
                   }}
                   onClick={() => setProjectType('series')}
                 >
@@ -3735,7 +3737,7 @@ function App() {
               <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1.5rem' }}>
                 <div className="form-group" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', marginBottom: 0 }}>
                   <label>Loader / Operator <span style={{ marginLeft: '0.5rem', color: 'var(--text-muted)', fontSize: '0.8rem', fontWeight: 'normal' }}>(Auto-detected from OS)</span></label>
-                  <div style={{ padding: '0.75rem', background: 'var(--panel-bg)', borderRadius: '4px', border: '1px solid var(--border-color)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <div style={{ padding: '0.75rem', background: 'var(--panel-bg)', borderRadius: '8px', border: '1px solid var(--border-color)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                     👤 {getEffectiveLoaderName()} {overrideLoaderName ? <span style={{fontSize: '0.7rem', color: 'var(--accent-gold)'}}>(Overridden)</span> : ""}
                   </div>
                 </div>
@@ -3757,7 +3759,7 @@ function App() {
                 </div>
                 <div className="form-group" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', marginBottom: 0 }}>
                   <label>Project Last Modified</label>
-                  <div style={{ padding: '0.75rem', background: 'var(--panel-bg)', borderRadius: '4px', border: '1px solid var(--border-color)', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', minHeight: '38px', fontSize: '0.9rem' }}>
+                  <div style={{ padding: '0.75rem', background: 'var(--panel-bg)', borderRadius: '8px', border: '1px solid var(--border-color)', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', minHeight: '38px', fontSize: '0.9rem' }}>
                     🕒 {lastModifiedDate ? formatNiceDate(lastModifiedDate) : "New Project"}
                   </div>
                 </div>
@@ -3860,10 +3862,10 @@ function App() {
               <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
                 <label style={{ marginBottom: '0.5rem', display: 'block' }}>Card 1 Name <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>(Mandatory)</span></label>
                 <div style={{ display: 'flex', alignItems: 'stretch' }}>
-                  <div style={{ padding: '0 0.75rem', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRight: 'none', borderRadius: '4px 0 0 4px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', fontFamily: 'var(--font-mono)' }}>
+                  <div style={{ padding: '0 0.75rem', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRight: 'none', borderRadius: '8px 0 0 8px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', fontFamily: 'var(--font-mono)' }}>
                     {projectCode}_
                   </div>
-                  <input type="text" autoComplete="off" spellCheck="false" style={{ borderRadius: '0 4px 4px 0', flex: 1, minWidth: 0 }} value={cardName} onChange={e => setCardName(e.target.value.replace(/ /g, '_'))} placeholder="e.g. A001" />
+                  <input type="text" autoComplete="off" spellCheck="false" style={{ borderRadius: '0 8px 8px 0', flex: 1, minWidth: 0 }} value={cardName} onChange={e => setCardName(e.target.value.replace(/ /g, '_'))} placeholder="e.g. A001" />
                 </div>
               </div>
             </div>
@@ -3891,10 +3893,10 @@ function App() {
               <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
                 <label style={{ marginBottom: '0.5rem', display: 'block' }}>Card 2 Name <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>(If Src 2 used)</span></label>
                 <div style={{ display: 'flex', alignItems: 'stretch' }}>
-                  <div style={{ padding: '0 0.75rem', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRight: 'none', borderRadius: '4px 0 0 4px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', fontFamily: 'var(--font-mono)' }}>
+                  <div style={{ padding: '0 0.75rem', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRight: 'none', borderRadius: '8px 0 0 8px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', fontFamily: 'var(--font-mono)' }}>
                     {projectCode}_
                   </div>
-                  <input type="text" autoComplete="off" spellCheck="false" style={{ borderRadius: '0 4px 4px 0', flex: 1, minWidth: 0 }} value={cardName2} onChange={e => setCardName2(e.target.value.replace(/ /g, '_'))} placeholder="e.g. B001" />
+                  <input type="text" autoComplete="off" spellCheck="false" style={{ borderRadius: '0 8px 8px 0', flex: 1, minWidth: 0 }} value={cardName2} onChange={e => setCardName2(e.target.value.replace(/ /g, '_'))} placeholder="e.g. B001" />
                 </div>
               </div>
             </div>
@@ -3909,7 +3911,7 @@ function App() {
                 <button className="btn btn-secondary" onClick={() => openPicker('dest')}>Browse</button>
               </div>
               {destDir && projectTitle && (
-                <div style={{ marginTop: '0.75rem', fontSize: '0.85rem', color: 'var(--text-muted)', background: 'var(--bg-main)', padding: '0.5rem 0.75rem', borderRadius: '4px', borderLeft: '3px solid var(--accent)' }}>
+                <div style={{ marginTop: '0.75rem', fontSize: '0.85rem', color: 'var(--text-muted)', background: 'var(--bg-main)', padding: '0.5rem 0.75rem', borderRadius: '8px', borderLeft: '3px solid var(--accent)' }}>
                   <div style={{ marginBottom: '0.25rem', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Final Ingest Path Preview:</div>
                   <div style={{ color: 'var(--text-main)', fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
                     {(() => {
@@ -4042,7 +4044,7 @@ function App() {
               <div className="progress-container" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                 {progressState.destinations ? (
                   Object.entries(progressState.destinations).map(([dest, info], idx) => (
-                    <div key={idx} style={{ background: 'var(--bg-main)', padding: '0.75rem', borderRadius: '4px' }}>
+                    <div key={idx} style={{ background: 'var(--bg-main)', padding: '0.75rem', borderRadius: '10px' }}>
                       <div className="progress-text" style={{ fontSize: '0.85rem', marginBottom: '0.25rem' }}>
                         <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '80%' }}>
                           <strong>
@@ -4069,7 +4071,7 @@ function App() {
                       </div>
                       
                       {info.ingest_log && info.ingest_log.length > 0 && (
-                        <div style={{ marginTop: '15px', padding: '15px', background: '#000000', borderRadius: '6px', border: '1px solid #1f2937', fontFamily: 'monospace', maxHeight: '200px', overflowY: 'auto' }}>
+                        <div style={{ marginTop: '15px', padding: '15px', background: '#000000', borderRadius: '10px', border: '1px solid #1f2937', fontFamily: 'monospace', maxHeight: '200px', overflowY: 'auto' }}>
                           <h4 style={{ color: '#00ff00', marginTop: 0, marginBottom: '10px', borderBottom: '1px solid #00ff00', paddingBottom: '5px', fontSize: '13px' }}>[ INGEST LOG: {info.ingest_log.length} FILES VERIFIED ]</h4>
                           {info.ingest_log.map((logItem, lIdx) => (
                             <div key={`log-${lIdx}`} style={{ color: '#88cc88', fontSize: '12px', marginBottom: '4px' }}>
@@ -4588,11 +4590,11 @@ function App() {
                       <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.8rem' }} onClick={() => setSelectedCards(availableCards)}>Select All</button>
                       <button className="btn btn-secondary" style={{ padding: '0.2rem 0.5rem', fontSize: '0.8rem' }} onClick={() => setSelectedCards([])}>Deselect All</button>
                     </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', background: 'rgba(15, 23, 42, 0.5)', padding: '1rem', borderRadius: '4px', border: '1px solid var(--border-color)', maxHeight: '300px', overflowY: 'auto' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', background: 'rgba(15, 23, 42, 0.5)', padding: '1rem', borderRadius: '10px', border: '1px solid var(--border-color)', maxHeight: '300px', overflowY: 'auto' }}>
                       {availableCards.map(card => {
                         const cardLut = cardLutMap[card] || { mode: 'none', path: '' };
                         return (
-                          <div key={card} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', padding: '0.5rem', background: 'rgba(255,255,255,0.02)', borderRadius: '4px' }}>
+                          <div key={card} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', padding: '0.5rem', background: 'rgba(255,255,255,0.02)', borderRadius: '8px' }}>
                             <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
                               <input type="checkbox" checked={selectedCards.includes(card)} onChange={(e) => {
                                 if (e.target.checked) setSelectedCards([...selectedCards, card]);
@@ -4612,7 +4614,7 @@ function App() {
                                     setCardLutMap(prev => ({ ...prev, [card]: { ...(prev[card] || {}), mode: 'selected', path: val } }));
                                   }
                                 }}
-                                style={{ padding: '0.2rem', borderRadius: '4px', background: 'var(--bg-color)', color: 'var(--text-color)', border: '1px solid var(--border-color)', flex: 1, maxWidth: '600px' }}
+                                style={{ padding: '0.2rem', borderRadius: '6px', background: 'var(--bg-color)', color: 'var(--text-color)', border: '1px solid var(--border-color)', flex: 1, maxWidth: '600px' }}
                               >
                                 <option value="none">None (As Source)</option>
                                 {availableLuts.map((lut, i) => (
@@ -4628,9 +4630,9 @@ function App() {
                                     title={cardLut.path}
                                     readOnly 
                                     placeholder="Select LUT..." 
-                                    style={{ width: '120px', fontSize: '0.75rem', padding: '0.2rem' }} 
+                                    style={{ width: '120px', fontSize: '0.75rem', padding: '0.2rem', borderRadius: '6px' }} 
                                   />
-                                  <button className="btn btn-secondary" style={{ padding: '0.2rem 0.4rem', fontSize: '0.75rem' }} onClick={() => {
+                                  <button className="btn btn-secondary" style={{ padding: '0.2rem 0.4rem', fontSize: '0.75rem', borderRadius: '6px' }} onClick={() => {
                                     openPicker('lut_card_' + card);
                                   }}>Browse</button>
                                 </div>
@@ -4651,7 +4653,7 @@ function App() {
 
                 <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'flex-start' }}>
                   {/* Card Pairing UI */}
-                  <div style={{ flex: 1, minWidth: '300px', background: 'rgba(0,0,0,0.2)', padding: '1rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                  <div style={{ flex: 1, minWidth: '300px', background: 'rgba(0,0,0,0.2)', padding: '1rem', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
                     <div style={{ fontSize: '0.85rem', fontWeight: 'bold', marginBottom: '0.75rem', color: 'var(--accent)' }}>🎙️ Sync Audio — Card Pairing</div>
                     <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '0.75rem' }}>Pair Video Card with Audio Card. Sync is executed strictly within designated pairs.</div>
                     {syncPairs.map((pair, idx) => (
@@ -4659,7 +4661,7 @@ function App() {
                         <select
                           value={pair.videoCard}
                           onChange={e => setSyncPairs(prev => prev.map((p, i) => i === idx ? {...p, videoCard: e.target.value} : p))}
-                          style={{ flex: 1, padding: '0.35rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', fontSize: '0.8rem' }}
+                          style={{ flex: 1, padding: '0.35rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px', fontSize: '0.8rem' }}
                         >
                           <option value="">-- Video Card --</option>
                           {availableCards.map(c => <option key={c} value={c}>{c}</option>)}
@@ -4668,7 +4670,7 @@ function App() {
                         <select
                           value={pair.audioCard}
                           onChange={e => setSyncPairs(prev => prev.map((p, i) => i === idx ? {...p, audioCard: e.target.value} : p))}
-                          style={{ flex: 1, padding: '0.35rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '4px', fontSize: '0.8rem' }}
+                          style={{ flex: 1, padding: '0.35rem', background: '#1c1c1e', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px', fontSize: '0.8rem' }}
                         >
                           <option value="">-- Audio Card --</option>
                           {audioCards.map(c => <option key={c} value={c}>{c}</option>)}

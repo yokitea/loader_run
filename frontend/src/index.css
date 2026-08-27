@@ -208,7 +208,7 @@ label:has(input[type="checkbox"]), label:has(input[type="radio"]) {
   display: inline-flex !important;
   align-items: stretch; /* Forces input to match label height */
   border: 1px solid var(--border-color); /* No !important to allow inline styles */
-  border-radius: 4px;
+  border-radius: 8px;
   overflow: hidden !important; /* Clips the inner input */
   padding: 0 !important;
   padding-right: 0.6rem !important; /* Space on the right of text */
@@ -461,7 +461,7 @@ label:has(input[type="checkbox"]:checked), label:has(input[type="radio"]:checked
 .panel {
   background: var(--panel-bg);
   border: 1px solid var(--border-color);
-  border-radius: 2px;
+  border-radius: 12px;
   padding: 2rem;
   margin-bottom: 2rem;
 }
@@ -513,7 +513,7 @@ textarea {
   padding: 0.75rem 1rem;
   background: #111111;
   border: 1px solid var(--border-color);
-  border-radius: 2px;
+  border-radius: 8px;
   color: var(--text-main);
   font-family: var(--font-main);
   font-size: 0.875rem;
@@ -593,7 +593,7 @@ input[type="radio"]:checked::before {
   text-transform: uppercase;
   letter-spacing: 0.5px;
   border: none;
-  border-radius: 2px;
+  border-radius: 8px;
   cursor: pointer;
   transition: all 0.1s ease;
   gap: 0.5rem;
@@ -641,6 +641,7 @@ input[type="radio"]:checked::before {
   background: rgba(249, 115, 22, 0.04);
   border: 1px solid var(--accent);
   color: var(--accent);
+  border-radius: 8px;
   transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
@@ -663,6 +664,7 @@ input[type="radio"]:checked::before {
   background: rgba(234, 179, 8, 0.04);
   border: 1px solid rgba(234, 179, 8, 0.7);
   color: #fbbf24;
+  border-radius: 8px;
   transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
@@ -691,14 +693,14 @@ input[type="radio"]:checked::before {
   margin-top: 2rem;
   background: #111111;
   border: 1px solid var(--border-color);
-  border-radius: 2px;
+  border-radius: 12px;
   padding: 1.25rem;
 }
 
 .progress-bar-bg {
-  height: 4px;
+  height: 6px;
   background: #2a2a2a;
-  border-radius: 0;
+  border-radius: 6px;
   overflow: hidden;
   margin-bottom: 0.75rem;
 }
@@ -706,6 +708,7 @@ input[type="radio"]:checked::before {
 .progress-bar-fill {
   height: 100%;
   background: var(--accent);
+  border-radius: 6px;
   transition: width 0.2s ease;
 }
 
@@ -734,7 +737,7 @@ input[type="radio"]:checked::before {
 .clip-card {
   background: #1a1a1a;
   border: 1px solid var(--border-color);
-  border-radius: 2px;
+  border-radius: 12px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -746,6 +749,7 @@ input[type="radio"]:checked::before {
   background: var(--panel-bg);
   object-fit: contain;
   border-bottom: 1px solid var(--border-color);
+  border-radius: 11px 11px 0 0;
 }
 
 .clip-info {
@@ -817,7 +821,7 @@ input[type="radio"]:checked::before {
 .modal-content {
   background: var(--panel-bg);
   border: 1px solid var(--border-color);
-  border-radius: 2px;
+  border-radius: 14px;
   width: 90%;
   max-width: 600px;
   max-height: 80vh;
@@ -847,7 +851,7 @@ input[type="radio"]:checked::before {
   cursor: pointer;
   width: 28px;
   height: 28px;
-  border-radius: 4px;
+  border-radius: 6px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -871,7 +875,7 @@ input[type="radio"]:checked::before {
 
 .fs-item {
   padding: 0.5rem 0.75rem;
-  border-radius: 2px;
+  border-radius: 6px;
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -901,7 +905,7 @@ iframe {
   min-height: 600px;
   background: #121214 !important;
   color-scheme: dark;
-  border-radius: 2px;
+  border-radius: 12px;
   overflow: hidden;
   border: none;
 }
@@ -911,7 +915,7 @@ iframe {
   background: #27272a;
   color: #d4d4d8;
   border: 1px solid #3f3f46;
-  border-radius: 4px;
+  border-radius: 8px;
   transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
   cursor: pointer;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
@@ -934,7 +938,7 @@ iframe {
   background: #262626;
   color: #9ca3af;
   border: 1px solid #374151;
-  border-radius: 4px;
+  border-radius: 8px;
   transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
   cursor: pointer;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
@@ -966,7 +970,7 @@ iframe {
 
 ::-webkit-scrollbar-thumb {
   background: #444444;
-  border-radius: 0;
+  border-radius: 6px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
