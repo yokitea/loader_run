@@ -946,6 +946,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const [scopeTrigger, setScopeTrigger] = useState(0);
   const [transcodingProxy, setTranscodingProxy] = useState(false);
   const [transcodeProgress, setTranscodeProgress] = useState({ pct: 0, desc: '' });
+  const [proxyGenerated, setProxyGenerated] = useState(null);
   const [playbackToast, setPlaybackToast] = useState(null);
   const animFrameRef = useRef(null);
 
