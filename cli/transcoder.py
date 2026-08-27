@@ -407,14 +407,23 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         # Ensure encoding ends when video finishes (prevents audio tail overhang and progress jumping)
         cmd.extend(["-shortest"])
     else:
-        if raw_decoder:
+        # If raw_decoder is active, video comes from pipe:0.
+        # Standard video containers (mov/mp4/mxf) can supply audio tracks via input_path.
+        # Proprietary RAW containers (R3D, BRAW) cannot be demuxed directly by FFmpeg as file inputs.
+        if raw_decoder and not (is_r3d or is_braw):
             cmd.extend(["-i", input_path])
-        audio_src = "1:a?" if raw_decoder else "0:a?"
-        map_args = ["-map", "0:v:0", "-map", audio_src]
+            audio_src = "1:a?"
+            map_args = ["-map", "0:v:0", "-map", audio_src]
+        elif raw_decoder:
+            map_args = ["-map", "0:v:0"]
+        else:
+            map_args = ["-map", "0:v:0", "-map", "0:a?"]
+
         if vf_filters:
             cmd.extend(["-vf", ",".join(vf_filters)])
         # Reset audio PTS when not syncing
-        cmd.extend(["-af", "asetpts=PTS-STARTPTS"])
+        if not raw_decoder or not (is_r3d or is_braw):
+            cmd.extend(["-af", "asetpts=PTS-STARTPTS"])
 
     # Force CFR to prevent audio drift for variable frame rate sources (like drones/action cams)
     if clip_info and clip_info.get("fps_str"):
