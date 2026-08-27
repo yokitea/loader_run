@@ -5211,6 +5211,113 @@ def get_project_tree(dest_dir: str, max_depth: int = 5):
     tree = build_dir_tree(dest_dir, max_depth=max_depth, registered_cards=registered_cards, registered_clip_paths=registered_clip_paths, registered_clip_keys=registered_clip_keys, registered_basenames=registered_basenames, root_path=dest_dir)
     return {"status": "ok", "tree": tree}
 
+@app.get("/api/project/storage_telemetry")
+def get_project_storage_telemetry(dest_dir: str):
+    """Calculate project folder storage usage and drive volume capacity."""
+    if not dest_dir or not os.path.exists(dest_dir):
+        raise HTTPException(status_code=404, detail="Project directory not found")
+    
+    total_project_bytes = 0
+    raw_master_bytes = 0
+    proxy_bytes = 0
+    audio_bytes = 0
+    stills_bytes = 0
+
+    try:
+        for root, dirs, files in os.walk(dest_dir):
+            rel_root = os.path.relpath(root, dest_dir)
+            for f in files:
+                if f.startswith("."):
+                    continue
+                fp = os.path.join(root, f)
+                try:
+                    sz = os.path.getsize(fp)
+                    total_project_bytes += sz
+                    if "ingested_raw" in rel_root:
+                        raw_master_bytes += sz
+                    elif "proxies" in rel_root:
+                        proxy_bytes += sz
+                    elif "ingested_audio" in rel_root:
+                        audio_bytes += sz
+                    elif "stills" in rel_root:
+                        stills_bytes += sz
+                except (OSError, IOError):
+                    pass
+    except Exception as e:
+        logger.warning(f"Error calculating project storage size: {e}")
+
+    disk_total = 0
+    disk_used = 0
+    disk_free = 0
+    try:
+        usage = shutil.disk_usage(dest_dir)
+        disk_total = usage.total
+        disk_used = usage.used
+        disk_free = usage.free
+    except Exception as e:
+        logger.warning(f"Error getting disk usage for {dest_dir}: {e}")
+
+    return {
+        "ok": True,
+        "project_total_bytes": total_project_bytes,
+        "project_total_formatted": format_byte_size(total_project_bytes),
+        "raw_master_bytes": raw_master_bytes,
+        "raw_master_formatted": format_byte_size(raw_master_bytes),
+        "proxy_bytes": proxy_bytes,
+        "proxy_formatted": format_byte_size(proxy_bytes),
+        "audio_bytes": audio_bytes,
+        "audio_formatted": format_byte_size(audio_bytes),
+        "stills_bytes": stills_bytes,
+        "stills_formatted": format_byte_size(stills_bytes),
+        "disk_total_bytes": disk_total,
+        "disk_total_formatted": format_byte_size(disk_total),
+        "disk_free_bytes": disk_free,
+        "disk_free_formatted": format_byte_size(disk_free),
+        "disk_used_bytes": disk_used,
+        "disk_used_formatted": format_byte_size(disk_used),
+        "disk_free_percent": round((disk_free / disk_total * 100), 1) if disk_total > 0 else 0
+    }
+
+# ─── Multi-SSD Project Consolidate & Merge ───
+from api.project_merger import inspect_project_for_merge, execute_project_merge
+
+class ProjectMergeInspectRequest(BaseModel):
+    target_dest_dir: str
+    source_project_dir: str
+
+class ProjectMergeExecuteRequest(BaseModel):
+    target_dest_dir: str
+    source_project_dir: str
+    include_raw: Optional[bool] = True
+    include_proxies: Optional[bool] = True
+    include_stills: Optional[bool] = True
+    include_audio: Optional[bool] = True
+    copy_mode: Optional[str] = "copy" # "copy" | "move"
+
+@app.post("/api/project/merge/inspect")
+def api_inspect_project_merge(req: ProjectMergeInspectRequest):
+    """Inspect another project folder (e.g. on second SSD) to preview what cards/clips will be consolidated."""
+    res = inspect_project_for_merge(req.target_dest_dir, req.source_project_dir)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Project inspection failed"))
+    return res
+
+@app.post("/api/project/merge/execute")
+def api_execute_project_merge(req: ProjectMergeExecuteRequest):
+    """Execute 1-click consolidation of cards, proxies, stills, audio, and metadata into active project."""
+    res = execute_project_merge(
+        target_dir=req.target_dest_dir,
+        source_dir=req.source_project_dir,
+        include_raw=req.include_raw if req.include_raw is not None else True,
+        include_proxies=req.include_proxies if req.include_proxies is not None else True,
+        include_stills=req.include_stills if req.include_stills is not None else True,
+        include_audio=req.include_audio if req.include_audio is not None else True,
+        copy_mode=req.copy_mode or "copy"
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Project consolidation failed"))
+    return res
+
 class RevealPathRequest(BaseModel):
     path: str
 

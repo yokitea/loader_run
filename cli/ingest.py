@@ -822,7 +822,11 @@ def extract_quick_thumbnail(video_path, still_path, duration_seconds, camera_bra
         print(f"Warning: Failed to extract thumbnail for {video_path}: {e}", file=sys.stderr)
         return False
 
-def generate_mhl(dest_dir, hash_name, clips):
+def generate_mhl(card_dir, hash_name, clips, card_name=None):
+    """
+    Generate an ASC-standard MHL (Media Hash List) XML manifest and card_manifest.json
+    directly inside the root of the specific card folder.
+    """
     import datetime
     import socket
     mhl_date = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -837,12 +841,9 @@ def generate_mhl(dest_dir, hash_name, clips):
     ]
     
     for clip in clips:
-        # Get relative path for MHL
-        # The MHL file will be at the root of the project dir (e.g. dest_dir)
-        # So we need the path relative to dest_dir
         if not os.path.exists(clip['ingested_path']):
             continue
-        rel_path = os.path.relpath(clip['ingested_path'], dest_dir)
+        rel_path = os.path.relpath(clip['ingested_path'], card_dir)
         xml_lines.extend([
             '  <hash>',
             f'    <file>{rel_path}</file>',
@@ -854,9 +855,29 @@ def generate_mhl(dest_dir, hash_name, clips):
     
     xml_lines.append('</hashlist>')
     
-    mhl_path = os.path.join(dest_dir, f"LoaderFlow_{mhl_date.replace(':', '')}.mhl")
-    with open(mhl_path, "w") as f:
-        f.write("\n".join(xml_lines))
+    prefix = f"{card_name}_" if card_name else ""
+    mhl_filename = f"{prefix}LoaderFlow_{mhl_date.replace(':', '')}.mhl"
+    mhl_path = os.path.join(card_dir, mhl_filename)
+    
+    try:
+        with open(mhl_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(xml_lines))
+    except Exception as e:
+        print(f"Warning: Failed to write MHL file at {mhl_path}: {e}", file=sys.stderr)
+
+    # Also write a lightweight card_manifest.json inside the card directory
+    manifest_path = os.path.join(card_dir, "card_manifest.json")
+    try:
+        manifest_data = {
+            "card": card_name or os.path.basename(card_dir),
+            "created_at": mhl_date,
+            "hash_algorithm": hash_name,
+            "clips": clips
+        }
+        with open(manifest_path, "w", encoding="utf-8") as mf:
+            json.dump(manifest_data, mf, indent=2, ensure_ascii=False)
+    except Exception as e:
+        print(f"Warning: Failed to write card_manifest.json at {manifest_path}: {e}", file=sys.stderr)
 
 
 def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None, ingest_type="camera", card_name=None, quick_mode=False, backup_dirs=None, force_overwrite=False, copy_card_structure=False, cancel_callback=None):
@@ -1142,26 +1163,14 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
         ingested_clips.append(clip_data)
 
     if not quick_mode and ingested_clips:
-        # Generate MHL report in project root
+        # Generate Card-Specific MHL report and card_manifest.json directly inside each card directory
         for dest_dir in dest_dirs:
-            project_root = dest_dir
-            curr = dest_dir
-            while curr and curr != "/" and curr != os.path.dirname(curr):
-                if os.path.basename(curr) in ["_inbox", "ingested_raw", "ingested_audio"]:
-                    project_root = os.path.dirname(curr)
-                    break
-                if os.path.exists(os.path.join(curr, "metadata.json")) or os.path.exists(os.path.join(curr, "audio_metadata.json")):
-                    project_root = curr
-                    break
-                curr = os.path.dirname(curr)
-            if not project_root:
-                project_root = os.path.dirname(dest_dir)
-
             local_clips = []
             for clip in ingested_clips:
                 local_clip = clip.copy()
                 local_clip['ingested_path'] = os.path.join(dest_dir, clip['name'])
                 local_clips.append(local_clip)
-            generate_mhl(project_root, hash_name, local_clips)
+            effective_card = card_name or os.path.basename(dest_dir)
+            generate_mhl(dest_dir, hash_name, local_clips, card_name=effective_card)
 
     return ingested_clips
