@@ -341,6 +341,10 @@ def main():
         "--add-data", f"ffmpeg{os.pathsep}ffmpeg",
         "--add-data", f"Splash_Screen.png{os.pathsep}.",
         "--add-data", f"LICENSES.txt{os.pathsep}.",
+    ]
+    if is_studio and os.path.exists("native"):
+        cmd.extend(["--add-data", f"native{os.pathsep}native"])
+    cmd.extend([
         "--hidden-import", "resolve.resolve_import",
         "--hidden-import", "resolve.resolve_transcode",
         "--hidden-import", "api.main",
