@@ -225,14 +225,13 @@ void main() {
 
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade) ───
 function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey }) {
-  const [scopeMode, setScopeMode] = useState('waveform'); // 'waveform' | 'parade' | 'vectorscope' | 'histogram'
+  const [scopeMode, setScopeMode] = useState('waveform');
   const scopeCanvasRef = useRef(null);
   const sampleCanvasRef = useRef(null);
 
   useEffect(() => {
     if (!renderSource) return;
 
-    // 1. Create or reuse downsampled offscreen canvas for super-fast scope processing (~160x90)
     let sampleCanvas = sampleCanvasRef.current;
     if (!sampleCanvas) {
       sampleCanvas = document.createElement('canvas');
@@ -250,7 +249,6 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
     const imgData = sCtx.getImageData(0, 0, 160, 90);
     const data = imgData.data;
 
-    // 2. Apply Grading parameters to sampled buffer
     const w = 160;
     const h = 90;
     const len = w * h;
@@ -266,7 +264,6 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
       let b = data[i * 4 + 2] / 255.0;
 
       if (!bypass) {
-        // Temp / Tint
         if (temperature !== 0 || tint !== 0) {
           r *= (1.0 + temperature * 0.4 + tint * 0.2);
           g *= (1.0 - tint * 0.4);
@@ -276,31 +273,26 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
           b = Math.max(0, Math.min(1, b));
         }
 
-        // Exposure
         if (exposure !== 0) {
           r *= expMult;
           g *= expMult;
           b *= expMult;
         }
 
-        // Slope / Offset
         r = Math.max(0, r * slope[0] + offset[0]);
         g = Math.max(0, g * slope[1] + offset[1]);
         b = Math.max(0, b * slope[2] + offset[2]);
 
-        // Contrast
         if (contrast !== 1.0) {
           r = Math.max(0, (r - pivot) * contrast + pivot);
           g = Math.max(0, (g - pivot) * contrast + pivot);
           b = Math.max(0, (b - pivot) * contrast + pivot);
         }
 
-        // Power (Gamma)
         if (power[0] !== 1.0 && r > 0) r = Math.pow(r, power[0]);
         if (power[1] !== 1.0 && g > 0) g = Math.pow(g, power[1]);
         if (power[2] !== 1.0 && b > 0) b = Math.pow(b, power[2]);
 
-        // Highlights / Shadows
         const avgLuma = (r + g + b) / 3.0;
         if (shadows !== 0) {
           const sMask = Math.max(0, 1.0 - (avgLuma / 0.4));
@@ -319,7 +311,6 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
         g = Math.max(0, Math.min(1, g));
         b = Math.max(0, Math.min(1, b));
 
-        // Saturation
         if (saturation !== 1.0) {
           const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
           r = Math.max(0, Math.min(1, luma + saturation * (r - luma)));
@@ -333,7 +324,6 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
       gradedB[i] = b;
     }
 
-    // 3. Render onto Scope Canvas
     const canvas = scopeCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -344,7 +334,6 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
     ctx.fillRect(0, 0, cW, cH);
 
     if (scopeMode === 'waveform') {
-      // ─── WAVEFORM (Luma IRE) ───
       ctx.lineWidth = 1;
       ctx.strokeStyle = 'rgba(255,255,255,0.08)';
       [0, 0.2, 0.4, 0.6, 0.7, 0.8, 1.0].forEach(ire => {
@@ -355,7 +344,6 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
         ctx.stroke();
       });
 
-      // IRE Labels
       ctx.fillStyle = '#64748b';
       ctx.font = '8px monospace';
       ctx.fillText('100', 6, cH - 10 - 1.0 * (cH - 20) + 3);
@@ -363,7 +351,6 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
       ctx.fillText(' 40', 6, cH - 10 - 0.4 * (cH - 20) + 3);
       ctx.fillText('  0', 6, cH - 10 - 0.0 * (cH - 20) + 3);
 
-      // Plot Waveform trace
       ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
       const plotW = cW - 40;
       for (let x = 0; x < w; x++) {
@@ -376,10 +363,8 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
         }
       }
     } else if (scopeMode === 'parade') {
-      // ─── RGB PARADE (R / G / B Side-by-Side) ───
       const colW = (cW - 30) / 3;
 
-      // Graticules
       ctx.lineWidth = 1;
       ctx.strokeStyle = 'rgba(255,255,255,0.08)';
       [0, 0.5, 1.0].forEach(ire => {
@@ -390,7 +375,6 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
         ctx.stroke();
       });
 
-      // Column divider lines & labels
       ctx.strokeStyle = 'rgba(255,255,255,0.15)';
       [1, 2].forEach(colIdx => {
         ctx.beginPath();
@@ -407,24 +391,20 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
       ctx.fillStyle = '#60a5fa';
       ctx.fillText('BLUE', 10 + colW * 2.4, 14);
 
-      // Plot R, G, B channels
       for (let x = 0; x < w; x++) {
         for (let y = 0; y < h; y++) {
           const idx = y * w + x;
 
-          // Red
           ctx.fillStyle = 'rgba(248, 113, 113, 0.35)';
           const rx = 10 + (x / w) * (colW - 8);
           const ry = cH - 10 - Math.max(0, Math.min(1, gradedR[idx])) * (cH - 24);
           ctx.fillRect(rx, ry, 1.2, 1.2);
 
-          // Green
           ctx.fillStyle = 'rgba(74, 222, 128, 0.35)';
           const gx = 10 + colW + (x / w) * (colW - 8);
           const gy = cH - 10 - Math.max(0, Math.min(1, gradedG[idx])) * (cH - 24);
           ctx.fillRect(gx, gy, 1.2, 1.2);
 
-          // Blue
           ctx.fillStyle = 'rgba(96, 165, 250, 0.35)';
           const bx = 10 + colW * 2 + (x / w) * (colW - 8);
           const by = cH - 10 - Math.max(0, Math.min(1, gradedB[idx])) * (cH - 24);
@@ -432,12 +412,10 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
         }
       }
     } else if (scopeMode === 'vectorscope') {
-      // ─── VECTORSCOPE (Chroma Wheel & Skin Tone Line) ───
       const cX = cW / 2;
       const cY = cH / 2;
       const radius = Math.min(cW, cH) * 0.42;
 
-      // Radar circles
       ctx.strokeStyle = 'rgba(255,255,255,0.08)';
       ctx.lineWidth = 1;
       [0.25, 0.5, 0.75, 1.0].forEach(rRatio => {
@@ -446,13 +424,11 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
         ctx.stroke();
       });
 
-      // Axis crosshairs
       ctx.beginPath();
       ctx.moveTo(cX - radius, cY); ctx.lineTo(cX + radius, cY);
       ctx.moveTo(cX, cY - radius); ctx.lineTo(cX, cY + radius);
       ctx.stroke();
 
-      // Skin tone indicator line (I-bar at ~123 degrees / upper-left)
       const skinAngle = 123 * (Math.PI / 180);
       ctx.strokeStyle = 'rgba(245, 158, 11, 0.5)';
       ctx.setLineDash([4, 4]);
@@ -466,7 +442,6 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
       ctx.font = '8px monospace';
       ctx.fillText('SKIN', cX - radius * 0.65, cY - radius * 0.72);
 
-      // Target boxes: R, Mg, B, Cy, G, Yl
       const targets = [
         { name: 'R',  angle: 104, col: '#f87171' },
         { name: 'Mg', angle: 61,  col: '#ec4899' },
@@ -487,7 +462,6 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
         ctx.fillText(t.name, tx + 5, ty + 3);
       });
 
-      // Plot Vectorscope Chroma Points
       for (let i = 0; i < len; i += 2) {
         const r = gradedR[i];
         const g = gradedG[i];
@@ -503,7 +477,6 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
         ctx.fillRect(px, py, 1.2, 1.2);
       }
     } else if (scopeMode === 'histogram') {
-      // ─── RGB HISTOGRAM ───
       const binsR = new Uint32Array(128);
       const binsG = new Uint32Array(128);
       const binsB = new Uint32Array(128);
@@ -557,7 +530,6 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
       flexDirection: 'column',
       gap: '8px'
     }}>
-      {/* Header & Scope Mode Switcher */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#38bdf8', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
           VIDEO SCOPES
@@ -589,7 +561,6 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
         </div>
       </div>
 
-      {/* Scope Canvas Screen */}
       <canvas
         ref={scopeCanvasRef}
         width={380}
@@ -867,6 +838,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const [duration, setDuration] = useState(0);
   const [isLooping, setIsLooping] = useState(true);
   const [scopeTrigger, setScopeTrigger] = useState(0);
+  const [transcodingProxy, setTranscodingProxy] = useState(false);
+  const [proxyGenerated, setProxyGenerated] = useState(null);
+  const [playbackToast, setPlaybackToast] = useState(null);
   const animFrameRef = useRef(null);
 
   // ─── Canvas & WebGL Refs ───
@@ -877,13 +851,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const [loadedImageElement, setLoadedImageElement] = useState(null);
   const isImageLoadedRef = useRef(false);
 
+  // ─── Absolute path resolution helper ───
+  const resolveAbsPath = (p) => {
+    if (!p) return null;
+    if (p.startsWith('/') || p.startsWith('\\') || (p.length > 2 && p[1] === ':')) return p;
+    return destDir ? `${destDir}/${p}`.replace(/\\/g, '/') : p;
+  };
+
   // ─── Media path resolution ───
   const getVideoPath = () => {
-    if (clip.proxy_path_symlink) return clip.proxy_path_symlink;
-    if (clip.proxy_path) return clip.proxy_path;
+    if (proxyGenerated) return resolveAbsPath(proxyGenerated);
+    if (clip.proxy_path_symlink) return resolveAbsPath(clip.proxy_path_symlink);
+    if (clip.proxy_path) return resolveAbsPath(clip.proxy_path);
     const master = clip.ingested_path || clip.path || '';
-    if (['.mov', '.mp4', '.m4v'].some(e => master.toLowerCase().endsWith(e))) {
-      return master;
+    const absMaster = resolveAbsPath(master);
+    if (absMaster && ['.mov', '.mp4', '.m4v'].some(e => absMaster.toLowerCase().endsWith(e))) {
+      return absMaster;
     }
     return null;
   };
@@ -893,15 +876,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const videoUrl = hasVideo ? `${API}/api/file?path=${encodeURIComponent(videoPath)}` : null;
 
   const getStillPath = () => {
-    if (clip.lut1_still) return clip.lut1_still;
-    if (clip.stills && clip.stills.lut1) return clip.stills.lut1;
-    if (clip.ingest_still_path) return clip.ingest_still_path;
+    if (clip.lut1_still) return resolveAbsPath(clip.lut1_still);
+    if (clip.stills && clip.stills.lut1) return resolveAbsPath(clip.stills.lut1);
+    if (clip.ingest_still_path) return resolveAbsPath(clip.ingest_still_path);
     return null;
   };
 
   const getLogStillPath = () => {
-    if (clip.log_still) return clip.log_still;
-    if (clip.stills && clip.stills.log) return clip.stills.log;
+    if (clip.log_still) return resolveAbsPath(clip.log_still);
+    if (clip.stills && clip.stills.log) return resolveAbsPath(clip.stills.log);
     return getStillPath();
   };
 
@@ -913,6 +896,58 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   const clipId = clip.id || clip.name;
   const clipFps = parseFloat(clip.fps_str || clip.fps) || 24;
+
+  // ─── Quick 1-Click Proxy Generator for Live Playback ───
+  const handleQuickTranscode = async () => {
+    setTranscodingProxy(true);
+    setPlaybackToast('⏳ Transcoding lightweight preview proxy for 60fps live playback...');
+    try {
+      const res = await fetch(`${API}/api/transcode_single`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dest_dir: destDir,
+          clip_name: clip.name,
+          codec: 'prores_proxy',
+          resolution: '1080p',
+          apply_lut: false
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Transcode failed to start');
+
+      // Poll progress until complete
+      const pollInterval = setInterval(async () => {
+        try {
+          const progRes = await fetch(`${API}/api/progress/${data.job_id}`);
+          const prog = await progRes.json();
+          if (prog.status === 'completed' || prog.progress >= 100) {
+            clearInterval(pollInterval);
+            setTranscodingProxy(false);
+            setPlaybackToast('✅ Preview Proxy ready! Hit Spacebar to Play.');
+            // Reload metadata to get proxy path
+            const metaRes = await fetch(`${API}/api/project/metadata?dest_dir=${encodeURIComponent(destDir)}`);
+            const metaData = await metaRes.json();
+            const updated = metaData.clips?.find(c => c.name === clip.name);
+            if (updated?.proxy_path) {
+              setProxyGenerated(updated.proxy_path);
+            }
+            setTimeout(() => setPlaybackToast(null), 4000);
+          } else if (prog.status === 'failed') {
+            clearInterval(pollInterval);
+            setTranscodingProxy(false);
+            setPlaybackToast(`❌ Transcode error: ${prog.error || 'Unknown error'}`);
+          }
+        } catch (e) {
+          clearInterval(pollInterval);
+          setTranscodingProxy(false);
+        }
+      }, 800);
+    } catch (err) {
+      setTranscodingProxy(false);
+      setPlaybackToast(`❌ ${err.message}`);
+    }
+  };
 
   // ─── Initial Load & Auto-Detect ───
   useEffect(() => {
@@ -1125,7 +1160,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
       // Auto-upgrade legacy low-res still (< 1200px) to crisp 1920px Full HD from master RAW
       if (img.naturalWidth > 0 && img.naturalWidth < 1200) {
-        const masterPath = clip.ingested_path || clip.path;
+        const masterPath = resolveAbsPath(clip.ingested_path || clip.path);
         const targetStill = viewMode === 'log' ? getLogStillPath() : getStillPath();
         if (masterPath && targetStill) {
           fetch(`${API}/api/color/refresh_still`, {
@@ -1204,9 +1239,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   // ─── Transport Controls & Shortcuts ───
   const togglePlayPause = () => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!hasVideo || !video) {
+      setPlaybackToast('ℹ️ Live Playback requires a proxy. Click "⚡ Generate Proxy" to enable live playback for RAW media.');
+      setTimeout(() => setPlaybackToast(null), 4000);
+      return;
+    }
     if (video.paused) {
-      video.play().then(() => setIsPlaying(true)).catch(() => {});
+      video.play().then(() => setIsPlaying(true)).catch((e) => {
+        setPlaybackToast(`⚠️ Video play error: ${e.message}`);
+        setTimeout(() => setPlaybackToast(null), 3000);
+      });
     } else {
       video.pause();
       setIsPlaying(false);
@@ -1215,14 +1257,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   const stepFrame = (frames) => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!hasVideo || !video) {
+      setPlaybackToast('ℹ️ Frame stepping requires a playable video file.');
+      setTimeout(() => setPlaybackToast(null), 3000);
+      return;
+    }
     video.pause();
     setIsPlaying(false);
     const newTime = Math.max(0, Math.min(video.duration || 100, video.currentTime + (frames / clipFps)));
     video.currentTime = newTime;
     setCurrentTime(newTime);
 
-    // Update frame to WebGL immediately
     const gl = glContextRef.current;
     if (gl && glTextureRef.current) {
       gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
@@ -1234,7 +1279,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   const seekTo = (seconds) => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!hasVideo || !video) return;
     const safeTime = Math.max(0, Math.min(video.duration || 100, seconds));
     video.currentTime = safeTime;
     setCurrentTime(safeTime);
@@ -1299,7 +1344,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo]);
 
   // ─── Run EV analysis ───
   const runAnalysis = useCallback(async (forcedLogFormat) => {
@@ -1437,7 +1482,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...buildCDLPayload(),
-          ingested_path: clip.ingested_path || '',
+          ingested_path: resolveAbsPath(clip.ingested_path || clip.path) || '',
           iso: clip.iso || 800,
           kelvin: clip.kelvin || 5600
         })
@@ -1526,9 +1571,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           </span>
 
           <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-            {hasVideo && (
+            {hasVideo ? (
               <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(52, 211, 153, 0.15)', border: '1px solid rgba(52, 211, 153, 0.4)', color: '#34d399', fontWeight: 800 }}>
                 ⚡ 60FPS LIVE PLAYBACK
+              </span>
+            ) : (
+              <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(245, 158, 11, 0.15)', border: '1px solid rgba(245, 158, 11, 0.4)', color: '#fbbf24', fontWeight: 700 }}>
+                📷 RAW STILL MODE
               </span>
             )}
             {clip.camera_model && (
@@ -1554,7 +1603,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           </div>
         </div>
 
-        {/* Center: View Switcher Tabs (LUT1 / LOG / FALSE COLOR / ZEBRA / BLUE ONLY / MONO) */}
+        {/* Center: View Switcher Tabs */}
         <div style={{
           display: 'flex',
           background: '#12151b',
@@ -1820,108 +1869,136 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             )}
           </div>
 
-          {/* ─── Silverstack Transport Scrubber Bar (Live 60fps Playback) ─── */}
-          {hasVideo && (
-            <div style={{
-              background: '#0b0e14',
-              borderTop: '1px solid var(--border-color)',
-              padding: '6px 16px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '12px'
-            }}>
-              {/* Transport Buttons */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+          {/* ─── Silverstack Transport Scrubber Bar (Live 60fps Playback / Proxy Generator) ─── */}
+          <div style={{
+            background: '#0b0e14',
+            borderTop: '1px solid var(--border-color)',
+            padding: '6px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '12px'
+          }}>
+            {hasVideo ? (
+              <>
+                {/* Transport Buttons */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <button
+                    onClick={() => seekTo(0)}
+                    style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
+                    title="First Frame [Home]"
+                  >
+                    ⏮
+                  </button>
+                  <button
+                    onClick={() => stepFrame(-1)}
+                    style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
+                    title="Step 1 Frame Back [Left Arrow]"
+                  >
+                    ◀
+                  </button>
+                  <button
+                    onClick={togglePlayPause}
+                    style={{
+                      background: isPlaying ? '#3b82f6' : 'var(--accent)',
+                      border: 'none',
+                      color: '#ffffff',
+                      borderRadius: '4px',
+                      padding: '4px 14px',
+                      cursor: 'pointer',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      boxShadow: '0 0 10px rgba(56, 189, 248, 0.4)'
+                    }}
+                    title="Play / Pause [Spacebar]"
+                  >
+                    {isPlaying ? '⏸ PAUSE' : '▶ PLAY'}
+                  </button>
+                  <button
+                    onClick={() => stepFrame(1)}
+                    style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
+                    title="Step 1 Frame Forward [Right Arrow]"
+                  >
+                    ▶
+                  </button>
+                  <button
+                    onClick={() => setIsLooping(prev => !prev)}
+                    style={{
+                      background: isLooping ? 'rgba(52, 211, 153, 0.2)' : '#181d26',
+                      border: isLooping ? '1px solid #34d399' : '1px solid #334155',
+                      color: isLooping ? '#34d399' : '#64748b',
+                      borderRadius: '4px',
+                      padding: '4px 8px',
+                      cursor: 'pointer',
+                      fontSize: '11px',
+                      fontWeight: 700
+                    }}
+                    title="Toggle Playback Loop"
+                  >
+                    🔁 LOOP
+                  </button>
+                </div>
+
+                {/* Scrubber Progress Track */}
+                <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <input
+                    type="range"
+                    min={0}
+                    max={duration || 100}
+                    step={1 / clipFps}
+                    value={currentTime}
+                    onChange={e => seekTo(parseFloat(e.target.value))}
+                    style={{
+                      width: '100%',
+                      height: '6px',
+                      appearance: 'none',
+                      background: `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${(duration > 0 ? (currentTime / duration) * 100 : 0)}%, #2b3342 ${(duration > 0 ? (currentTime / duration) * 100 : 0)}%, #2b3342 100%)`,
+                      borderRadius: '3px',
+                      cursor: 'pointer',
+                      outline: 'none',
+                      border: 'none'
+                    }}
+                  />
+                </div>
+
+                {/* Timecode & Frame Readout */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontFamily: 'monospace', fontSize: '11px' }}>
+                  <span style={{ color: '#38bdf8', fontWeight: 800, background: '#12151b', padding: '3px 8px', borderRadius: '4px', border: '1px solid #334155' }}>
+                    {formatTimecode(currentTime, clip.start_tc, clipFps)}
+                  </span>
+                  <span style={{ color: '#64748b' }}>/</span>
+                  <span style={{ color: '#94a3b8' }}>
+                    {formatDuration(duration)}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 0' }}>
+                <span style={{ fontSize: '0.75rem', color: '#94a3b8', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span>📷</span>
+                  <span><strong>RAW Still Mode</strong> (Klip master ini belum di-transcode ke proxy video)</span>
+                </span>
+
                 <button
-                  onClick={() => seekTo(0)}
-                  style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
-                  title="First Frame [Home]"
-                >
-                  ⏮
-                </button>
-                <button
-                  onClick={() => stepFrame(-1)}
-                  style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
-                  title="Step 1 Frame Back [Left Arrow]"
-                >
-                  ◀
-                </button>
-                <button
-                  onClick={togglePlayPause}
+                  onClick={handleQuickTranscode}
+                  disabled={transcodingProxy}
                   style={{
-                    background: isPlaying ? '#3b82f6' : 'var(--accent)',
-                    border: 'none',
-                    color: '#ffffff',
-                    borderRadius: '4px',
                     padding: '4px 14px',
-                    cursor: 'pointer',
-                    fontSize: '12px',
+                    fontSize: '0.75rem',
                     fontWeight: 800,
-                    boxShadow: '0 0 10px rgba(56, 189, 248, 0.4)'
+                    borderRadius: '5px',
+                    border: '1px solid #38bdf8',
+                    background: 'rgba(56, 189, 248, 0.2)',
+                    color: '#38bdf8',
+                    cursor: transcodingProxy ? 'not-allowed' : 'pointer',
+                    boxShadow: '0 0 10px rgba(56, 189, 248, 0.3)',
+                    transition: 'all 0.15s'
                   }}
-                  title="Play / Pause [Spacebar]"
                 >
-                  {isPlaying ? '⏸ PAUSE' : '▶ PLAY'}
-                </button>
-                <button
-                  onClick={() => stepFrame(1)}
-                  style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
-                  title="Step 1 Frame Forward [Right Arrow]"
-                >
-                  ▶
-                </button>
-                <button
-                  onClick={() => setIsLooping(prev => !prev)}
-                  style={{
-                    background: isLooping ? 'rgba(52, 211, 153, 0.2)' : '#181d26',
-                    border: isLooping ? '1px solid #34d399' : '1px solid #334155',
-                    color: isLooping ? '#34d399' : '#64748b',
-                    borderRadius: '4px',
-                    padding: '4px 8px',
-                    cursor: 'pointer',
-                    fontSize: '11px',
-                    fontWeight: 700
-                  }}
-                  title="Toggle Playback Loop"
-                >
-                  🔁 LOOP
+                  {transcodingProxy ? '⏳ Generating Preview Proxy...' : '⚡ Generate Proxy for Live Playback'}
                 </button>
               </div>
-
-              {/* Scrubber Progress Track */}
-              <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <input
-                  type="range"
-                  min={0}
-                  max={duration || 100}
-                  step={1 / clipFps}
-                  value={currentTime}
-                  onChange={e => seekTo(parseFloat(e.target.value))}
-                  style={{
-                    width: '100%',
-                    height: '6px',
-                    appearance: 'none',
-                    background: `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${(duration > 0 ? (currentTime / duration) * 100 : 0)}%, #2b3342 ${(duration > 0 ? (currentTime / duration) * 100 : 0)}%, #2b3342 100%)`,
-                    borderRadius: '3px',
-                    cursor: 'pointer',
-                    outline: 'none',
-                    border: 'none'
-                  }}
-                />
-              </div>
-
-              {/* Timecode & Frame Readout */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontFamily: 'monospace', fontSize: '11px' }}>
-                <span style={{ color: '#38bdf8', fontWeight: 800, background: '#12151b', padding: '3px 8px', borderRadius: '4px', border: '1px solid #334155' }}>
-                  {formatTimecode(currentTime, clip.start_tc, clipFps)}
-                </span>
-                <span style={{ color: '#64748b' }}>/</span>
-                <span style={{ color: '#94a3b8' }}>
-                  {formatDuration(duration)}
-                </span>
-              </div>
-            </div>
-          )}
+            )}
+          </div>
 
           {/* ─── Bottom EV Telemetry Panel ─── */}
           <div style={{
@@ -2462,17 +2539,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       >
         {/* Left: Status / Toast notification */}
         <div style={{ flex: 1, minWidth: 0 }}>
-          {saveResult && (
+          {playbackToast && (
+            <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#38bdf8' }}>
+              {playbackToast}
+            </span>
+          )}
+          {saveResult && !playbackToast && (
             <span style={{ fontSize: '0.8rem', fontWeight: 700, color: saveResult.ok ? '#34d399' : '#f87171' }}>
               {saveResult.ok ? '✅ ' : '❌ '}{saveResult.msg}
             </span>
           )}
-          {exportResult && (
+          {exportResult && !playbackToast && !saveResult && (
             <span style={{ fontSize: '0.8rem', fontWeight: 700, color: exportResult.ok ? '#34d399' : '#f87171' }}>
               {exportResult.ok ? '✅ ' : '❌ '}{exportResult.msg}
             </span>
           )}
-          {!saveResult && !exportResult && (
+          {!saveResult && !exportResult && !playbackToast && (
             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
               Shortcuts: <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>Space</kbd> Play/Pause · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>J</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>K</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>L</kbd> Shuttle · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>←</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>→</kbd> Step · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>1..6</kbd> Assists · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>B</kbd> Bypass
             </span>
