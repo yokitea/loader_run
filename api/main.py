@@ -350,7 +350,7 @@ async def color_cdl_export(body: CDLExportRequest):
 
 @app.post("/api/color/lut/export_cube")
 async def color_lut_export_cube(body: CDLExportRequest):
-    """Generate and save a .cube 3D LUT file (ASC CDL baked) to the project folder."""
+    """Generate and save a .cube 3D LUT file (ASC CDL baked) to the project folder and LoaderFlow User_Graded Library."""
     if not _COLOR_ENGINE_AVAILABLE:
         raise HTTPException(status_code=503, detail="Color Engine module not available")
     try:
@@ -374,7 +374,27 @@ async def color_lut_export_cube(body: CDLExportRequest):
         out_path = os.path.join(body.dest_dir, "cdl_exports", f"{safe_name}_{size}pt.cube")
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         export_cube_file(cdl, out_path, size=size)
-        return {"ok": True, "path": out_path, "lut_size": size}
+
+        # Also automatically save copy to LoaderFlow User_Graded LUT library
+        user_lib_path = ""
+        lib_rel_name = ""
+        try:
+            lib_dir = get_lut_library_dir()
+            user_graded_dir = os.path.join(lib_dir, "User_Graded")
+            os.makedirs(user_graded_dir, exist_ok=True)
+            user_lib_path = os.path.join(user_graded_dir, f"{safe_name}_{size}pt.cube")
+            shutil.copy2(out_path, user_lib_path)
+            lib_rel_name = f"User_Graded/{safe_name}_{size}pt.cube"
+        except Exception as copy_err:
+            logger.warning(f"Could not copy LUT to User_Graded library: {copy_err}")
+
+        return {
+            "ok": True,
+            "path": out_path,
+            "library_path": user_lib_path,
+            "library_name": lib_rel_name or os.path.basename(out_path),
+            "lut_size": size
+        }
     except Exception as e:
         logger.error(f"[ColorEngine] lut_export_cube error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -641,6 +661,7 @@ def init_lut_directories():
         "FUJIFILM": "Expected filenames must contain 'flog' or 'flog2'.\nExample: Fujifilm_FLog2_to_Rec709.cube",
         "NIKON": "Expected filenames must contain 'nlog'.\nExample: Nikon_NLog_to_Rec709.cube",
         "GOPRO": "Expected filenames must contain 'gopro' or 'protune'.\nExample: GoPro_Flat_to_Rec709.cube",
+        "User_Graded": "User graded custom 3D LUTs exported from LoaderFlow Live Inspector / Look Lab.\nExample: Scene1_Hero_33pt.cube",
         "Custom": "For any other custom LUTs."
     }
     os.makedirs(base_dir, exist_ok=True)

@@ -308,6 +308,8 @@ void main() {
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade / Histogram) ───
 function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey }) {
   const [scopeMode, setScopeMode] = useState('waveform');
+  const [scopeZoom, setScopeZoom] = useState(1); // 1 | 2 | 4 (for Vectorscope)
+  const [isExpanded, setIsExpanded] = useState(false); // false (140px) | true (260px)
   const scopeCanvasRef = useRef(null);
   const sampleCanvasRef = useRef(null);
 
@@ -380,7 +382,7 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
         if (contrast !== 1.0) {
           r = Math.max(0, (r - pivot) * contrast + pivot);
           g = Math.max(0, (g - pivot) * contrast + pivot);
-          b = Math.max(0, (b - pivot) * contrast + pivot);
+          b = Math.max(0, (g - pivot) * contrast + pivot);
         }
 
         if (power[0] !== 1.0 && r > 0) r = Math.pow(r, power[0]);
@@ -453,7 +455,7 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
           const idx = y * w + x;
           const luma = 0.2126 * gradedR[idx] + 0.7152 * gradedG[idx] + 0.0722 * gradedB[idx];
           const screenY = cH - 10 - Math.max(0, Math.min(1, luma)) * (cH - 20);
-          ctx.fillRect(screenX, screenY, 1.5, 1.5);
+          ctx.fillRect(screenX, screenY, isExpanded ? 2.0 : 1.5, isExpanded ? 2.0 : 1.5);
         }
       }
     } else if (scopeMode === 'parade') {
@@ -492,23 +494,29 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
           ctx.fillStyle = 'rgba(248, 113, 113, 0.35)';
           const rx = 10 + (x / w) * (colW - 8);
           const ry = cH - 10 - Math.max(0, Math.min(1, gradedR[idx])) * (cH - 24);
-          ctx.fillRect(rx, ry, 1.2, 1.2);
+          ctx.fillRect(rx, ry, isExpanded ? 1.6 : 1.2, isExpanded ? 1.6 : 1.2);
 
           ctx.fillStyle = 'rgba(74, 222, 128, 0.35)';
           const gx = 10 + colW + (x / w) * (colW - 8);
           const gy = cH - 10 - Math.max(0, Math.min(1, gradedG[idx])) * (cH - 24);
-          ctx.fillRect(gx, gy, 1.2, 1.2);
+          ctx.fillRect(gx, gy, isExpanded ? 1.6 : 1.2, isExpanded ? 1.6 : 1.2);
 
           ctx.fillStyle = 'rgba(96, 165, 250, 0.35)';
           const bx = 10 + colW * 2 + (x / w) * (colW - 8);
           const by = cH - 10 - Math.max(0, Math.min(1, gradedB[idx])) * (cH - 24);
-          ctx.fillRect(bx, by, 1.2, 1.2);
+          ctx.fillRect(bx, by, isExpanded ? 1.6 : 1.2, isExpanded ? 1.6 : 1.2);
         }
       }
     } else if (scopeMode === 'vectorscope') {
       const cX = cW / 2;
       const cY = cH / 2;
-      const radius = Math.min(cW, cH) * 0.42;
+      const baseRadius = Math.min(cW, cH) * 0.44;
+      const radius = baseRadius * scopeZoom;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, cW, cH);
+      ctx.clip();
 
       ctx.strokeStyle = 'rgba(255,255,255,0.08)';
       ctx.lineWidth = 1;
@@ -520,11 +528,11 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
 
       ctx.beginPath();
       ctx.moveTo(cX - radius, cY); ctx.lineTo(cX + radius, cY);
-      ctx.moveTo(cX, cY - radius); ctx.lineTo(cX + radius, cY);
+      ctx.moveTo(cX, cY - radius); ctx.lineTo(cX, cY + radius);
       ctx.stroke();
 
       const skinAngle = 123 * (Math.PI / 180);
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.5)';
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.6)';
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
       ctx.moveTo(cX, cY);
@@ -533,8 +541,12 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
       ctx.setLineDash([]);
 
       ctx.fillStyle = '#f59e0b';
-      ctx.font = '8px monospace';
-      ctx.fillText('SKIN', cX - radius * 0.65, cY - radius * 0.72);
+      ctx.font = 'bold 8px monospace';
+      const skinLabelX = cX - Math.cos(skinAngle - Math.PI/2) * radius * 0.7;
+      const skinLabelY = cY - Math.sin(skinAngle - Math.PI/2) * radius * 0.7;
+      if (skinLabelX >= 5 && skinLabelX <= cW - 25 && skinLabelY >= 10 && skinLabelY <= cH - 5) {
+        ctx.fillText('SKIN', skinLabelX, skinLabelY);
+      }
 
       const targets = [
         { name: 'R',  angle: 104, col: '#f87171' },
@@ -550,10 +562,12 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
         const tx = cX + Math.cos(aRad) * (radius * 0.75);
         const ty = cY - Math.sin(aRad) * (radius * 0.75);
 
-        ctx.strokeStyle = t.col;
-        ctx.strokeRect(tx - 3, ty - 3, 6, 6);
-        ctx.fillStyle = t.col;
-        ctx.fillText(t.name, tx + 5, ty + 3);
+        if (tx >= 6 && tx <= cW - 6 && ty >= 6 && ty <= cH - 6) {
+          ctx.strokeStyle = t.col;
+          ctx.strokeRect(tx - 3, ty - 3, 6, 6);
+          ctx.fillStyle = t.col;
+          ctx.fillText(t.name, tx + 5, ty + 3);
+        }
       });
 
       for (let i = 0; i < len; i += 2) {
@@ -567,9 +581,19 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
         const px = cX + u * radius * 3.6;
         const py = cY - v * radius * 3.6;
 
-        ctx.fillStyle = `rgba(${Math.round(r*255)}, ${Math.round(g*255)}, ${Math.round(b*255)}, 0.4)`;
-        ctx.fillRect(px, py, 1.2, 1.2);
+        if (px >= 0 && px < cW && py >= 0 && py < cH) {
+          ctx.fillStyle = `rgba(${Math.round(r*255)}, ${Math.round(g*255)}, ${Math.round(b*255)}, 0.45)`;
+          ctx.fillRect(px, py, isExpanded ? 1.8 : 1.2, isExpanded ? 1.8 : 1.2);
+        }
       }
+
+      if (scopeZoom > 1) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.font = 'bold 8px monospace';
+        ctx.fillText(`ZOOM: ${scopeZoom}X`, 8, 14);
+      }
+
+      ctx.restore();
     } else if (scopeMode === 'histogram') {
       const binsR = new Uint32Array(128);
       const binsG = new Uint32Array(128);
@@ -612,7 +636,7 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
       ctx.fillText('128 (Mid)', cW / 2 - 18, cH - 2);
       ctx.fillText('255 (White)', cW - 55, cH - 2);
     }
-  }, [renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, triggerKey]);
+  }, [renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, triggerKey]);
 
   return (
     <div style={{
@@ -628,7 +652,7 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
         <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#38bdf8', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
           VIDEO SCOPES
         </span>
-        <div style={{ display: 'flex', gap: '3px', background: '#12151b', padding: '2px', borderRadius: '4px', border: '1px solid var(--border-color)' }}>
+        <div style={{ display: 'flex', gap: '3px', background: '#12151b', padding: '2px', borderRadius: '4px', border: '1px solid var(--border-color)', alignItems: 'center' }}>
           {[
             { id: 'waveform',    label: '📈 Waveform' },
             { id: 'parade',      label: '🚦 Parade' },
@@ -652,20 +676,61 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
               {tab.label}
             </button>
           ))}
+
+          {/* Vectorscope Zoom Toggle (1x, 2x, 4x) */}
+          {scopeMode === 'vectorscope' && (
+            <button
+              onClick={() => setScopeZoom(prev => prev === 1 ? 2 : prev === 2 ? 4 : 1)}
+              style={{
+                marginLeft: '4px',
+                padding: '2px 6px',
+                fontSize: '0.65rem',
+                fontWeight: 800,
+                borderRadius: '3px',
+                border: '1px solid #38bdf8',
+                background: scopeZoom > 1 ? 'rgba(56, 189, 248, 0.25)' : 'transparent',
+                color: scopeZoom > 1 ? '#38bdf8' : 'var(--text-muted)',
+                cursor: 'pointer'
+              }}
+              title="Toggle Vectorscope Zoom (1x, 2x, 4x)"
+            >
+              🔍 {scopeZoom}x
+            </button>
+          )}
+
+          {/* Scope Size Expand / Compact Toggle */}
+          <button
+            onClick={() => setIsExpanded(prev => !prev)}
+            style={{
+              marginLeft: '2px',
+              padding: '2px 6px',
+              fontSize: '0.65rem',
+              fontWeight: 800,
+              borderRadius: '3px',
+              border: isExpanded ? '1px solid #f59e0b' : '1px solid #334155',
+              background: isExpanded ? 'rgba(245, 158, 11, 0.2)' : 'transparent',
+              color: isExpanded ? '#fbbf24' : 'var(--text-muted)',
+              cursor: 'pointer'
+            }}
+            title={isExpanded ? "Switch to Compact Scope (140px)" : "Expand Scope to Large View (260px)"}
+          >
+            {isExpanded ? '⤡ Compact' : '⤢ Expand'}
+          </button>
         </div>
       </div>
 
       <canvas
         ref={scopeCanvasRef}
         width={380}
-        height={135}
+        height={isExpanded ? 260 : 140}
         style={{
           width: '100%',
-          height: '135px',
+          height: isExpanded ? '260px' : '140px',
           background: '#06080c',
           borderRadius: '4px',
           border: '1px solid rgba(255,255,255,0.06)',
-          display: 'block'
+          display: 'block',
+          transition: 'height 0.2s ease'
         }}
       />
     </div>
@@ -1826,7 +1891,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.detail);
-      setExportResult({ ok: true, msg: `3D LUT (${size}pt) Exported: ${d.path}` });
+      setExportResult({ ok: true, msg: `3D LUT (${size}pt) Exported to Project & Library: ${d.library_name || d.path}` });
+      try {
+        const lutsRes = await fetch(`${API}/api/luts`);
+        const lutsData = await lutsRes.json();
+        if (lutsData.luts) setAvailableLuts(lutsData.luts);
+      } catch (e) {}
     } catch (err) {
       setExportResult({ ok: false, msg: err.message });
     } finally {
@@ -2296,6 +2366,41 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               {bypass && (
                 <span style={{ color: '#f59e0b', fontWeight: 800, fontSize: '0.7rem', background: 'rgba(245, 158, 11, 0.2)', padding: '1px 6px', borderRadius: '3px' }}>
                   BYPASSED
+                </span>
+              )}
+            </div>
+
+            {/* Top-Right: Video Canvas FPS Indicator */}
+            <div style={{
+              position: 'absolute',
+              top: '1.25rem',
+              right: '1.25rem',
+              background: 'rgba(18, 21, 27, 0.85)',
+              border: '1px solid rgba(255,255,255,0.1)',
+              backdropFilter: 'blur(8px)',
+              borderRadius: '6px',
+              padding: '6px 12px',
+              fontSize: '0.75rem',
+              fontWeight: 800,
+              color: isPlaying ? '#4ade80' : '#cbd5e1',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              boxShadow: '0 4px 16px rgba(0,0,0,0.6)',
+              zIndex: 10
+            }}>
+              <span style={{
+                display: 'inline-block',
+                width: '7px',
+                height: '7px',
+                borderRadius: '50%',
+                background: isPlaying ? '#22c55e' : '#64748b',
+                boxShadow: isPlaying ? '0 0 8px #22c55e' : 'none'
+              }} />
+              <span>{clipFps.toFixed(2)} FPS</span>
+              {isPlaying && (
+                <span style={{ fontSize: '0.65rem', background: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', padding: '1px 5px', borderRadius: '3px', fontWeight: 900 }}>
+                  LIVE
                 </span>
               )}
             </div>
