@@ -1059,9 +1059,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   // Load all clips list when split mode opens
   useEffect(() => {
     if (splitScreenMode && allClips.length === 0 && destDir) {
-      fetch(`${API}/api/project/metadata?dest_dir=${encodeURIComponent(destDir)}`)
+      fetch(`${API}/api/metadata?dest_dir=${encodeURIComponent(destDir)}`)
         .then(r => r.json())
-        .then(d => setAllClips((d.clips || []).filter(c => c.id !== clip.id || c.name !== clip.name)))
+        .then(d => {
+          const all = d.clips || [];
+          // Exclude only the exact current clip (match by id AND name)
+          const others = all.filter(c => !(c.id === clip.id && c.name === clip.name));
+          setAllClips(others.length > 0 ? others : all); // fallback: show all if filter empty
+        })
         .catch(() => {});
     }
   }, [splitScreenMode, destDir]);
