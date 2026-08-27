@@ -1047,6 +1047,84 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     probeDeckLink();
   }, [probeDeckLink]);
 
+  // ─── Multi-Cam Split Screen & Color Matcher ───
+  const [splitScreenMode, setSplitScreenMode] = useState(false);
+  const [refClip, setRefClip] = useState(null);          // reference clip for split/match
+  const [refStillUrl, setRefStillUrl] = useState(null);  // resolved URL of ref still
+  const [matchLoading, setMatchLoading] = useState(false);
+  const [matchResult, setMatchResult] = useState(null);  // { ok, msg, slope, offset, power }
+  const [allClips, setAllClips] = useState([]);           // all clips in project (for picker)
+  const [splitPickerOpen, setSplitPickerOpen] = useState(false);
+
+  // Load all clips list when split mode opens
+  useEffect(() => {
+    if (splitScreenMode && allClips.length === 0 && destDir) {
+      fetch(`${API}/api/project/metadata?dest_dir=${encodeURIComponent(destDir)}`)
+        .then(r => r.json())
+        .then(d => setAllClips((d.clips || []).filter(c => c.id !== clip.id || c.name !== clip.name)))
+        .catch(() => {});
+    }
+  }, [splitScreenMode, destDir]);
+
+  // Resolve ref still URL whenever refClip changes
+  useEffect(() => {
+    if (!refClip) { setRefStillUrl(null); return; }
+    const rawPath = refClip.stills?.lut1 || refClip.lut1_still || refClip.ingest_still_path || null;
+    if (!rawPath) { setRefStillUrl(null); return; }
+    const absPath = rawPath.startsWith('/') ? rawPath : (destDir ? `${destDir}/${rawPath}` : rawPath);
+    setRefStillUrl(`${API}/api/file?path=${encodeURIComponent(absPath)}`);
+  }, [refClip, destDir]);
+
+  // ─── Auto Color Match: current clip → reference clip ───
+  const handleMatchShot = useCallback(async () => {
+    if (!refClip) {
+      setPlaybackToast('⚠️ Select a Reference Clip first in Split Screen mode.');
+      setTimeout(() => setPlaybackToast(null), 3000);
+      return;
+    }
+    const srcStill = getLogStillPath() || getStillPath();
+    const refRaw = refClip.stills?.lut1 || refClip.lut1_still || refClip.ingest_still_path;
+    const refStill = refRaw ? (refRaw.startsWith('/') ? refRaw : `${destDir}/${refRaw}`) : null;
+    if (!srcStill || !refStill) {
+      setPlaybackToast('❌ Source or Reference still not found for Color Match.');
+      setTimeout(() => setPlaybackToast(null), 4000);
+      return;
+    }
+    setMatchLoading(true);
+    setMatchResult(null);
+    setPlaybackToast('🎯 Analyzing shots and computing Color Match...');
+    try {
+      const res = await fetch(`${API}/api/color/match_shot`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source_still: srcStill,
+          reference_still: refStill,
+          log_format: logFormat || 'arri_logc3'
+        })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Color match failed');
+      // Apply matched CDL values
+      if (d.slope) setSlope(d.slope);
+      if (d.offset) setOffset(d.offset);
+      if (d.power) setPower(d.power);
+      if (d.exposure !== undefined) setExposure(d.exposure);
+      if (d.saturation !== undefined) setSaturation(d.saturation);
+      markDirty();
+      setMatchResult({ ok: true, msg: `✅ Matched! ΔE: ${d.delta_e?.toFixed(2) ?? '—'}` });
+      setPlaybackToast(`🎯 Color Match Applied! ΔE ${d.delta_e?.toFixed(2) ?? '—'} → Check result in viewport.`);
+      setTimeout(() => setPlaybackToast(null), 5000);
+    } catch (err) {
+      setMatchResult({ ok: false, msg: `❌ ${err.message}` });
+      setPlaybackToast(`❌ Color Match error: ${err.message}`);
+      setTimeout(() => setPlaybackToast(null), 5000);
+    } finally {
+      setMatchLoading(false);
+    }
+  }, [refClip, logFormat, destDir, clip]);
+
+
   // ─── Canvas & WebGL Refs ───
   const canvasRef = useRef(null);
   const glContextRef = useRef(null);
@@ -1775,11 +1853,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       } else if ((e.metaKey || e.ctrlKey) && e.key === 's') {
         e.preventDefault();
         handleSave();
+      } else if (e.key === 'm' || e.key === 'M') {
+        setSplitScreenMode(prev => !prev);
+      } else if (e.key === 'x' || e.key === 'X') {
+        if (splitScreenMode) handleMatchShot();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo, customLutEnabled, customLutMix]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo, customLutEnabled, customLutMix, splitScreenMode, handleMatchShot]);
 
   // ─── Run EV analysis ───
   const runAnalysis = useCallback(async (forcedLogFormat) => {
@@ -2465,6 +2547,47 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             )}
           </div>
 
+          {/* Split Screen / Color Match Button */}
+          <button
+            onClick={() => setSplitScreenMode(prev => !prev)}
+            style={{
+              padding: '0.35rem 0.7rem',
+              fontSize: '0.75rem',
+              fontWeight: 800,
+              borderRadius: '5px',
+              border: splitScreenMode ? '1px solid #818cf8' : '1px solid #334155',
+              background: splitScreenMode ? 'rgba(129, 140, 248, 0.2)' : 'transparent',
+              color: splitScreenMode ? '#a5b4fc' : '#64748b',
+              cursor: 'pointer',
+              transition: 'all 0.15s',
+              display: 'flex', alignItems: 'center', gap: '4px'
+            }}
+            title="Toggle Multi-Cam Split Screen Inspector [M]"
+          >
+            🔀 {splitScreenMode ? 'EXIT SPLIT' : 'SPLIT [M]'}
+          </button>
+          {splitScreenMode && refClip && (
+            <button
+              onClick={handleMatchShot}
+              disabled={matchLoading}
+              style={{
+                padding: '0.35rem 0.7rem',
+                fontSize: '0.75rem',
+                fontWeight: 800,
+                borderRadius: '5px',
+                border: '1px solid #f59e0b',
+                background: matchLoading ? 'rgba(245,158,11,0.1)' : 'rgba(245,158,11,0.2)',
+                color: matchLoading ? '#78350f' : '#fbbf24',
+                cursor: matchLoading ? 'not-allowed' : 'pointer',
+                transition: 'all 0.15s',
+                display: 'flex', alignItems: 'center', gap: '4px'
+              }}
+              title="Auto Color Match: Match current clip to reference clip [X]"
+            >
+              {matchLoading ? '⏳ Matching...' : '🎯 MATCH [X]'}
+            </button>
+          )}
+
           <button
             onClick={() => setBypass(prev => !prev)}
             style={{
@@ -2530,14 +2653,132 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               style={{
                 width: '100%',
                 height: '100%',
-                maxWidth: '100%',
+                maxWidth: splitScreenMode ? '50%' : '100%',
                 maxHeight: '100%',
                 objectFit: 'contain',
                 display: 'block',
                 boxShadow: '0 16px 48px rgba(0,0,0,0.95)',
-                borderRadius: '4px'
+                borderRadius: '4px',
+                transition: 'max-width 0.2s ease'
               }}
             />
+
+            {/* ─── Split-Screen Reference Panel ─── */}
+            {splitScreenMode && (
+              <div style={{
+                width: '50%',
+                height: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                borderLeft: '2px solid #6366f1',
+                background: '#06080c',
+                position: 'relative',
+                flexShrink: 0
+              }}>
+                {/* Reference Still */}
+                {refStillUrl ? (
+                  <img
+                    src={refStillUrl}
+                    alt="Reference Clip"
+                    style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+                  />
+                ) : (
+                  <div style={{
+                    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px',
+                    color: '#475569', fontSize: '0.85rem', textAlign: 'center', padding: '2rem'
+                  }}>
+                    <span style={{ fontSize: '2.5rem' }}>🔀</span>
+                    <div style={{ fontWeight: 700, color: '#64748b' }}>Select a Reference Clip</div>
+                    <div style={{ fontSize: '0.75rem', color: '#334155' }}>Choose from the dropdown below</div>
+                  </div>
+                )}
+
+                {/* Reference Clip Selector Overlay */}
+                <div style={{
+                  position: 'absolute',
+                  bottom: '10px',
+                  left: '8px',
+                  right: '8px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px'
+                }}>
+                  {/* Label badges */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
+                    <div style={{
+                      background: 'rgba(18,21,27,0.92)', border: '1px solid #6366f1',
+                      borderRadius: '5px', padding: '3px 8px',
+                      fontSize: '0.68rem', fontWeight: 800, color: '#a5b4fc', letterSpacing: '0.5px'
+                    }}>◀ CURRENT CLIP</div>
+                    <div style={{
+                      background: 'rgba(18,21,27,0.92)', border: '1px solid #6366f1',
+                      borderRadius: '5px', padding: '3px 8px',
+                      fontSize: '0.68rem', fontWeight: 800, color: '#a5b4fc', letterSpacing: '0.5px'
+                    }}>REFERENCE ▶</div>
+                  </div>
+
+                  {/* Reference clip name & picker */}
+                  {refClip && (
+                    <div style={{
+                      background: 'rgba(18,21,27,0.92)', border: '1px solid rgba(99,102,241,0.5)',
+                      borderRadius: '5px', padding: '4px 8px',
+                      fontSize: '0.72rem', fontWeight: 600, color: '#c7d2fe',
+                      display: 'flex', alignItems: 'center', gap: '6px'
+                    }}>
+                      <span>📷</span>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {refClip.name}
+                      </span>
+                      {refClip.camera_model && (
+                        <span style={{ color: '#6366f1', fontSize: '0.65rem', whiteSpace: 'nowrap' }}>
+                          [{refClip.camera_model}]
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Match result badge */}
+                  {matchResult && (
+                    <div style={{
+                      background: matchResult.ok ? 'rgba(34,197,94,0.15)' : 'rgba(239,68,68,0.15)',
+                      border: `1px solid ${matchResult.ok ? '#22c55e' : '#ef4444'}`,
+                      borderRadius: '5px', padding: '3px 8px',
+                      fontSize: '0.72rem', fontWeight: 700,
+                      color: matchResult.ok ? '#4ade80' : '#f87171'
+                    }}>{matchResult.msg}</div>
+                  )}
+
+                  {/* Clip selector dropdown */}
+                  <select
+                    value={refClip?.id || refClip?.name || ''}
+                    onChange={e => {
+                      const found = allClips.find(c => (c.id || c.name) === e.target.value);
+                      setRefClip(found || null);
+                      setMatchResult(null);
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '5px 8px',
+                      fontSize: '0.75rem',
+                      background: 'rgba(18,21,27,0.95)',
+                      color: '#c7d2fe',
+                      border: '1px solid #4f46e5',
+                      borderRadius: '5px',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <option value="">— Select Reference Clip —</option>
+                    {allClips.map(c => (
+                      <option key={c.id || c.name} value={c.id || c.name}>
+                        {c.name} {c.camera_model ? `[${c.camera_model}]` : ''} {c.scene ? `Sc${c.scene}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
 
             {/* In-Canvas HUD Badge */}
             <div style={{

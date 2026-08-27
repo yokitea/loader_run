@@ -436,6 +436,86 @@ async def color_batch_apply(body: CDLBatchApplyRequest):
         logger.error(f"[ColorEngine] batch_apply error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+
+class MatchShotRequest(BaseModel):
+    source_still: str       # Path to current clip's still (source to be adjusted)
+    reference_still: str    # Path to reference clip's still (target look)
+    log_format: Optional[str] = "arri_logc3"
+
+
+@app.post("/api/color/match_shot")
+async def color_match_shot(body: MatchShotRequest):
+    """
+    Auto Color Match: compute CDL (slope, offset, power) that transforms
+    the source still's color statistics to match the reference still.
+    Uses per-channel mean/std matching in linear light (Reinhard-style).
+    Returns: slope, offset, power, saturation, delta_e (perceptual error estimate).
+    """
+    if not _COLOR_ENGINE_AVAILABLE:
+        raise HTTPException(status_code=503, detail="Color Engine module not available")
+    try:
+        import numpy as np
+        from PIL import Image
+
+        def load_image_linear(path: str) -> np.ndarray:
+            """Load image, convert to float32 [0,1], gamma-expand to linear."""
+            img = Image.open(path).convert("RGB")
+            arr = np.array(img, dtype=np.float32) / 255.0
+            # sRGB to linear (approximate gamma 2.2 removal)
+            return np.where(arr <= 0.04045, arr / 12.92, ((arr + 0.055) / 1.055) ** 2.4)
+
+        src_lin  = load_image_linear(body.source_still)
+        ref_lin  = load_image_linear(body.reference_still)
+
+        # Compute per-channel mean and std in linear light
+        src_mean = src_lin.mean(axis=(0, 1))   # [R, G, B]
+        src_std  = src_lin.std(axis=(0, 1))
+        ref_mean = ref_lin.mean(axis=(0, 1))
+        ref_std  = ref_lin.std(axis=(0, 1))
+
+        # Slope = std_ratio (scales contrast per-channel)
+        EPSILON = 1e-6
+        slope = np.clip(ref_std / (src_std + EPSILON), 0.2, 4.0).tolist()
+
+        # Offset = shift after slope to align means
+        # ref_mean ≈ slope * src_mean + offset
+        offset = np.clip(ref_mean - np.array(slope) * src_mean, -0.5, 0.5).tolist()
+
+        # Power stays neutral (gamma tweak — derived from log-ratio of means)
+        power_raw = np.log(ref_mean + EPSILON) / np.log(src_mean + EPSILON)
+        power = np.clip(power_raw, 0.3, 3.0).tolist()
+        # Replace NaN/Inf with 1.0
+        power = [p if np.isfinite(p) else 1.0 for p in power]
+
+        # Exposure delta (in stops): log2 of luminance ratio
+        src_lum = float(0.2126 * src_mean[0] + 0.7152 * src_mean[1] + 0.0722 * src_mean[2])
+        ref_lum = float(0.2126 * ref_mean[0] + 0.7152 * ref_mean[1] + 0.0722 * ref_mean[2])
+        exposure_delta = float(np.log2((ref_lum + EPSILON) / (src_lum + EPSILON)))
+        exposure_delta = max(-3.0, min(3.0, exposure_delta))
+
+        # Saturation: ratio of color variance (chroma spread)
+        src_chroma = float(src_std.max() / (src_std.mean() + EPSILON))
+        ref_chroma = float(ref_std.max() / (ref_std.mean() + EPSILON))
+        saturation = float(np.clip(ref_chroma / (src_chroma + EPSILON), 0.3, 2.5))
+
+        # Delta-E estimate: Euclidean distance of RGB means (perceptual proxy)
+        delta_e = float(np.sqrt(np.sum((ref_mean - src_mean) ** 2)) * 100.0)
+
+        logger.info(f"[MatchShot] slope={slope} offset={offset} power={power} exposure={exposure_delta:.3f} ΔE={delta_e:.2f}")
+
+        return {
+            "ok": True,
+            "slope": slope,
+            "offset": offset,
+            "power": power,
+            "exposure": round(exposure_delta, 3),
+            "saturation": round(saturation, 3),
+            "delta_e": round(delta_e, 2)
+        }
+    except Exception as e:
+        logger.error(f"[MatchShot] Error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 def resolve_lut_file_path(path_or_name: Optional[str]) -> Optional[str]:
     """Robust resolution of 3D LUT paths across absolute, library, Custom, and bundled directories."""
     if not path_or_name or str(path_or_name).strip() in ("", "none", "null", "undefined"):
