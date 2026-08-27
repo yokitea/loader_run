@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react'
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { FileEdit, ShieldCheck, RefreshCw, Film, Search, FileText, ClipboardList, Clapperboard, Globe, Save, FolderOpen, Video, Calendar, ListVideo, Image, Share2 } from 'lucide-react'
 import FilePicker from './components/FilePicker'
 import Settings from './components/Settings'
 import { useAppModal } from './components/AppModal'
 import { translations } from './i18n'
+import QuickCDLModal from './components/QuickCDLModal'
 
 // ─── macOS-style Floating Preview Window ───
 function FloatingPreview({ clip, onClose }) {
@@ -1331,6 +1332,8 @@ function App() {
   const [proxyStructure, setProxyStructure] = useState(localStorage.getItem("proxyStructure") || "by_card")
   const [playingClip, setPlayingClip] = useState(null)
   const [floatingPreviewClip, setFloatingPreviewClip] = useState(null) // macOS-style floating preview window
+  const [colorInspectorClip, setColorInspectorClip] = useState(null)  // Quick CDL & Stop False Color Modal
+  const [sessionLooks, setSessionLooks] = useState({})                 // CDL looks saved for this project
   const [stillsStructure, setStillsStructure] = useState(localStorage.getItem("stillsStructure") || "by_card")
   const [ingestType, setIngestType] = useState('camera') // 'camera' or 'sound'
 
@@ -5448,6 +5451,19 @@ function App() {
                                   }}
                                 >🪟 Float</button>
                                 <button
+                                  className="btn btn-secondary"
+                                  title="Quick CDL Grade & Stop False Color Exposure Inspector"
+                                  style={{
+                                    padding: '0.2rem 0.5rem', fontSize: '0.75rem',
+                                    backgroundColor: sessionLooks[clip.id || clip.name] ? 'rgba(168, 85, 247, 0.2)' : '#1e293b',
+                                    border: sessionLooks[clip.id || clip.name] ? '1px solid rgba(168, 85, 247, 0.5)' : undefined,
+                                    color: sessionLooks[clip.id || clip.name] ? '#c084fc' : undefined,
+                                    opacity: (clip.lut1_still || clip.ingest_still_path || (clip.stills && (clip.stills.lut1 || clip.stills.log))) ? 1 : 0.35,
+                                    cursor: 'pointer'
+                                  }}
+                                  onClick={() => setColorInspectorClip(clip)}
+                                >🎨 Grade{sessionLooks[clip.id || clip.name] ? ' ●' : ''}</button>
+                                <button
                                   className="btn btn-danger"
                                   style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem', backgroundColor: '#7f1d1d', color: '#fca5a5' }}
                                   title="Remove clip from Shoot List & Report"
@@ -6830,7 +6846,23 @@ function App() {
         </div>
       )}
       {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} lang={lang} toggleLanguage={toggleLanguage} destDir={destDir} currentTheme={currentTheme} setCurrentTheme={setCurrentTheme} themesList={themesList} />}
-      
+
+      {/* ─── Quick CDL & Stop False Color Modal ─── */}
+      {colorInspectorClip && destDir && (
+        <QuickCDLModal
+          clip={colorInspectorClip}
+          destDir={destDir}
+          onClose={() => setColorInspectorClip(null)}
+          onLookSaved={(clipId) => {
+            // Reload session looks so badge updates immediately
+            fetch(`http://127.0.0.1:8000/api/color/looks?dest_dir=${encodeURIComponent(destDir)}`)
+              .then(r => r.json())
+              .then(d => { if (d.looks) setSessionLooks(d.looks); })
+              .catch(() => {});
+          }}
+        />
+      )}
+
       <FilePicker 
         isOpen={pickerOpen} 
         onClose={() => setPickerOpen(false)} 

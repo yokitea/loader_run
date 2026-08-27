@@ -125,6 +125,21 @@ import shutil
 import atexit
 import subprocess
 
+# ─── Studio Edition: Color Engine ───
+try:
+    from cli.color_engine.stop_exposure import (
+        analyze_still_image, detect_log_format,
+        get_supported_formats, ZONE_PALETTE
+    )
+    from cli.color_engine.cdl_engine import (
+        CDLParams, export_cdl_file, export_cube_file,
+        load_session_looks, save_session_look, get_clip_look
+    )
+    _COLOR_ENGINE_AVAILABLE = True
+except ImportError as _ce_err:
+    logger.warning(f"[ColorEngine] Module not available: {_ce_err}")
+    _COLOR_ENGINE_AVAILABLE = False
+
 app = FastAPI(title="LoaderFlow Studio API")
 APP_EDITION = "STUDIO"
 APP_VERSION = "1.1.0-Studio-Alpha"
@@ -137,6 +152,149 @@ def get_system_edition():
         "tagline": "Flagship Production & DIT Suite",
         "is_studio": True
     }
+
+
+# ────────────────────────────────────────────────────────────
+# COLOR ENGINE ENDPOINTS (Studio Edition)
+# ────────────────────────────────────────────────────────────
+
+class AnalyzeStillRequest(BaseModel):
+    still_path: str
+    log_format: str                  # e.g. "arri_logc4"
+    sample_step: Optional[int] = 4  # 4 = analyze every 4th pixel
+
+class CDLSaveRequest(BaseModel):
+    dest_dir: str
+    clip_id: str
+    clip_name: Optional[str] = ""
+    slope: Optional[List[float]] = [1.0, 1.0, 1.0]
+    offset: Optional[List[float]] = [0.0, 0.0, 0.0]
+    power: Optional[List[float]] = [1.0, 1.0, 1.0]
+    saturation: Optional[float] = 1.0
+    log_format: Optional[str] = ""
+    notes: Optional[str] = ""
+
+class CDLExportRequest(BaseModel):
+    dest_dir: str
+    clip_id: str
+    clip_name: Optional[str] = ""
+    slope: Optional[List[float]] = [1.0, 1.0, 1.0]
+    offset: Optional[List[float]] = [0.0, 0.0, 0.0]
+    power: Optional[List[float]] = [1.0, 1.0, 1.0]
+    saturation: Optional[float] = 1.0
+    log_format: Optional[str] = ""
+    lut_size: Optional[int] = 33   # 17, 33, or 65
+
+@app.get("/api/color/formats")
+def color_get_formats():
+    """Return list of supported log formats for the dropdown."""
+    if not _COLOR_ENGINE_AVAILABLE:
+        raise HTTPException(status_code=503, detail="Color Engine module not available")
+    return {"formats": get_supported_formats()}
+
+@app.post("/api/color/analyze_still")
+async def color_analyze_still(body: AnalyzeStillRequest):
+    """
+    Analyze a still image for EV exposure distribution.
+    Returns zone_breakdown (15-zone palette %) + avg/peak/shadow EV + warnings.
+    """
+    if not _COLOR_ENGINE_AVAILABLE:
+        raise HTTPException(status_code=503, detail="Color Engine module not available")
+    try:
+        result = analyze_still_image(
+            image_path=body.still_path,
+            log_format=body.log_format,
+            sample_step=max(1, body.sample_step or 4)
+        )
+        return {"ok": True, "analysis": result}
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except ImportError as e:
+        raise HTTPException(status_code=503, detail=f"Pillow not installed: {e}")
+    except Exception as e:
+        logger.error(f"[ColorEngine] analyze_still error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/color/looks")
+async def color_get_looks(dest_dir: str):
+    """Load all saved CDL looks from session_looks.json for a project."""
+    if not _COLOR_ENGINE_AVAILABLE:
+        raise HTTPException(status_code=503, detail="Color Engine module not available")
+    looks = load_session_looks(dest_dir)
+    return {"ok": True, "looks": looks}
+
+@app.post("/api/color/cdl/save")
+async def color_cdl_save(body: CDLSaveRequest):
+    """Save or update CDL params for a clip to session_looks.json."""
+    if not _COLOR_ENGINE_AVAILABLE:
+        raise HTTPException(status_code=503, detail="Color Engine module not available")
+    try:
+        cdl = CDLParams(
+            slope      = tuple(body.slope or [1.0, 1.0, 1.0]),
+            offset     = tuple(body.offset or [0.0, 0.0, 0.0]),
+            power      = tuple(body.power or [1.0, 1.0, 1.0]),
+            saturation = body.saturation or 1.0,
+            clip_name  = body.clip_name or body.clip_id,
+            log_format = body.log_format or "",
+            notes      = body.notes or "",
+        )
+        ok = save_session_look(body.dest_dir, body.clip_id, cdl)
+        if not ok:
+            raise HTTPException(status_code=500, detail="Failed to save session look")
+        return {"ok": True, "clip_id": body.clip_id}
+    except Exception as e:
+        logger.error(f"[ColorEngine] cdl_save error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/color/cdl/export")
+async def color_cdl_export(body: CDLExportRequest):
+    """Generate and save a .cdl XML file to the project folder."""
+    if not _COLOR_ENGINE_AVAILABLE:
+        raise HTTPException(status_code=503, detail="Color Engine module not available")
+    try:
+        cdl = CDLParams(
+            slope      = tuple(body.slope or [1.0, 1.0, 1.0]),
+            offset     = tuple(body.offset or [0.0, 0.0, 0.0]),
+            power      = tuple(body.power or [1.0, 1.0, 1.0]),
+            saturation = body.saturation or 1.0,
+            clip_name  = body.clip_name or body.clip_id,
+            log_format = body.log_format or "",
+        )
+        safe_name = (body.clip_name or body.clip_id).replace("/", "_").replace(" ", "_")
+        out_path = os.path.join(body.dest_dir, "cdl_exports", f"{safe_name}.cdl")
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        export_cdl_file(cdl, out_path)
+        return {"ok": True, "path": out_path}
+    except Exception as e:
+        logger.error(f"[ColorEngine] cdl_export error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/color/lut/export_cube")
+async def color_lut_export_cube(body: CDLExportRequest):
+    """Generate and save a .cube 3D LUT file (ASC CDL baked) to the project folder."""
+    if not _COLOR_ENGINE_AVAILABLE:
+        raise HTTPException(status_code=503, detail="Color Engine module not available")
+    try:
+        size = body.lut_size if body.lut_size in (17, 33, 65) else 33
+        cdl = CDLParams(
+            slope      = tuple(body.slope or [1.0, 1.0, 1.0]),
+            offset     = tuple(body.offset or [0.0, 0.0, 0.0]),
+            power      = tuple(body.power or [1.0, 1.0, 1.0]),
+            saturation = body.saturation or 1.0,
+            clip_name  = body.clip_name or body.clip_id,
+            log_format = body.log_format or "",
+        )
+        safe_name = (body.clip_name or body.clip_id).replace("/", "_").replace(" ", "_")
+        out_path = os.path.join(body.dest_dir, "cdl_exports", f"{safe_name}_{size}pt.cube")
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        export_cube_file(cdl, out_path, size=size)
+        return {"ok": True, "path": out_path, "lut_size": size}
+    except Exception as e:
+        logger.error(f"[ColorEngine] lut_export_cube error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 metadata_lock = threading.Lock()
 
