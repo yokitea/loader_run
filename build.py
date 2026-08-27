@@ -451,16 +451,24 @@ def main():
                 if f.endswith(".dylib") and not f.startswith("._"):
                     src_file = os.path.join(red_src, f)
                     dst_file = os.path.join(red_dest, f)
-                    shutil.copy2(src_file, dst_file)
-                    os.chmod(dst_file, 0o755)
+                    try:
+                        if os.path.exists(dst_file):
+                            os.remove(dst_file)
+                        shutil.copyfile(src_file, dst_file)
+                        os.chmod(dst_file, 0o755)
+                    except Exception as e:
+                        print(f"Notice: dylib copy {f}: {e}")
             print("RED SDK dylibs injected.")
             
         # Copy LICENSES.txt to App Bundle Resources for offline legal compliance
         lic_src = os.path.join(root_dir, "LICENSES.txt")
         res_dest = os.path.join(app_bundle_path, "Contents", "Resources")
         if os.path.exists(lic_src) and os.path.exists(res_dest):
-            shutil.copy2(lic_src, os.path.join(res_dest, "LICENSES.txt"))
-            print("LICENSES.txt copied to app bundle Resources.")
+            try:
+                shutil.copyfile(lic_src, os.path.join(res_dest, "LICENSES.txt"))
+                print("LICENSES.txt copied to app bundle Resources.")
+            except Exception as e:
+                print(f"Notice: LICENSES.txt copy: {e}")
 
         print("Resigning app bundle with ad-hoc signature to preserve TCC permissions...")
         subprocess.run(["codesign", "--force", "--deep", "--entitlements", "entitlements.plist", "--sign", "-", app_bundle_path], check=True)
@@ -480,8 +488,15 @@ def main():
     for script in scripts_to_copy:
         if os.path.exists(script):
             dist_script = os.path.join("dist", script)
-            shutil.copy2(script, dist_script)
-            print(f"Copied {script} to dist folder.")
+            try:
+                if os.path.exists(dist_script):
+                    os.remove(dist_script)
+                shutil.copyfile(script, dist_script)
+                if script.endswith(".command"):
+                    os.chmod(dist_script, 0o755)
+                print(f"Copied {script} to dist folder.")
+            except Exception as e:
+                print(f"Notice: Copy {script} to dist: {e}")
     
     print("\n=== Build Complete! ===")
     print("Check the 'dist' folder for LoaderFlow.exe (or .app)")
@@ -513,7 +528,13 @@ def main():
             for script in ["LoaderFlow_Fix_Mac_Block.command", "LoaderFlow_Uninstaller.command", "LoaderFlow_User_Guide.md"]:
                 src_s = os.path.join(root_dir, script)
                 if os.path.exists(src_s):
-                    shutil.copy2(src_s, os.path.join(dmg_staging, script))
+                    dst_s = os.path.join(dmg_staging, script)
+                    try:
+                        shutil.copyfile(src_s, dst_s)
+                        if script.endswith(".command"):
+                            os.chmod(dst_s, 0o755)
+                    except Exception as e:
+                        print(f"Notice: Copy helper {script}: {e}")
                     
             output_dmg = os.path.join(root_dir, "dist", "LoaderFlow_Installer_macOS.dmg")
             if os.path.exists(output_dmg):

@@ -15,7 +15,7 @@ cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=10.15
 
 echo "Cleaning previous build artifacts..."
-rm -rf /tmp/loaderflow_work /tmp/loaderflow_dist /tmp/loaderflow_staging
+rm -rf /tmp/loaderflow_work /tmp/loaderflow_dist /tmp/loaderflow_staging /tmp/loaderflow_dmg_staging
 
 python3 build.py
 
@@ -26,7 +26,7 @@ if [ -d "/tmp/loaderflow_dist/LoaderFlow.app" ]; then
     echo "Fixing permissions via /tmp staging for exFAT compatibility..."
     rm -rf /tmp/loaderflow_staging
     mkdir -p "/tmp/loaderflow_staging/root"
-    ditto "/tmp/loaderflow_dist/LoaderFlow.app" "/tmp/loaderflow_staging/root/LoaderFlow v1.1.app"
+    cp -R "/tmp/loaderflow_dist/LoaderFlow.app" "/tmp/loaderflow_staging/root/LoaderFlow v1.1.app"
     chmod -R 755 "/tmp/loaderflow_staging/root/LoaderFlow v1.1.app"
 
     echo "Running pkgbuild in /tmp for LoaderFlow v1.1 (Non-Relocatable Fixed Destination)..."
