@@ -3729,8 +3729,8 @@ function App() {
           <div style={{ textAlign: 'center', marginBottom: '10px', color: '#fbbf24', fontSize: '11px', fontWeight: '800', letterSpacing: '1px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}>
             <span className="badge-studio-pulse"></span>
             {systemEdition?.is_studio
-              ? (licenseStatus?.is_licensed ? `LOADERFLOW STUDIO (${licenseStatus?.tier || 'STUDIO'})` : `STUDIO TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`)
-              : (licenseStatus?.is_licensed ? `LOADERFLOW PRO (${licenseStatus?.tier || 'PRO'})` : `PRO TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`)}
+              ? (licenseStatus?.is_licensed ? 'LOADERFLOW STUDIO' : `STUDIO TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`)
+              : (licenseStatus?.is_licensed ? 'LOADERFLOW PRO' : `PRO TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`)}
           </div>
           <button id="btn-about" onClick={() => setAboutOpen(true)} className="btn btn-about-sidebar" style={{ width: '100%', marginBottom: '8px', padding: '0.55rem', fontSize: '0.75rem', letterSpacing: '1px', fontWeight: 'bold' }}>
             {systemEdition?.is_studio ? 'ABOUT LOADERFLOW STUDIO' : 'ABOUT LOADERFLOW PRO'}
@@ -6422,9 +6422,9 @@ function App() {
           <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '640px', background: '#18181b', border: '1px solid #3f3f46', borderRadius: '12px', boxShadow: '0 20px 40px rgba(0,0,0,0.6)' }}>
             <div className="modal-header" style={{ padding: '0.85rem 1.25rem', borderBottom: '1px solid #27272a', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <img src="/logo.png" alt="LoaderFlow Studio" style={{ width: '24px', height: '24px' }} />
-                <h3 style={{ margin: 0, fontSize: '1rem', color: '#f4f4f5', fontWeight: 600 }}>About LoaderFlow Studio</h3>
-                <span className="badge-studio" style={{ marginLeft: '4px' }}>STUDIO</span>
+                <img src="/logo.png" alt="LoaderFlow" style={{ width: '24px', height: '24px' }} />
+                <h3 style={{ margin: 0, fontSize: '1rem', color: '#f4f4f5', fontWeight: 600 }}>About {systemEdition?.is_studio ? 'LoaderFlow Studio' : 'LoaderFlow Pro'}</h3>
+                {systemEdition?.is_studio && <span className="badge-studio" style={{ marginLeft: '4px' }}>STUDIO</span>}
               </div>
               <button className="close-button" onClick={() => setAboutOpen(false)} style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', fontSize: '1.1rem', padding: 0 }}>✕</button>
             </div>
@@ -6536,9 +6536,13 @@ function App() {
                     textShadow: '0 3px 12px rgba(0,0,0,0.95), 0 1px 4px rgba(0,0,0,1)'
                   }}>
                     <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '85px', height: 'auto', marginBottom: '4px', filter: 'drop-shadow(0px 4px 10px rgba(0,0,0,0.8))' }} />
-                    <div style={{ fontSize: '0.68rem', letterSpacing: '2px', color: '#fbbf24', fontWeight: 800 }}>FLAGSHIP PRODUCTION &amp; DIT SUITE</div>
-                    <div style={{ marginTop: '2px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.82rem' }}>Version 1.1.0-Studio-Alpha (Studio Edition)</div>
-                    <div style={{ fontSize: '0.66rem', color: '#38bdf8', marginTop: '4px', fontWeight: 600 }}>⚡ Studio Look Lab &bull; Broadcast DeckLink &bull; SpeedFlow Bridge &bull; SDI Ingest</div>
+                    <div style={{ fontSize: '0.68rem', letterSpacing: '2px', color: '#fbbf24', fontWeight: 800 }}>{systemEdition?.tagline?.toUpperCase() || 'PROFESSIONAL DIT & INGEST SUITE'}</div>
+                    <div style={{ marginTop: '2px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.82rem' }}>Version {systemEdition?.version || '1.1.0'} ({systemEdition?.is_studio ? 'Studio Edition' : 'Pro Edition'})</div>
+                    <div style={{ fontSize: '0.66rem', color: '#38bdf8', marginTop: '4px', fontWeight: 600 }}>
+                      {systemEdition?.is_studio
+                        ? '⚡ Studio Look Lab • Broadcast DeckLink • SpeedFlow Bridge • SDI Ingest'
+                        : '⚡ Multi-Camera Ingest • Proxy Transcode • NLE Conform • DIT Reports'}
+                    </div>
                   </div>
                 </div>
 
