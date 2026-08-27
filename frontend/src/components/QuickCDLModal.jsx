@@ -1026,21 +1026,26 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const isDeckLinkPushingRef = useRef(false);
 
   // Probe available DeckLink devices on modal mount
-  useEffect(() => {
-    fetch(`${API}/api/decklink/devices`)
-      .then(r => r.json())
-      .then(d => {
-        if (d.ok && d.devices && d.devices.length > 0) {
-          setDeckLinkDevices(d.devices);
-          if (d.active_session && d.active_session.is_streaming) {
-            setDeckLinkActive(true);
-            setSelectedDeckLinkIndex(d.active_session.device_index ?? 0);
-            setSelectedDeckLinkMode(d.active_session.display_mode ?? '1080p25');
-          }
+  const probeDeckLink = useCallback(async () => {
+    try {
+      const r = await fetch(`${API}/api/decklink/devices`);
+      const d = await r.json();
+      if (d.ok && Array.isArray(d.devices)) {
+        setDeckLinkDevices(d.devices);
+        if (d.active_session && d.active_session.is_streaming) {
+          setDeckLinkActive(true);
+          setSelectedDeckLinkIndex(d.active_session.device_index ?? 0);
+          setSelectedDeckLinkMode(d.active_session.display_mode ?? '1080p25');
         }
-      })
-      .catch(e => console.log('DeckLink probe:', e));
+      }
+    } catch (e) {
+      console.log('DeckLink probe:', e);
+    }
   }, []);
+
+  useEffect(() => {
+    probeDeckLink();
+  }, [probeDeckLink]);
 
   // ─── Canvas & WebGL Refs ───
   const canvasRef = useRef(null);
@@ -2280,7 +2285,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
         {/* Right: DeckLink SDI Broadcast Output, Bypass & Close */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {deckLinkDevices.length > 0 && (
+          {deckLinkDevices.length > 0 ? (
             <div style={{
               display: 'flex',
               alignItems: 'center',
@@ -2360,6 +2365,27 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 <span style={{ fontSize: '0.65rem', color: deckLinkActive ? '#22c55e' : '#64748b' }}>●</span>
                 {deckLinkActive ? 'SDI LIVE' : 'SDI OFF'}
               </button>
+            </div>
+          ) : (
+            <div
+              onClick={probeDeckLink}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
+                background: '#12151b',
+                padding: '4px 8px',
+                borderRadius: '6px',
+                border: '1px solid #334155',
+                cursor: 'pointer',
+                fontSize: '0.72rem',
+                color: '#64748b',
+                transition: 'all 0.15s'
+              }}
+              title="Click to scan for connected Blackmagic DeckLink cards"
+            >
+              <span style={{ fontSize: '0.65rem', color: '#475569' }}>●</span>
+              <span>SDI: NO CARD ↻</span>
             </div>
           )}
 

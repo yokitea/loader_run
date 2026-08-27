@@ -5,7 +5,7 @@ a = Analysis(
     ['start_app.py'],
     pathex=[],
     binaries=[],
-    datas=[('frontend/dist', 'frontend/dist'), ('resolve', 'resolve'), ('cli', 'cli'), ('api', 'api'), ('ffmpeg', 'ffmpeg'), ('Splash_Screen.png', '.'), ('LICENSES.txt', '.')],
+    datas=[('frontend/dist', 'frontend/dist'), ('resolve', 'resolve'), ('cli', 'cli'), ('api', 'api'), ('ffmpeg', 'ffmpeg'), ('native', 'native'), ('Splash_Screen.png', '.'), ('LICENSES.txt', '.')],
     hiddenimports=['resolve.resolve_import', 'resolve.resolve_transcode', 'api.main', 'uvicorn.logging', 'uvicorn.loops', 'uvicorn.loops.auto', 'uvicorn.protocols', 'uvicorn.protocols.http', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.websockets', 'uvicorn.protocols.websockets.auto', 'uvicorn.lifespan', 'uvicorn.lifespan.on', 'uvicorn.lifespan.off', 'multipart', 'pydantic', 'fastapi', 'starlette', 'fpdf', 'api.sync_engine', 'numpy', 'numpy.core', 'numpy.fft', 'rsa', 'rsa.key', 'rsa.pkcs1', 'rsa.common'],
     hookspath=[],
     hooksconfig={},

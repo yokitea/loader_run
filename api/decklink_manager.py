@@ -31,14 +31,38 @@ class DeckLinkState:
 state = DeckLinkState()
 
 def get_engine_binary() -> str:
-    if not os.path.exists(ENGINE_BIN):
-        # Fallback compile on the fly if needed
-        native_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "decklink")
-        if os.path.exists(native_dir):
-            try:
-                subprocess.run(["make", "-C", native_dir], capture_output=True, check=True)
-            except Exception as e:
-                logger.error(f"Failed to auto-compile decklink engine: {e}")
+    # 1. Check PyInstaller extracted directory (_MEIPASS)
+    if hasattr(sys, '_MEIPASS'):
+        cand = os.path.join(sys._MEIPASS, "native", "decklink", "decklink_output_engine")
+        if os.path.exists(cand):
+            return cand
+            
+    # 2. Check MacOS app bundle Resources/Frameworks/MacOS relative to sys.executable
+    exe_dir = os.path.dirname(sys.executable)
+    for sub in [
+        os.path.join(exe_dir, "native", "decklink", "decklink_output_engine"),
+        os.path.join(exe_dir, "..", "Resources", "native", "decklink", "decklink_output_engine"),
+        os.path.join(exe_dir, "..", "native", "decklink", "decklink_output_engine")
+    ]:
+        if os.path.exists(sub):
+            return os.path.abspath(sub)
+            
+    # 3. Check development repo directory
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cand_dev = os.path.join(base_dir, "native", "decklink", "decklink_output_engine")
+    if os.path.exists(cand_dev):
+        return cand_dev
+        
+    # 4. Fallback compile on the fly in development if source exists
+    native_dir = os.path.join(base_dir, "native", "decklink")
+    if os.path.exists(native_dir) and os.path.exists(os.path.join(native_dir, "Makefile")):
+        try:
+            subprocess.run(["make", "-C", native_dir], capture_output=True, check=True)
+            if os.path.exists(cand_dev):
+                return cand_dev
+        except Exception as e:
+            logger.error(f"Failed to auto-compile decklink engine: {e}")
+            
     return ENGINE_BIN
 
 @router.get("/devices")
