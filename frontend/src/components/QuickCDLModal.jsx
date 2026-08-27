@@ -374,6 +374,10 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
   };
 
   useEffect(() => {
+    // Use RAF to ensure the canvas DOM node is fully mounted & sized before drawing.
+    // This prevents blank canvas after floating toggle or expand/compact transitions.
+    let rafId;
+    const draw = () => {
     let source = renderSource;
     if (source && source.tagName === 'VIDEO' && (source.readyState < 2 || source.videoWidth === 0)) {
       source = fallbackSource;
@@ -696,7 +700,11 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
       ctx.fillText('128 (Mid)', cW / 2 - 18, cH - 2);
       ctx.fillText('255 (White)', cW - 55, cH - 2);
     }
-  }, [renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, floatSize, triggerKey]);
+    }; // end draw()
+
+    rafId = requestAnimationFrame(draw);
+    return () => { if (rafId) cancelAnimationFrame(rafId); };
+  }, [renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey]);
 
   // ─── Canvas height: float uses floatSize, else compact/expanded ───
   const effectiveH = isFloating ? floatSize.h : (isExpanded ? 260 : 140);
