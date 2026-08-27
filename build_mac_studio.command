@@ -76,7 +76,7 @@ tree.write('/tmp/loaderflow_staging/Distribution.xml')
     echo "Packaging PKG into DMG..."
     if [ -f "dist/LoaderFlow_Studio.pkg" ]; then
         # Use dmgbuild on the dist file
-        dmgbuild -s dmg_settings.py "LoaderFlow Studio" "/tmp/loaderflow_staging/LoaderFlow_Studio-Mac.dmg"
+        dmgbuild -s dmg_settings_studio.py "LoaderFlow Studio" "/tmp/loaderflow_staging/LoaderFlow_Studio-Mac.dmg"
         echo "DMG successfully created!"
         
         # Copy the final DMG back to the exFAT drive
