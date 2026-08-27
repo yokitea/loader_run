@@ -205,6 +205,29 @@ class CDLExportRequest(BaseModel):
     custom_lut_path: Optional[str] = None
     custom_lut_mix: Optional[float] = 1.0
 
+class CDLBatchApplyRequest(BaseModel):
+    dest_dir: str
+    target_type: str  # "clip_ids" | "scene" | "card" | "all"
+    clip_ids: Optional[List[str]] = []
+    scene: Optional[str] = None
+    card: Optional[str] = None
+    slope: Optional[List[float]] = [1.0, 1.0, 1.0]
+    offset: Optional[List[float]] = [0.0, 0.0, 0.0]
+    power: Optional[List[float]] = [1.0, 1.0, 1.0]
+    saturation: Optional[float] = 1.0
+    exposure: Optional[float] = 0.0
+    contrast: Optional[float] = 1.0
+    pivot: Optional[float] = 0.18
+    temperature: Optional[float] = 0.0
+    tint: Optional[float] = 0.0
+    highlights: Optional[float] = 0.0
+    shadows: Optional[float] = 0.0
+    log_format: Optional[str] = ""
+    notes: Optional[str] = ""
+    custom_lut_name: Optional[str] = None
+    custom_lut_path: Optional[str] = None
+    custom_lut_mix: Optional[float] = 1.0
+
 @app.get("/api/color/formats")
 def color_get_formats():
     """Return list of supported log formats for the dropdown."""
@@ -316,6 +339,70 @@ async def color_cdl_save(body: CDLSaveRequest):
         return {"ok": True, "clip_id": body.clip_id}
     except Exception as e:
         logger.error(f"[ColorEngine] cdl_save error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/color/batch_apply")
+async def color_batch_apply(body: CDLBatchApplyRequest):
+    """
+    Apply a CDL look + 3D LUT to multiple clips in a project:
+    - target_type="scene": all takes in that scene
+    - target_type="card": all clips on that card
+    - target_type="clip_ids": specific list of clip IDs / filenames
+    - target_type="all": entire project
+    """
+    if not _COLOR_ENGINE_AVAILABLE:
+        raise HTTPException(status_code=503, detail="Color Engine module not available")
+    try:
+        dest_dir = body.dest_dir
+        meta = load_metadata_safe(dest_dir, "metadata.json")
+        clips = meta.get("clips", [])
+        
+        target_clips = []
+        for c in clips:
+            c_id = c.get("name") or c.get("id") or ""
+            if body.target_type == "clip_ids" and c_id in (body.clip_ids or []):
+                target_clips.append(c_id)
+            elif body.target_type == "scene" and body.scene and str(c.get("scene", "")).strip() == str(body.scene).strip():
+                target_clips.append(c_id)
+            elif body.target_type == "card" and body.card and str(c.get("card", "")).strip() == str(body.card).strip():
+                target_clips.append(c_id)
+            elif body.target_type == "all":
+                target_clips.append(c_id)
+
+        resolved_lut = resolve_lut_file_path(body.custom_lut_path or body.custom_lut_name)
+
+        cdl = CDLParams(
+            slope           = tuple(body.slope or [1.0, 1.0, 1.0]),
+            offset          = tuple(body.offset or [0.0, 0.0, 0.0]),
+            power           = tuple(body.power or [1.0, 1.0, 1.0]),
+            saturation      = body.saturation if body.saturation is not None else 1.0,
+            exposure        = body.exposure if body.exposure is not None else 0.0,
+            contrast        = body.contrast if body.contrast is not None else 1.0,
+            pivot           = body.pivot if body.pivot is not None else 0.18,
+            temperature     = body.temperature if body.temperature is not None else 0.0,
+            tint            = body.tint if body.tint is not None else 0.0,
+            highlights      = body.highlights if body.highlights is not None else 0.0,
+            shadows         = body.shadows if body.shadows is not None else 0.0,
+            log_format      = body.log_format or "",
+            notes           = body.notes or "",
+            custom_lut_name = body.custom_lut_name,
+            custom_lut_path = resolved_lut or body.custom_lut_path,
+            custom_lut_mix  = body.custom_lut_mix if body.custom_lut_mix is not None else 1.0,
+        )
+
+        applied_count = 0
+        for cid in target_clips:
+            cdl.clip_name = cid
+            if save_session_look(dest_dir, cid, cdl):
+                applied_count += 1
+
+        return {
+            "ok": True,
+            "applied_count": applied_count,
+            "target_clips": target_clips
+        }
+    except Exception as e:
+        logger.error(f"[ColorEngine] batch_apply error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 def resolve_lut_file_path(path_or_name: Optional[str]) -> Optional[str]:

@@ -1760,6 +1760,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         setViewMode('mono');
       } else if (e.key === 'b' || e.key === 'B') {
         setBypass(prev => !prev);
+      } else if ((e.metaKey || e.ctrlKey) && (e.key === 'c' || e.key === 'C')) {
+        e.preventDefault();
+        handleCopyGrade();
+      } else if ((e.metaKey || e.ctrlKey) && (e.key === 'v' || e.key === 'V')) {
+        e.preventDefault();
+        handlePasteGrade();
       } else if ((e.metaKey || e.ctrlKey) && e.key === 's') {
         e.preventDefault();
         handleSave();
@@ -1948,6 +1954,81 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setTimeout(() => setPlaybackToast(null), 5000);
     } finally {
       setExporting(null);
+    }
+  };
+
+  // ─── Copy / Paste Grade & Batch Propagation ───
+  const handleCopyGrade = () => {
+    try {
+      const gradeData = buildCDLPayload();
+      localStorage.setItem('loaderflow_grade_clipboard', JSON.stringify(gradeData));
+      setPlaybackToast('📋 Grade Copied! Press ⌘V / Ctrl+V to paste onto any clip.');
+      setTimeout(() => setPlaybackToast(null), 4000);
+    } catch (e) {
+      setPlaybackToast(`❌ Copy error: ${e.message}`);
+      setTimeout(() => setPlaybackToast(null), 4000);
+    }
+  };
+
+  const handlePasteGrade = () => {
+    try {
+      const raw = localStorage.getItem('loaderflow_grade_clipboard');
+      if (!raw) {
+        setPlaybackToast('⚠️ Clipboard is empty! Copy a grade first (⌘C).');
+        setTimeout(() => setPlaybackToast(null), 3000);
+        return;
+      }
+      const g = JSON.parse(raw);
+      if (g.exposure !== undefined) setExposure(g.exposure);
+      if (g.contrast !== undefined) setContrast(g.contrast);
+      if (g.pivot !== undefined) setPivot(g.pivot);
+      if (g.temperature !== undefined) setTemperature(g.temperature);
+      if (g.tint !== undefined) setTint(g.tint);
+      if (g.highlights !== undefined) setHighlights(g.highlights);
+      if (g.shadows !== undefined) setShadows(g.shadows);
+      if (g.slope) setSlope(g.slope);
+      if (g.offset) setOffset(g.offset);
+      if (g.power) setPower(g.power);
+      if (g.saturation !== undefined) setSaturation(g.saturation);
+      if (g.notes !== undefined) setNotes(g.notes);
+      if (g.custom_lut_path) {
+        handleSelectLutPath(g.custom_lut_path);
+      } else if (g.custom_lut_path === null || g.custom_lut_name === null) {
+        handleUnloadCube();
+      }
+      if (g.custom_lut_mix !== undefined) setCustomLutMix(g.custom_lut_mix);
+      markDirty();
+      setPlaybackToast('📥 Grade Pasted from Clipboard (⌘V)!');
+      setTimeout(() => setPlaybackToast(null), 4000);
+    } catch (err) {
+      setPlaybackToast(`❌ Could not paste grade: ${err.message}`);
+      setTimeout(() => setPlaybackToast(null), 4000);
+    }
+  };
+
+  const handleBatchApply = async (targetType) => {
+    try {
+      const label = targetType === 'scene' ? `Scene ${clip.scene || '-'}` : (targetType === 'card' ? `Card ${clip.card || '-'}` : 'All Clips');
+      setPlaybackToast(`⚡ Applying Look to entire ${label}...`);
+      const payload = {
+        ...buildCDLPayload(),
+        target_type: targetType,
+        scene: clip.scene || '',
+        card: clip.card || '',
+      };
+      const res = await fetch(`${API}/api/color/batch_apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || 'Batch apply failed');
+      setPlaybackToast(`🎉 Look Applied to ${d.applied_count} clips in ${label}!`);
+      setTimeout(() => setPlaybackToast(null), 5000);
+      if (onLookSaved) onLookSaved(clipId);
+    } catch (err) {
+      setPlaybackToast(`❌ Batch apply error: ${err.message}`);
+      setTimeout(() => setPlaybackToast(null), 4000);
     }
   };
 
@@ -2280,6 +2361,82 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               </button>
             </div>
           )}
+
+          {/* Grade Clipboard (Copy / Paste / Batch) */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', background: '#12151b', padding: '2px 4px', borderRadius: '6px', border: '1px solid #334155' }}>
+            <button
+              onClick={handleCopyGrade}
+              style={{
+                padding: '0.35rem 0.6rem',
+                fontSize: '0.75rem',
+                fontWeight: 700,
+                borderRadius: '4px',
+                border: '1px solid #334155',
+                background: '#1e2430',
+                color: '#f8fafc',
+                cursor: 'pointer',
+                transition: 'all 0.15s'
+              }}
+              title="Copy Grade (ASC CDL, Exposure, Wheels & 3D LUT) to Clipboard [⌘C / Ctrl+C]"
+            >
+              📋 Copy (⌘C)
+            </button>
+            <button
+              onClick={handlePasteGrade}
+              style={{
+                padding: '0.35rem 0.6rem',
+                fontSize: '0.75rem',
+                fontWeight: 700,
+                borderRadius: '4px',
+                border: '1px solid #334155',
+                background: '#1e2430',
+                color: '#f8fafc',
+                cursor: 'pointer',
+                transition: 'all 0.15s'
+              }}
+              title="Paste Grade from Clipboard [⌘V / Ctrl+V]"
+            >
+              📥 Paste (⌘V)
+            </button>
+            {clip.scene && (
+              <button
+                onClick={() => handleBatchApply('scene')}
+                style={{
+                  padding: '0.35rem 0.6rem',
+                  fontSize: '0.75rem',
+                  fontWeight: 800,
+                  borderRadius: '4px',
+                  border: '1px solid #38bdf8',
+                  background: 'rgba(56, 189, 248, 0.15)',
+                  color: '#38bdf8',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s'
+                }}
+                title={`Apply current Look to all clips in Scene ${clip.scene}`}
+              >
+                ⚡ Scene {clip.scene}
+              </button>
+            )}
+            {clip.card && (
+              <button
+                onClick={() => handleBatchApply('card')}
+                style={{
+                  padding: '0.35rem 0.6rem',
+                  fontSize: '0.75rem',
+                  fontWeight: 800,
+                  borderRadius: '4px',
+                  border: '1px solid #a855f7',
+                  background: 'rgba(168, 85, 247, 0.15)',
+                  color: '#c084fc',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s'
+                }}
+                title={`Apply current Look to all clips in Card ${clip.card}`}
+              >
+                ⚡ Card {clip.card}
+              </button>
+            )}
+          </div>
 
           <button
             onClick={() => setBypass(prev => !prev)}
