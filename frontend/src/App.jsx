@@ -6277,46 +6277,49 @@ function App() {
                   overflow: 'hidden',
                   marginBottom: '1rem',
                   border: '1px solid #3f3f46',
-                  height: '140px',
+                  minHeight: '165px',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   backgroundColor: '#09090b'
                 }}>
                   <img
-                    src="/Splash_Screen.png"
+                    src="/Pic_About_Box.png"
                     alt="LoaderFlow Studio Banner"
+                    onError={(e) => {
+                      if (!e.target.src.includes('Splash_Screen.png')) {
+                        e.target.src = '/Splash_Screen.png';
+                      }
+                    }}
                     style={{
                       position: 'absolute',
                       inset: 0,
                       width: '100%',
                       height: '100%',
                       objectFit: 'cover',
-                      opacity: 0.35,
-                      filter: 'blur(2px)'
+                      opacity: 0.55
                     }}
                   />
                   <div style={{
                     position: 'absolute',
                     inset: 0,
-                    background: 'radial-gradient(circle at center, rgba(0,0,0,0.2) 0%, rgba(9,9,11,0.85) 100%)'
+                    background: 'linear-gradient(to top, rgba(9,9,11,0.92) 0%, rgba(9,9,11,0.45) 50%, rgba(9,9,11,0.25) 100%)'
                   }} />
                   <div style={{
                     position: 'relative',
                     zIndex: 1,
                     textAlign: 'center',
-                    inset: 0,
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    padding: '8px 16px',
+                    padding: '12px 16px',
                     textShadow: '0 3px 12px rgba(0,0,0,0.95), 0 1px 4px rgba(0,0,0,1)'
                   }}>
-                    <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '100px', height: 'auto', marginBottom: '4px', filter: 'drop-shadow(0px 4px 10px rgba(0,0,0,0.8))' }} />
+                    <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '85px', height: 'auto', marginBottom: '4px', filter: 'drop-shadow(0px 4px 10px rgba(0,0,0,0.8))' }} />
                     <div style={{ fontSize: '0.68rem', letterSpacing: '2px', color: '#fbbf24', fontWeight: 800 }}>FLAGSHIP PRODUCTION &amp; DIT SUITE</div>
-                    <div style={{ marginTop: '2px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.80rem' }}>Version 1.1.0-Studio-Alpha (Studio Edition)</div>
-                    <div style={{ fontSize: '0.64rem', color: '#38bdf8', marginTop: '3px', fontWeight: 600 }}>⚡ Studio Look Lab &bull; Broadcast DeckLink &bull; SpeedFlow Bridge &bull; SDI Ingest</div>
+                    <div style={{ marginTop: '2px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.82rem' }}>Version 1.1.0-Studio-Alpha (Studio Edition)</div>
+                    <div style={{ fontSize: '0.66rem', color: '#38bdf8', marginTop: '4px', fontWeight: 600 }}>⚡ Studio Look Lab &bull; Broadcast DeckLink &bull; SpeedFlow Bridge &bull; SDI Ingest</div>
                   </div>
                 </div>
 
