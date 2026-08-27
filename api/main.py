@@ -1230,14 +1230,34 @@ def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, c
             if filename:
                 desc += f" — {filename}"
 
-            job_progress[job_id]["destinations"][dest_key] = {
+            dest_entry = job_progress[job_id]["destinations"].setdefault(dest_key, {
                 "status": "running",
                 "progress": target_p,
                 "description": desc,
                 "current_file": filename or "",
-                "file_percent": int(file_p_clamped),
-                "phase": status_lower
-            }
+                "file_percent": int(file_p_clamped) if status_lower != "verified_log" else 100,
+                "phase": status_lower,
+                "ingest_log": []
+            })
+
+            if "ingest_log" not in dest_entry:
+                dest_entry["ingest_log"] = []
+
+            if status_lower == "verified_log":
+                checksum_str = str(file_percent) if file_percent else "OK"
+                if not any(item.get("file") == filename for item in dest_entry["ingest_log"]):
+                    dest_entry["ingest_log"].append({
+                        "file": filename,
+                        "checksum": checksum_str
+                    })
+                return None
+
+            dest_entry["status"] = "running"
+            dest_entry["progress"] = target_p
+            dest_entry["description"] = desc
+            dest_entry["current_file"] = filename or ""
+            dest_entry["file_percent"] = int(file_p_clamped)
+            dest_entry["phase"] = status_lower
 
             all_progs = [d_info.get("progress", 0) for d_info in job_progress[job_id]["destinations"].values()]
             avg_p = int(sum(all_progs) / len(all_progs)) if all_progs else target_p
