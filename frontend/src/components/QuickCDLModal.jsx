@@ -310,8 +310,68 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
   const [scopeMode, setScopeMode] = useState('waveform');
   const [scopeZoom, setScopeZoom] = useState(1); // 1 | 2 | 4 (for Vectorscope)
   const [isExpanded, setIsExpanded] = useState(false); // false (140px) | true (260px)
-  const scopeCanvasRef = useRef(null);
+  const [isFloating, setIsFloating] = useState(false); // floating detached window
+  const [floatSize, setFloatSize]   = useState({ w: 400, h: 400 }); // float window canvas size
+  const [floatPos, setFloatPos]     = useState({ x: null, y: null }); // null = auto-center on first open
+  const scopeCanvasRef  = useRef(null);
   const sampleCanvasRef = useRef(null);
+  const floatDragRef    = useRef(null); // { startX, startY, origX, origY }
+  const floatResizeRef  = useRef(null); // resize drag
+  const floatWindowRef  = useRef(null);
+
+  // Centre float window on first open
+  const openFloat = () => {
+    if (floatPos.x === null) {
+      const cx = Math.round((window.innerWidth  - floatSize.w - 24) / 2);
+      const cy = Math.round((window.innerHeight - floatSize.h - 40) / 2);
+      setFloatPos({ x: Math.max(8, cx), y: Math.max(8, cy) });
+    }
+    setIsFloating(true);
+  };
+
+  // Drag title-bar
+  const onTitleMouseDown = (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const el = floatWindowRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    floatDragRef.current = { startX: e.clientX, startY: e.clientY, origX: rect.left, origY: rect.top };
+    const onMove = (ev) => {
+      const d = floatDragRef.current;
+      if (!d) return;
+      const nx = Math.max(0, Math.min(window.innerWidth  - 80, d.origX + ev.clientX - d.startX));
+      const ny = Math.max(0, Math.min(window.innerHeight - 40, d.origY + ev.clientY - d.startY));
+      setFloatPos({ x: nx, y: ny });
+    };
+    const onUp = () => {
+      floatDragRef.current = null;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  // Resize handle (bottom-right corner)
+  const onResizeMouseDown = (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX, startY = e.clientY;
+    const origW = floatSize.w, origH = floatSize.h;
+    const onMove = (ev) => {
+      const nw = Math.max(220, origW + ev.clientX - startX);
+      const nh = Math.max(220, origH + ev.clientY - startY);
+      setFloatSize({ w: nw, h: nh });
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   useEffect(() => {
     let source = renderSource;
@@ -636,8 +696,235 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
       ctx.fillText('128 (Mid)', cW / 2 - 18, cH - 2);
       ctx.fillText('255 (White)', cW - 55, cH - 2);
     }
-  }, [renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, triggerKey]);
+  }, [renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, floatSize, triggerKey]);
 
+  // ─── Canvas height: float uses floatSize, else compact/expanded ───
+  const effectiveH = isFloating ? floatSize.h : (isExpanded ? 260 : 140);
+  const effectiveW = isFloating ? floatSize.w : 380;
+
+  // ─── Shared toolbar content ───
+  const toolbarJSX = (
+    <div style={{ display: 'flex', gap: '3px', background: '#0c0f14', padding: '2px', borderRadius: '4px', border: '1px solid var(--border-color)', alignItems: 'center', flexWrap: 'wrap' }}>
+      {[
+        { id: 'waveform',    label: '📈 Wave' },
+        { id: 'parade',      label: '🚦 Parade' },
+        { id: 'vectorscope', label: '🎯 Vector' },
+        { id: 'histogram',   label: '📊 Hist' },
+      ].map(tab => (
+        <button
+          key={tab.id}
+          onClick={() => setScopeMode(tab.id)}
+          style={{
+            padding: '2px 6px',
+            fontSize: '0.65rem',
+            fontWeight: 700,
+            borderRadius: '3px',
+            border: 'none',
+            cursor: 'pointer',
+            background: scopeMode === tab.id ? '#38bdf8' : 'transparent',
+            color: scopeMode === tab.id ? '#000' : 'var(--text-muted)'
+          }}
+        >
+          {tab.label}
+        </button>
+      ))}
+
+      {/* Vectorscope Zoom Toggle (1x, 2x, 4x) */}
+      {scopeMode === 'vectorscope' && (
+        <button
+          onClick={() => setScopeZoom(prev => prev === 1 ? 2 : prev === 2 ? 4 : 1)}
+          style={{
+            marginLeft: '4px',
+            padding: '2px 6px',
+            fontSize: '0.65rem',
+            fontWeight: 800,
+            borderRadius: '3px',
+            border: '1px solid #38bdf8',
+            background: scopeZoom > 1 ? 'rgba(56, 189, 248, 0.25)' : 'transparent',
+            color: scopeZoom > 1 ? '#38bdf8' : 'var(--text-muted)',
+            cursor: 'pointer'
+          }}
+          title="Toggle Vectorscope Zoom (1x, 2x, 4x)"
+        >
+          🔍 {scopeZoom}x
+        </button>
+      )}
+
+      {/* Expand / Compact (only in docked mode) */}
+      {!isFloating && (
+        <button
+          onClick={() => setIsExpanded(prev => !prev)}
+          style={{
+            marginLeft: '2px',
+            padding: '2px 6px',
+            fontSize: '0.65rem',
+            fontWeight: 800,
+            borderRadius: '3px',
+            border: isExpanded ? '1px solid #f59e0b' : '1px solid #334155',
+            background: isExpanded ? 'rgba(245, 158, 11, 0.2)' : 'transparent',
+            color: isExpanded ? '#fbbf24' : 'var(--text-muted)',
+            cursor: 'pointer'
+          }}
+          title={isExpanded ? 'Switch to Compact Scope (140px)' : 'Expand Scope to Large View (260px)'}
+        >
+          {isExpanded ? '⤡ Compact' : '⤢ Expand'}
+        </button>
+      )}
+
+      {/* Pop-out / Dock button */}
+      <button
+        onClick={() => isFloating ? setIsFloating(false) : openFloat()}
+        style={{
+          marginLeft: '2px',
+          padding: '2px 6px',
+          fontSize: '0.65rem',
+          fontWeight: 800,
+          borderRadius: '3px',
+          border: isFloating ? '1px solid #a78bfa' : '1px solid #334155',
+          background: isFloating ? 'rgba(167, 139, 250, 0.2)' : 'transparent',
+          color: isFloating ? '#a78bfa' : 'var(--text-muted)',
+          cursor: 'pointer'
+        }}
+        title={isFloating ? 'Dock scope back (F)' : 'Pop out as floating window (F)'}
+      >
+        {isFloating ? '📌 Dock' : '⧉ Float'}
+      </button>
+    </div>
+  );
+
+  const canvasJSX = (
+    <canvas
+      ref={scopeCanvasRef}
+      width={effectiveW}
+      height={effectiveH}
+      style={{
+        width: '100%',
+        height: `${effectiveH}px`,
+        background: '#06080c',
+        borderRadius: '4px',
+        border: '1px solid rgba(255,255,255,0.06)',
+        display: 'block',
+        transition: isFloating ? 'none' : 'height 0.2s ease'
+      }}
+    />
+  );
+
+  // ─── Floating window ───
+  if (isFloating) {
+    return (
+      <>
+        {/* Docked placeholder (shows label + toolbar only, no canvas) */}
+        <div style={{
+          background: 'var(--card-bg)',
+          padding: '10px 12px',
+          borderRadius: '8px',
+          border: '1px dashed #334155',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '8px',
+          opacity: 0.6
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#a78bfa', letterSpacing: '0.08em' }}>
+              VIDEO SCOPES ⧉ FLOATING
+            </span>
+            {toolbarJSX}
+          </div>
+          <div style={{ textAlign: 'center', color: '#334155', fontSize: '0.68rem', padding: '12px 0', fontStyle: 'italic' }}>
+            Scope floating — klik 📌 Dock untuk kembalikan
+          </div>
+        </div>
+
+        {/* Floating window — rendered via portal-like fixed positioning */}
+        <div
+          ref={floatWindowRef}
+          style={{
+            position: 'fixed',
+            left: `${floatPos.x}px`,
+            top:  `${floatPos.y}px`,
+            width: `${floatSize.w + 24}px`,
+            zIndex: 99999,
+            background: '#0c0f14',
+            borderRadius: '10px',
+            border: '1px solid #a78bfa',
+            boxShadow: '0 8px 40px rgba(0,0,0,0.85), 0 0 0 1px rgba(167,139,250,0.2)',
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
+            userSelect: 'none',
+          }}
+        >
+          {/* Title bar — drag handle */}
+          <div
+            onMouseDown={onTitleMouseDown}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '6px 10px',
+              background: '#161923',
+              borderBottom: '1px solid #1e2433',
+              cursor: 'grab',
+              gap: '8px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span style={{ fontSize: '0.65rem', fontWeight: 800, color: '#a78bfa', letterSpacing: '0.1em' }}>⧉ VIDEO SCOPES</span>
+              <span style={{ fontSize: '0.6rem', color: '#475569', fontWeight: 600 }}>— {scopeMode.toUpperCase()}</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              {toolbarJSX}
+              <button
+                onMouseDown={e => e.stopPropagation()}
+                onClick={() => setIsFloating(false)}
+                style={{
+                  marginLeft: '4px',
+                  width: '18px', height: '18px',
+                  borderRadius: '50%',
+                  border: 'none',
+                  background: '#ef4444',
+                  color: '#fff',
+                  fontSize: '0.6rem',
+                  cursor: 'pointer',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  fontWeight: 900,
+                  lineHeight: 1,
+                  flexShrink: 0,
+                }}
+                title="Dock scope (ESC)"
+              >✕</button>
+            </div>
+          </div>
+
+          {/* Canvas area */}
+          <div style={{ padding: '8px', position: 'relative' }}>
+            {canvasJSX}
+            {/* Resize grip */}
+            <div
+              onMouseDown={onResizeMouseDown}
+              style={{
+                position: 'absolute',
+                right: 2,
+                bottom: 2,
+                width: 16,
+                height: 16,
+                cursor: 'nwse-resize',
+                opacity: 0.5,
+                display: 'flex',
+                alignItems: 'flex-end',
+                justifyContent: 'flex-end',
+                fontSize: '12px',
+                color: '#a78bfa',
+                userSelect: 'none',
+              }}
+            >⌟</div>
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  // ─── Docked (normal) mode ───
   return (
     <div style={{
       background: 'var(--card-bg)',
@@ -652,87 +939,9 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
         <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#38bdf8', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
           VIDEO SCOPES
         </span>
-        <div style={{ display: 'flex', gap: '3px', background: '#12151b', padding: '2px', borderRadius: '4px', border: '1px solid var(--border-color)', alignItems: 'center' }}>
-          {[
-            { id: 'waveform',    label: '📈 Waveform' },
-            { id: 'parade',      label: '🚦 Parade' },
-            { id: 'vectorscope', label: '🎯 Vector' },
-            { id: 'histogram',   label: '📊 Hist' },
-          ].map(tab => (
-            <button
-              key={tab.id}
-              onClick={() => setScopeMode(tab.id)}
-              style={{
-                padding: '2px 6px',
-                fontSize: '0.65rem',
-                fontWeight: 700,
-                borderRadius: '3px',
-                border: 'none',
-                cursor: 'pointer',
-                background: scopeMode === tab.id ? '#38bdf8' : 'transparent',
-                color: scopeMode === tab.id ? '#000' : 'var(--text-muted)'
-              }}
-            >
-              {tab.label}
-            </button>
-          ))}
-
-          {/* Vectorscope Zoom Toggle (1x, 2x, 4x) */}
-          {scopeMode === 'vectorscope' && (
-            <button
-              onClick={() => setScopeZoom(prev => prev === 1 ? 2 : prev === 2 ? 4 : 1)}
-              style={{
-                marginLeft: '4px',
-                padding: '2px 6px',
-                fontSize: '0.65rem',
-                fontWeight: 800,
-                borderRadius: '3px',
-                border: '1px solid #38bdf8',
-                background: scopeZoom > 1 ? 'rgba(56, 189, 248, 0.25)' : 'transparent',
-                color: scopeZoom > 1 ? '#38bdf8' : 'var(--text-muted)',
-                cursor: 'pointer'
-              }}
-              title="Toggle Vectorscope Zoom (1x, 2x, 4x)"
-            >
-              🔍 {scopeZoom}x
-            </button>
-          )}
-
-          {/* Scope Size Expand / Compact Toggle */}
-          <button
-            onClick={() => setIsExpanded(prev => !prev)}
-            style={{
-              marginLeft: '2px',
-              padding: '2px 6px',
-              fontSize: '0.65rem',
-              fontWeight: 800,
-              borderRadius: '3px',
-              border: isExpanded ? '1px solid #f59e0b' : '1px solid #334155',
-              background: isExpanded ? 'rgba(245, 158, 11, 0.2)' : 'transparent',
-              color: isExpanded ? '#fbbf24' : 'var(--text-muted)',
-              cursor: 'pointer'
-            }}
-            title={isExpanded ? "Switch to Compact Scope (140px)" : "Expand Scope to Large View (260px)"}
-          >
-            {isExpanded ? '⤡ Compact' : '⤢ Expand'}
-          </button>
-        </div>
+        {toolbarJSX}
       </div>
-
-      <canvas
-        ref={scopeCanvasRef}
-        width={380}
-        height={isExpanded ? 260 : 140}
-        style={{
-          width: '100%',
-          height: isExpanded ? '260px' : '140px',
-          background: '#06080c',
-          borderRadius: '4px',
-          border: '1px solid rgba(255,255,255,0.06)',
-          display: 'block',
-          transition: 'height 0.2s ease'
-        }}
-      />
+      {canvasJSX}
     </div>
   );
 }
