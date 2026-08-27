@@ -231,6 +231,46 @@ async def color_analyze_still(body: AnalyzeStillRequest):
         logger.error(f"[ColorEngine] analyze_still error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+class RefreshStillRequest(BaseModel):
+    dest_dir: str
+    clip_id: str
+    video_path: str
+    still_path: str
+
+@app.post("/api/color/refresh_still")
+async def color_refresh_still(body: RefreshStillRequest):
+    """Re-extract high-res 1920px Full HD still frame from master RAW file."""
+    if not os.path.exists(body.video_path):
+        raise HTTPException(status_code=404, detail="Master video file not found")
+    
+    ext = os.path.splitext(body.video_path)[1].lower()
+    out_jpg = body.still_path
+    os.makedirs(os.path.dirname(out_jpg) if os.path.dirname(out_jpg) else ".", exist_ok=True)
+    
+    try:
+        if ext == '.braw':
+            from cli.transcoders.braw_wrapper import extract_single_frame as extract_braw_frame, get_braw_info
+            info = get_braw_info(body.video_path)
+            mid_frame = info.get('frame_count', 100) // 2
+            extract_braw_frame(body.video_path, out_jpg, mid_frame, auto_cst=True)
+        elif ext == '.r3d':
+            from cli.transcoders.red_wrapper import extract_single_frame as extract_r3d_frame, get_r3d_info
+            info = get_r3d_info(body.video_path)
+            mid_frame = info.get('frame_count', 100) // 2
+            extract_r3d_frame(body.video_path, out_jpg, mid_frame, use_cst=True)
+        elif ext in ('.ari', '.arx'):
+            from cli.transcoders.arri_wrapper import extract_single_frame as extract_arri_frame
+            extract_arri_frame(body.video_path, out_jpg, 0)
+        else:
+            from cli.ingest import extract_still
+            extract_still(body.video_path, out_jpg, time_pos=2.0)
+            
+        return {"ok": True, "still_path": out_jpg}
+    except Exception as e:
+        logger.error(f"[ColorEngine] refresh_still failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.get("/api/color/looks")
 async def color_get_looks(dest_dir: str):
     """Load all saved CDL looks from session_looks.json for a project."""

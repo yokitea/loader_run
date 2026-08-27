@@ -1076,6 +1076,45 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
 
       renderWebGL();
+
+      // Auto-upgrade legacy low-res still (< 1200px) to crisp 1920px Full HD from master RAW
+      if (img.naturalWidth > 0 && img.naturalWidth < 1200) {
+        const masterPath = clip.ingested_path || clip.path;
+        const targetStill = viewMode === 'log' ? getLogStillPath() : getStillPath();
+        if (masterPath && targetStill) {
+          fetch(`${API}/api/color/refresh_still`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              dest_dir: destDir || '',
+              clip_id: clipId,
+              video_path: masterPath,
+              still_path: targetStill
+            })
+          })
+          .then(r => r.json())
+          .then(d => {
+            if (d.ok) {
+              const freshImg = new Image();
+              freshImg.crossOrigin = 'anonymous';
+              freshImg.onload = () => {
+                setLoadedImageElement(freshImg);
+                if (canvas) {
+                  canvas.width = freshImg.naturalWidth || 1920;
+                  canvas.height = freshImg.naturalHeight || 1080;
+                }
+                if (gl && glTextureRef.current) {
+                  gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+                  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, freshImg);
+                }
+                renderWebGL();
+              };
+              freshImg.src = `${API}/api/file?path=${encodeURIComponent(targetStill)}&t=${Date.now()}`;
+            }
+          })
+          .catch(() => {});
+        }
+      }
     };
     img.src = stillUrl;
   }, [viewMode, clip]);
