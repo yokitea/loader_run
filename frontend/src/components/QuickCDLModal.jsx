@@ -192,6 +192,390 @@ void main() {
 }
 `;
 
+// ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade) ───
+function VideoScopes({ imageElement, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass }) {
+  const [scopeMode, setScopeMode] = useState('waveform'); // 'waveform' | 'parade' | 'vectorscope' | 'histogram'
+  const scopeCanvasRef = useRef(null);
+  const sampleCanvasRef = useRef(null);
+
+  useEffect(() => {
+    if (!imageElement) return;
+
+    // 1. Create or reuse downsampled offscreen canvas for super-fast scope processing (~160x90)
+    let sampleCanvas = sampleCanvasRef.current;
+    if (!sampleCanvas) {
+      sampleCanvas = document.createElement('canvas');
+      sampleCanvas.width = 160;
+      sampleCanvas.height = 90;
+      sampleCanvasRef.current = sampleCanvas;
+    }
+
+    const sCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+    sCtx.drawImage(imageElement, 0, 0, 160, 90);
+    const imgData = sCtx.getImageData(0, 0, 160, 90);
+    const data = imgData.data;
+
+    // 2. Apply Grading parameters to sampled buffer
+    const w = 160;
+    const h = 90;
+    const len = w * h;
+    const gradedR = new Float32Array(len);
+    const gradedG = new Float32Array(len);
+    const gradedB = new Float32Array(len);
+
+    const expMult = Math.pow(2.0, exposure);
+
+    for (let i = 0; i < len; i++) {
+      let r = data[i * 4] / 255.0;
+      let g = data[i * 4 + 1] / 255.0;
+      let b = data[i * 4 + 2] / 255.0;
+
+      if (!bypass) {
+        // Temp / Tint
+        if (temperature !== 0 || tint !== 0) {
+          r *= (1.0 + temperature * 0.4 + tint * 0.2);
+          g *= (1.0 - tint * 0.4);
+          b *= (1.0 - temperature * 0.4 + tint * 0.2);
+          r = Math.max(0, Math.min(1, r));
+          g = Math.max(0, Math.min(1, g));
+          b = Math.max(0, Math.min(1, b));
+        }
+
+        // Exposure
+        if (exposure !== 0) {
+          r *= expMult;
+          g *= expMult;
+          b *= expMult;
+        }
+
+        // Slope / Offset
+        r = Math.max(0, r * slope[0] + offset[0]);
+        g = Math.max(0, g * slope[1] + offset[1]);
+        b = Math.max(0, b * slope[2] + offset[2]);
+
+        // Contrast
+        if (contrast !== 1.0) {
+          r = Math.max(0, (r - pivot) * contrast + pivot);
+          g = Math.max(0, (g - pivot) * contrast + pivot);
+          b = Math.max(0, (b - pivot) * contrast + pivot);
+        }
+
+        // Power (Gamma)
+        if (power[0] !== 1.0 && r > 0) r = Math.pow(r, power[0]);
+        if (power[1] !== 1.0 && g > 0) g = Math.pow(g, power[1]);
+        if (power[2] !== 1.0 && b > 0) b = Math.pow(b, power[2]);
+
+        // Highlights / Shadows
+        const avgLuma = (r + g + b) / 3.0;
+        if (shadows !== 0) {
+          const sMask = Math.max(0, 1.0 - (avgLuma / 0.4));
+          r += shadows * 0.2 * sMask;
+          g += shadows * 0.2 * sMask;
+          b += shadows * 0.2 * sMask;
+        }
+        if (highlights !== 0) {
+          const hMask = Math.max(0, (avgLuma - 0.6) / 0.4);
+          r += highlights * 0.2 * hMask;
+          g += highlights * 0.2 * hMask;
+          b += highlights * 0.2 * hMask;
+        }
+
+        r = Math.max(0, Math.min(1, r));
+        g = Math.max(0, Math.min(1, g));
+        b = Math.max(0, Math.min(1, b));
+
+        // Saturation
+        if (saturation !== 1.0) {
+          const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          r = Math.max(0, Math.min(1, luma + saturation * (r - luma)));
+          g = Math.max(0, Math.min(1, luma + saturation * (g - luma)));
+          b = Math.max(0, Math.min(1, luma + saturation * (b - luma)));
+        }
+      }
+
+      gradedR[i] = r;
+      gradedG[i] = g;
+      gradedB[i] = b;
+    }
+
+    // 3. Render onto Scope Canvas
+    const canvas = scopeCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const cW = canvas.width;
+    const cH = canvas.height;
+
+    ctx.fillStyle = '#06080c';
+    ctx.fillRect(0, 0, cW, cH);
+
+    if (scopeMode === 'waveform') {
+      // ─── WAVEFORM (Luma IRE) ───
+      // Graticule lines
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      [0, 0.2, 0.4, 0.6, 0.7, 0.8, 1.0].forEach(ire => {
+        const y = cH - 10 - ire * (cH - 20);
+        ctx.beginPath();
+        ctx.moveTo(30, y);
+        ctx.lineTo(cW - 10, y);
+        ctx.stroke();
+      });
+
+      // IRE Labels
+      ctx.fillStyle = '#64748b';
+      ctx.font = '8px monospace';
+      ctx.fillText('100', 6, cH - 10 - 1.0 * (cH - 20) + 3);
+      ctx.fillText(' 70', 6, cH - 10 - 0.7 * (cH - 20) + 3);
+      ctx.fillText(' 40', 6, cH - 10 - 0.4 * (cH - 20) + 3);
+      ctx.fillText('  0', 6, cH - 10 - 0.0 * (cH - 20) + 3);
+
+      // Plot Waveform trace
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+      const plotW = cW - 40;
+      for (let x = 0; x < w; x++) {
+        const screenX = 30 + (x / w) * plotW;
+        for (let y = 0; y < h; y++) {
+          const idx = y * w + x;
+          const luma = 0.2126 * gradedR[idx] + 0.7152 * gradedG[idx] + 0.0722 * gradedB[idx];
+          const screenY = cH - 10 - Math.max(0, Math.min(1, luma)) * (cH - 20);
+          ctx.fillRect(screenX, screenY, 1.5, 1.5);
+        }
+      }
+    } else if (scopeMode === 'parade') {
+      // ─── RGB PARADE (R / G / B Side-by-Side) ───
+      const colW = (cW - 30) / 3;
+
+      // Graticules
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      [0, 0.5, 1.0].forEach(ire => {
+        const y = cH - 10 - ire * (cH - 20);
+        ctx.beginPath();
+        ctx.moveTo(10, y);
+        ctx.lineTo(cW - 10, y);
+        ctx.stroke();
+      });
+
+      // Column divider lines & labels
+      ctx.strokeStyle = 'rgba(255,255,255,0.15)';
+      [1, 2].forEach(colIdx => {
+        ctx.beginPath();
+        ctx.moveTo(10 + colIdx * colW, 4);
+        ctx.lineTo(10 + colIdx * colW, cH - 4);
+        ctx.stroke();
+      });
+
+      ctx.font = 'bold 9px monospace';
+      ctx.fillStyle = '#f87171';
+      ctx.fillText('RED', 10 + colW * 0.4, 14);
+      ctx.fillStyle = '#4ade80';
+      ctx.fillText('GREEN', 10 + colW * 1.35, 14);
+      ctx.fillStyle = '#60a5fa';
+      ctx.fillText('BLUE', 10 + colW * 2.4, 14);
+
+      // Plot R, G, B channels
+      for (let x = 0; x < w; x++) {
+        for (let y = 0; y < h; y++) {
+          const idx = y * w + x;
+
+          // Red
+          ctx.fillStyle = 'rgba(248, 113, 113, 0.35)';
+          const rx = 10 + (x / w) * (colW - 8);
+          const ry = cH - 10 - Math.max(0, Math.min(1, gradedR[idx])) * (cH - 24);
+          ctx.fillRect(rx, ry, 1.2, 1.2);
+
+          // Green
+          ctx.fillStyle = 'rgba(74, 222, 128, 0.35)';
+          const gx = 10 + colW + (x / w) * (colW - 8);
+          const gy = cH - 10 - Math.max(0, Math.min(1, gradedG[idx])) * (cH - 24);
+          ctx.fillRect(gx, gy, 1.2, 1.2);
+
+          // Blue
+          ctx.fillStyle = 'rgba(96, 165, 250, 0.35)';
+          const bx = 10 + colW * 2 + (x / w) * (colW - 8);
+          const by = cH - 10 - Math.max(0, Math.min(1, gradedB[idx])) * (cH - 24);
+          ctx.fillRect(bx, by, 1.2, 1.2);
+        }
+      }
+    } else if (scopeMode === 'vectorscope') {
+      // ─── VECTORSCOPE (Chroma Wheel & Skin Tone Line) ───
+      const cX = cW / 2;
+      const cY = cH / 2;
+      const radius = Math.min(cW, cH) * 0.42;
+
+      // Radar circles
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 1;
+      [0.25, 0.5, 0.75, 1.0].forEach(rRatio => {
+        ctx.beginPath();
+        ctx.arc(cX, cY, radius * rRatio, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+
+      // Axis crosshairs
+      ctx.beginPath();
+      ctx.moveTo(cX - radius, cY); ctx.lineTo(cX + radius, cY);
+      ctx.moveTo(cX, cY - radius); ctx.lineTo(cX, cY + radius);
+      ctx.stroke();
+
+      // Skin tone indicator line (I-bar at ~123 degrees / upper-left)
+      const skinAngle = 123 * (Math.PI / 180);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.5)';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(cX, cY);
+      ctx.lineTo(cX - Math.cos(skinAngle - Math.PI/2) * radius, cY - Math.sin(skinAngle - Math.PI/2) * radius);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = '#f59e0b';
+      ctx.font = '8px monospace';
+      ctx.fillText('SKIN', cX - radius * 0.65, cY - radius * 0.72);
+
+      // Target boxes: R, Mg, B, Cy, G, Yl
+      const targets = [
+        { name: 'R',  angle: 104, col: '#f87171' },
+        { name: 'Mg', angle: 61,  col: '#ec4899' },
+        { name: 'B',  angle: 347, col: '#60a5fa' },
+        { name: 'Cy', angle: 284, col: '#06b6d4' },
+        { name: 'G',  angle: 241, col: '#4ade80' },
+        { name: 'Yl', angle: 167, col: '#facc15' },
+      ];
+
+      targets.forEach(t => {
+        const aRad = t.angle * (Math.PI / 180);
+        const tx = cX + Math.cos(aRad) * (radius * 0.75);
+        const ty = cY - Math.sin(aRad) * (radius * 0.75);
+
+        ctx.strokeStyle = t.col;
+        ctx.strokeRect(tx - 3, ty - 3, 6, 6);
+        ctx.fillStyle = t.col;
+        ctx.fillText(t.name, tx + 5, ty + 3);
+      });
+
+      // Plot Vectorscope Chroma Points
+      for (let i = 0; i < len; i += 2) { // sample half pixels for speed & crisp density
+        const r = gradedR[i];
+        const g = gradedG[i];
+        const b = gradedB[i];
+
+        const yVal = 0.299 * r + 0.587 * g + 0.114 * b;
+        const u = -0.14713 * r - 0.28886 * g + 0.436 * b;
+        const v =  0.615   * r - 0.51499 * g - 0.10001 * b;
+
+        const px = cX + u * radius * 3.6;
+        const py = cY - v * radius * 3.6;
+
+        ctx.fillStyle = `rgba(${Math.round(r*255)}, ${Math.round(g*255)}, ${Math.round(b*255)}, 0.4)`;
+        ctx.fillRect(px, py, 1.2, 1.2);
+      }
+    } else if (scopeMode === 'histogram') {
+      // ─── RGB HISTOGRAM ───
+      const binsR = new Uint32Array(128);
+      const binsG = new Uint32Array(128);
+      const binsB = new Uint32Array(128);
+
+      for (let i = 0; i < len; i++) {
+        binsR[Math.min(127, Math.floor(gradedR[i] * 128))]++;
+        binsG[Math.min(127, Math.floor(gradedG[i] * 128))]++;
+        binsB[Math.min(127, Math.floor(gradedB[i] * 128))]++;
+      }
+
+      let maxCount = 1;
+      for (let i = 0; i < 128; i++) {
+        maxCount = Math.max(maxCount, binsR[i], binsG[i], binsB[i]);
+      }
+
+      // Draw Histogram lines
+      const stepX = (cW - 20) / 128;
+      const plotH = cH - 24;
+
+      const drawHistChannel = (bins, strokeStyle) => {
+        ctx.strokeStyle = strokeStyle;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        for (let i = 0; i < 128; i++) {
+          const x = 10 + i * stepX;
+          const y = cH - 10 - (bins[i] / maxCount) * plotH;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      };
+
+      drawHistChannel(binsR, 'rgba(248, 113, 113, 0.85)');
+      drawHistChannel(binsG, 'rgba(74, 222, 128, 0.85)');
+      drawHistChannel(binsB, 'rgba(96, 165, 250, 0.85)');
+
+      // Labels
+      ctx.fillStyle = '#64748b';
+      ctx.font = '8px monospace';
+      ctx.fillText('0 (Black)', 10, cH - 2);
+      ctx.fillText('128 (Mid)', cW / 2 - 18, cH - 2);
+      ctx.fillText('255 (White)', cW - 55, cH - 2);
+    }
+  }, [imageElement, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode]);
+
+  return (
+    <div style={{
+      background: 'var(--card-bg)',
+      padding: '10px 12px',
+      borderRadius: '8px',
+      border: '1px solid var(--border-color)',
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '8px'
+    }}>
+      {/* Header & Scope Mode Switcher */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#38bdf8', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+          VIDEO SCOPES
+        </span>
+        <div style={{ display: 'flex', gap: '3px', background: '#12151b', padding: '2px', borderRadius: '4px', border: '1px solid var(--border-color)' }}>
+          {[
+            { id: 'waveform',    label: '📈 Waveform' },
+            { id: 'parade',      label: '🚦 Parade' },
+            { id: 'vectorscope', label: '🎯 Vector' },
+            { id: 'histogram',   label: '📊 Hist' },
+          ].map(tab => (
+            <button
+              key={tab.id}
+              onClick={() => setScopeMode(tab.id)}
+              style={{
+                padding: '2px 6px',
+                fontSize: '0.65rem',
+                fontWeight: 700,
+                borderRadius: '3px',
+                border: 'none',
+                cursor: 'pointer',
+                background: scopeMode === tab.id ? '#38bdf8' : 'transparent',
+                color: scopeMode === tab.id ? '#000' : 'var(--text-muted)'
+              }}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Scope Canvas Screen */}
+      <canvas
+        ref={scopeCanvasRef}
+        width={380}
+        height={135}
+        style={{
+          width: '100%',
+          height: '135px',
+          background: '#06080c',
+          borderRadius: '4px',
+          border: '1px solid rgba(255,255,255,0.06)',
+          display: 'block'
+        }}
+      />
+    </div>
+  );
+}
+
 // ─── Interactive 3-Way Color Wheel Component ───
 function ColorWheel({ label, color, rgb, master, minMaster, maxMaster, stepMaster, onRGBChange, onMasterChange, onReset }) {
   const wheelRef = useRef(null);
@@ -454,7 +838,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const glContextRef = useRef(null);
   const glProgramRef = useRef(null);
   const glTextureRef = useRef(null);
-  const imageElementRef = useRef(null);
+  const [loadedImageElement, setLoadedImageElement] = useState(null);
   const isImageLoadedRef = useRef(false);
 
   // ─── Still path resolution ───
@@ -615,7 +999,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const renderWebGL = useCallback(() => {
     const gl = glContextRef.current;
     const program = glProgramRef.current;
-    const img = imageElementRef.current;
+    const img = loadedImageElement;
 
     if (!gl || !program || !img || !isImageLoadedRef.current) return;
 
@@ -661,7 +1045,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, loadedImageElement]);
 
   // ─── Load Image onto WebGL Texture ───
   useEffect(() => {
@@ -672,7 +1056,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      imageElementRef.current = img;
+      setLoadedImageElement(img);
       isImageLoadedRef.current = true;
 
       const canvas = canvasRef.current;
@@ -1088,9 +1472,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       {/* ─── Main Content Split (Full Height) ─── */}
       <div style={{ display: 'flex', flex: 1, overflow: 'hidden', minHeight: 0 }}>
 
-        {/* ─── Left Canvas Area (~66% Width) ─── */}
+        {/* ─── Left Canvas Area (~64% Width) ─── */}
         <div style={{
-          flex: '1 1 66%',
+          flex: '1 1 64%',
           display: 'flex',
           flexDirection: 'column',
           background: '#040507',
@@ -1350,16 +1734,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           </div>
         </div>
 
-        {/* ─── Right Console Area (~34% Width, 420px) ─── */}
+        {/* ─── Right Console Area (~36% Width, 430px) ─── */}
         <div style={{
-          flex: '0 0 420px',
-          width: '420px',
+          flex: '0 0 430px',
+          width: '430px',
           background: 'var(--panel-bg)',
           display: 'flex',
           flexDirection: 'column',
           padding: '1.2rem',
           overflowY: 'auto',
-          gap: '12px'
+          gap: '10px'
         }}>
           {/* Header & Mode Tabs */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem' }}>
@@ -1675,9 +2059,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             </div>
           )}
 
-          {/* ─── Global Saturation (always visible under wheels) ─── */}
+          {/* ─── Global Saturation (visible under wheels) ─── */}
           {gradeTab === 'wheels' && (
-            <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+            <div style={{ background: 'var(--card-bg)', padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
               <PrimarySlider
                 label="🌈 Saturation"
                 value={saturation}
@@ -1692,8 +2076,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             </div>
           )}
 
-          {/* ─── Colorist Notes ─── */}
-          <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+          {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
+          <VideoScopes
+            imageElement={loadedImageElement}
+            exposure={exposure}
+            contrast={contrast}
+            pivot={pivot}
+            temperature={temperature}
+            tint={tint}
+            highlights={highlights}
+            shadows={shadows}
+            slope={slope}
+            offset={offset}
+            power={power}
+            saturation={saturation}
+            bypass={bypass}
+          />
+
+          {/* ─── SECTION 3: COLORIST / DIT NOTES (Positioned at bottom) ─── */}
+          <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', marginTop: 'auto' }}>
             <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '6px' }}>
               COLORIST / DIT NOTES
             </div>
