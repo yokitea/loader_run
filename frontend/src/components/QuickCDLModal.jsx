@@ -23,6 +23,37 @@ const LOG_FORMAT_INDEX = {
   'canon_clog3': 6,
 };
 
+// ─── Timecode Math Helper ───
+function formatTimecode(seconds, startTc = '00:00:00:00', fps = 24) {
+  const safeFps = Math.max(1, Math.round(fps) || 24);
+  let baseFrames = 0;
+  if (startTc && typeof startTc === 'string' && startTc.includes(':')) {
+    const parts = startTc.split(':').map(Number);
+    if (parts.length === 4 && !parts.some(isNaN)) {
+      baseFrames = parts[0] * 3600 * safeFps + parts[1] * 60 * safeFps + parts[2] * safeFps + parts[3];
+    }
+  }
+  const currentFrames = Math.floor(seconds * safeFps);
+  const totalFrames = baseFrames + currentFrames;
+
+  const ff = totalFrames % safeFps;
+  const totalSec = Math.floor(totalFrames / safeFps);
+  const ss = totalSec % 60;
+  const mm = Math.floor(totalSec / 60) % 60;
+  const hh = Math.floor(totalSec / 3600);
+
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(hh)}:${pad(mm)}:${pad(ss)}:${pad(ff)}`;
+}
+
+function formatDuration(seconds) {
+  const totalSec = Math.floor(seconds || 0);
+  const ss = totalSec % 60;
+  const mm = Math.floor(totalSec / 60) % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(mm)}:${pad(ss)}`;
+}
+
 // ─── WebGL Shaders for 60fps Real-Time ASC CDL, Primaries, Zebra, Blue Only, & Monochrome ───
 const VS_SOURCE = `
 attribute vec2 a_position;
@@ -193,13 +224,13 @@ void main() {
 `;
 
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade) ───
-function VideoScopes({ imageElement, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass }) {
+function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey }) {
   const [scopeMode, setScopeMode] = useState('waveform'); // 'waveform' | 'parade' | 'vectorscope' | 'histogram'
   const scopeCanvasRef = useRef(null);
   const sampleCanvasRef = useRef(null);
 
   useEffect(() => {
-    if (!imageElement) return;
+    if (!renderSource) return;
 
     // 1. Create or reuse downsampled offscreen canvas for super-fast scope processing (~160x90)
     let sampleCanvas = sampleCanvasRef.current;
@@ -211,7 +242,11 @@ function VideoScopes({ imageElement, exposure, contrast, pivot, temperature, tin
     }
 
     const sCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
-    sCtx.drawImage(imageElement, 0, 0, 160, 90);
+    try {
+      sCtx.drawImage(renderSource, 0, 0, 160, 90);
+    } catch (e) {
+      return;
+    }
     const imgData = sCtx.getImageData(0, 0, 160, 90);
     const data = imgData.data;
 
@@ -310,7 +345,6 @@ function VideoScopes({ imageElement, exposure, contrast, pivot, temperature, tin
 
     if (scopeMode === 'waveform') {
       // ─── WAVEFORM (Luma IRE) ───
-      // Graticule lines
       ctx.lineWidth = 1;
       ctx.strokeStyle = 'rgba(255,255,255,0.08)';
       [0, 0.2, 0.4, 0.6, 0.7, 0.8, 1.0].forEach(ire => {
@@ -454,12 +488,11 @@ function VideoScopes({ imageElement, exposure, contrast, pivot, temperature, tin
       });
 
       // Plot Vectorscope Chroma Points
-      for (let i = 0; i < len; i += 2) { // sample half pixels for speed & crisp density
+      for (let i = 0; i < len; i += 2) {
         const r = gradedR[i];
         const g = gradedG[i];
         const b = gradedB[i];
 
-        const yVal = 0.299 * r + 0.587 * g + 0.114 * b;
         const u = -0.14713 * r - 0.28886 * g + 0.436 * b;
         const v =  0.615   * r - 0.51499 * g - 0.10001 * b;
 
@@ -486,7 +519,6 @@ function VideoScopes({ imageElement, exposure, contrast, pivot, temperature, tin
         maxCount = Math.max(maxCount, binsR[i], binsG[i], binsB[i]);
       }
 
-      // Draw Histogram lines
       const stepX = (cW - 20) / 128;
       const plotH = cH - 24;
 
@@ -507,14 +539,13 @@ function VideoScopes({ imageElement, exposure, contrast, pivot, temperature, tin
       drawHistChannel(binsG, 'rgba(74, 222, 128, 0.85)');
       drawHistChannel(binsB, 'rgba(96, 165, 250, 0.85)');
 
-      // Labels
       ctx.fillStyle = '#64748b';
       ctx.font = '8px monospace';
       ctx.fillText('0 (Black)', 10, cH - 2);
       ctx.fillText('128 (Mid)', cW / 2 - 18, cH - 2);
       ctx.fillText('255 (White)', cW - 55, cH - 2);
     }
-  }, [imageElement, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode]);
+  }, [renderSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, triggerKey]);
 
   return (
     <div style={{
@@ -642,7 +673,6 @@ function ColorWheel({ label, color, rgb, master, minMaster, maxMaster, stepMaste
       flex: 1,
       minWidth: '100px'
     }}>
-      {/* Title */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', marginBottom: '6px' }}>
         <span style={{ fontSize: '0.72rem', fontWeight: 800, color, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
           {label}
@@ -656,7 +686,6 @@ function ColorWheel({ label, color, rgb, master, minMaster, maxMaster, stepMaste
         </button>
       </div>
 
-      {/* Wheel Disc */}
       <div
         ref={wheelRef}
         onPointerDown={handlePointerDown}
@@ -677,7 +706,6 @@ function ColorWheel({ label, color, rgb, master, minMaster, maxMaster, stepMaste
         <div style={{ position: 'absolute', left: '50%', top: '15%', bottom: '15%', width: '1px', background: 'rgba(255,255,255,0.15)', pointerEvents: 'none' }} />
         <div style={{ position: 'absolute', top: '50%', left: '50%', width: '4px', height: '4px', background: 'rgba(255,255,255,0.3)', borderRadius: '50%', transform: 'translate(-50%, -50%)', pointerEvents: 'none' }} />
 
-        {/* Draggable Puck Indicator */}
         <div
           style={{
             position: 'absolute',
@@ -695,7 +723,6 @@ function ColorWheel({ label, color, rgb, master, minMaster, maxMaster, stepMaste
         />
       </div>
 
-      {/* Master Brightness Track */}
       <div style={{ width: '100%', marginTop: '2px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '9px', color: '#64748b', marginBottom: '2px' }}>
           <span>Master</span>
@@ -833,6 +860,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const [saving,       setSaving]       = useState(false);
   const [saveResult,   setSaveResult]   = useState(null);
 
+  // ─── Video & Playback Engine (Silverstack-Style Live 60fps Grading) ───
+  const videoRef = useRef(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [isLooping, setIsLooping] = useState(true);
+  const [scopeTrigger, setScopeTrigger] = useState(0);
+  const animFrameRef = useRef(null);
+
   // ─── Canvas & WebGL Refs ───
   const canvasRef = useRef(null);
   const glContextRef = useRef(null);
@@ -841,7 +877,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const [loadedImageElement, setLoadedImageElement] = useState(null);
   const isImageLoadedRef = useRef(false);
 
-  // ─── Still path resolution ───
+  // ─── Media path resolution ───
+  const getVideoPath = () => {
+    if (clip.proxy_path_symlink) return clip.proxy_path_symlink;
+    if (clip.proxy_path) return clip.proxy_path;
+    const master = clip.ingested_path || clip.path || '';
+    if (['.mov', '.mp4', '.m4v'].some(e => master.toLowerCase().endsWith(e))) {
+      return master;
+    }
+    return null;
+  };
+
+  const videoPath = getVideoPath();
+  const hasVideo = Boolean(videoPath);
+  const videoUrl = hasVideo ? `${API}/api/file?path=${encodeURIComponent(videoPath)}` : null;
+
   const getStillPath = () => {
     if (clip.lut1_still) return clip.lut1_still;
     if (clip.stills && clip.stills.lut1) return clip.stills.lut1;
@@ -862,6 +912,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   };
 
   const clipId = clip.id || clip.name;
+  const clipFps = parseFloat(clip.fps_str || clip.fps) || 24;
 
   // ─── Initial Load & Auto-Detect ───
   useEffect(() => {
@@ -995,18 +1046,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     return true;
   }, []);
 
-  // ─── Render WebGL Frame (Instant 60fps) ───
+  // ─── Render WebGL Frame (Instant 60fps GPU Shader) ───
   const renderWebGL = useCallback(() => {
     const gl = glContextRef.current;
     const program = glProgramRef.current;
-    const img = loadedImageElement;
-
-    if (!gl || !program || !img || !isImageLoadedRef.current) return;
+    if (!gl || !program) return;
 
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
     gl.useProgram(program);
 
-    // Update Uniforms
     gl.uniform1f(gl.getUniformLocation(program, 'u_exposure'), exposure);
     gl.uniform1f(gl.getUniformLocation(program, 'u_contrast'), contrast);
     gl.uniform1f(gl.getUniformLocation(program, 'u_pivot'), pivot);
@@ -1020,7 +1068,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     gl.uniform3f(gl.getUniformLocation(program, 'u_power'), power[0], power[1], power[2]);
     gl.uniform1f(gl.getUniformLocation(program, 'u_saturation'), saturation);
 
-    // View Mode mapping: 0: Look, 1: LOG, 2: False Color, 3: Zebra, 4: Blue Only, 5: Monochrome
     let modeCode = 0;
     if (viewMode === 'log') modeCode = 1;
     else if (viewMode === 'false_color') modeCode = 2;
@@ -1032,7 +1079,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     gl.uniform1i(gl.getUniformLocation(program, 'u_logFormat'), LOG_FORMAT_INDEX[logFormat] ?? 2);
     gl.uniform1i(gl.getUniformLocation(program, 'u_bypass'), bypass ? 1 : 0);
 
-    // Zebra thresholds
     let zMin = 0.95, zMax = 1.05;
     if (zebraMode === 'skin') {
       zMin = 0.68; zMax = 0.76;
@@ -1045,9 +1091,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, loadedImageElement]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass]);
 
-  // ─── Load Image onto WebGL Texture ───
+  // ─── Initial Still Image Load & Auto-Upgrade ───
   useEffect(() => {
     const stillUrl = getDisplayStillUrl();
     if (!stillUrl) return;
@@ -1119,9 +1165,88 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     img.src = stillUrl;
   }, [viewMode, clip]);
 
+  // ─── 60fps Live Video Texture Loop (Silverstack-Style) ───
+  useEffect(() => {
+    let active = true;
+
+    const renderLoop = () => {
+      if (!active) return;
+      const video = videoRef.current;
+      const gl = glContextRef.current;
+
+      if (video && !video.paused && !video.ended && gl && glTextureRef.current) {
+        const canvas = canvasRef.current;
+        if (canvas && video.videoWidth && canvas.width !== video.videoWidth) {
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+        }
+
+        gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+        renderWebGL();
+        setCurrentTime(video.currentTime);
+        setScopeTrigger(prev => prev + 1);
+      }
+      animFrameRef.current = requestAnimationFrame(renderLoop);
+    };
+
+    animFrameRef.current = requestAnimationFrame(renderLoop);
+    return () => {
+      active = false;
+      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+    };
+  }, [renderWebGL]);
+
   useEffect(() => {
     renderWebGL();
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, renderWebGL]);
+
+  // ─── Transport Controls & Shortcuts ───
+  const togglePlayPause = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) {
+      video.play().then(() => setIsPlaying(true)).catch(() => {});
+    } else {
+      video.pause();
+      setIsPlaying(false);
+    }
+  };
+
+  const stepFrame = (frames) => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.pause();
+    setIsPlaying(false);
+    const newTime = Math.max(0, Math.min(video.duration || 100, video.currentTime + (frames / clipFps)));
+    video.currentTime = newTime;
+    setCurrentTime(newTime);
+
+    // Update frame to WebGL immediately
+    const gl = glContextRef.current;
+    if (gl && glTextureRef.current) {
+      gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      renderWebGL();
+      setScopeTrigger(prev => prev + 1);
+    }
+  };
+
+  const seekTo = (seconds) => {
+    const video = videoRef.current;
+    if (!video) return;
+    const safeTime = Math.max(0, Math.min(video.duration || 100, seconds));
+    video.currentTime = safeTime;
+    setCurrentTime(safeTime);
+
+    const gl = glContextRef.current;
+    if (gl && glTextureRef.current) {
+      gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      renderWebGL();
+      setScopeTrigger(prev => prev + 1);
+    }
+  };
 
   // ─── Keyboard Navigation ───
   useEffect(() => {
@@ -1131,6 +1256,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
       if (e.key === 'Escape') {
         onClose();
+      } else if (e.key === ' ' || e.code === 'Space') {
+        e.preventDefault();
+        togglePlayPause();
+      } else if (e.key === 'j' || e.key === 'J') {
+        stepFrame(-10);
+      } else if (e.key === 'k' || e.key === 'K') {
+        const video = videoRef.current;
+        if (video) { video.pause(); setIsPlaying(false); }
+      } else if (e.key === 'l' || e.key === 'L') {
+        stepFrame(10);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        stepFrame(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        stepFrame(1);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        seekTo(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        seekTo(duration);
       } else if (e.key === '1') {
         setViewMode('lut1');
       } else if (e.key === '2') {
@@ -1152,7 +1299,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying]);
 
   // ─── Run EV analysis ───
   const runAnalysis = useCallback(async (forcedLogFormat) => {
@@ -1313,7 +1460,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         position: 'fixed',
         inset: 0,
         zIndex: 99999,
-        background: 'rgba(8, 10, 14, 0.97)',
+        background: 'rgba(8, 10, 14, 0.98)',
         backdropFilter: 'blur(12px)',
         display: 'flex',
         flexDirection: 'column',
@@ -1322,6 +1469,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         userSelect: 'none'
       }}
     >
+      {/* Hidden Video element for WebGL Realtime 60fps Texture Pipeline */}
+      {hasVideo && (
+        <video
+          ref={videoRef}
+          src={videoUrl}
+          playsInline
+          muted
+          loop={isLooping}
+          onLoadedMetadata={e => {
+            setDuration(e.target.duration || 0);
+          }}
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          onEnded={() => { if (!isLooping) setIsPlaying(false); }}
+          style={{ display: 'none' }}
+        />
+      )}
+
       {/* ─── Top Control Bar ─── */}
       <div
         style={{
@@ -1346,7 +1511,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             color: '#fbbf24', fontSize: '0.75rem', fontWeight: 800, letterSpacing: '0.5px'
           }}>
             <span>🎨</span>
-            <span>EXPOSURE &amp; CDL INSPECTOR</span>
+            <span>LIVE EXPOSURE &amp; CDL INSPECTOR</span>
           </div>
 
           <span style={{
@@ -1361,6 +1526,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           </span>
 
           <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            {hasVideo && (
+              <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(52, 211, 153, 0.15)', border: '1px solid rgba(52, 211, 153, 0.4)', color: '#34d399', fontWeight: 800 }}>
+                ⚡ 60FPS LIVE PLAYBACK
+              </span>
+            )}
             {clip.camera_model && (
               <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
                 {clip.camera_model}
@@ -1553,7 +1723,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            padding: '1rem',
+            padding: '0.75rem',
             overflow: 'hidden',
             position: 'relative'
           }}>
@@ -1595,7 +1765,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                        viewMode === 'blue_only' ? '#60a5fa' :
                        viewMode === 'mono' ? '#e2e8f0' : '#38bdf8'
               }}>
-                {viewMode === 'lut1' ? '🎬 Production Look (LUT 1 + Primary Grade)' :
+                {viewMode === 'lut1' ? '🎬 Production Look (LUT 1 + Live Grade)' :
                  viewMode === 'log' ? '📷 Camera Log RAW Frame' :
                  viewMode === 'false_color' ? '⚡ 15-Zone Stop False Color (Live EV)' :
                  viewMode === 'zebra' ? `🦓 Zebra Stripes (${zebraMode === 'highlights' ? '≥ 95% Highlights' : zebraMode === 'skin' ? '68-76% Skin Tone' : '38-44% 18% Gray'})` :
@@ -1649,6 +1819,109 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               </div>
             )}
           </div>
+
+          {/* ─── Silverstack Transport Scrubber Bar (Live 60fps Playback) ─── */}
+          {hasVideo && (
+            <div style={{
+              background: '#0b0e14',
+              borderTop: '1px solid var(--border-color)',
+              padding: '6px 16px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '12px'
+            }}>
+              {/* Transport Buttons */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <button
+                  onClick={() => seekTo(0)}
+                  style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
+                  title="First Frame [Home]"
+                >
+                  ⏮
+                </button>
+                <button
+                  onClick={() => stepFrame(-1)}
+                  style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
+                  title="Step 1 Frame Back [Left Arrow]"
+                >
+                  ◀
+                </button>
+                <button
+                  onClick={togglePlayPause}
+                  style={{
+                    background: isPlaying ? '#3b82f6' : 'var(--accent)',
+                    border: 'none',
+                    color: '#ffffff',
+                    borderRadius: '4px',
+                    padding: '4px 14px',
+                    cursor: 'pointer',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    boxShadow: '0 0 10px rgba(56, 189, 248, 0.4)'
+                  }}
+                  title="Play / Pause [Spacebar]"
+                >
+                  {isPlaying ? '⏸ PAUSE' : '▶ PLAY'}
+                </button>
+                <button
+                  onClick={() => stepFrame(1)}
+                  style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
+                  title="Step 1 Frame Forward [Right Arrow]"
+                >
+                  ▶
+                </button>
+                <button
+                  onClick={() => setIsLooping(prev => !prev)}
+                  style={{
+                    background: isLooping ? 'rgba(52, 211, 153, 0.2)' : '#181d26',
+                    border: isLooping ? '1px solid #34d399' : '1px solid #334155',
+                    color: isLooping ? '#34d399' : '#64748b',
+                    borderRadius: '4px',
+                    padding: '4px 8px',
+                    cursor: 'pointer',
+                    fontSize: '11px',
+                    fontWeight: 700
+                  }}
+                  title="Toggle Playback Loop"
+                >
+                  🔁 LOOP
+                </button>
+              </div>
+
+              {/* Scrubber Progress Track */}
+              <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <input
+                  type="range"
+                  min={0}
+                  max={duration || 100}
+                  step={1 / clipFps}
+                  value={currentTime}
+                  onChange={e => seekTo(parseFloat(e.target.value))}
+                  style={{
+                    width: '100%',
+                    height: '6px',
+                    appearance: 'none',
+                    background: `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${(duration > 0 ? (currentTime / duration) * 100 : 0)}%, #2b3342 ${(duration > 0 ? (currentTime / duration) * 100 : 0)}%, #2b3342 100%)`,
+                    borderRadius: '3px',
+                    cursor: 'pointer',
+                    outline: 'none',
+                    border: 'none'
+                  }}
+                />
+              </div>
+
+              {/* Timecode & Frame Readout */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontFamily: 'monospace', fontSize: '11px' }}>
+                <span style={{ color: '#38bdf8', fontWeight: 800, background: '#12151b', padding: '3px 8px', borderRadius: '4px', border: '1px solid #334155' }}>
+                  {formatTimecode(currentTime, clip.start_tc, clipFps)}
+                </span>
+                <span style={{ color: '#64748b' }}>/</span>
+                <span style={{ color: '#94a3b8' }}>
+                  {formatDuration(duration)}
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* ─── Bottom EV Telemetry Panel ─── */}
           <div style={{
@@ -1885,7 +2158,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               EXPOSURE &amp; CONTRAST
             </div>
 
-            {/* Exposure */}
             <PrimarySlider
               label="☀️ Exposure"
               value={exposure}
@@ -1899,7 +2171,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               onReset={() => { setExposure(0.0); markDirty(); }}
             />
 
-            {/* Contrast */}
             <PrimarySlider
               label="🌓 Contrast"
               value={contrast}
@@ -1912,7 +2183,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               onReset={() => { setContrast(1.0); markDirty(); }}
             />
 
-            {/* Pivot */}
             <PrimarySlider
               label="⚖️ Pivot"
               value={pivot}
@@ -1930,7 +2200,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           {gradeTab === 'wheels' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <div style={{ display: 'flex', gap: '8px', justifyContent: 'space-between' }}>
-                {/* LIFT WHEEL */}
                 <ColorWheel
                   label="🌑 Lift"
                   color="#60a5fa"
@@ -1951,7 +2220,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   onReset={() => { setOffset([0.0, 0.0, 0.0]); markDirty(); }}
                 />
 
-                {/* GAMMA WHEEL */}
                 <ColorWheel
                   label="🌗 Gamma"
                   color="#4ade80"
@@ -1969,7 +2237,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   onReset={() => { setPower([1.0, 1.0, 1.0]); markDirty(); }}
                 />
 
-                {/* GAIN WHEEL */}
                 <ColorWheel
                   label="🌕 Gain"
                   color="#f87171"
@@ -1997,7 +2264,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 WHITE BALANCE &amp; TONE
               </div>
 
-              {/* Temperature */}
               <PrimarySlider
                 label="🌡️ Temperature (Warm / Cool)"
                 value={temperature}
@@ -2010,7 +2276,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 onReset={() => { setTemperature(0.0); markDirty(); }}
               />
 
-              {/* Tint */}
               <PrimarySlider
                 label="🎨 Tint (Magenta / Green)"
                 value={tint}
@@ -2023,7 +2288,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 onReset={() => { setTint(0.0); markDirty(); }}
               />
 
-              {/* Highlights */}
               <PrimarySlider
                 label="💡 Highlights Rolloff"
                 value={highlights}
@@ -2036,7 +2300,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 onReset={() => { setHighlights(0.0); markDirty(); }}
               />
 
-              {/* Shadows */}
               <PrimarySlider
                 label="🌑 Shadows Lift / Recovery"
                 value={shadows}
@@ -2049,7 +2312,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 onReset={() => { setShadows(0.0); markDirty(); }}
               />
 
-              {/* Saturation */}
               <PrimarySlider
                 label="🌈 Saturation"
                 value={saturation}
@@ -2067,7 +2329,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           {/* ─── TAB 3: EXACT ASC CDL RGB SLIDERS ─── */}
           {gradeTab === 'numbers' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              {/* SLOPE */}
               <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
                 <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '6px' }}>
                   SLOPE (Gain / Highlights)
@@ -2086,7 +2347,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 ))}
               </div>
 
-              {/* OFFSET */}
               <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
                 <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '6px' }}>
                   OFFSET (Lift / Blacks)
@@ -2105,7 +2365,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 ))}
               </div>
 
-              {/* POWER */}
               <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
                 <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '6px' }}>
                   POWER (Gamma / Midtones)
@@ -2145,7 +2404,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
-            imageElement={loadedImageElement}
+            renderSource={hasVideo && videoRef.current ? videoRef.current : loadedImageElement}
             exposure={exposure}
             contrast={contrast}
             pivot={pivot}
@@ -2158,6 +2417,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             power={power}
             saturation={saturation}
             bypass={bypass}
+            triggerKey={scopeTrigger}
           />
 
           {/* ─── SECTION 3: COLORIST / DIT NOTES (Positioned at bottom) ─── */}
@@ -2214,7 +2474,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           )}
           {!saveResult && !exportResult && (
             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              Shortcuts: <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>1</kbd> LUT1 · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>2</kbd> LOG · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>3</kbd> False Color · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>4</kbd> Zebra · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>5</kbd> Blue · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>6</kbd> Mono · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>B</kbd> Bypass
+              Shortcuts: <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>Space</kbd> Play/Pause · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>J</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>K</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>L</kbd> Shuttle · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>←</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>→</kbd> Step · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>1..6</kbd> Assists · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>B</kbd> Bypass
             </span>
           )}
         </div>
