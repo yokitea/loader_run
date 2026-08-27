@@ -441,7 +441,7 @@ def main():
             pl["CFBundleShortVersionString"] = version_full
             pl["CFBundleVersion"] = version_short
             pl["NSHumanReadableCopyright"] = "Copyright © 2026 yokitea — CBUS Multimedia. Designed for DITs & Data Wranglers."
-            pl["CFBundleGetInfoString"] = f"{version_title} Hardware-Aware Edition"
+            pl["CFBundleGetInfoString"] = f"{version_title} Flagship Production Edition" if is_studio else f"{version_title} Hardware-Aware Edition"
             # macOS Privacy Prompts for File Access
             pl["NSDocumentsFolderUsageDescription"] = "LoaderFlow needs access to your Documents folder to load LUTs and project files."
             pl["NSDesktopFolderUsageDescription"] = "LoaderFlow needs access to your Desktop to save files and logs."
