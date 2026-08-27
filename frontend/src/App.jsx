@@ -446,6 +446,7 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [splashState, setSplashState] = useState('showing')
   const [licenseStatus, setLicenseStatus] = useState(null)
+  const [systemEdition, setSystemEdition] = useState(null) // { edition, version, is_studio, tagline }
   const { modal: appModal, showAlert, showConfirm } = useAppModal()
   const pollingTimeoutsRef = useRef({})
   const setTrackedTimeout = (key, fn, ms) => {
@@ -2037,6 +2038,12 @@ function App() {
         }
       })
       .catch(err => console.error("Failed to fetch license status", err))
+    // Fetch system edition (Pro vs Studio)
+    fetch("http://127.0.0.1:8000/api/system/edition")
+      .then(res => res.json())
+      .then(data => setSystemEdition(data))
+      .catch(() => {})
+
   }, [])
 
   // Auto-select LUT based on camera brand of selected card
@@ -3349,9 +3356,9 @@ function App() {
           style={{ padding: '1.75rem 1.5rem 1.25rem', borderBottom: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', cursor: 'pointer' }}
         >
           <img src="/logo_full.png" alt="LoaderFlow Studio Suite" style={{ width: '78px', height: 'auto', pointerEvents: 'none' }} />
-          <div className="badge-studio" title="Click to cycle theme">
+          <div className={systemEdition?.is_studio ? 'badge-studio' : 'badge-pro'} title="Click to cycle theme">
             <span className="badge-studio-pulse"></span>
-            STUDIO EDITION
+            {systemEdition?.is_studio ? 'STUDIO EDITION' : 'PRO EDITION'}
           </div>
         </div>
         
@@ -3721,10 +3728,12 @@ function App() {
         <div className="sidebar-footer" style={{ padding: '1rem', borderTop: '1px solid var(--border-color)', background: '#11151c' }}>
           <div style={{ textAlign: 'center', marginBottom: '10px', color: '#fbbf24', fontSize: '11px', fontWeight: '800', letterSpacing: '1px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}>
             <span className="badge-studio-pulse"></span>
-            {licenseStatus?.is_licensed ? `LOADERFLOW STUDIO (${licenseStatus?.tier || 'STUDIO'})` : `STUDIO TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`}
+            {systemEdition?.is_studio
+              ? (licenseStatus?.is_licensed ? `LOADERFLOW STUDIO (${licenseStatus?.tier || 'STUDIO'})` : `STUDIO TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`)
+              : (licenseStatus?.is_licensed ? `LOADERFLOW PRO (${licenseStatus?.tier || 'PRO'})` : `PRO TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`)}
           </div>
           <button id="btn-about" onClick={() => setAboutOpen(true)} className="btn btn-about-sidebar" style={{ width: '100%', marginBottom: '8px', padding: '0.55rem', fontSize: '0.75rem', letterSpacing: '1px', fontWeight: 'bold' }}>
-            ABOUT LOADERFLOW STUDIO
+            {systemEdition?.is_studio ? 'ABOUT LOADERFLOW STUDIO' : 'ABOUT LOADERFLOW PRO'}
           </button>
           <button onClick={handleQuit} className="btn btn-quit-sidebar" style={{ width: '100%', marginBottom: '0', padding: '0.55rem', fontSize: '0.75rem', letterSpacing: '1px', fontWeight: 'bold' }}>
             ⏻ QUIT APP

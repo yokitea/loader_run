@@ -140,17 +140,48 @@ except ImportError as _ce_err:
     logger.warning(f"[ColorEngine] Module not available: {_ce_err}")
     _COLOR_ENGINE_AVAILABLE = False
 
-app = FastAPI(title="LoaderFlow Studio API")
-APP_EDITION = "STUDIO"
-APP_VERSION = "1.1.0-Studio-Alpha"
+# ─── Runtime Edition Detection ───────────────────────────────────────────────
+def _detect_edition() -> str:
+    """Detect whether running as Studio or Pro based on app bundle name / native dir."""
+    # 1) Check executable/bundle path for 'Studio' in name
+    exe_path = sys.executable or ""
+    if "LoaderFlow Studio" in exe_path or "LoaderFlow Studio" in os.path.abspath(exe_path):
+        return "STUDIO"
+    # 2) Check MEIPASS (PyInstaller) for native/ decklink directory (Studio-only)
+    base = getattr(sys, '_MEIPASS', None) or get_base_path()
+    if os.path.isdir(os.path.join(base, 'native')):
+        return "STUDIO"
+    # 3) Check macOS app bundle name via CFBundleName
+    try:
+        import plistlib, pathlib
+        bundle = pathlib.Path(sys.executable).parents[3]  # <App>.app
+        plist_path = bundle / 'Contents' / 'Info.plist'
+        if plist_path.exists():
+            info = plistlib.loads(plist_path.read_bytes())
+            bundle_name = info.get('CFBundleName', '')
+            if 'Studio' in bundle_name:
+                return "STUDIO"
+    except Exception:
+        pass
+    # 4) Env override (for dev mode)
+    env_ed = os.environ.get('LOADERFLOW_EDITION', '').upper()
+    if env_ed in ('STUDIO', 'PRO'):
+        return env_ed
+    return "PRO"
+
+APP_EDITION = _detect_edition()
+APP_VERSION = "1.1.0-Studio-Alpha" if APP_EDITION == "STUDIO" else "1.1.0"
+_IS_STUDIO = APP_EDITION == "STUDIO"
+
+app = FastAPI(title=f"LoaderFlow {APP_EDITION.title()} API")
 
 @app.get("/api/system/edition")
 def get_system_edition():
     return {
         "edition": APP_EDITION,
         "version": APP_VERSION,
-        "tagline": "Flagship Production & DIT Suite",
-        "is_studio": True
+        "tagline": "Flagship Production & DIT Suite" if _IS_STUDIO else "Professional DIT & Ingest Suite",
+        "is_studio": _IS_STUDIO
     }
 
 

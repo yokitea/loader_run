@@ -120,6 +120,30 @@ body.theme-tactical {
   box-shadow: 0 0 16px var(--studio-glow);
 }
 
+/* Pro Edition badge — same shape, indigo accent instead of orange */
+.badge-pro {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.15rem 0.55rem;
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.12) 0%, rgba(139, 92, 246, 0.18) 100%);
+  border: 1px solid #6366f1;
+  border-radius: 4px;
+  color: #818cf8;
+  font-size: 0.65rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  box-shadow: 0 0 10px rgba(99, 102, 241, 0.35);
+  user-select: none;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.badge-pro:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 0 16px rgba(99, 102, 241, 0.55);
+}
+
 .badge-studio-pulse {
   width: 6px;
   height: 6px;
