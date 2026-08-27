@@ -1,0 +1,22 @@
+#!/bin/bash
+# postinstall script for LoaderFlow Pro
+# This script runs after the .app is copied to /Applications
+
+# ── 1. Remove conflicting old versions (Studio & legacy v1.1 name) ──────────
+for OLD_APP in \
+    "/Applications/LoaderFlow Studio.app" \
+    "/Applications/LoaderFlow v1.1.app" \
+    "/Applications/LoaderFlow.app"; do
+    if [ -d "$OLD_APP" ]; then
+        echo "Removing old conflicting app: $OLD_APP"
+        rm -rf "$OLD_APP" 2>/dev/null || true
+    fi
+done
+
+# ── 2. Fix permissions ────────────────────────────────────────────────────────
+chmod -R 755 "/Applications/LoaderFlow Pro.app" 2>/dev/null || true
+
+# ── 3. Remove Gatekeeper quarantine flag ─────────────────────────────────────
+xattr -cr "/Applications/LoaderFlow Pro.app" 2>/dev/null || true
+
+exit 0

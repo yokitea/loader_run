@@ -29,11 +29,11 @@ if [ -d "/tmp/loaderflow_dist/LoaderFlow.app" ]; then
     echo "Fixing permissions via /tmp staging for exFAT compatibility..."
     rm -rf /tmp/loaderflow_staging
     mkdir -p "/tmp/loaderflow_staging/root"
-    cp -R "/tmp/loaderflow_dist/LoaderFlow.app" "/tmp/loaderflow_staging/root/LoaderFlow v1.1.app"
-    chmod -R 755 "/tmp/loaderflow_staging/root/LoaderFlow v1.1.app"
+    cp -R "/tmp/loaderflow_dist/LoaderFlow.app" "/tmp/loaderflow_staging/root/LoaderFlow Pro.app"
+    chmod -R 755 "/tmp/loaderflow_staging/root/LoaderFlow Pro.app"
 
-    echo "Running pkgbuild in /tmp for LoaderFlow v1.1 (Non-Relocatable Fixed Destination)..."
-    pkgbuild --root "/tmp/loaderflow_staging/root" --identifier "com.cbus.loaderflow.v11.pkg" --version "1.1.0" --install-location "/Applications" --scripts build_scripts/pkg_scripts "/tmp/loaderflow_staging/LoaderFlow_component.pkg"
+    echo "Running pkgbuild in /tmp for LoaderFlow Pro (Non-Relocatable Fixed Destination)..."
+    pkgbuild --root "/tmp/loaderflow_staging/root" --identifier "com.cbus.loaderflow.v11.pkg" --version "1.1.0" --install-location "/Applications" --scripts build_scripts/pkg_scripts_pro "/tmp/loaderflow_staging/LoaderFlow_component.pkg"
     
     echo "Adding Custom Background to Installer..."
     productbuild --synthesize --package "/tmp/loaderflow_staging/LoaderFlow_component.pkg" "/tmp/loaderflow_staging/Distribution.xml"

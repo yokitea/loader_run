@@ -265,7 +265,7 @@ def main():
     _edition = detect_edition_at_launch()
     os.environ['LOADERFLOW_EDITION'] = _edition
     _is_studio = (_edition == 'STUDIO')
-    _app_name  = 'LoaderFlow Studio' if _is_studio else 'LoaderFlow'
+    _app_name  = 'LoaderFlow Studio' if _is_studio else 'LoaderFlow Pro'
     print(f"[Edition] Detected: {_edition}")
 
     # --- Check Beta License ---
