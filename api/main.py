@@ -817,9 +817,9 @@ def list_luts():
             for file in files:
                 if file.lower().endswith(".cube"):
                     full_path = os.path.join(root, file)
-                    rel_path = os.path.relpath(full_path, lut_dir)
+                    rel_path = os.path.relpath(full_path, lut_dir).replace('\\', '/')
                     brand = "Custom"
-                    parts = rel_path.replace('\\', '/').split('/')
+                    parts = rel_path.split('/')
                     if len(parts) > 1:
                         brand = parts[0]
                     luts.append({
@@ -827,7 +827,14 @@ def list_luts():
                         "path": full_path,
                         "brand": brand
                     })
-    return {"luts": sorted(luts, key=lambda x: x["name"])}
+
+    def _lut_sort_key(x):
+        nl = x["name"].lower()
+        if "user_graded" in nl:
+            return (0, nl)
+        return (1, nl)
+
+    return {"luts": sorted(luts, key=_lut_sort_key)}
 
 @app.websocket("/ws/progress")
 async def websocket_progress(websocket: WebSocket):
