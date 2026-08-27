@@ -5667,6 +5667,46 @@ def get_project_storage_telemetry(dest_dir: str):
         "disk_free_percent": round((disk_free / disk_total * 100), 1) if disk_total > 0 else 0
     }
 
+# ─── Multi-SSD Project Consolidate & Merge ───
+from api.project_merger import inspect_project_for_merge, execute_project_merge
+
+class ProjectMergeInspectRequest(BaseModel):
+    target_dest_dir: str
+    source_project_dir: str
+
+class ProjectMergeExecuteRequest(BaseModel):
+    target_dest_dir: str
+    source_project_dir: str
+    include_raw: Optional[bool] = True
+    include_proxies: Optional[bool] = True
+    include_stills: Optional[bool] = True
+    include_audio: Optional[bool] = True
+    copy_mode: Optional[str] = "copy" # "copy" | "move"
+
+@app.post("/api/project/merge/inspect")
+def api_inspect_project_merge(req: ProjectMergeInspectRequest):
+    """Inspect another project folder (e.g. on second SSD) to preview what cards/clips will be consolidated."""
+    res = inspect_project_for_merge(req.target_dest_dir, req.source_project_dir)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Project inspection failed"))
+    return res
+
+@app.post("/api/project/merge/execute")
+def api_execute_project_merge(req: ProjectMergeExecuteRequest):
+    """Execute 1-click consolidation of cards, proxies, stills, audio, and metadata into active project."""
+    res = execute_project_merge(
+        target_dir=req.target_dest_dir,
+        source_dir=req.source_project_dir,
+        include_raw=req.include_raw if req.include_raw is not None else True,
+        include_proxies=req.include_proxies if req.include_proxies is not None else True,
+        include_stills=req.include_stills if req.include_stills is not None else True,
+        include_audio=req.include_audio if req.include_audio is not None else True,
+        copy_mode=req.copy_mode or "copy"
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Project consolidation failed"))
+    return res
+
 class RevealPathRequest(BaseModel):
     path: str
 

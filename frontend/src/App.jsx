@@ -5,6 +5,7 @@ import Settings from './components/Settings'
 import { useAppModal } from './components/AppModal'
 import { translations } from './i18n'
 import QuickCDLModal from './components/QuickCDLModal'
+import ProjectMergeModal from './components/ProjectMergeModal'
 
 // ─── macOS-style Floating Preview Window ───
 function FloatingPreview({ clip, onClose }) {
@@ -464,6 +465,7 @@ function App() {
   const [srcDir2, setSrcDir2] = useState(localStorage.getItem("srcDir2") || "")
   const [destDir, setDestDir] = useState(localStorage.getItem("destDir") || "")
   const [storageTelemetry, setStorageTelemetry] = useState(null)
+  const [showMergeModal, setShowMergeModal] = useState(false)
   const [lutDir, setLutDir] = useState('')
   const [lut2Dir, setLut2Dir] = useState('')
   const [engine, setEngine] = useState('ffmpeg')
@@ -3875,9 +3877,31 @@ function App() {
                 <Activity size={20} className="panel-header-icon" style={{ color: '#38bdf8' }} />
                 <h2 style={{ fontSize: '1rem', letterSpacing: '0.05em' }}>Project Overview & Summary</h2>
               </div>
-              <span style={{ fontSize: '0.75rem', fontWeight: 700, color: destDir ? '#4ade80' : 'var(--text-muted)', background: destDir ? 'rgba(34, 197, 94, 0.15)' : 'transparent', border: destDir ? '1px solid rgba(34, 197, 94, 0.3)' : 'none', padding: '2px 8px', borderRadius: '4px' }}>
-                {destDir ? '🟢 Project Active' : '⚪ No Project Loaded'}
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <button
+                  onClick={() => setShowMergeModal(true)}
+                  disabled={!destDir}
+                  style={{
+                    background: 'rgba(56, 189, 248, 0.15)',
+                    border: '1px solid rgba(56, 189, 248, 0.35)',
+                    color: '#38bdf8',
+                    borderRadius: '6px',
+                    padding: '4px 10px',
+                    fontSize: '0.72rem',
+                    fontWeight: 800,
+                    cursor: destDir ? 'pointer' : 'not-allowed',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '5px'
+                  }}
+                  title="Consolidate & Merge cards, proxies, stills and metadata from a secondary SSD into this active project"
+                >
+                  <span>⚡ Consolidate / Merge from SSD...</span>
+                </button>
+                <span style={{ fontSize: '0.75rem', fontWeight: 700, color: destDir ? '#4ade80' : 'var(--text-muted)', background: destDir ? 'rgba(34, 197, 94, 0.15)' : 'transparent', border: destDir ? '1px solid rgba(34, 197, 94, 0.3)' : 'none', padding: '2px 8px', borderRadius: '4px' }}>
+                  {destDir ? '🟢 Project Active' : '⚪ No Project Loaded'}
+                </span>
+              </div>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem' }}>
@@ -7121,6 +7145,21 @@ function App() {
               .then(r => r.json())
               .then(d => { if (d.looks) setSessionLooks(d.looks); })
               .catch(() => {});
+          }}
+        />
+      )}
+
+      {/* ─── Project Consolidate & Merge Modal (Multi-SSD) ─── */}
+      {showMergeModal && destDir && (
+        <ProjectMergeModal
+          isOpen={showMergeModal}
+          onClose={() => setShowMergeModal(false)}
+          targetDestDir={destDir}
+          onMergeSuccess={(data) => {
+            if (destDir) {
+              loadMetadata(destDir);
+              fetchStorageTelemetry();
+            }
           }}
         />
       )}
