@@ -36,42 +36,51 @@ class CDLParams:
     clip_name:   str = ""
     notes:       str = ""
     log_format:  str = ""
+    custom_lut_name: Optional[str] = None
+    custom_lut_path: Optional[str] = None
+    custom_lut_mix:  float = 1.0
 
     def to_dict(self) -> dict:
         return {
-            "slope":       list(self.slope),
-            "offset":      list(self.offset),
-            "power":       list(self.power),
-            "saturation":  self.saturation,
-            "exposure":    self.exposure,
-            "contrast":    self.contrast,
-            "pivot":       self.pivot,
-            "temperature": self.temperature,
-            "tint":        self.tint,
-            "highlights":  self.highlights,
-            "shadows":     self.shadows,
-            "clip_name":   self.clip_name,
-            "notes":       self.notes,
-            "log_format":  self.log_format,
+            "slope":           list(self.slope),
+            "offset":          list(self.offset),
+            "power":           list(self.power),
+            "saturation":      self.saturation,
+            "exposure":        self.exposure,
+            "contrast":        self.contrast,
+            "pivot":           self.pivot,
+            "temperature":     self.temperature,
+            "tint":            self.tint,
+            "highlights":      self.highlights,
+            "shadows":         self.shadows,
+            "clip_name":       self.clip_name,
+            "notes":           self.notes,
+            "log_format":      self.log_format,
+            "custom_lut_name": self.custom_lut_name,
+            "custom_lut_path": self.custom_lut_path,
+            "custom_lut_mix":  self.custom_lut_mix,
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> "CDLParams":
         return cls(
-            slope       = tuple(d.get("slope",       [1.0, 1.0, 1.0])),
-            offset      = tuple(d.get("offset",      [0.0, 0.0, 0.0])),
-            power       = tuple(d.get("power",       [1.0, 1.0, 1.0])),
-            saturation  = float(d.get("saturation",  1.0)),
-            exposure    = float(d.get("exposure",    0.0)),
-            contrast    = float(d.get("contrast",    1.0)),
-            pivot       = float(d.get("pivot",       0.18)),
-            temperature = float(d.get("temperature", 0.0)),
-            tint        = float(d.get("tint",        0.0)),
-            highlights  = float(d.get("highlights",  0.0)),
-            shadows     = float(d.get("shadows",     0.0)),
-            clip_name   = d.get("clip_name", ""),
-            notes       = d.get("notes", ""),
-            log_format  = d.get("log_format", ""),
+            slope           = tuple(d.get("slope",           [1.0, 1.0, 1.0])),
+            offset          = tuple(d.get("offset",          [0.0, 0.0, 0.0])),
+            power           = tuple(d.get("power",           [1.0, 1.0, 1.0])),
+            saturation      = float(d.get("saturation",      1.0)),
+            exposure        = float(d.get("exposure",        0.0)),
+            contrast        = float(d.get("contrast",        1.0)),
+            pivot           = float(d.get("pivot",           0.18)),
+            temperature     = float(d.get("temperature",     0.0)),
+            tint            = float(d.get("tint",            0.0)),
+            highlights      = float(d.get("highlights",      0.0)),
+            shadows         = float(d.get("shadows",         0.0)),
+            clip_name       = d.get("clip_name", ""),
+            notes           = d.get("notes", ""),
+            log_format      = d.get("log_format", ""),
+            custom_lut_name = d.get("custom_lut_name", None),
+            custom_lut_path = d.get("custom_lut_path", None),
+            custom_lut_mix  = float(d.get("custom_lut_mix",  1.0)),
         )
 
     def is_neutral(self) -> bool:

@@ -180,6 +180,9 @@ class CDLSaveRequest(BaseModel):
     shadows: Optional[float] = 0.0
     log_format: Optional[str] = ""
     notes: Optional[str] = ""
+    custom_lut_name: Optional[str] = None
+    custom_lut_path: Optional[str] = None
+    custom_lut_mix: Optional[float] = 1.0
 
 class CDLExportRequest(BaseModel):
     dest_dir: str
@@ -198,6 +201,9 @@ class CDLExportRequest(BaseModel):
     shadows: Optional[float] = 0.0
     log_format: Optional[str] = ""
     lut_size: Optional[int] = 33   # 17, 33, or 65
+    custom_lut_name: Optional[str] = None
+    custom_lut_path: Optional[str] = None
+    custom_lut_mix: Optional[float] = 1.0
 
 @app.get("/api/color/formats")
 def color_get_formats():
@@ -300,6 +306,9 @@ async def color_cdl_save(body: CDLSaveRequest):
             clip_name   = body.clip_name or body.clip_id,
             log_format  = body.log_format or "",
             notes       = body.notes or "",
+            custom_lut_name = body.custom_lut_name,
+            custom_lut_path = body.custom_lut_path,
+            custom_lut_mix  = body.custom_lut_mix if body.custom_lut_mix is not None else 1.0,
         )
         ok = save_session_look(body.dest_dir, body.clip_id, cdl)
         if not ok:

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import FilePicker from './FilePicker';
 
 const API = 'http://127.0.0.1:8000';
 
@@ -54,7 +55,57 @@ function formatDuration(seconds) {
   return `${pad(mm)}:${pad(ss)}`;
 }
 
-// ─── WebGL Shaders for 60fps Real-Time ASC CDL, Primaries, Zebra, Blue Only, & Monochrome ───
+// ─── 3D LUT (.cube) Parser & Texture Atlas Generator ───
+function parseCubeFile(text) {
+  const lines = text.split(/\r?\n/);
+  let size = 0;
+  const rawData = [];
+  for (let line of lines) {
+    line = line.trim();
+    if (!line || line.startsWith('#') || line.startsWith('TITLE') || line.startsWith('DOMAIN')) continue;
+    if (line.startsWith('LUT_3D_SIZE')) {
+      const parts = line.split(/\s+/);
+      size = parseInt(parts[1], 10);
+      continue;
+    }
+    const parts = line.split(/\s+/).map(Number);
+    if (parts.length >= 3 && !parts.some(isNaN)) {
+      rawData.push(parts[0], parts[1], parts[2]);
+    }
+  }
+  if (!size || size < 2 || rawData.length < size * size * size * 3) {
+    throw new Error('Invalid 3D LUT format. File must contain LUT_3D_SIZE and 3D data points.');
+  }
+
+  const width = size * size;
+  const height = size;
+  const textureData = new Uint8Array(width * height * 4);
+
+  let pointIdx = 0;
+  for (let b = 0; b < size; b++) {
+    for (let g = 0; g < size; g++) {
+      for (let r = 0; r < size; r++) {
+        const x = b * size + r;
+        const y = g;
+        const outIdx = (y * width + x) * 4;
+
+        const pr = Math.max(0, Math.min(255, Math.round(rawData[pointIdx * 3 + 0] * 255)));
+        const pg = Math.max(0, Math.min(255, Math.round(rawData[pointIdx * 3 + 1] * 255)));
+        const pb = Math.max(0, Math.min(255, Math.round(rawData[pointIdx * 3 + 2] * 255)));
+
+        textureData[outIdx + 0] = pr;
+        textureData[outIdx + 1] = pg;
+        textureData[outIdx + 2] = pb;
+        textureData[outIdx + 3] = 255;
+        pointIdx++;
+      }
+    }
+  }
+
+  return { size, width, height, textureData };
+}
+
+// ─── WebGL Shaders for 60fps Real-Time ASC CDL, 3D LUT Interpolation, Assists & Scopes ───
 const VS_SOURCE = `
 attribute vec2 a_position;
 attribute vec2 a_texCoord;
@@ -69,6 +120,12 @@ const FS_SOURCE = `
 precision highp float;
 varying vec2 v_texCoord;
 uniform sampler2D u_image;
+
+// 3D LUT Texture Layer
+uniform sampler2D u_lutTexture;
+uniform float u_lutSize;
+uniform int u_lutEnabled;
+uniform float u_lutMix;
 
 // Primary Controls
 uniform float u_exposure;     // EV stops (-4.0 to +4.0)
@@ -137,6 +194,24 @@ vec3 getFalseColor(float ev) {
     return vec3(0.0, 0.0, 0.0);                        // Clip Black (below -6 EV)
 }
 
+vec3 sample3DLUT(sampler2D lut, vec3 color, float size) {
+    color = clamp(color, 0.0, 1.0);
+    float blue = color.b * (size - 1.0);
+    
+    float slice0 = floor(blue);
+    float slice1 = min(size - 1.0, slice0 + 1.0);
+    float f = fract(blue);
+    
+    float u0 = (slice0 * size + color.r * (size - 1.0) + 0.5) / (size * size);
+    float u1 = (slice1 * size + color.r * (size - 1.0) + 0.5) / (size * size);
+    float v = (color.g * (size - 1.0) + 0.5) / size;
+    
+    vec3 col0 = texture2D(lut, vec2(u0, v)).rgb;
+    vec3 col1 = texture2D(lut, vec2(u1, v)).rgb;
+    
+    return mix(col0, col1, f);
+}
+
 void main() {
     vec4 color = texture2D(u_image, v_texCoord);
     vec3 cdl = color.rgb;
@@ -187,6 +262,13 @@ void main() {
         if (u_saturation != 1.0) {
             float luma = 0.2126 * cdl.r + 0.7152 * cdl.g + 0.0722 * cdl.b;
             cdl = clamp(luma + u_saturation * (cdl - luma), 0.0, 1.0);
+        }
+
+        // 8. Custom 3D LUT (.cube) Interpolation Layer
+        if (u_lutEnabled == 1 && u_lutSize > 1.0) {
+            vec3 lutCol = sample3DLUT(u_lutTexture, cdl, u_lutSize);
+            cdl = mix(cdl, lutCol, u_lutMix);
+            cdl = clamp(cdl, 0.0, 1.0);
         }
     }
 
@@ -530,7 +612,7 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
       ctx.fillText('128 (Mid)', cW / 2 - 18, cH - 2);
       ctx.fillText('255 (White)', cW - 55, cH - 2);
     }
-  }, [renderSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, triggerKey]);
+  }, [renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, triggerKey]);
 
   return (
     <div style={{
@@ -832,6 +914,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const [notes,  setNotes]  = useState('');
   const [isDirty, setIsDirty] = useState(false);
 
+  // ─── 3D LUT (.cube) Import & Blend Layer ───
+  const [availableLuts, setAvailableLuts] = useState([]);
+  const [customLutMode, setCustomLutMode] = useState('none'); // 'none' | 'selected' | 'custom'
+  const [customLutName, setCustomLutName] = useState(null);
+  const [customLutPath, setCustomLutPath] = useState(null);
+  const [customLutSize, setCustomLutSize] = useState(0);
+  const [customLutMix,  setCustomLutMix]  = useState(1.0);
+  const [customLutEnabled, setCustomLutEnabled] = useState(false);
+  const [filePickerOpen, setFilePickerOpen] = useState(false);
+  const cachedLutDataRef = useRef(null);
+  const glLutTextureRef = useRef(null);
+
   // ─── EV Analysis ───
   const [analysis,     setAnalysis]     = useState(null);
   const [analyzing,    setAnalyzing]    = useState(false);
@@ -910,6 +1004,75 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const clipId = clip.id || clip.name;
   const clipFps = parseFloat(clip.fps_str || clip.fps) || 24;
 
+  // ─── Upload 3D LUT Texture Buffer into WebGL Pipeline ───
+  const uploadLutTexture = (gl, lutData) => {
+    if (!gl || !lutData) return;
+    if (!glLutTextureRef.current) {
+      glLutTextureRef.current = gl.createTexture();
+    }
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, glLutTextureRef.current);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      lutData.width,
+      lutData.height,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      lutData.textureData
+    );
+    gl.activeTexture(gl.TEXTURE0);
+  };
+
+  // ─── Load LUT from path (Library / Custom) ───
+  const handleSelectLutPath = async (lutPath) => {
+    if (!lutPath) {
+      handleUnloadCube();
+      return;
+    }
+    try {
+      const res = await fetch(`${API}/api/file?path=${encodeURIComponent(lutPath)}`);
+      if (!res.ok) throw new Error(`Could not read LUT file: ${res.statusText}`);
+      const text = await res.text();
+      const parsed = parseCubeFile(text);
+      const gl = glContextRef.current;
+      if (gl) {
+        uploadLutTexture(gl, parsed);
+      }
+      cachedLutDataRef.current = parsed;
+      const baseName = lutPath.replace(/\\/g, '/').split('/').pop();
+      setCustomLutName(baseName);
+      setCustomLutPath(lutPath);
+      setCustomLutSize(parsed.size);
+      setCustomLutEnabled(true);
+      setCustomLutMode('selected');
+      markDirty();
+      setScopeTrigger(prev => prev + 1);
+    } catch (err) {
+      setPlaybackToast(`❌ Error loading LUT: ${err.message}`);
+      setTimeout(() => setPlaybackToast(null), 4000);
+    }
+  };
+
+  // ─── Unload / Clear Active 3D LUT ───
+  const handleUnloadCube = () => {
+    setCustomLutName(null);
+    setCustomLutPath(null);
+    setCustomLutSize(0);
+    setCustomLutEnabled(false);
+    setCustomLutMode('none');
+    setCustomLutMix(1.0);
+    cachedLutDataRef.current = null;
+    markDirty();
+    setScopeTrigger(prev => prev + 1);
+  };
+
   // ─── Quick 1-Click Proxy Generator for Live Playback ───
   const handleQuickTranscode = async () => {
     const masterSrc = resolveAbsPath(clip.ingested_path || clip.path);
@@ -987,6 +1150,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       .then(d => { if (d.formats) setFormats(d.formats); })
       .catch(() => {});
 
+    // Fetch LUT Library from ~/Movies/LoaderFlow_LUTs
+    fetch(`${API}/api/luts`)
+      .then(r => r.json())
+      .then(d => { if (d.luts) setAvailableLuts(d.luts); })
+      .catch(() => {});
+
     const fileName = (clip.ingested_path || clip.name || '').toLowerCase();
     const ext = fileName.split('.').pop();
     const camStr = `${clip.camera_brand || ''} ${clip.camera_model || ''} ${clip.log_profile || ''} ${clip.card || ''} ${clip.name || ''}`.toUpperCase();
@@ -1025,6 +1194,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             setShadows(look.shadows ?? 0.0);
             setNotes(look.notes || '');
             if (look.log_format) setLogFormat(look.log_format);
+            if (look.custom_lut_path) {
+              handleSelectLutPath(look.custom_lut_path);
+            }
+            if (look.custom_lut_mix !== undefined) {
+              setCustomLutMix(look.custom_lut_mix);
+            }
           }
         })
         .catch(() => {});
@@ -1102,13 +1277,31 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     gl.enableVertexAttribArray(aTex);
     gl.vertexAttribPointer(aTex, 2, gl.FLOAT, false, 0, 0);
 
+    // Texture Unit 0: Video/Still Frame
     const texture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     glTextureRef.current = texture;
+
+    // Texture Unit 1: 3D LUT Atlas Texture
+    const lutTexture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, lutTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0,0,0,255]));
+    glLutTextureRef.current = lutTexture;
+    gl.activeTexture(gl.TEXTURE0);
+
+    if (cachedLutDataRef.current) {
+      uploadLutTexture(gl, cachedLutDataRef.current);
+    }
 
     return true;
   }, []);
@@ -1121,6 +1314,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
     gl.useProgram(program);
+
+    gl.uniform1i(gl.getUniformLocation(program, 'u_image'), 0);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_lutTexture'), 1);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_lutSize'), customLutSize);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_lutEnabled'), (customLutEnabled && customLutSize > 1) ? 1 : 0);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_lutMix'), customLutMix);
 
     gl.uniform1f(gl.getUniformLocation(program, 'u_exposure'), exposure);
     gl.uniform1f(gl.getUniformLocation(program, 'u_contrast'), contrast);
@@ -1143,7 +1342,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     else if (viewMode === 'mono') modeCode = 5;
 
     gl.uniform1i(gl.getUniformLocation(program, 'u_viewMode'), modeCode);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_logFormat'), LOG_FORMAT_INDEX[logFormat] ?? 2);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_logFormat'), LOG_FORMAT_INDEX[logFormat] ?? 3);
     gl.uniform1i(gl.getUniformLocation(program, 'u_bypass'), bypass ? 1 : 0);
 
     let zMin = 0.95, zMax = 1.05;
@@ -1157,8 +1356,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+    if (customLutEnabled && glLutTextureRef.current) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, glLutTextureRef.current);
+      gl.activeTexture(gl.TEXTURE0);
+    }
     gl.drawArrays(gl.TRIANGLES, 0, 6);
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix]);
 
   // ─── Initial Still Image Load & Auto-Upgrade ───
   useEffect(() => {
@@ -1184,11 +1388,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
       const gl = glContextRef.current;
       if (gl && glTextureRef.current) {
+        gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
       }
 
       renderWebGL();
+      setScopeTrigger(prev => prev + 1);
 
       if (img.naturalWidth > 0 && img.naturalWidth < 1200) {
         const masterPath = resolveAbsPath(clip.ingested_path || clip.path);
@@ -1216,10 +1422,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   canvas.height = freshImg.naturalHeight || 1080;
                 }
                 if (gl && glTextureRef.current) {
+                  gl.activeTexture(gl.TEXTURE0);
                   gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
                   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, freshImg);
                 }
                 renderWebGL();
+                setScopeTrigger(prev => prev + 1);
               };
               freshImg.src = `${API}/api/file?path=${encodeURIComponent(targetStill)}&t=${Date.now()}`;
             }
@@ -1247,6 +1455,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           canvas.height = video.videoHeight;
         }
 
+        gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
         renderWebGL();
@@ -1265,7 +1474,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   useEffect(() => {
     renderWebGL();
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, renderWebGL]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, renderWebGL]);
 
   // ─── Transport Controls & Shortcuts ───
   const togglePlayPause = () => {
@@ -1283,6 +1492,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     } else {
       video.pause();
       setIsPlaying(false);
+      setScopeTrigger(prev => prev + 1);
     }
   };
 
@@ -1301,6 +1511,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
     const gl = glContextRef.current;
     if (gl && glTextureRef.current) {
+      gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
       renderWebGL();
@@ -1317,6 +1528,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
     const gl = glContextRef.current;
     if (gl && glTextureRef.current) {
+      gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
       renderWebGL();
@@ -1339,7 +1551,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         stepFrame(-10);
       } else if (e.key === 'k' || e.key === 'K') {
         const video = videoRef.current;
-        if (video) { video.pause(); setIsPlaying(false); }
+        if (video) { video.pause(); setIsPlaying(false); setScopeTrigger(prev => prev + 1); }
       } else if (e.key === 'l' || e.key === 'L') {
         stepFrame(10);
       } else if (e.key === 'ArrowLeft') {
@@ -1375,7 +1587,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo, customLutEnabled, customLutMix]);
 
   // ─── Run EV analysis ───
   const runAnalysis = useCallback(async (forcedLogFormat) => {
@@ -1423,13 +1635,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     setSlope([1.0, 1.0, 1.0]);
     setOffset([0.0, 0.0, 0.0]);
     setPower([1.0, 1.0, 1.0]);
+    handleUnloadCube();
     markDirty();
   };
 
   const buildCDLPayload = () => ({
-    dest_dir:    destDir,
-    clip_id:     clipId,
-    clip_name:   clip.name,
+    dest_dir:        destDir,
+    clip_id:         clipId,
+    clip_name:       clip.name,
     exposure,
     contrast,
     pivot,
@@ -1441,7 +1654,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     offset,
     power,
     saturation,
-    log_format:  logFormat,
+    log_format:      logFormat,
+    custom_lut_name: customLutName,
+    custom_lut_path: customLutPath,
+    custom_lut_mix:  customLutMix,
     notes,
   });
 
@@ -1545,6 +1761,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         userSelect: 'none'
       }}
     >
+      {/* Built-in FilePicker modal for browsing .cube files */}
+      <FilePicker
+        isOpen={filePickerOpen}
+        onClose={() => setFilePickerOpen(false)}
+        onSelect={(selectedPath) => {
+          setFilePickerOpen(false);
+          handleSelectLutPath(selectedPath);
+        }}
+        pickFile={true}
+      />
+
       {/* Hidden Video element for WebGL Realtime 60fps Texture Pipeline */}
       {hasVideo && (
         <video
@@ -1862,7 +2089,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                        viewMode === 'blue_only' ? '#60a5fa' :
                        viewMode === 'mono' ? '#e2e8f0' : '#38bdf8'
               }}>
-                {viewMode === 'lut1' ? '🎬 Production Look (LUT 1 + Live Grade)' :
+                {viewMode === 'lut1' ? `🎬 Production Look (${customLutEnabled ? customLutName : 'LUT 1'} + Live Grade)` :
                  viewMode === 'log' ? '📷 Camera Log RAW Frame' :
                  viewMode === 'false_color' ? '⚡ 15-Zone Stop False Color (Live EV)' :
                  viewMode === 'zebra' ? `🦓 Zebra Stripes (${zebraMode === 'highlights' ? '≥ 95% Highlights' : zebraMode === 'skin' ? '68-76% Skin Tone' : '38-44% 18% Gray'})` :
@@ -2341,7 +2568,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 color: 'var(--text-muted)',
                 cursor: 'pointer'
               }}
-              title="Reset all grading adjustments to default"
+              title="Reset all grading adjustments & loaded LUT to default"
             >
               ↺ Reset All
             </button>
@@ -2596,6 +2823,126 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               />
             </div>
           )}
+
+          {/* ─── SECTION: 3D LUT (SAME AS TRANSCODE: LIBRARY SELECTOR + BROWSE .CUBE + UNLOAD) ─── */}
+          <div style={{
+            background: 'var(--card-bg)',
+            padding: '10px 12px',
+            borderRadius: '8px',
+            border: customLutEnabled ? '1px solid rgba(56, 189, 248, 0.4)' : '1px solid var(--border-color)',
+            boxShadow: customLutEnabled ? '0 0 14px rgba(56, 189, 248, 0.15)' : 'none',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span style={{ fontSize: '0.7rem', fontWeight: 800, color: customLutEnabled ? '#38bdf8' : '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+                  🎞️ 3D LUT LOOK (.CUBE)
+                </span>
+                {customLutEnabled && (
+                  <span style={{ fontSize: '0.62rem', background: 'rgba(52, 211, 153, 0.2)', color: '#34d399', border: '1px solid rgba(52, 211, 153, 0.4)', padding: '1px 5px', borderRadius: '3px', fontWeight: 800 }}>
+                    ACTIVE ({customLutSize}pt)
+                  </span>
+                )}
+              </div>
+
+              {customLutEnabled && (
+                <button
+                  onClick={handleUnloadCube}
+                  style={{
+                    fontSize: '0.68rem',
+                    padding: '2px 8px',
+                    background: 'rgba(239, 68, 68, 0.15)',
+                    border: '1px solid rgba(239, 68, 68, 0.4)',
+                    borderRadius: '4px',
+                    color: '#f87171',
+                    cursor: 'pointer',
+                    fontWeight: 700,
+                    transition: 'all 0.15s'
+                  }}
+                  title="Unload / remove active 3D LUT"
+                >
+                  ✕ Unload LUT
+                </button>
+              )}
+            </div>
+
+            {/* LUT Dropdown & FilePicker Controls (Same as Transcode tab) */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <select
+                  value={customLutEnabled ? (customLutPath || 'custom') : 'none'}
+                  onChange={e => {
+                    const val = e.target.value;
+                    if (val === 'none') {
+                      handleUnloadCube();
+                    } else if (val === 'custom') {
+                      setCustomLutMode('custom');
+                      setFilePickerOpen(true);
+                    } else {
+                      handleSelectLutPath(val);
+                    }
+                  }}
+                  style={{
+                    flex: 1,
+                    padding: '5px 8px',
+                    borderRadius: '4px',
+                    background: '#12151b',
+                    color: customLutEnabled ? '#38bdf8' : '#f8fafc',
+                    border: '1px solid #334155',
+                    fontSize: '0.75rem',
+                    fontWeight: customLutEnabled ? 700 : 500,
+                    outline: 'none',
+                    minWidth: 0
+                  }}
+                >
+                  <option value="none">None (Clean CDL / No 3D LUT)</option>
+                  {availableLuts.map((l, i) => (
+                    <option key={i} value={l.path}>{l.name}</option>
+                  ))}
+                  <option value="custom">Custom .cube File...</option>
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() => setFilePickerOpen(true)}
+                  style={{
+                    padding: '5px 10px',
+                    fontSize: '0.72rem',
+                    fontWeight: 700,
+                    background: '#1e2430',
+                    border: '1px solid #475569',
+                    color: '#cbd5e1',
+                    borderRadius: '4px',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    transition: 'all 0.15s'
+                  }}
+                  title="Browse .cube file using FilePicker"
+                >
+                  📁 Browse...
+                </button>
+              </div>
+
+              {customLutEnabled && (
+                <div style={{ marginTop: '2px' }}>
+                  <PrimarySlider
+                    label="🎚️ LUT Mix / Opacity"
+                    value={customLutMix}
+                    min={0.0}
+                    max={1.0}
+                    step={0.01}
+                    defaultValue={1.0}
+                    unit="%"
+                    color="#38bdf8"
+                    onChange={v => { setCustomLutMix(v); markDirty(); }}
+                    onReset={() => { setCustomLutMix(1.0); markDirty(); }}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
