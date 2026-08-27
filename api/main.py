@@ -395,11 +395,18 @@ async def color_lut_export_cube(body: CDLExportRequest):
         lib_rel_name = ""
         try:
             lib_dir = get_lut_library_dir()
-            user_graded_dir = os.path.join(lib_dir, "User_Graded")
+            # If Custom subfolder exists, save into Custom/User_Graded for nested picker compatibility
+            custom_dir = os.path.join(lib_dir, "Custom")
+            if os.path.exists(custom_dir):
+                user_graded_dir = os.path.join(custom_dir, "User_Graded")
+                lib_rel_name = f"Custom/User_Graded/{safe_name}_{size}pt.cube"
+            else:
+                user_graded_dir = os.path.join(lib_dir, "User_Graded")
+                lib_rel_name = f"User_Graded/{safe_name}_{size}pt.cube"
+                
             os.makedirs(user_graded_dir, exist_ok=True)
             user_lib_path = os.path.join(user_graded_dir, f"{safe_name}_{size}pt.cube")
             shutil.copy2(out_path, user_lib_path)
-            lib_rel_name = f"User_Graded/{safe_name}_{size}pt.cube"
         except Exception as copy_err:
             logger.warning(f"Could not copy LUT to User_Graded library: {copy_err}")
 
@@ -1186,9 +1193,9 @@ def list_luts():
             for file in files:
                 if file.lower().endswith(".cube"):
                     full_path = os.path.join(root, file)
-                    rel_path = os.path.relpath(full_path, lut_dir)
+                    rel_path = os.path.relpath(full_path, lut_dir).replace('\\', '/')
                     brand = "Custom"
-                    parts = rel_path.replace('\\', '/').split('/')
+                    parts = rel_path.split('/')
                     if len(parts) > 1:
                         brand = parts[0]
                     luts.append({
@@ -1196,7 +1203,14 @@ def list_luts():
                         "path": full_path,
                         "brand": brand
                     })
-    return {"luts": sorted(luts, key=lambda x: x["name"])}
+
+    def _lut_sort_key(x):
+        nl = x["name"].lower()
+        if "user_graded" in nl:
+            return (0, nl)
+        return (1, nl)
+
+    return {"luts": sorted(luts, key=_lut_sort_key)}
 
 @app.websocket("/ws/progress")
 async def websocket_progress(websocket: WebSocket):
