@@ -1521,6 +1521,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             <canvas
               ref={canvasRef}
               style={{
+                width: '100%',
+                height: '100%',
                 maxWidth: '100%',
                 maxHeight: '100%',
                 objectFit: 'contain',

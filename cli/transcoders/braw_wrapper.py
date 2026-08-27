@@ -171,6 +171,8 @@ def extract_single_frame(input_path, output_jpg_path, frame_index, auto_cst=Fals
         braw_cmd.append("--cst")
     braw_cmd.extend(["--frame", str(int(frame_index)), input_path])
     
+    scale_filter = "scale=w=1920:h=-2:force_original_aspect_ratio=decrease"
+    
     ffmpeg_cmd = [
         get_ffmpeg_path(), "-y",
         "-f", "rawvideo",
@@ -179,8 +181,8 @@ def extract_single_frame(input_path, output_jpg_path, frame_index, auto_cst=Fals
         "-framerate", str(framerate),
         "-i", "pipe:0",
         "-vframes", "1",
-        "-vf", "scale=640:-1",
-        "-q:v", "5",
+        "-vf", scale_filter,
+        "-q:v", "2",
         output_jpg_path
     ]
     
