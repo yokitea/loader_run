@@ -604,6 +604,16 @@ except ImportError:
         def get_config(): return {}
         def save_config(c): pass
 
+try:
+    from api.decklink_manager import router as decklink_router
+    app.include_router(decklink_router)
+except ImportError:
+    try:
+        from decklink_manager import router as decklink_router
+        app.include_router(decklink_router)
+    except Exception as e:
+        print(f"Warning: DeckLink router not loaded: {e}")
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

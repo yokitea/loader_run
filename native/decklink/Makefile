@@ -1,0 +1,16 @@
+CXX ?= clang++
+CXXFLAGS = -std=c++14 -O3 -Wall -Wextra -Iinclude
+LDFLAGS = -framework CoreFoundation
+
+SRC = decklink_output_engine.cpp include/DeckLinkAPIDispatch.cpp
+TARGET = decklink_output_engine
+
+all: $(TARGET)
+
+$(TARGET): $(SRC)
+	$(CXX) $(CXXFLAGS) $(SRC) $(LDFLAGS) -o $(TARGET)
+
+clean:
+	rm -f $(TARGET)
+
+.PHONY: all clean

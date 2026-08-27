@@ -946,9 +946,34 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const [scopeTrigger, setScopeTrigger] = useState(0);
   const [transcodingProxy, setTranscodingProxy] = useState(false);
   const [transcodeProgress, setTranscodeProgress] = useState({ pct: 0, desc: '' });
-  const [proxyGenerated, setProxyGenerated] = useState(null);
   const [playbackToast, setPlaybackToast] = useState(null);
   const animFrameRef = useRef(null);
+
+  // ─── Blackmagic DeckLink SDI Broadcast Output State ───
+  const [deckLinkDevices, setDeckLinkDevices] = useState([]);
+  const [deckLinkActive, setDeckLinkActive] = useState(false);
+  const [selectedDeckLinkIndex, setSelectedDeckLinkIndex] = useState(0);
+  const [selectedDeckLinkMode, setSelectedDeckLinkMode] = useState('1080p25');
+  const [deckLinkLoading, setDeckLinkLoading] = useState(false);
+  const lastDeckLinkPushTimeRef = useRef(0);
+  const isDeckLinkPushingRef = useRef(false);
+
+  // Probe available DeckLink devices on modal mount
+  useEffect(() => {
+    fetch(`${API}/api/decklink/devices`)
+      .then(r => r.json())
+      .then(d => {
+        if (d.ok && d.devices && d.devices.length > 0) {
+          setDeckLinkDevices(d.devices);
+          if (d.active_session && d.active_session.is_streaming) {
+            setDeckLinkActive(true);
+            setSelectedDeckLinkIndex(d.active_session.device_index ?? 0);
+            setSelectedDeckLinkMode(d.active_session.display_mode ?? '1080p25');
+          }
+        }
+      })
+      .catch(e => console.log('DeckLink probe:', e));
+  }, []);
 
   // ─── Canvas & WebGL Refs ───
   const canvasRef = useRef(null);
@@ -1306,6 +1331,89 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     return true;
   }, []);
 
+  // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor ───
+  const pushFrameToDeckLink = useCallback(async () => {
+    if (!deckLinkActive) return;
+    const gl = glContextRef.current;
+    if (!gl) return;
+
+    const now = performance.now();
+    if (now - lastDeckLinkPushTimeRef.current < 33 || isDeckLinkPushingRef.current) return;
+    lastDeckLinkPushTimeRef.current = now;
+    isDeckLinkPushingRef.current = true;
+
+    try {
+      const width = 1920;
+      const height = 1080;
+      const pixelBuffer = new Uint8Array(width * height * 4);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixelBuffer);
+
+      // WebGL readPixels is bottom-to-top, flip vertically for standard SDI raster
+      const flippedBuffer = new Uint8Array(width * height * 4);
+      const rowBytes = width * 4;
+      for (let y = 0; y < height; y++) {
+        const srcRow = (height - 1 - y) * rowBytes;
+        const dstRow = y * rowBytes;
+        flippedBuffer.set(pixelBuffer.subarray(srcRow, srcRow + rowBytes), dstRow);
+      }
+
+      await fetch(`${API}/api/decklink/push_frame`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: flippedBuffer
+      });
+    } catch (err) {
+      console.error('DeckLink frame push error:', err);
+    } finally {
+      isDeckLinkPushingRef.current = false;
+    }
+  }, [deckLinkActive]);
+
+  const handleToggleDeckLink = async () => {
+    if (deckLinkLoading) return;
+    setDeckLinkLoading(true);
+
+    if (deckLinkActive) {
+      try {
+        await fetch(`${API}/api/decklink/stop`, { method: 'POST' });
+        setDeckLinkActive(false);
+        setPlaybackToast('📺 DeckLink SDI Output: STOPPED');
+      } catch (e) {
+        setPlaybackToast(`❌ DeckLink error: ${e.message}`);
+      } finally {
+        setDeckLinkLoading(false);
+        setTimeout(() => setPlaybackToast(null), 3000);
+      }
+    } else {
+      try {
+        const res = await fetch(`${API}/api/decklink/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            device_index: selectedDeckLinkIndex,
+            display_mode: selectedDeckLinkMode
+          })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          setDeckLinkActive(true);
+          const dev = deckLinkDevices.find(d => d.index === selectedDeckLinkIndex);
+          setPlaybackToast(`📺 DeckLink SDI LIVE: ${dev?.name || 'Port ' + selectedDeckLinkIndex} • ${selectedDeckLinkMode}`);
+          setTimeout(() => {
+            pushFrameToDeckLink();
+          }, 100);
+        } else {
+          setPlaybackToast(`❌ Failed to start SDI: ${data.detail || data.error}`);
+        }
+      } catch (e) {
+        setPlaybackToast(`❌ DeckLink start error: ${e.message}`);
+      } finally {
+        setDeckLinkLoading(false);
+        setTimeout(() => setPlaybackToast(null), 3000);
+      }
+    }
+  };
+
   // ─── Render WebGL Frame (Instant 60fps GPU Shader) ───
   const renderWebGL = useCallback(() => {
     const gl = glContextRef.current;
@@ -1362,7 +1470,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       gl.activeTexture(gl.TEXTURE0);
     }
     gl.drawArrays(gl.TRIANGLES, 0, 6);
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix]);
+
+    // Push to DeckLink SDI output if active
+    if (deckLinkActive) {
+      pushFrameToDeckLink();
+    }
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, deckLinkActive, pushFrameToDeckLink]);
 
   // ─── Initial Still Image Load & Auto-Upgrade ───
   useEffect(() => {
@@ -1989,8 +2102,91 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           </button>
         </div>
 
-        {/* Right: Bypass & Close Button */}
+        {/* Right: DeckLink SDI Broadcast Output, Bypass & Close */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {deckLinkDevices.length > 0 && (
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+              background: '#12151b',
+              padding: '3px 6px',
+              borderRadius: '8px',
+              border: deckLinkActive ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid var(--border-color)',
+              boxShadow: deckLinkActive ? '0 0 10px rgba(34, 197, 94, 0.15)' : 'none'
+            }}>
+              <select
+                value={selectedDeckLinkIndex}
+                onChange={e => setSelectedDeckLinkIndex(parseInt(e.target.value))}
+                disabled={deckLinkActive}
+                style={{
+                  fontSize: '0.72rem',
+                  padding: '3px 6px',
+                  background: '#1c1c1e',
+                  color: 'var(--text-main)',
+                  border: '1px solid #334155',
+                  borderRadius: '5px',
+                  cursor: deckLinkActive ? 'not-allowed' : 'pointer'
+                }}
+                title="Select Blackmagic DeckLink SDI Port"
+              >
+                {deckLinkDevices.map(d => (
+                  <option key={d.index} value={d.index}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={selectedDeckLinkMode}
+                onChange={e => setSelectedDeckLinkMode(e.target.value)}
+                disabled={deckLinkActive}
+                style={{
+                  fontSize: '0.72rem',
+                  padding: '3px 6px',
+                  background: '#1c1c1e',
+                  color: 'var(--text-main)',
+                  border: '1px solid #334155',
+                  borderRadius: '5px',
+                  cursor: deckLinkActive ? 'not-allowed' : 'pointer'
+                }}
+                title="Select SDI Broadcast Resolution & Framerate"
+              >
+                <option value="1080p2398">1080p 23.98</option>
+                <option value="1080p24">1080p 24</option>
+                <option value="1080p25">1080p 25</option>
+                <option value="1080p2997">1080p 29.97</option>
+                <option value="1080p30">1080p 30</option>
+                <option value="1080p50">1080p 50</option>
+                <option value="1080p5994">1080p 59.94</option>
+                <option value="1080p60">1080p 60</option>
+              </select>
+
+              <button
+                onClick={handleToggleDeckLink}
+                disabled={deckLinkLoading}
+                style={{
+                  padding: '4px 10px',
+                  fontSize: '0.72rem',
+                  fontWeight: 800,
+                  borderRadius: '5px',
+                  border: deckLinkActive ? '1px solid #22c55e' : '1px solid #334155',
+                  background: deckLinkActive ? 'rgba(34, 197, 94, 0.25)' : 'transparent',
+                  color: deckLinkActive ? '#4ade80' : 'var(--text-muted)',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  transition: 'all 0.15s'
+                }}
+                title="Toggle Live Broadcast SDI Output via Blackmagic DeckLink"
+              >
+                <span style={{ fontSize: '0.65rem', color: deckLinkActive ? '#22c55e' : '#64748b' }}>●</span>
+                {deckLinkActive ? 'SDI LIVE' : 'SDI OFF'}
+              </button>
+            </div>
+          )}
+
           <button
             onClick={() => setBypass(prev => !prev)}
             style={{
