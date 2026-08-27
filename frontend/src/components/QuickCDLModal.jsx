@@ -223,14 +223,19 @@ void main() {
 }
 `;
 
-// ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade) ───
-function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey }) {
+// ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade / Histogram) ───
+function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey }) {
   const [scopeMode, setScopeMode] = useState('waveform');
   const scopeCanvasRef = useRef(null);
   const sampleCanvasRef = useRef(null);
 
   useEffect(() => {
-    if (!renderSource) return;
+    let source = renderSource;
+    if (source && source.tagName === 'VIDEO' && (source.readyState < 2 || source.videoWidth === 0)) {
+      source = fallbackSource;
+    }
+    if (!source) source = fallbackSource;
+    if (!source) return;
 
     let sampleCanvas = sampleCanvasRef.current;
     if (!sampleCanvas) {
@@ -241,12 +246,19 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
     }
 
     const sCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+    let imgData = null;
     try {
-      sCtx.drawImage(renderSource, 0, 0, 160, 90);
+      sCtx.drawImage(source, 0, 0, 160, 90);
+      imgData = sCtx.getImageData(0, 0, 160, 90);
     } catch (e) {
-      return;
+      if (fallbackSource && fallbackSource !== source) {
+        try {
+          sCtx.drawImage(fallbackSource, 0, 0, 160, 90);
+          imgData = sCtx.getImageData(0, 0, 160, 90);
+        } catch (err2) {}
+      }
     }
-    const imgData = sCtx.getImageData(0, 0, 160, 90);
+    if (!imgData) return;
     const data = imgData.data;
 
     const w = 160;
@@ -977,20 +989,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
     const fileName = (clip.ingested_path || clip.name || '').toLowerCase();
     const ext = fileName.split('.').pop();
+    const camStr = `${clip.camera_brand || ''} ${clip.camera_model || ''} ${clip.log_profile || ''} ${clip.card || ''} ${clip.name || ''}`.toUpperCase();
+
     let detected = '';
-    if (ext === 'r3d') detected = 'red_log3g10';
-    else if (ext === 'braw') detected = 'bmd_gen5';
-    else if (['ari', 'arx'].includes(ext)) detected = 'arri_logc3';
-    else if (clip.camera_model && clip.camera_model.toUpperCase().includes('ALEXA 35')) detected = 'arri_logc4';
-    else if (clip.camera_model && clip.camera_model.toUpperCase().includes('ALEXA')) detected = 'arri_logc3';
-    else if (clip.camera_model && clip.camera_model.toUpperCase().includes('SONY')) detected = 'sony_slog3';
-    else if (clip.camera_model && clip.camera_model.toUpperCase().includes('CANON')) detected = 'canon_clog3';
+    if (ext === 'r3d' || camStr.includes('RED') || camStr.includes('KOMODO') || camStr.includes('RAPTOR') || camStr.includes('LOG3G10')) detected = 'red_log3g10';
+    else if (ext === 'braw' || camStr.includes('BLACKMAGIC') || camStr.includes('BMD') || camStr.includes('URSA') || camStr.includes('POCKET')) detected = 'bmd_gen5';
+    else if (['ari', 'arx'].includes(ext) || camStr.includes('ALEXA 35') || camStr.includes('LOGC4')) detected = 'arri_logc4';
+    else if (camStr.includes('ALEXA') || camStr.includes('ARRI') || camStr.includes('LOGC3')) detected = 'arri_logc3';
+    else if (camStr.includes('SONY') || camStr.includes('FX3') || camStr.includes('FX6') || camStr.includes('FX9') || camStr.includes('A7S') || camStr.includes('VENICE') || camStr.includes('SLOG') || camStr.includes('S-LOG')) detected = 'sony_slog3';
+    else if (camStr.includes('CANON') || camStr.includes('C300') || camStr.includes('C70') || camStr.includes('C500') || camStr.includes('R5C') || camStr.includes('CLOG') || camStr.includes('C-LOG')) detected = 'canon_clog3';
 
     if (detected) {
       setLogFormat(detected);
       setLogFormatDetected(true);
     } else {
-      setLogFormat('red_log3g10');
+      setLogFormat('sony_slog3');
     }
 
     if (destDir) {
@@ -1537,14 +1550,31 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         <video
           ref={videoRef}
           src={videoUrl}
+          crossOrigin="anonymous"
           playsInline
           muted
           loop={isLooping}
+          onLoadedData={() => {
+            setScopeTrigger(prev => prev + 1);
+          }}
+          onCanPlay={() => {
+            setScopeTrigger(prev => prev + 1);
+          }}
           onLoadedMetadata={e => {
             setDuration(e.target.duration || 0);
+            setScopeTrigger(prev => prev + 1);
+          }}
+          onSeeked={() => {
+            setScopeTrigger(prev => prev + 1);
+          }}
+          onTimeUpdate={() => {
+            if (videoRef.current) setCurrentTime(videoRef.current.currentTime);
           }}
           onPlay={() => setIsPlaying(true)}
-          onPause={() => setIsPlaying(false)}
+          onPause={() => {
+            setIsPlaying(false);
+            setScopeTrigger(prev => prev + 1);
+          }}
           onEnded={() => { if (!isLooping) setIsPlaying(false); }}
           style={{ display: 'none' }}
         />
@@ -2569,7 +2599,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
-            renderSource={hasVideo && videoRef.current ? videoRef.current : loadedImageElement}
+            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : loadedImageElement}
+            fallbackSource={loadedImageElement}
             exposure={exposure}
             contrast={contrast}
             pivot={pivot}
