@@ -2985,16 +2985,20 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             raw_lut1_source = auto_lut
                             embedded_lut_path = auto_lut
                     elif isinstance(c_lut, str) and c_lut.strip():
-                        raw_lut1_source = c_lut.strip()
-                        embedded_lut_path = c_lut.strip()
+                        if c_lut.strip().lower() == "none":
+                            c_mode = "none"
+                        else:
+                            raw_lut1_source = c_lut.strip()
+                            embedded_lut_path = c_lut.strip()
                             
-                # Fallback 1: global LUT 1 if card-level LUT is not explicitly set
-                if not embedded_lut_path and lut:
+                # Fallback 1: global LUT 1 if card-level LUT is not explicitly set (and c_mode is not explicitly 'none')
+                if not embedded_lut_path and lut and c_mode != "none":
                     raw_lut1_source = lut
                     embedded_lut_path = clean_lut1
 
-                # Fallback 2: Auto-detect LUT from camera brand if mode is not explicitly 'none' or for ARRI
-                if not embedded_lut_path:
+                # Fallback 2: Auto-detect LUT from camera brand ONLY IF c_mode == 'auto'
+                # CRITICAL: If user explicitly selected 'none' (None / As Source), NEVER apply any LUT or CST curve!
+                if not embedded_lut_path and c_mode == "auto":
                     c_brand = c.get("camera_brand")
                     c_log = c.get("log_profile")
                     if not c_brand and input_path:
@@ -3017,12 +3021,13 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             embedded_lut_path = auto_lut
 
                 # Fix path for ffmpeg if needed
-                if embedded_lut_path and os.path.exists(embedded_lut_path):
+                if embedded_lut_path and os.path.exists(embedded_lut_path) and c_mode != "none":
                     embedded_lut_path = clean_ffmpeg_lut(embedded_lut_path, dest_dir)
                 else:
                     embedded_lut_path = None
                     
-                is_proxy_graded = bool(embedded_lut_path or (c_mode == "auto") or (lut and not lut2))
+                is_proxy_graded = bool(embedded_lut_path)
+                use_auto_cst = bool(c_mode == "auto")
 
                 success = transcode_video(
                     input_path=input_path,
@@ -3031,7 +3036,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     resolution=resolution,
                     thermal_safe=thermal_safe,
                     lut_path=embedded_lut_path,
-                    auto_cst=(c_mode == "auto" if c_mode else True),
+                    auto_cst=use_auto_cst,
                     clip_info=c,
                     progress_callback=update_progress,
                     sync_audio_path=sync_audio_path,
