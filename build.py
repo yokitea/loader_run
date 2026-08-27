@@ -476,7 +476,7 @@ def main():
     ]
     for script in scripts_to_copy:
         if os.path.exists(script):
-        dist_script = os.path.join("dist", script)
+            dist_script = os.path.join("dist", script)
             shutil.copy2(script, dist_script)
             print(f"Copied {script} to dist folder.")
     
