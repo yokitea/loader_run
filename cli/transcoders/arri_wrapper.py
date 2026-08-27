@@ -140,11 +140,14 @@ def extract_arri_still(file_path, frame_number, output_jpg):
     orig_name = os.path.splitext(os.path.basename(file_path))[0]
     out_mxf_expected = os.path.join(out_dir, "frame", orig_name + ".mxf")
 
+    render_platform = "metal" if sys.platform == "darwin" else "auto"
+
     cmd = [
         art_cmd, "process",
         "--input", file_path,
         "--output", out_mxf_base,
         "--video-codec", "prores422lt",
+        "--render-platform", render_platform,
         "--start", str(int(frame_number)),
         "--duration", "1",
         "--deflip"
@@ -230,26 +233,27 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
     if quality == "high":
         codec = "prores422hq"
 
+    render_platform = "metal" if sys.platform == "darwin" else "auto"
+
+    if progress_callback:
+        progress_callback(10)
+
     # 1. Attempt with --embedded-look (applies custom in-camera look if present)
     cmd = [
         art_cmd, "process",
         "--input", input_path,
         "--output", intermediate_base,
         "--video-codec", codec,
-        # Apply the embedded ARRI look (LogC3/4 → Rec709 technical conversion) so the
-        # intermediate is in Rec709 color space. The user's artistic 3D LUT is then
-        # applied on top by FFmpeg in transcoder.py — correct layering order.
+        "--render-platform", render_platform,
         "--embedded-look",
         "--deflip"
-        # NOTE: No --letterbox-size: FFmpeg scale_map handles resize+pad uniformly.
-        # NOTE: No --desqueeze: only valid for genuine anamorphic footage.
     ]
     
     # Check if a custom ARRI look file (.aml, .alf4, .alf4c) was provided directly
     if lut_path and str(lut_path).lower().endswith(('.aml', '.alf4', '.alf4c')) and os.path.exists(lut_path):
         cmd.extend(["--arri-look-file", str(lut_path)])
 
-    print(f"[ARRI Wrapper] Running art-cmd: {' '.join(cmd)}")
+    print(f"[ARRI Wrapper] Running art-cmd (Metal GPU: {render_platform}): {' '.join(cmd)}")
     
     res = subprocess.run(cmd, capture_output=True, text=True)
 
@@ -279,16 +283,20 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
             "--input", input_path,
             "--output", intermediate_base,
             "--video-codec", codec,
+            "--render-platform", render_platform,
             "--target-colorspace", "Rec.709/D65/BT.1886",
             "--deflip"
         ]
         if lut_path and str(lut_path).lower().endswith(('.aml', '.alf4', '.alf4c')) and os.path.exists(lut_path):
             fallback_cmd.extend(["--arri-look-file", str(lut_path)])
             
-        print(f"[ARRI Wrapper] Running fallback art-cmd: {' '.join(fallback_cmd)}")
+        print(f"[ARRI Wrapper] Running fallback art-cmd (Metal GPU: {render_platform}): {' '.join(fallback_cmd)}")
         res_fb = subprocess.run(fallback_cmd, capture_output=True, text=True)
         if res_fb.returncode != 0 and not os.path.exists(intermediate_file):
             raise RuntimeError(f"art-cmd failed with code {res_fb.returncode}:\n{res_fb.stderr}")
+
+    if progress_callback:
+        progress_callback(48)
 
     if not os.path.exists(intermediate_file):
         if os.path.exists(intermediate_base):
