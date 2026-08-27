@@ -426,7 +426,7 @@ function VideoScopes({ renderSource, exposure, contrast, pivot, temperature, tin
 
       ctx.beginPath();
       ctx.moveTo(cX - radius, cY); ctx.lineTo(cX + radius, cY);
-      ctx.moveTo(cX, cY - radius); ctx.lineTo(cX, cY + radius);
+      ctx.moveTo(cX, cY - radius); ctx.lineTo(cX + radius, cY);
       ctx.stroke();
 
       const skinAngle = 123 * (Math.PI / 180);
@@ -839,6 +839,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const [isLooping, setIsLooping] = useState(true);
   const [scopeTrigger, setScopeTrigger] = useState(0);
   const [transcodingProxy, setTranscodingProxy] = useState(false);
+  const [transcodeProgress, setTranscodeProgress] = useState({ pct: 0, desc: '' });
   const [proxyGenerated, setProxyGenerated] = useState(null);
   const [playbackToast, setPlaybackToast] = useState(null);
   const animFrameRef = useRef(null);
@@ -899,50 +900,68 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   // ─── Quick 1-Click Proxy Generator for Live Playback ───
   const handleQuickTranscode = async () => {
+    const masterSrc = resolveAbsPath(clip.ingested_path || clip.path);
+    if (!masterSrc) {
+      setPlaybackToast('❌ Master RAW file path could not be resolved');
+      return;
+    }
+
     setTranscodingProxy(true);
-    setPlaybackToast('⏳ Transcoding lightweight preview proxy for 60fps live playback...');
+    setTranscodeProgress({ pct: 5, desc: 'Initializing camera RAW transcode pipeline...' });
+    setPlaybackToast(null);
+
     try {
       const res = await fetch(`${API}/api/transcode_single`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          src_file: masterSrc,
           dest_dir: destDir,
-          clip_name: clip.name,
-          codec: 'prores_proxy',
+          quality: 'proxy',
           resolution: '1080p',
-          apply_lut: false
+          embed_sync_audio: true
         })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Transcode failed to start');
 
-      // Poll progress until complete
+      const jobId = data.job_id;
       const pollInterval = setInterval(async () => {
         try {
-          const progRes = await fetch(`${API}/api/progress/${data.job_id}`);
+          const progRes = await fetch(`${API}/api/progress/${jobId}`);
           const prog = await progRes.json();
+
           if (prog.status === 'completed' || prog.progress >= 100) {
             clearInterval(pollInterval);
-            setTranscodingProxy(false);
-            setPlaybackToast('✅ Preview Proxy ready! Hit Spacebar to Play.');
-            // Reload metadata to get proxy path
+            setTranscodeProgress({ pct: 100, desc: 'Complete! Linking 60fps live player...' });
+
             const metaRes = await fetch(`${API}/api/project/metadata?dest_dir=${encodeURIComponent(destDir)}`);
             const metaData = await metaRes.json();
-            const updated = metaData.clips?.find(c => c.name === clip.name);
+            const updated = metaData.clips?.find(c => c.name === clip.name || c.id === clip.id);
             if (updated?.proxy_path) {
               setProxyGenerated(updated.proxy_path);
             }
-            setTimeout(() => setPlaybackToast(null), 4000);
+
+            setTimeout(() => {
+              setTranscodingProxy(false);
+              setPlaybackToast('✅ Live 60fps Playback Active! Hit Spacebar to Play.');
+              setTimeout(() => setPlaybackToast(null), 4000);
+            }, 800);
           } else if (prog.status === 'failed') {
             clearInterval(pollInterval);
             setTranscodingProxy(false);
-            setPlaybackToast(`❌ Transcode error: ${prog.error || 'Unknown error'}`);
+            setPlaybackToast(`❌ Transcode error: ${prog.error || 'Failed'}`);
+          } else {
+            setTranscodeProgress({
+              pct: Math.max(5, Math.min(99, Math.round(prog.progress || 0))),
+              desc: prog.description || 'Decoding RAW bitstream to Apple ProRes Proxy...'
+            });
           }
         } catch (e) {
           clearInterval(pollInterval);
           setTranscodingProxy(false);
         }
-      }, 800);
+      }, 500);
     } catch (err) {
       setTranscodingProxy(false);
       setPlaybackToast(`❌ ${err.message}`);
@@ -1158,7 +1177,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
       renderWebGL();
 
-      // Auto-upgrade legacy low-res still (< 1200px) to crisp 1920px Full HD from master RAW
       if (img.naturalWidth > 0 && img.naturalWidth < 1200) {
         const masterPath = resolveAbsPath(clip.ingested_path || clip.path);
         const targetStill = viewMode === 'log' ? getLogStillPath() : getStillPath();
@@ -1827,6 +1845,76 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 </span>
               )}
             </div>
+
+            {/* Transcode Progress HUD Overlay (Studio Edition) */}
+            {transcodingProxy && (
+              <div style={{
+                position: 'absolute',
+                inset: 0,
+                background: 'rgba(4, 5, 7, 0.78)',
+                backdropFilter: 'blur(8px)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                zIndex: 50,
+                gap: '16px'
+              }}>
+                <div style={{
+                  background: 'rgba(18, 21, 27, 0.95)',
+                  border: '1px solid rgba(56, 189, 248, 0.4)',
+                  boxShadow: '0 0 32px rgba(56, 189, 248, 0.25), 0 20px 40px rgba(0,0,0,0.8)',
+                  borderRadius: '12px',
+                  padding: '24px 32px',
+                  width: '420px',
+                  maxWidth: '90%',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: '12px'
+                }}>
+                  <div style={{
+                    width: '40px',
+                    height: '40px',
+                    borderRadius: '50%',
+                    border: '3px solid rgba(56, 189, 248, 0.2)',
+                    borderTopColor: '#38bdf8',
+                    animation: 'spin 0.8s linear infinite'
+                  }} />
+
+                  <div style={{ fontSize: '0.9rem', fontWeight: 800, color: '#f8fafc', letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+                    GENERATING PREVIEW PROXY
+                  </div>
+
+                  <div style={{ fontSize: '0.75rem', color: '#94a3b8', textAlign: 'center', minHeight: '18px' }}>
+                    {transcodeProgress.desc || 'Decoding RAW frames to Apple ProRes...'}
+                  </div>
+
+                  <div style={{
+                    width: '100%',
+                    height: '8px',
+                    background: '#12151b',
+                    borderRadius: '4px',
+                    overflow: 'hidden',
+                    border: '1px solid #334155',
+                    marginTop: '4px'
+                  }}>
+                    <div style={{
+                      width: `${transcodeProgress.pct}%`,
+                      height: '100%',
+                      background: 'linear-gradient(90deg, #38bdf8, #3b82f6)',
+                      boxShadow: '0 0 12px rgba(56, 189, 248, 0.6)',
+                      transition: 'width 0.3s ease'
+                    }} />
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', fontSize: '0.72rem', color: '#64748b' }}>
+                    <span>1080p ProRes Proxy</span>
+                    <strong style={{ color: '#38bdf8', fontFamily: 'monospace' }}>{transcodeProgress.pct}%</strong>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* In-Canvas Zebra Mode Switcher when Zebra is active */}
             {viewMode === 'zebra' && (
