@@ -20,7 +20,7 @@ fi
 source .venv/bin/activate
 pip install --upgrade pip
 
-python3 build.py
+python3 build.py "$@"
 
 echo ""
 echo "Build process finished! Check the 'dist' folder."

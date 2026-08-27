@@ -15,7 +15,7 @@ export MACOSX_DEPLOYMENT_TARGET=10.15
 export LOADERFLOW_EDITION=STUDIO
 
 echo "Cleaning previous build artifacts..."
-rm -rf /tmp/loaderflow_work /tmp/loaderflow_dist /tmp/loaderflow_staging
+rm -rf /tmp/loaderflow_work /tmp/loaderflow_dist /tmp/loaderflow_staging /tmp/loaderflow_dmg_staging
 
 python3 build.py --studio
 
@@ -26,7 +26,7 @@ if [ -d "/tmp/loaderflow_dist/LoaderFlow Studio.app" ]; then
     echo "Fixing permissions via /tmp staging for exFAT compatibility..."
     rm -rf /tmp/loaderflow_staging
     mkdir -p "/tmp/loaderflow_staging/root"
-    ditto "/tmp/loaderflow_dist/LoaderFlow Studio.app" "/tmp/loaderflow_staging/root/LoaderFlow Studio.app"
+    cp -R "/tmp/loaderflow_dist/LoaderFlow Studio.app" "/tmp/loaderflow_staging/root/LoaderFlow Studio.app"
     chmod -R 755 "/tmp/loaderflow_staging/root/LoaderFlow Studio.app"
 
     echo "Running pkgbuild in /tmp for LoaderFlow Studio (Non-Relocatable Fixed Destination)..."

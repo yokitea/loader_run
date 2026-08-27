@@ -316,6 +316,15 @@ def main():
         with open(entitlements_path, "w") as f:
             f.write(entitlements_content)
 
+    # Detect Edition: Studio vs Field / Pro
+    is_studio = "--studio" in sys.argv or ("--edition" in sys.argv and "studio" in sys.argv) or os.environ.get("LOADERFLOW_EDITION") == "STUDIO"
+    app_name = "LoaderFlow Studio" if is_studio else "LoaderFlow"
+    bundle_name = "LoaderFlow Studio.app" if is_studio else "LoaderFlow.app"
+    bundle_id = "com.cbus.loaderflow.studio" if is_studio else "com.cbus.loaderflow.v11"
+    version_title = "LoaderFlow Studio v1.1" if is_studio else "LoaderFlow v1.1"
+    version_short = "1.1.0-Studio-Alpha" if is_studio else "1.1.0-RC1"
+    version_full = "1.1.0 (Flagship Studio Edition Alpha)" if is_studio else "1.1.0 (Hardware-Aware RC1)"
+
     # Create the pyinstaller command
     cmd = [
         sys.executable, "-m", "PyInstaller",
@@ -324,7 +333,7 @@ def main():
         "--workpath", "/tmp/loaderflow_work" if sys.platform.startswith("darwin") else "build",
         "--onedir" if sys.platform.startswith("darwin") else "--onefile",
         "--windowed",
-        "--name", "LoaderFlow", "--icon", "Icon/loaderflow_final.icns" if sys.platform.startswith("darwin") else "Icon/loaderflow_final_orange.ico",
+        "--name", app_name, "--icon", "Icon/loaderflow_final.icns" if sys.platform.startswith("darwin") else "Icon/loaderflow_final_orange.ico",
         "--add-data", f"frontend/dist{os.pathsep}frontend/dist",
         "--add-data", f"resolve{os.pathsep}resolve",
         "--add-data", f"cli{os.pathsep}cli",
@@ -416,23 +425,23 @@ def main():
     # Custom macOS Info.plist injection for the native "About" menu
     if sys.platform.startswith("darwin"):
         dist_path_base = "/tmp/loaderflow_dist" if sys.platform.startswith("darwin") else "dist"
-        app_bundle_path = os.path.join(dist_path_base, "LoaderFlow.app")
+        app_bundle_path = os.path.join(dist_path_base, bundle_name)
         
         plist_path = os.path.join(app_bundle_path, "Contents", "Info.plist")
         if not os.path.exists(plist_path):
-            plist_path = os.path.join(root_dir, "dist", "LoaderFlow.app", "Contents", "Info.plist")
+            plist_path = os.path.join(root_dir, "dist", bundle_name, "Contents", "Info.plist")
             
         if os.path.exists(plist_path):
             import plistlib
             with open(plist_path, "rb") as fp:
                 pl = plistlib.load(fp)
-            pl["CFBundleName"] = "LoaderFlow v1.1"
-            pl["CFBundleDisplayName"] = "LoaderFlow v1.1"
-            pl["CFBundleIdentifier"] = "com.cbus.loaderflow.v11"
-            pl["CFBundleShortVersionString"] = "1.1.0 (Hardware-Aware RC1)"
-            pl["CFBundleVersion"] = "1.1.0-RC1"
+            pl["CFBundleName"] = version_title
+            pl["CFBundleDisplayName"] = version_title
+            pl["CFBundleIdentifier"] = bundle_id
+            pl["CFBundleShortVersionString"] = version_full
+            pl["CFBundleVersion"] = version_short
             pl["NSHumanReadableCopyright"] = "Copyright © 2026 yokitea — CBUS Multimedia. Designed for DITs & Data Wranglers."
-            pl["CFBundleGetInfoString"] = "LoaderFlow Pro v1.1.0-RC1 Hardware-Aware Edition"
+            pl["CFBundleGetInfoString"] = f"{version_title} Hardware-Aware Edition"
             # macOS Privacy Prompts for File Access
             pl["NSDocumentsFolderUsageDescription"] = "LoaderFlow needs access to your Documents folder to load LUTs and project files."
             pl["NSDesktopFolderUsageDescription"] = "LoaderFlow needs access to your Desktop to save files and logs."
@@ -503,19 +512,19 @@ def main():
 
     if sys.platform.startswith("darwin"):
         dist_path_base = "/tmp/loaderflow_dist"
-        app_bundle_path = os.path.join(dist_path_base, "LoaderFlow.app")
+        app_bundle_path = os.path.join(dist_path_base, bundle_name)
         if not os.path.exists(app_bundle_path):
-            app_bundle_path = os.path.join(root_dir, "dist", "LoaderFlow.app")
+            app_bundle_path = os.path.join(root_dir, "dist", bundle_name)
             
         if os.path.exists(app_bundle_path):
-            print("\n6. Building macOS DMG Drag-and-Drop Installer...")
+            print(f"\n6. Building macOS DMG Drag-and-Drop Installer for {app_name}...")
             dmg_staging = "/tmp/loaderflow_dmg_staging"
             if os.path.exists(dmg_staging):
                 shutil.rmtree(dmg_staging)
             os.makedirs(dmg_staging, exist_ok=True)
             
-            # Copy LoaderFlow.app into staging
-            dest_app = os.path.join(dmg_staging, "LoaderFlow.app")
+            # Copy App into staging
+            dest_app = os.path.join(dmg_staging, bundle_name)
             subprocess.run(["cp", "-R", app_bundle_path, dest_app], check=True)
             
             # Create /Applications symlink for drag and drop
@@ -536,21 +545,26 @@ def main():
                     except Exception as e:
                         print(f"Notice: Copy helper {script}: {e}")
                     
-            output_dmg = os.path.join(root_dir, "dist", "LoaderFlow_Installer_macOS.dmg")
+            dmg_filename = "LoaderFlow_Studio_Installer_macOS.dmg" if is_studio else "LoaderFlow_Installer_macOS.dmg"
+            output_dmg = os.path.join(root_dir, "dist", dmg_filename)
             if os.path.exists(output_dmg):
                 os.remove(output_dmg)
                 
             cmd_dmg = [
                 "hdiutil", "create",
-                "-volname", "LoaderFlow Installer",
+                "-volname", f"{app_name} Installer",
                 "-srcfolder", dmg_staging,
                 "-ov",
                 "-format", "UDZO",
                 output_dmg
             ]
-            subprocess.run(cmd_dmg, check=True)
+            try:
+                subprocess.run(cmd_dmg, check=True)
+                print(f"✅ macOS DMG Installer created: {output_dmg}")
+            except Exception as e:
+                print(f"Notice: hdiutil DMG creation: {e}")
+                
             shutil.rmtree(dmg_staging, ignore_errors=True)
-            print(f"✅ macOS DMG Installer created: {output_dmg}")
 
     if not sys.platform.startswith("darwin"):
         print("\n6. Building Windows Installer (Inno Setup)...")
