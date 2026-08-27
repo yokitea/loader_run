@@ -4147,17 +4147,6 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
                 audio_data = json.load(f)
                 audio_clips = audio_data.get("clips", [])
 
-        # Move any .mhl files sitting in subfolders to root project
-        for root_path, dirs, files in os.walk(req.dest_dir):
-            for file in files:
-                if file.endswith(".mhl") and root_path != req.dest_dir:
-                    src_mhl = os.path.join(root_path, file)
-                    dst_mhl = os.path.join(req.dest_dir, file)
-                    try:
-                        shutil.move(src_mhl, dst_mhl)
-                    except Exception as e:
-                        print(f"Notice: MHL move skipped: {e}")
-
         # Setup standard output directories
         root_reports_dir = os.path.join(req.dest_dir, "reports")
         pdf_reports_dir = os.path.join(root_reports_dir, "PDF")
