@@ -13,6 +13,118 @@ const FALLBACK_FORMATS = [
   { id: 'canon_clog3', label: 'Canon C-Log3 (EOS C70, R5C, C300 MkIII)' },
 ];
 
+const LOG_FORMAT_INDEX = {
+  'arri_logc3':  0,
+  'arri_logc4':  1,
+  'red_log3g10': 2,
+  'sony_slog3':  3,
+  'bmd_gen5':    4,
+  'canon_clog2': 5,
+  'canon_clog3': 6,
+};
+
+// ─── WebGL Shaders for 60fps Real-Time ASC CDL & False Color ───
+const VS_SOURCE = `
+attribute vec2 a_position;
+attribute vec2 a_texCoord;
+varying vec2 v_texCoord;
+void main() {
+    gl_Position = vec4(a_position, 0.0, 1.0);
+    v_texCoord = a_texCoord;
+}
+`;
+
+const FS_SOURCE = `
+precision highp float;
+varying vec2 v_texCoord;
+uniform sampler2D u_image;
+uniform vec3 u_slope;
+uniform vec3 u_offset;
+uniform vec3 u_power;
+uniform float u_saturation;
+uniform int u_viewMode; // 0: Normal CDL, 1: LOG, 2: False Color
+uniform int u_logFormat;
+uniform int u_bypass;
+
+float decodeLog(float v, int fmt) {
+    v = clamp(v, 0.0, 1.0);
+    if (fmt == 0) { // ARRI LogC3
+        if (v < 0.1496582) return max(0.0, (v - 0.0928) / 5.555556);
+        return max(0.0, (pow(10.0, (v - 0.385537) / 0.247190) - 0.052272) / 5.555556);
+    }
+    if (fmt == 1) { // ARRI LogC4
+        float a = (262144.0 - 16.0) / 117.45;
+        float b = 928.0 / 1023.0;
+        float c = 95.0 / 1023.0;
+        float lin = (pow(2.0, (v - c) / b * 14.0) - 0.015625) / (a * 0.015625);
+        return max(0.0, lin * (0.18 / 0.695612));
+    }
+    if (fmt == 2) { // RED Log3G10
+        if (v < 0.0) return max(0.0, (v / 15.1927) - 0.01);
+        return max(0.0, (pow(10.0, v / 0.224282) - 1.0) / 155.975327 - 0.01);
+    }
+    if (fmt == 3) { // Sony S-Log3
+        if (v >= 0.16736) return max(0.0, pow(10.0, (v - 0.410557) / 0.25562) * 0.18 - 0.01);
+        return max(0.0, (v - 0.09286) * 0.01 / (0.16736 - 0.09286));
+    }
+    if (fmt == 4) { // BMD Gen5
+        if (v < 0.13388) return max(0.0, (v - 0.005494) / 0.086928);
+        return max(0.0, exp((v - 0.6300586) * 8.2836059));
+    }
+    if (fmt == 5 || fmt == 6) { // Canon C-Log2 / C-Log3
+        if (v < 0.09286) return max(0.0, -(pow(10.0, (0.09286 - v) / 0.24136)) * 0.135529 + 0.135529);
+        return max(0.0, (pow(10.0, (v - 0.09286) / 0.24136)) * 0.135529 - 0.135529);
+    }
+    return v;
+}
+
+vec3 getFalseColor(float ev) {
+    if (ev >= 6.0) return vec3(1.0, 1.0, 1.0);       // Clip White (+6 EV and above)
+    if (ev >= 4.0) return vec3(0.902, 0.0, 0.0);       // Over Danger (+4 to +6 EV)
+    if (ev >= 2.0) return vec3(1.0, 0.647, 0.0);       // Skin Highlight (+2 to +4 EV)
+    if (ev >= 1.0) return vec3(0.463, 0.843, 0.769);   // Upper Mid (+1 to +2 EV)
+    if (ev >= -0.5) return vec3(0.502, 0.502, 0.502);  // 18% Middle Gray (-0.5 to +1 EV)
+    if (ev >= -2.0) return vec3(0.204, 0.596, 0.859);  // Lower Mid (-2 to -0.5 EV)
+    if (ev >= -4.0) return vec3(0.122, 0.306, 0.475);  // Shadow (-4 to -2 EV)
+    if (ev >= -6.0) return vec3(0.424, 0.204, 0.514);  // Deep Shadow (-6 to -4 EV)
+    return vec3(0.0, 0.0, 0.0);                        // Clip Black (below -6 EV)
+}
+
+void main() {
+    vec4 color = texture2D(u_image, v_texCoord);
+    vec3 cdl = color.rgb;
+
+    if (u_bypass == 0 && u_viewMode != 1) {
+        // 1. Slope & Offset
+        cdl = cdl * u_slope + u_offset;
+        cdl = clamp(cdl, 0.0, 1.0);
+
+        // 2. Power (Gamma)
+        if (u_power.r != 1.0 && cdl.r > 0.0) cdl.r = pow(cdl.r, u_power.r);
+        if (u_power.g != 1.0 && cdl.g > 0.0) cdl.g = pow(cdl.g, u_power.g);
+        if (u_power.b != 1.0 && cdl.b > 0.0) cdl.b = pow(cdl.b, u_power.b);
+        cdl = clamp(cdl, 0.0, 1.0);
+
+        // 3. Saturation (Rec.709 luma weighted)
+        if (u_saturation != 1.0) {
+            float luma = 0.2126 * cdl.r + 0.7152 * cdl.g + 0.0722 * cdl.b;
+            cdl = clamp(luma + u_saturation * (cdl - luma), 0.0, 1.0);
+        }
+    }
+
+    if (u_viewMode == 2) {
+        // Stop-Based False Color View
+        float luma = 0.2126 * cdl.r + 0.7152 * cdl.g + 0.0722 * cdl.b;
+        float lin = decodeLog(luma, u_logFormat);
+        float ev = (lin <= 0.00001) ? -12.0 : (log2(lin / 0.18));
+        vec3 fc = getFalseColor(ev);
+        gl_FragColor = vec4(fc, 1.0);
+    } else {
+        gl_FragColor = vec4(cdl, 1.0);
+    }
+}
+`;
+
 function CDLSlider({ label, value, min, max, step, onChange, color = 'var(--accent)' }) {
   return (
     <div style={{ marginBottom: '8px' }}>
@@ -67,6 +179,7 @@ function CDLSlider({ label, value, min, max, step, onChange, color = 'var(--acce
 export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   // ─── View mode: 'lut1' | 'log' | 'false_color' ───
   const [viewMode, setViewMode] = useState('lut1');
+  const [bypass, setBypass] = useState(false);
 
   // ─── Log Format ───
   const [formats, setFormats] = useState(FALLBACK_FORMATS);
@@ -91,6 +204,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const [exportResult, setExportResult] = useState(null);
   const [saving,       setSaving]       = useState(false);
   const [saveResult,   setSaveResult]   = useState(null);
+
+  // ─── Canvas & WebGL Refs ───
+  const canvasRef = useRef(null);
+  const glContextRef = useRef(null);
+  const glProgramRef = useRef(null);
+  const glTextureRef = useRef(null);
+  const imageElementRef = useRef(null);
+  const isImageLoadedRef = useRef(false);
 
   // ─── Still path resolution ───
   const getStillPath = () => {
@@ -136,7 +257,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setLogFormat(detected);
       setLogFormatDetected(true);
     } else {
-      setLogFormat('red_log3g10'); // sensible default for cinema raw
+      setLogFormat('red_log3g10');
     }
 
     if (destDir) {
@@ -157,6 +278,166 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
   }, []);
 
+  // ─── Initialize WebGL Context ───
+  const initWebGL = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return false;
+
+    let gl = canvas.getContext('webgl', { preserveDrawingBuffer: true });
+    if (!gl) {
+      gl = canvas.getContext('experimental-webgl');
+    }
+    if (!gl) return false;
+
+    glContextRef.current = gl;
+
+    // Compile Vertex Shader
+    const vs = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(vs, VS_SOURCE);
+    gl.compileShader(vs);
+    if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
+      console.error('VS compile failed:', gl.getShaderInfoLog(vs));
+      return false;
+    }
+
+    // Compile Fragment Shader
+    const fs = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(fs, FS_SOURCE);
+    gl.compileShader(fs);
+    if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
+      console.error('FS compile failed:', gl.getShaderInfoLog(fs));
+      return false;
+    }
+
+    // Link Program
+    const program = gl.createProgram();
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      console.error('Program link failed:', gl.getProgramInfoLog(program));
+      return false;
+    }
+
+    gl.useProgram(program);
+    glProgramRef.current = program;
+
+    // Setup Quad geometry
+    const positionBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      -1.0, -1.0,
+       1.0, -1.0,
+      -1.0,  1.0,
+      -1.0,  1.0,
+       1.0, -1.0,
+       1.0,  1.0,
+    ]), gl.STATIC_DRAW);
+
+    const aPos = gl.getAttribLocation(program, 'a_position');
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+    // Setup Texture coordinates (flip Y for WebGL)
+    const texCoordBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, texCoordBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      0.0, 1.0,
+      1.0, 1.0,
+      0.0, 0.0,
+      0.0, 0.0,
+      1.0, 1.0,
+      1.0, 0.0,
+    ]), gl.STATIC_DRAW);
+
+    const aTex = gl.getAttribLocation(program, 'a_texCoord');
+    gl.enableVertexAttribArray(aTex);
+    gl.vertexAttribPointer(aTex, 2, gl.FLOAT, false, 0, 0);
+
+    // Create Texture
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    glTextureRef.current = texture;
+
+    return true;
+  }, []);
+
+  // ─── Render WebGL Frame (Instant 60fps) ───
+  const renderWebGL = useCallback(() => {
+    const gl = glContextRef.current;
+    const program = glProgramRef.current;
+    const img = imageElementRef.current;
+
+    if (!gl || !program || !img || !isImageLoadedRef.current) return;
+
+    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+    gl.useProgram(program);
+
+    // Update Uniforms
+    const uSlope = gl.getUniformLocation(program, 'u_slope');
+    const uOffset = gl.getUniformLocation(program, 'u_offset');
+    const uPower = gl.getUniformLocation(program, 'u_power');
+    const uSat = gl.getUniformLocation(program, 'u_saturation');
+    const uViewMode = gl.getUniformLocation(program, 'u_viewMode');
+    const uLogFormat = gl.getUniformLocation(program, 'u_logFormat');
+    const uBypass = gl.getUniformLocation(program, 'u_bypass');
+
+    gl.uniform3f(uSlope, slope[0], slope[1], slope[2]);
+    gl.uniform3f(uOffset, offset[0], offset[1], offset[2]);
+    gl.uniform3f(uPower, power[0], power[1], power[2]);
+    gl.uniform1f(uSat, saturation);
+    gl.uniform1i(uViewMode, viewMode === 'false_color' ? 2 : (viewMode === 'log' ? 1 : 0));
+    gl.uniform1i(uLogFormat, LOG_FORMAT_INDEX[logFormat] ?? 2);
+    gl.uniform1i(uBypass, bypass ? 1 : 0);
+
+    // Bind texture and draw
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }, [slope, offset, power, saturation, viewMode, logFormat, bypass]);
+
+  // ─── Load Image onto WebGL Texture ───
+  useEffect(() => {
+    const stillUrl = getDisplayStillUrl();
+    if (!stillUrl) return;
+
+    isImageLoadedRef.current = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      imageElementRef.current = img;
+      isImageLoadedRef.current = true;
+
+      const canvas = canvasRef.current;
+      if (canvas) {
+        canvas.width = img.naturalWidth || 1920;
+        canvas.height = img.naturalHeight || 1080;
+      }
+
+      if (!glContextRef.current) {
+        initWebGL();
+      }
+
+      const gl = glContextRef.current;
+      if (gl && glTextureRef.current) {
+        gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      }
+
+      renderWebGL();
+    };
+    img.src = stillUrl;
+  }, [viewMode, clip]);
+
+  // ─── Re-render when parameters change ───
+  useEffect(() => {
+    renderWebGL();
+  }, [slope, offset, power, saturation, viewMode, logFormat, bypass, renderWebGL]);
+
   // ─── Keyboard Navigation ───
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -171,6 +452,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         setViewMode('log');
       } else if (e.key === '3') {
         setViewMode('false_color');
+      } else if (e.key === 'b' || e.key === 'B') {
+        setBypass(prev => !prev);
       } else if ((e.metaKey || e.ctrlKey) && e.key === 's') {
         e.preventDefault();
         handleSave();
@@ -292,8 +575,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setExporting(null);
     }
   };
-
-  const stillUrl = getDisplayStillUrl();
 
   return (
     <div
@@ -432,11 +713,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           </button>
         </div>
 
-        {/* Right: Close Button */}
+        {/* Right: Bypass & Close Button */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginRight: '4px' }}>
-            Esc to exit
-          </span>
+          <button
+            onClick={() => setBypass(prev => !prev)}
+            style={{
+              padding: '0.4rem 0.75rem',
+              fontSize: '0.78rem',
+              fontWeight: 700,
+              borderRadius: '6px',
+              border: bypass ? '1px solid #f59e0b' : '1px solid #334155',
+              background: bypass ? 'rgba(245, 158, 11, 0.2)' : '#161b22',
+              color: bypass ? '#fbbf24' : '#94a3b8',
+              cursor: 'pointer'
+            }}
+            title="Toggle Bypass CDL Grading [B]"
+          >
+            {bypass ? '👁️ UN-BYPASS' : '🚫 BYPASS [B]'}
+          </button>
           <button
             onClick={onClose}
             style={{
@@ -471,36 +765,27 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           overflow: 'hidden',
           position: 'relative'
         }}>
-          {/* Main Image Canvas Viewport */}
+          {/* Main WebGL Canvas Viewport */}
           <div style={{
             flex: 1,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            padding: '1.5rem',
+            padding: '1.25rem',
             overflow: 'hidden',
             position: 'relative'
           }}>
-            {stillUrl ? (
-              <img
-                src={stillUrl}
-                alt={clip.name}
-                style={{
-                  maxWidth: '100%',
-                  maxHeight: '100%',
-                  objectFit: 'contain',
-                  display: 'block',
-                  boxShadow: '0 12px 40px rgba(0,0,0,0.9)',
-                  borderRadius: '4px'
-                }}
-              />
-            ) : (
-              <div style={{ color: '#4b5563', textAlign: 'center' }}>
-                <div style={{ fontSize: '48px', marginBottom: '12px' }}>🖼️</div>
-                <div style={{ fontSize: '1rem', fontWeight: 600, color: '#94a3b8' }}>No still image available</div>
-                <div style={{ fontSize: '0.8rem', marginTop: '6px', color: '#64748b' }}>Transcode proxy first to generate still frames</div>
-              </div>
-            )}
+            <canvas
+              ref={canvasRef}
+              style={{
+                maxWidth: '100%',
+                maxHeight: '100%',
+                objectFit: 'contain',
+                display: 'block',
+                boxShadow: '0 16px 48px rgba(0,0,0,0.95)',
+                borderRadius: '4px'
+              }}
+            />
 
             {/* In-Canvas HUD Badge */}
             <div style={{
@@ -520,8 +805,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               boxShadow: '0 4px 16px rgba(0,0,0,0.6)'
             }}>
               <span style={{ fontWeight: 700, color: viewMode === 'false_color' ? '#fbbf24' : '#38bdf8' }}>
-                {viewMode === 'lut1' ? '🎬 Production Look (LUT 1)' : viewMode === 'log' ? '📷 Camera Log RAW Frame' : '⚡ 15-Zone Stop False Color'}
+                {viewMode === 'lut1' ? '🎬 Production Look (LUT 1 + CDL Live)' : viewMode === 'log' ? '📷 Camera Log RAW Frame' : '⚡ 15-Zone Stop False Color (Live EV)'}
               </span>
+              {bypass && (
+                <span style={{ color: '#f59e0b', fontWeight: 800, fontSize: '0.7rem', background: 'rgba(245, 158, 11, 0.2)', padding: '1px 6px', borderRadius: '3px' }}>
+                  BYPASSED
+                </span>
+              )}
             </div>
           </div>
 
@@ -835,7 +1125,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           )}
           {!saveResult && !exportResult && (
             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              Keyboard shortcuts: <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>1</kbd> LUT1 · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>2</kbd> LOG · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>3</kbd> False Color · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>Esc</kbd> Close
+              Keyboard shortcuts: <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>1</kbd> LUT1 · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>2</kbd> LOG · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>3</kbd> False Color · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>B</kbd> Bypass · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>Esc</kbd> Close
             </span>
           )}
         </div>
