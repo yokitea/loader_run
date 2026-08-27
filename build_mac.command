@@ -13,9 +13,12 @@ cd "$(dirname "$0")"
 
 
 export MACOSX_DEPLOYMENT_TARGET=10.15
+export LOADERFLOW_EDITION=PRO
 
-echo "Cleaning previous build artifacts..."
+echo "Cleaning previous build artifacts & studio temp..."
 rm -rf /tmp/loaderflow_work /tmp/loaderflow_dist /tmp/loaderflow_staging /tmp/loaderflow_dmg_staging
+rm -rf ~/Library/Caches/pywebview
+rm -f EDITION_STUDIO
 
 python3 build.py
 
