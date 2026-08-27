@@ -1244,7 +1244,7 @@ def run_ingest(job_id: str, src_dirs: list, dest_dirs: list, ingest_type: str, c
                 dest_entry["ingest_log"] = []
 
             if status_lower == "verified_log":
-                checksum_str = str(file_percent) if file_percent else "OK"
+                checksum_str = str(percent) if percent else "OK"
                 if not any(item.get("file") == filename for item in dest_entry["ingest_log"]):
                     dest_entry["ingest_log"].append({
                         "file": filename,
