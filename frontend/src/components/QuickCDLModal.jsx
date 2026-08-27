@@ -23,7 +23,7 @@ const LOG_FORMAT_INDEX = {
   'canon_clog3': 6,
 };
 
-// ─── WebGL Shaders for 60fps Real-Time ASC CDL, Primaries & False Color ───
+// ─── WebGL Shaders for 60fps Real-Time ASC CDL, Primaries, Zebra, Blue Only, & Monochrome ───
 const VS_SOURCE = `
 attribute vec2 a_position;
 attribute vec2 a_texCoord;
@@ -54,9 +54,13 @@ uniform vec3 u_offset;        // Lift
 uniform vec3 u_power;         // Gamma
 uniform float u_saturation;   // Global Saturation
 
-uniform int u_viewMode;       // 0: Normal CDL, 1: LOG, 2: False Color
+// Monitor Assists
+// 0: Look, 1: LOG, 2: False Color, 3: Zebra, 4: Blue Only, 5: Monochrome
+uniform int u_viewMode;
 uniform int u_logFormat;
 uniform int u_bypass;
+uniform float u_zebraMin;     // e.g. 0.95 (Highlights) or 0.68 (Skin)
+uniform float u_zebraMax;     // e.g. 1.05 (Highlights) or 0.76 (Skin)
 
 float decodeLog(float v, int fmt) {
     v = clamp(v, 0.0, 1.0);
@@ -155,14 +159,34 @@ void main() {
         }
     }
 
+    float luma = 0.2126 * cdl.r + 0.7152 * cdl.g + 0.0722 * cdl.b;
+
     if (u_viewMode == 2) {
-        // Stop-Based False Color View
-        float luma = 0.2126 * cdl.r + 0.7152 * cdl.g + 0.0722 * cdl.b;
+        // ⚡ Stop-Based False Color View
         float lin = decodeLog(luma, u_logFormat);
         float ev = (lin <= 0.00001) ? -12.0 : (log2(lin / 0.18));
         vec3 fc = getFalseColor(ev);
         gl_FragColor = vec4(fc, 1.0);
+    } else if (u_viewMode == 3) {
+        // 🦓 Zebra Stripes Overlay (45-degree diagonal pattern)
+        if (luma >= u_zebraMin && luma <= u_zebraMax) {
+            float stripe = sin((gl_FragCoord.x + gl_FragCoord.y) * 0.45);
+            if (stripe > 0.0) {
+                gl_FragColor = vec4(1.0, 1.0, 1.0, 1.0);
+            } else {
+                gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+            }
+        } else {
+            gl_FragColor = vec4(cdl * 0.85, 1.0);
+        }
+    } else if (u_viewMode == 4) {
+        // 💙 Blue Only Monitor Mode
+        gl_FragColor = vec4(cdl.b, cdl.b, cdl.b, 1.0);
+    } else if (u_viewMode == 5) {
+        // ⬛ Monochrome / Grayscale Luma Mode
+        gl_FragColor = vec4(luma, luma, luma, 1.0);
     } else {
+        // Standard Graded / Log RGB Output
         gl_FragColor = vec4(cdl, 1.0);
     }
 }
@@ -173,15 +197,10 @@ function ColorWheel({ label, color, rgb, master, minMaster, maxMaster, stepMaste
   const wheelRef = useRef(null);
   const isDragging = useRef(false);
 
-  // Convert RGB relative balance to X, Y coordinates inside the wheel
-  // Center is [0, 0], R is top-left, G is top-right, B is bottom
   const r = rgb[0] - 1.0;
   const g = rgb[1] - 1.0;
   const b = rgb[2] - 1.0;
 
-  // Projection of RGB onto 2D plane:
-  // X = (G - R) * 0.866
-  // Y = B - (R + G) * 0.5
   const posX = Math.max(-1, Math.min(1, (g - r) * 1.8));
   const posY = Math.max(-1, Math.min(1, (b - (r + g) * 0.5) * 1.8));
 
@@ -214,11 +233,7 @@ function ColorWheel({ label, color, rgb, master, minMaster, maxMaster, stepMaste
       dy /= dist;
     }
 
-    // Convert (dx, dy) back to RGB tint shifts
-    // Angle in radians:
-    const angle = Math.atan2(dy, dx);
-    const intensity = Math.min(1.0, dist) * 0.35; // Maximum tint shift
-
+    const intensity = Math.min(1.0, dist) * 0.35;
     const shiftR = -dx * 0.5 - dy * 0.5;
     const shiftG =  dx * 0.5 - dy * 0.5;
     const shiftB =  dy * 0.8;
@@ -274,11 +289,8 @@ function ColorWheel({ label, color, rgb, master, minMaster, maxMaster, stepMaste
           marginBottom: '8px'
         }}
       >
-        {/* Crosshair guidelines */}
         <div style={{ position: 'absolute', top: '50%', left: '15%', right: '15%', height: '1px', background: 'rgba(255,255,255,0.15)', pointerEvents: 'none' }} />
         <div style={{ position: 'absolute', left: '50%', top: '15%', bottom: '15%', width: '1px', background: 'rgba(255,255,255,0.15)', pointerEvents: 'none' }} />
-
-        {/* Center Origin Dot */}
         <div style={{ position: 'absolute', top: '50%', left: '50%', width: '4px', height: '4px', background: 'rgba(255,255,255,0.3)', borderRadius: '50%', transform: 'translate(-50%, -50%)', pointerEvents: 'none' }} />
 
         {/* Draggable Puck Indicator */}
@@ -394,9 +406,12 @@ function PrimarySlider({ label, value, min, max, step, defaultValue = 0, unit = 
 }
 
 export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
-  // ─── View mode: 'lut1' | 'log' | 'false_color' ───
+  // ─── View mode: 'lut1' | 'log' | 'false_color' | 'zebra' | 'blue_only' | 'mono' ───
   const [viewMode, setViewMode] = useState('lut1');
   const [bypass, setBypass] = useState(false);
+
+  // ─── Zebra Mode: 'highlights' (>=95%) | 'skin' (68-76%) | 'gray' (38-44%) ───
+  const [zebraMode, setZebraMode] = useState('highlights');
 
   // ─── Grading Panel Sub-Tab: 'wheels' | 'primaries' | 'numbers' ───
   const [gradeTab, setGradeTab] = useState('wheels');
@@ -621,14 +636,32 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     gl.uniform3f(gl.getUniformLocation(program, 'u_power'), power[0], power[1], power[2]);
     gl.uniform1f(gl.getUniformLocation(program, 'u_saturation'), saturation);
 
-    gl.uniform1i(gl.getUniformLocation(program, 'u_viewMode'), viewMode === 'false_color' ? 2 : (viewMode === 'log' ? 1 : 0));
+    // View Mode mapping: 0: Look, 1: LOG, 2: False Color, 3: Zebra, 4: Blue Only, 5: Monochrome
+    let modeCode = 0;
+    if (viewMode === 'log') modeCode = 1;
+    else if (viewMode === 'false_color') modeCode = 2;
+    else if (viewMode === 'zebra') modeCode = 3;
+    else if (viewMode === 'blue_only') modeCode = 4;
+    else if (viewMode === 'mono') modeCode = 5;
+
+    gl.uniform1i(gl.getUniformLocation(program, 'u_viewMode'), modeCode);
     gl.uniform1i(gl.getUniformLocation(program, 'u_logFormat'), LOG_FORMAT_INDEX[logFormat] ?? 2);
     gl.uniform1i(gl.getUniformLocation(program, 'u_bypass'), bypass ? 1 : 0);
+
+    // Zebra thresholds
+    let zMin = 0.95, zMax = 1.05;
+    if (zebraMode === 'skin') {
+      zMin = 0.68; zMax = 0.76;
+    } else if (zebraMode === 'gray') {
+      zMin = 0.38; zMax = 0.44;
+    }
+    gl.uniform1f(gl.getUniformLocation(program, 'u_zebraMin'), zMin);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_zebraMax'), zMax);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, logFormat, bypass]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass]);
 
   // ─── Load Image onto WebGL Texture ───
   useEffect(() => {
@@ -665,7 +698,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   useEffect(() => {
     renderWebGL();
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, logFormat, bypass, renderWebGL]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, renderWebGL]);
 
   // ─── Keyboard Navigation ───
   useEffect(() => {
@@ -681,6 +714,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         setViewMode('log');
       } else if (e.key === '3') {
         setViewMode('false_color');
+      } else if (e.key === '4') {
+        setViewMode('zebra');
+      } else if (e.key === '5') {
+        setViewMode('blue_only');
+      } else if (e.key === '6') {
+        setViewMode('mono');
       } else if (e.key === 'b' || e.key === 'B') {
         setBypass(prev => !prev);
       } else if ((e.metaKey || e.ctrlKey) && e.key === 's') {
@@ -837,7 +876,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       {/* ─── Top Control Bar ─── */}
       <div
         style={{
-          padding: '0.75rem 1.5rem',
+          padding: '0.65rem 1.5rem',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -862,7 +901,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           </div>
 
           <span style={{
-            fontSize: '0.95rem',
+            fontSize: '0.92rem',
             fontWeight: 700,
             color: '#f8fafc',
             whiteSpace: 'nowrap',
@@ -874,44 +913,45 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
           <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
             {clip.camera_model && (
-              <span style={{ fontSize: '0.7rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
+              <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
                 {clip.camera_model}
               </span>
             )}
             {clip.resolution && (
-              <span style={{ fontSize: '0.7rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
+              <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
                 {clip.resolution}
               </span>
             )}
             {clip.fps_str && (
-              <span style={{ fontSize: '0.7rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
+              <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
                 {clip.fps_str} fps
               </span>
             )}
             {clip.card && (
-              <span style={{ fontSize: '0.7rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(56, 189, 248, 0.15)', border: '1px solid rgba(56, 189, 248, 0.4)', color: '#38bdf8', fontWeight: 700 }}>
+              <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(56, 189, 248, 0.15)', border: '1px solid rgba(56, 189, 248, 0.4)', color: '#38bdf8', fontWeight: 700 }}>
                 {clip.card}
               </span>
             )}
           </div>
         </div>
 
-        {/* Center: View Switcher Tabs */}
+        {/* Center: View Switcher Tabs (LUT1 / LOG / FALSE COLOR / ZEBRA / BLUE ONLY / MONO) */}
         <div style={{
           display: 'flex',
           background: '#12151b',
           padding: '3px',
           borderRadius: '8px',
           border: '1px solid var(--border-color)',
-          gap: '4px'
+          gap: '3px',
+          alignItems: 'center'
         }}>
           <button
             onClick={() => setViewMode('lut1')}
             style={{
-              padding: '6px 16px',
-              fontSize: '0.8rem',
+              padding: '5px 12px',
+              fontSize: '0.75rem',
               fontWeight: 700,
-              borderRadius: '6px',
+              borderRadius: '5px',
               border: 'none',
               cursor: 'pointer',
               background: viewMode === 'lut1' ? 'var(--accent)' : 'transparent',
@@ -919,15 +959,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               transition: 'all 0.15s'
             }}
           >
-            🎬 LUT 1 <span style={{ opacity: 0.6, fontSize: '0.7rem' }}>[1]</span>
+            🎬 LUT 1 <span style={{ opacity: 0.6, fontSize: '0.65rem' }}>[1]</span>
           </button>
           <button
             onClick={() => setViewMode('log')}
             style={{
-              padding: '6px 16px',
-              fontSize: '0.8rem',
+              padding: '5px 12px',
+              fontSize: '0.75rem',
               fontWeight: 700,
-              borderRadius: '6px',
+              borderRadius: '5px',
               border: 'none',
               cursor: 'pointer',
               background: viewMode === 'log' ? 'var(--accent)' : 'transparent',
@@ -935,24 +975,74 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               transition: 'all 0.15s'
             }}
           >
-            📷 LOG RAW <span style={{ opacity: 0.6, fontSize: '0.7rem' }}>[2]</span>
+            📷 LOG <span style={{ opacity: 0.6, fontSize: '0.65rem' }}>[2]</span>
           </button>
           <button
             onClick={() => setViewMode('false_color')}
             style={{
-              padding: '6px 16px',
-              fontSize: '0.8rem',
+              padding: '5px 12px',
+              fontSize: '0.75rem',
               fontWeight: 800,
-              borderRadius: '6px',
+              borderRadius: '5px',
               border: 'none',
               cursor: 'pointer',
               background: viewMode === 'false_color' ? 'linear-gradient(135deg, #f59e0b, #d97706)' : 'transparent',
               color: viewMode === 'false_color' ? '#000' : 'var(--text-muted)',
-              boxShadow: viewMode === 'false_color' ? '0 0 14px rgba(245, 158, 11, 0.4)' : 'none',
+              boxShadow: viewMode === 'false_color' ? '0 0 10px rgba(245, 158, 11, 0.4)' : 'none',
               transition: 'all 0.15s'
             }}
           >
-            ⚡ STOP FALSE COLOR <span style={{ opacity: 0.7, fontSize: '0.7rem' }}>[3]</span>
+            ⚡ FALSE COLOR <span style={{ opacity: 0.7, fontSize: '0.65rem' }}>[3]</span>
+          </button>
+          <button
+            onClick={() => setViewMode('zebra')}
+            style={{
+              padding: '5px 12px',
+              fontSize: '0.75rem',
+              fontWeight: 800,
+              borderRadius: '5px',
+              border: 'none',
+              cursor: 'pointer',
+              background: viewMode === 'zebra' ? 'linear-gradient(135deg, #ec4899, #be185d)' : 'transparent',
+              color: viewMode === 'zebra' ? '#fff' : 'var(--text-muted)',
+              boxShadow: viewMode === 'zebra' ? '0 0 10px rgba(236, 72, 153, 0.4)' : 'none',
+              transition: 'all 0.15s'
+            }}
+          >
+            🦓 ZEBRA <span style={{ opacity: 0.7, fontSize: '0.65rem' }}>[4]</span>
+          </button>
+          <button
+            onClick={() => setViewMode('blue_only')}
+            style={{
+              padding: '5px 12px',
+              fontSize: '0.75rem',
+              fontWeight: 800,
+              borderRadius: '5px',
+              border: 'none',
+              cursor: 'pointer',
+              background: viewMode === 'blue_only' ? 'linear-gradient(135deg, #3b82f6, #1d4ed8)' : 'transparent',
+              color: viewMode === 'blue_only' ? '#fff' : 'var(--text-muted)',
+              boxShadow: viewMode === 'blue_only' ? '0 0 10px rgba(59, 130, 246, 0.4)' : 'none',
+              transition: 'all 0.15s'
+            }}
+          >
+            💙 BLUE ONLY <span style={{ opacity: 0.7, fontSize: '0.65rem' }}>[5]</span>
+          </button>
+          <button
+            onClick={() => setViewMode('mono')}
+            style={{
+              padding: '5px 12px',
+              fontSize: '0.75rem',
+              fontWeight: 800,
+              borderRadius: '5px',
+              border: 'none',
+              cursor: 'pointer',
+              background: viewMode === 'mono' ? '#475569' : 'transparent',
+              color: viewMode === 'mono' ? '#fff' : 'var(--text-muted)',
+              transition: 'all 0.15s'
+            }}
+          >
+            ⬛ MONO <span style={{ opacity: 0.7, fontSize: '0.65rem' }}>[6]</span>
           </button>
         </div>
 
@@ -1047,8 +1137,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               gap: '8px',
               boxShadow: '0 4px 16px rgba(0,0,0,0.6)'
             }}>
-              <span style={{ fontWeight: 700, color: viewMode === 'false_color' ? '#fbbf24' : '#38bdf8' }}>
-                {viewMode === 'lut1' ? '🎬 Production Look (LUT 1 + Primary Grade)' : viewMode === 'log' ? '📷 Camera Log RAW Frame' : '⚡ 15-Zone Stop False Color (Live EV)'}
+              <span style={{
+                fontWeight: 700,
+                color: viewMode === 'false_color' ? '#fbbf24' :
+                       viewMode === 'zebra' ? '#f472b6' :
+                       viewMode === 'blue_only' ? '#60a5fa' :
+                       viewMode === 'mono' ? '#e2e8f0' : '#38bdf8'
+              }}>
+                {viewMode === 'lut1' ? '🎬 Production Look (LUT 1 + Primary Grade)' :
+                 viewMode === 'log' ? '📷 Camera Log RAW Frame' :
+                 viewMode === 'false_color' ? '⚡ 15-Zone Stop False Color (Live EV)' :
+                 viewMode === 'zebra' ? `🦓 Zebra Stripes (${zebraMode === 'highlights' ? '≥ 95% Highlights' : zebraMode === 'skin' ? '68-76% Skin Tone' : '38-44% 18% Gray'})` :
+                 viewMode === 'blue_only' ? '💙 Blue Only Broadcast Chroma Mode' :
+                 '⬛ Monochrome / Grayscale Luma Value Mode'}
               </span>
               {bypass && (
                 <span style={{ color: '#f59e0b', fontWeight: 800, fontSize: '0.7rem', background: 'rgba(245, 158, 11, 0.2)', padding: '1px 6px', borderRadius: '3px' }}>
@@ -1056,6 +1157,46 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 </span>
               )}
             </div>
+
+            {/* In-Canvas Zebra Mode Switcher when Zebra is active */}
+            {viewMode === 'zebra' && (
+              <div style={{
+                position: 'absolute',
+                top: '1.25rem',
+                right: '1.25rem',
+                background: 'rgba(18, 21, 27, 0.9)',
+                border: '1px solid rgba(236, 72, 153, 0.4)',
+                backdropFilter: 'blur(8px)',
+                borderRadius: '6px',
+                padding: '4px',
+                display: 'flex',
+                gap: '4px',
+                boxShadow: '0 4px 16px rgba(0,0,0,0.6)'
+              }}>
+                {[
+                  { id: 'highlights', label: '≥95% Clipping' },
+                  { id: 'skin',       label: '70% Skin Tone' },
+                  { id: 'gray',       label: '40% Gray Card' },
+                ].map(z => (
+                  <button
+                    key={z.id}
+                    onClick={() => setZebraMode(z.id)}
+                    style={{
+                      padding: '3px 8px',
+                      fontSize: '0.7rem',
+                      fontWeight: 700,
+                      borderRadius: '4px',
+                      border: 'none',
+                      cursor: 'pointer',
+                      background: zebraMode === z.id ? '#ec4899' : 'transparent',
+                      color: zebraMode === z.id ? '#fff' : '#94a3b8'
+                    }}
+                  >
+                    {z.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* ─── Bottom EV Telemetry Panel ─── */}
@@ -1605,7 +1746,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           )}
           {!saveResult && !exportResult && (
             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              Shortcuts: <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>1</kbd> LUT1 · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>2</kbd> LOG · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>3</kbd> False Color · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>B</kbd> Bypass · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>Esc</kbd> Close
+              Shortcuts: <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>1</kbd> LUT1 · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>2</kbd> LOG · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>3</kbd> False Color · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>4</kbd> Zebra · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>5</kbd> Blue · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>6</kbd> Mono · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>B</kbd> Bypass
             </span>
           )}
         </div>
