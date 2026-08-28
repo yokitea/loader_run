@@ -222,6 +222,7 @@ def detect_edition_at_launch() -> str:
     """
     Single source of truth for edition detection at app launch.
     Priority order:
+    0. CLI argument: --studio / studio or --pro / pro
     1. LOADERFLOW_EDITION env var already set (explicit override)
     2. Frozen exe: executable name contains 'Studio'
     3. Frozen exe: native/decklink sub-dir present in _MEIPASS
@@ -230,12 +231,21 @@ def detect_edition_at_launch() -> str:
        → use a sentinel file EDITION_STUDIO in project root
     5. Default: PRO
     """
-    # 0) Explicit env override (set before launch)
+    # 0) CLI Argument override (e.g. python3 start_app.py --studio or python3 start_app.py studio)
+    args = [a.lower().strip() for a in sys.argv[1:]]
+    if any(a in ('--studio', 'studio', '-studio', '-s') for a in args):
+        os.environ['LOADERFLOW_EDITION'] = 'STUDIO'
+        return 'STUDIO'
+    if any(a in ('--pro', 'pro', '-pro', '-p') for a in args):
+        os.environ['LOADERFLOW_EDITION'] = 'PRO'
+        return 'PRO'
+
+    # 1) Explicit env override (set before launch)
     env_ed = os.environ.get('LOADERFLOW_EDITION', '').upper().strip()
     if env_ed in ('STUDIO', 'PRO'):
         return env_ed
 
-    # 1) Frozen PyInstaller: check executable name
+    # 2) Frozen PyInstaller: check executable name
     if getattr(sys, 'frozen', False):
         exe = os.path.basename(sys.executable) or ''
         # PyInstaller exe name mirrors spec 'name' field: 'LoaderFlow Studio' vs 'LoaderFlow'
@@ -248,13 +258,13 @@ def detect_edition_at_launch() -> str:
         # If exe is just 'LoaderFlow' (no Studio in name) and no decklink → PRO
         return 'PRO'
 
-    # 2) Dev mode: check for sentinel file EDITION_STUDIO placed by build script
+    # 3) Dev mode: check for sentinel file EDITION_STUDIO placed by build script
     base = os.path.dirname(os.path.abspath(__file__))
     sentinel = os.path.join(base, 'EDITION_STUDIO')
     if os.path.exists(sentinel):
         return 'STUDIO'
 
-    # 3) Default dev mode = PRO (Studio dev must set LOADERFLOW_EDITION=STUDIO or have sentinel)
+    # 4) Default dev mode = PRO (Studio dev: pass --studio or set LOADERFLOW_EDITION=STUDIO)
     return 'PRO'
 
 
