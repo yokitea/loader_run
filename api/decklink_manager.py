@@ -153,9 +153,9 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
 
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning"]
 
-    # Fast seek SEBELUM -i untuk instan start (<5ms)
+    # Frame-accurate seek
     if req.start_time and req.start_time > 0:
-        cmd += ["-ss", f"{req.start_time:.3f}"]
+        cmd += ["-ss", f"{req.start_time:.3f}", "-accurate_seek"]
 
     # Hardware acceleration di macOS (VideoToolbox)
     if sys.platform == "darwin":
