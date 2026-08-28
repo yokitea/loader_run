@@ -2102,7 +2102,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           device_index: selectedDeckLinkIndex,
           display_mode: selectedDeckLinkMode,
           // Kirim video_path jika ada proxy — ini memicu FFmpeg native mode
-          video_path: absVideoPath || null,
+          video_path: videoPath || null,
           loop: isLooping,
           start_time: currentPos,
           is_paused: !isCurrentlyPlaying,
