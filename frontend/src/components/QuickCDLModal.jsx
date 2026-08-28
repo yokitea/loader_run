@@ -2219,6 +2219,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
           renderWebGL();
           setCurrentTime(video.currentTime);
+          if (deckLinkActive) {
+            pushFrameToDeckLink(false);
+          }
         }
       }
 
@@ -2245,42 +2248,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [renderWebGL]);
+  }, [renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
   useEffect(() => {
     renderWebGL();
     if (deckLinkActive) {
-      if (!videoRef.current || videoRef.current.paused) {
-        // Jika sedang pause (still frame), langsung push frame ter-update ke DeckLink secara instan (<1ms)
-        pushFrameToDeckLink(true);
-      } else {
-        // Jika sedang play (live video), hot-reload grade di FFmpeg native playback pipeline
-        if (gradeDebounceRef.current) clearTimeout(gradeDebounceRef.current);
-        gradeDebounceRef.current = setTimeout(() => {
-          const video = videoRef.current;
-          fetch(`${API}/api/decklink/update_grade`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              time: video ? video.currentTime : 0,
-              cdl_slope: slope,
-              cdl_offset: offset,
-              cdl_power: power,
-              lut_path: (customLutEnabled && customLutPath) ? resolveAbsPath(customLutPath) : '',
-              lut_mix: customLutMix
-            })
-          }).catch(() => {});
-        }, 120);
-      }
+      pushFrameToDeckLink(true);
     }
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, customLutPath, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
-  // ─── DeckLink CDL/LUT Watcher — TIDAK DIPERLUKAN dalam mode WebSocket Push ─────
-  // Karena: pushFrameToDeckLink membaca langsung dari WebGL canvas yang sudah ter-CDL.
-  // Setiap kali renderWebGL() jalan (dipicu oleh perubahan CDL/LUT), frame baru otomatis
-  // ter-push ke engine. Tidak ada FFmpeg restart, tidak ada race condition.
-
-  // ─── Transport Controls & Shortcuts (Resolume-Grade Native Hardware Playback) ───
+  // ─── Transport Controls & Shortcuts (WebGL2 Async PBO Realtime Pipeline) ───
   const togglePlayPause = () => {
     const video = videoRef.current;
     if (!hasVideo || !video) {
@@ -2289,25 +2266,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       return;
     }
     if (video.paused) {
-      const activeVideoPath = videoPath;
       video.play().then(() => {
         setIsPlaying(true);
-        if (deckLinkActive && activeVideoPath) {
-          fetch(`${API}/api/decklink/play`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              video_path: activeVideoPath,
-              time: video.currentTime,
-              loop: isLooping,
-              cdl_slope: slope,
-              cdl_offset: offset,
-              cdl_power: power,
-              lut_path: (customLutEnabled && customLutPath) ? resolveAbsPath(customLutPath) : '',
-              lut_mix: customLutMix
-            })
-          }).catch(() => {});
-        }
       }).catch((e) => {
         setPlaybackToast(`⚠️ Video play error: ${e.message}`);
         setTimeout(() => setPlaybackToast(null), 3000);
@@ -2317,11 +2277,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setIsPlaying(false);
       setScopeTrigger(prev => prev + 1);
       if (deckLinkActive) {
-        fetch(`${API}/api/decklink/pause`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ time: video.currentTime })
-        }).catch(() => {});
         setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
       }
     }
