@@ -2131,11 +2131,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         const isCurrentlyPlaying = videoRef.current && !videoRef.current.paused;
         const currentPos = videoRef.current ? videoRef.current.currentTime : 0;
 
+        const activeStill = (isRawOrLog ? (getLogStillPath() || getStillPath()) : getStillPath()) || null;
         const payload = {
           device_index: selectedDeckLinkIndex,
           display_mode: selectedDeckLinkMode,
           // Kirim video_path jika ada proxy — ini memicu FFmpeg native mode
           video_path: videoPath || null,
+          still_path: activeStill,
           loop: isLooping,
           start_time: currentPos,
           is_paused: !isCurrentlyPlaying,
@@ -2363,6 +2365,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       const video = videoRef.current;
       const currentTime = video ? video.currentTime : 0;
       const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
+      const activeStill = (isRawOrLog ? (getLogStillPath() || getStillPath()) : getStillPath()) || null;
       try {
         await fetch(`${API}/api/decklink/update_grade`, {
           method: 'POST',
@@ -2383,6 +2386,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             cdl_saturation: saturation,
             lut_path: absLut,
             lut_mix: customLutMix,
+            still_path: activeStill,
             time: currentTime,
           })
         });
@@ -2404,6 +2408,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       return;
     }
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
+    const activeStill = (isRawOrLog ? (getLogStillPath() || getStillPath()) : getStillPath()) || null;
     if (video.paused) {
       video.play().then(() => {
         setIsPlaying(true);
@@ -2415,6 +2420,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             body: JSON.stringify({
               time: video.currentTime,
               video_path: videoPath,
+              still_path: activeStill,
               loop: isLooping,
               view_mode: viewMode,
               bypass: bypass,
@@ -2447,7 +2453,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         fetch(`${API}/api/decklink/pause`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ time: video.currentTime })
+          body: JSON.stringify({ time: video.currentTime, still_path: activeStill })
         }).catch(() => {});
       } else if (deckLinkActive) {
         setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);

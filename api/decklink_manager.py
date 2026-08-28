@@ -44,6 +44,7 @@ class StartDeckLinkRequest(BaseModel):
     display_mode: str = "1080p25"
     # FFmpeg-native mode: langsung baca file ini dari disk
     video_path: Optional[str] = None
+    still_path: Optional[str] = None
     # Top-bar display modes & assists: 'lut1' | 'log' | 'false_color' | 'zebra' | 'blue_only' | 'mono'
     view_mode: Optional[str] = "lut1"
     bypass: Optional[bool] = False
@@ -77,6 +78,7 @@ class DeckLinkState:
         self.is_paused: bool = False
         self.lock = threading.Lock()
         self.video_path: Optional[str] = None
+        self.still_path: Optional[str] = None
         self.loop: bool = True
         self._pipe_thread: Optional[threading.Thread] = None
         # Stop event untuk setiap pipe thread — mencegah race condition
@@ -88,7 +90,6 @@ class DeckLinkState:
         self.bypass: bool = False
         self.zebra_mode: str = "highlights"
         self.log_format: str = "sony_slog3"
-        # Primary & CDL/LUT state
         self.exposure: float = 0.0
         self.contrast: float = 1.0
         self.pivot: float = 0.18
@@ -223,7 +224,52 @@ def _get_or_create_zebra_stripes_png() -> str:
             img.save(pattern_path)
         except Exception as e:
             logger.warning(f"[DeckLink] Failed to create zebra stripes PNG: {e}")
-    return pattern_path
+def _sanitize_lut_for_ffmpeg(lut_path: str) -> str:
+    """
+    Sanitasi file .cube agar 100% kompatibel dengan parser FFmpeg vf_lut3d.
+    Menghapus header non-standar DaVinci Resolve (seperti LUT_3D_INPUT_RANGE)
+    dan menormalkan line endings CRLF -> LF.
+    """
+    if not lut_path or not os.path.exists(lut_path):
+        return lut_path
+    
+    tmp_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "oc_temp", "sanitized_luts")
+    os.makedirs(tmp_dir, exist_ok=True)
+    
+    try:
+        mtime = os.path.getmtime(lut_path)
+        import hashlib
+        h = hashlib.md5(f"{lut_path}_{mtime}".encode()).hexdigest()
+        clean_path = os.path.join(tmp_dir, f"lut_{h}.cube")
+        
+        if os.path.exists(clean_path) and os.path.getsize(clean_path) > 100:
+            return clean_path
+        
+        with open(lut_path, 'r', encoding='utf-8', errors='ignore') as f:
+            content = f.read()
+        
+        # Cek apakah butuh sanitasi (DaVinci Resolve keywords atau CRLF)
+        needs_clean = ('INPUT_RANGE' in content or 'OUTPUT_RANGE' in content or '\r\n' in content)
+        if not needs_clean:
+            return lut_path
+        
+        lines = []
+        for line in content.splitlines():
+            s = line.strip()
+            if not s or s.startswith('#'):
+                continue
+            if 'INPUT_RANGE' in s or 'OUTPUT_RANGE' in s:
+                continue
+            lines.append(s)
+        
+        with open(clean_path, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(lines) + '\n')
+        
+        logger.info(f"[DeckLink] Sanitized 3D LUT for FFmpeg: {os.path.basename(lut_path)} -> {os.path.basename(clean_path)}")
+        return clean_path
+    except Exception as e:
+        logger.warning(f"[DeckLink] Failed to sanitize LUT {lut_path}: {e}")
+        return lut_path
 
 def get_engine_binary() -> str:
     if hasattr(sys, '_MEIPASS'):
@@ -429,7 +475,8 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
         else:
             # Standard Production Look: apply 3D LUT if enabled
             if req.lut_path and os.path.exists(req.lut_path):
-                lut_escaped = req.lut_path.replace("\\", "/").replace(":", "\\:")
+                clean_lut_path = _sanitize_lut_for_ffmpeg(req.lut_path)
+                lut_escaped = clean_lut_path.replace("\\", "/").replace(":", "\\:")
                 if req.lut_mix and req.lut_mix < 1.0:
                     filters.append(f"split[orig][lutinput]")
                     filters.append(f"[lutinput]lut3d='{lut_escaped}'[graded]")
@@ -569,7 +616,19 @@ def _send_single_frame_to_engine(seek_time: float):
     Engine akan langsung me-refresh display dan me-lock/hold frame tersebut di VSYNC hardware.
     Tidak ada proses FFmpeg yang tertinggal berjalan di background.
     """
-    if not state.video_path or not state.engine_proc:
+    if not state.engine_proc:
+        return
+
+    # Prioritaskan still_path jika seek_time == 0.0 (Log Still kualitas master identik 100% dengan WebGL)
+    source_media = None
+    if state.still_path and os.path.exists(state.still_path) and (seek_time == 0.0 or not state.video_path):
+        source_media = state.still_path
+    elif state.video_path and os.path.exists(state.video_path):
+        source_media = state.video_path
+    elif state.still_path and os.path.exists(state.still_path):
+        source_media = state.still_path
+
+    if not source_media:
         return
 
     _stop_ffmpeg_only()
@@ -577,9 +636,10 @@ def _send_single_frame_to_engine(seek_time: float):
     req = StartDeckLinkRequest(
         device_index=state.active_device_index or 0,
         display_mode=state.active_mode or "1080p25",
-        video_path=state.video_path,
+        video_path=source_media,
+        still_path=state.still_path,
         loop=False,
-        start_time=seek_time,
+        start_time=seek_time if source_media == state.video_path else 0.0,
         view_mode=state.view_mode,
         bypass=state.bypass,
         zebra_mode=state.zebra_mode,
@@ -598,7 +658,7 @@ def _send_single_frame_to_engine(seek_time: float):
         bgra_native=state.bgra_native,
     )
 
-    ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req, single_frame=True)
+    ffmpeg_cmd = _build_ffmpeg_cmd(source_media, state.active_mode or "1080p25", req, single_frame=True)
     try:
         proc = subprocess.run(ffmpeg_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2.0)
         expected_size = 1920 * 1080 * 4
@@ -608,7 +668,7 @@ def _send_single_frame_to_engine(seek_time: float):
                 if state.engine_proc and state.engine_proc.stdin:
                     state.engine_proc.stdin.write(raw_frame)
                     state.engine_proc.stdin.flush()
-            logger.info(f"[DeckLink] Single frame rendered at t={seek_time:.3f}s (mode={state.view_mode}, exp={state.exposure})")
+            logger.info(f"[DeckLink] Single frame rendered from '{os.path.basename(source_media)}' at t={seek_time:.3f}s (mode={state.view_mode}, exp={state.exposure})")
     except Exception as e:
         logger.error(f"[DeckLink] Failed to render single frame: {e}")
 
@@ -782,6 +842,7 @@ async def start_decklink_output(req: StartDeckLinkRequest):
             # Mode FFmpeg Native — jalankan FFmpeg dan pipe ke engine
             if is_ffmpeg_native:
                 state.video_path = req.video_path
+                state.still_path = req.still_path
                 state.loop = req.loop
                 state.bgra_native = req.bgra_native
                 # Simpan View Assists, Bypass, & Primary/CDL/LUT ke state
@@ -968,6 +1029,7 @@ async def decklink_update_grade(request: Request):
         if "cdl_saturation" in body: state.cdl_saturation = float(body["cdl_saturation"]) if body["cdl_saturation"] is not None else None
         if "lut_path" in body:       state.lut_path       = body["lut_path"]
         if "lut_mix" in body:        state.lut_mix        = float(body["lut_mix"])
+        if "still_path" in body and body["still_path"]: state.still_path = body["still_path"]
         if "time" in body:           state.last_known_time = float(body["time"])
 
         if state.is_paused:
