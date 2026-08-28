@@ -1390,6 +1390,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const isDeckLinkPushingRef = useRef(false);
   const deckLinkWsRef = useRef(null);
   const deckLinkBufferRef = useRef(null);
+  const deckLinkInFlightRef = useRef(0); // Track un-ACKed frames
   // WebGL2 PBO refs for async GPU→CPU readback (non-blocking)
   const pbo0Ref = useRef(null);
   const pbo1Ref = useRef(null);
@@ -1416,9 +1417,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         deckLinkWsRef.current = ws;
         ws.onopen = () => {
           console.log('[DeckLink] WebSocket stream connected');
+          deckLinkInFlightRef.current = 0; // reset
+        };
+        ws.onmessage = (msg) => {
+          if (msg.data === 'ACK') {
+            deckLinkInFlightRef.current = Math.max(0, deckLinkInFlightRef.current - 1);
+          }
         };
         ws.onclose = () => {
           deckLinkWsRef.current = null;
+          deckLinkInFlightRef.current = 0;
           if (!isDisposed && deckLinkActive) {
             setTimeout(connectDeckLinkWs, 1000);
           }
@@ -1927,7 +1935,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const FRAME_BYTES = 1920 * 1080 * 4;
     const ws = deckLinkWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    if (ws.bufferedAmount > FRAME_BYTES * 2) return; // drop jika buffer congested
+    
+    // Strict ACK-based flow control: max 2 frames in flight
+    // Mencegah akumulasi buffer di network, OS TCP stack, atau Python memory
+    if (deckLinkInFlightRef.current >= 2) return; 
 
     // ─── WebGL2 path: PBO async readback ───
     const hasPBO = !!(gl.PIXEL_PACK_BUFFER); // WebGL2 only
@@ -1962,6 +1973,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, READ_PBO);
         gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, deckLinkBufferRef.current);
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        deckLinkInFlightRef.current++;
         ws.send(deckLinkBufferRef.current.buffer);
       }
       pboReadyRef.current = true;
@@ -1973,6 +1985,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       deckLinkBufferRef.current = new Uint8Array(FRAME_BYTES);
     }
     gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, deckLinkBufferRef.current);
+    deckLinkInFlightRef.current++;
     ws.send(deckLinkBufferRef.current.buffer);
   }, [deckLinkActive]);
 

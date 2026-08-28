@@ -25,6 +25,7 @@ import subprocess
 import threading
 import time
 import logging
+import asyncio
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
@@ -588,8 +589,13 @@ async def decklink_websocket_stream(websocket: WebSocket):
     Frame rate dibatasi sesuai active_mode engine agar tidak flood stdin.
     """
     await websocket.accept()
-    expected_size = 1920 * 1080 * 4
-    last_write_time = 0.0
+    def _write_to_engine(engine, frame_data):
+        try:
+            engine.stdin.write(frame_data)
+            engine.stdin.flush()
+            return True
+        except (BrokenPipeError, OSError):
+            return False
 
     try:
         while True:
@@ -598,25 +604,18 @@ async def decklink_websocket_stream(websocket: WebSocket):
             if not (len(data) == expected_size and state.is_streaming and engine and engine.stdin):
                 continue
 
-            # Flow control: batasi write ke engine sesuai framerate target
-            # Mencegah engine stdin buffer penuh yang menyebabkan lag akumulatif
-            mode = state.active_mode or "1080p25"
-            target_fps = float(_display_mode_to_fps(mode).split('/')[0]) / (
-                float(_display_mode_to_fps(mode).split('/')[1]) if '/' in _display_mode_to_fps(mode) else 1.0
-            )
-            frame_interval = 1.0 / max(target_fps, 1.0)
-
-            now = time.monotonic()
-            elapsed = now - last_write_time
-            if elapsed < frame_interval * 0.85:  # allow 15% tolerance
-                # Frame datang terlalu cepat — drop untuk prevent lag buildup
-                continue
-            last_write_time = now
-
+            # Jalankan write di thread terpisah agar TIDAK memblokir asyncio event loop (Python GIL/Thread)
+            # engine.stdin.write() memblokir jika C++ engine belum membaca data dari pipe (pipe penuh)
+            success = await asyncio.to_thread(_write_to_engine, engine, data)
+            if not success:
+                break
+            
+            # Kirim sinyal ACK (Acknowledgement) ke browser.
+            # Ini adalah inti dari Flow Control: Browser TIDAK akan mengirim frame berikutnya
+            # sampai menerima ACK ini. Backpressure akan merambat dari C++ -> Python -> Browser.
             try:
-                engine.stdin.write(data)
-                engine.stdin.flush()
-            except (BrokenPipeError, OSError):
+                await websocket.send_text("ACK")
+            except Exception:
                 break
     except (WebSocketDisconnect, Exception):
         pass
