@@ -679,6 +679,13 @@ function App() {
     localStorage.setItem('loaderflow_theme', currentTheme);
   }, [currentTheme]);
 
+  // Pro edition is locked to Cinema Dark — set once edition is known
+  useEffect(() => {
+    if (systemEdition && !systemEdition.is_studio) {
+      setCurrentTheme('theme-cinema');
+    }
+  }, [systemEdition]);
+
   const cycleTheme = () => {
     const currentIndex = themesList.findIndex(t => t.id === currentTheme);
     const nextTheme = themesList[(currentIndex + 1) % themesList.length];
