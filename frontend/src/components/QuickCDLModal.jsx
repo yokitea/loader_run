@@ -1949,7 +1949,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     // ─── WebGL2 path: PBO async readback ───
     const hasPBO = !!(gl.PIXEL_PACK_BUFFER); // WebGL2 only
     if (hasPBO) {
-      // Init PBO objects pertama kali
       if (!pbo0Ref.current) {
         pbo0Ref.current = gl.createBuffer();
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo0Ref.current);
@@ -1960,10 +1959,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         gl.bufferData(gl.PIXEL_PACK_BUFFER, FRAME_BYTES, gl.STREAM_READ);
 
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-        if (!deckLinkBuffer0Ref.current) {
-          deckLinkBuffer0Ref.current = new Uint8Array(FRAME_BYTES);
-          deckLinkBuffer1Ref.current = new Uint8Array(FRAME_BYTES);
-        }
+        deckLinkBuffer0Ref.current = new Uint8Array(FRAME_BYTES);
+        deckLinkBuffer1Ref.current = new Uint8Array(FRAME_BYTES);
       }
 
       const WRITE_PBO = pboFlipRef.current ? pbo1Ref.current : pbo0Ref.current;
@@ -1971,27 +1968,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       const TARGET_BUF = pboFlipRef.current ? deckLinkBuffer0Ref.current : deckLinkBuffer1Ref.current;
       pboFlipRef.current = !pboFlipRef.current;
 
-      // Inisiasi async readback frame SEKARANG ke WRITE_PBO (tidak blocking!)
+      // Inisiasi async readback frame SEKARANG ke WRITE_PBO (0ms non-blocking DMA)
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, WRITE_PBO);
       gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, 0);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
 
-      // Baca frame SEBELUMNYA dari READ_PBO (sudah siap — 1 frame latency)
+      // Baca frame SEBELUMNYA dari READ_PBO (sudah siap di GPU memory)
       if (pboReadyRef.current && TARGET_BUF) {
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, READ_PBO);
-        if (!rawPboBufferRef.current) {
-          rawPboBufferRef.current = new Uint8Array(FRAME_BYTES);
-        }
-        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, rawPboBufferRef.current);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, TARGET_BUF);
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-
-        // Flip vertically (bottom-up WebGL -> top-down broadcast)
-        const rowBytes = 1920 * 4;
-        const src = rawPboBufferRef.current;
-        const dst = TARGET_BUF;
-        for (let y = 0; y < 1080; y++) {
-          dst.set(src.subarray((1079 - y) * rowBytes, (1080 - y) * rowBytes), y * rowBytes);
-        }
 
         deckLinkInFlightRef.current++;
         ws.send(TARGET_BUF.buffer);
@@ -2001,15 +1987,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
 
     // ─── WebGL1 fallback: synchronous readPixels ───
-    if (!rawPboBufferRef.current) rawPboBufferRef.current = new Uint8Array(FRAME_BYTES);
     if (!deckLinkBuffer0Ref.current) deckLinkBuffer0Ref.current = new Uint8Array(FRAME_BYTES);
-    gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, rawPboBufferRef.current);
-    const rowBytes = 1920 * 4;
-    const src = rawPboBufferRef.current;
-    const dst = deckLinkBuffer0Ref.current;
-    for (let y = 0; y < 1080; y++) {
-      dst.set(src.subarray((1079 - y) * rowBytes, (1080 - y) * rowBytes), y * rowBytes);
-    }
+    gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, deckLinkBuffer0Ref.current);
     deckLinkInFlightRef.current++;
     ws.send(deckLinkBuffer0Ref.current.buffer);
   }, [deckLinkActive]);
@@ -2296,6 +2275,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
         renderWebGL();
 
+        // 🟢 Push frame to DeckLink SDI continuously during playback locked to target FPS
+        if (deckLinkActive) {
+          const now = performance.now();
+          const frameInterval = selectedDeckLinkMode.includes('24') ? 40
+            : selectedDeckLinkMode.includes('30') ? 32
+            : selectedDeckLinkMode.includes('60') ? 16
+            : 38; // ~25fps (38ms)
+          if (now - lastDeckLinkPushTimeRef.current >= frameInterval) {
+            lastDeckLinkPushTimeRef.current = now;
+            pushFrameToDeckLink();
+          }
+        }
+
         const now = performance.now();
         // Update playback timecode at 10Hz to prevent React thrashing
         if (now - lastTimeUpdate > 100) {
@@ -2341,25 +2333,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       return;
     }
     if (video.paused) {
-      const curTime = Number(video.currentTime) || 0;
       video.play().then(() => {
         setIsPlaying(true);
-        deckLinkPlay(curTime);
       }).catch((e) => {
         setPlaybackToast(`⚠️ Video play error: ${e.message}`);
         setTimeout(() => setPlaybackToast(null), 3000);
       });
     } else {
-      const curTime = Number(video.currentTime) || 0;
       video.pause();
       setIsPlaying(false);
-      deckLinkPause(curTime);
       setScopeTrigger(prev => prev + 1);
-      // DeckLink: push current frame satu kali saat pause agar monitor tidak freeze di frame lama
       if (deckLinkActive) setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 50);
     }
   };
-
 
   const stepFrame = (frames) => {
     const video = videoRef.current;
@@ -2373,7 +2359,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const newTime = Math.max(0, Math.min(video.duration || 100, video.currentTime + (frames / clipFps)));
     video.currentTime = newTime;
     setCurrentTime(newTime);
-    deckLinkSeek(newTime);   // 🔴 Sync frame step ke DeckLink
 
     const gl = glContextRef.current;
     if (gl && glTextureRef.current) {
@@ -2382,6 +2367,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
+      if (deckLinkActive) pushFrameToDeckLink();
     }
   };
 
@@ -2391,10 +2377,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const safeTime = Math.max(0, Math.min(video.duration || 100, seconds));
     video.currentTime = safeTime;
     setCurrentTime(safeTime);
-
-    if (isPlaying) {
-      deckLinkSeek(safeTime);
-    }
 
     const gl = glContextRef.current;
     if (gl && glTextureRef.current) {

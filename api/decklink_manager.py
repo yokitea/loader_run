@@ -417,8 +417,8 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
         _stop_all_procs()
         time.sleep(0.1)
 
-        # Jalankan engine dengan --noflip (standard top-to-bottom video scan lines)
-        cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode, "--noflip"]
+        # Jalankan engine dengan default flip (bottom-up WebGL -> top-down broadcast scanlines)
+        cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode]
         logger.info(f"[DeckLink] Starting engine: {' '.join(cmd_engine)}")
 
         try:
