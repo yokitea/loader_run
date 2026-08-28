@@ -2059,12 +2059,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   const deckLinkPlay = useCallback((time) => {
     if (!deckLinkActive) return;
+    const masterOrProxy = resolveAbsPath(clip?.proxy_path || clip?.ingested_path || clip?.path);
     fetch(`${API}/api/decklink/play`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ time: time ?? 0 })
+      body: JSON.stringify({
+        time: time ?? 0,
+        video_path: masterOrProxy,
+        cdl_slope: slope,
+        cdl_offset: offset,
+        cdl_power: power,
+        lut_path: (customLutEnabled && customLutPath) ? customLutPath : null,
+        lut_mix: customLutMix,
+        exposure: exposure,
+        contrast: contrast
+      })
     }).catch(() => {});
-  }, [deckLinkActive]);
+  }, [deckLinkActive, clip, slope, offset, power, customLutEnabled, customLutPath, customLutMix, exposure, contrast]);
 
   const deckLinkPause = useCallback((time) => {
     if (!deckLinkActive) return;
@@ -2266,20 +2277,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
         renderWebGL();
 
-        // ─── DeckLink SDI Live Push: sinkron dengan RAF draw, throttled ke target FPS ───
-        if (deckLinkActive) {
-          const modeFrameMs = selectedDeckLinkMode.includes('24') ? 41.7
-            : selectedDeckLinkMode.includes('30') ? 33.3
-            : selectedDeckLinkMode.includes('60') ? 16.7
-            : 40.0; // default 25fps
-
-          const now = performance.now();
-          if (now - lastDeckLinkPushTimeRef.current >= modeFrameMs * 0.85) {
-            lastDeckLinkPushTimeRef.current = now;
-            pushFrameToDeckLink();
-          }
-        }
-
         const now = performance.now();
         // Update playback timecode at 10Hz to prevent React thrashing
         if (now - lastTimeUpdate > 100) {
@@ -2287,7 +2284,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           setCurrentTime(video.currentTime);
         }
 
-        // Trigger scopes computation at smooth 20Hz (every 50ms) to free CPU for DeckLink & WebGL
+        // Trigger scopes computation at smooth 20Hz (every 50ms) to free CPU for WebGL
         if (now - lastScopeUpdate > 50) {
           lastScopeUpdate = now;
           setScopeTrigger(prev => prev + 1);
@@ -2301,7 +2298,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       active = false;
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
-  }, [renderWebGL, deckLinkActive, selectedDeckLinkMode, pushFrameToDeckLink]);
+  }, [renderWebGL]);
 
   useEffect(() => {
     renderWebGL();
@@ -2325,13 +2322,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       return;
     }
     if (video.paused) {
-      video.play().then(() => setIsPlaying(true)).catch((e) => {
+      video.play().then(() => {
+        setIsPlaying(true);
+        deckLinkPlay(video.currentTime);
+      }).catch((e) => {
         setPlaybackToast(`⚠️ Video play error: ${e.message}`);
         setTimeout(() => setPlaybackToast(null), 3000);
       });
     } else {
       video.pause();
       setIsPlaying(false);
+      deckLinkPause(video.currentTime);
       setScopeTrigger(prev => prev + 1);
       // DeckLink: push current frame satu kali saat pause agar monitor tidak freeze di frame lama
       if (deckLinkActive) setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 50);

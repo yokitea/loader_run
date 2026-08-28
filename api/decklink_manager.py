@@ -110,13 +110,24 @@ def get_engine_binary() -> str:
     return ENGINE_BIN
 
 def _get_ffmpeg() -> str:
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg:
-        return ffmpeg
-    for cand in ["/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/bin/ffmpeg"]:
-        if os.path.exists(cand):
-            return cand
-    return "ffmpeg"
+    try:
+        from api.config_manager import get_ffmpeg_path
+        return get_ffmpeg_path()
+    except Exception:
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            return ffmpeg
+        repo_root = Path(__file__).resolve().parent.parent
+        for cand in [
+            repo_root / "ffmpeg" / "bin" / "ffmpeg",
+            repo_root / "ffmpeg" / "ffmpeg",
+            Path("/usr/local/bin/ffmpeg"),
+            Path("/opt/homebrew/bin/ffmpeg"),
+            Path("/usr/bin/ffmpeg")
+        ]:
+            if cand.exists():
+                return str(cand)
+        return "ffmpeg"
 
 def _display_mode_to_fps(mode: str) -> str:
     """Map display mode string ke ffmpeg framerate."""
@@ -140,19 +151,20 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     fps = _display_mode_to_fps(display_mode)
     ffmpeg = _get_ffmpeg()
 
-    # Base command with -re for native framerate throttle
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning"]
+
+    # Fast seek SEBELUM -i untuk instan start (<5ms)
+    if req.start_time and req.start_time > 0:
+        cmd += ["-ss", f"{req.start_time:.3f}"]
+
+    # Hardware acceleration di macOS (VideoToolbox)
+    if sys.platform == "darwin":
+        cmd += ["-hwaccel", "videotoolbox"]
+
     if req.loop:
-        # stream_loop -1 with -re after loop flag for native rate
-        cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning",
-               "-stream_loop", "-1"]
-        if req.start_time and req.start_time > 0:
-            cmd += ["-ss", str(req.start_time)]
-        cmd += ["-re", "-i", video_path]
-    else:
-        cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning"]
-        if req.start_time and req.start_time > 0:
-            cmd += ["-ss", str(req.start_time)]
-        cmd += ["-re", "-i", video_path]
+        cmd += ["-stream_loop", "-1"]
+
+    cmd += ["-re", "-i", video_path]
 
     # Build filtergraph
     filters = []
@@ -167,7 +179,6 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     if req.cdl_slope and req.cdl_offset and req.cdl_power:
         rs, gs, bs = req.cdl_slope
         ro, go, bo = req.cdl_offset
-        rp, gp, bp = req.cdl_power
         filters.append(
             f"colorchannelmixer={rs}:0:0:0:{ro}:"
             f"0:{gs}:0:0:{go}:"
@@ -533,20 +544,32 @@ async def decklink_pause(request: Request):
 @router.post("/play")
 async def decklink_play(request: Request):
     """
-    Play: restart FFmpeg dari posisi yang dikirim frontend.
+    Play: mulai atau restart FFmpeg dari posisi yang dikirim frontend.
     """
     body = await request.json()
     start_time = float(body.get("time", state.last_known_time))
+    video_path = body.get("video_path")
 
     with state.lock:
         if not state.is_streaming or not state.engine_proc:
             return {"ok": False, "error": "Not streaming"}
+
+        if video_path and os.path.exists(video_path):
+            state.video_path = video_path
+
+        if "cdl_slope" in body and body["cdl_slope"]:   state.cdl_slope  = body["cdl_slope"]
+        if "cdl_offset" in body and body["cdl_offset"]:  state.cdl_offset = body["cdl_offset"]
+        if "cdl_power" in body and body["cdl_power"]:   state.cdl_power  = body["cdl_power"]
+        if "lut_path" in body:                           state.lut_path   = body["lut_path"]
+        if "lut_mix" in body and body["lut_mix"] is not None: state.lut_mix = float(body["lut_mix"])
+
         if not state.video_path:
-            return {"ok": False, "error": "Not in FFmpeg native mode"}
+            return {"ok": False, "error": "No video file available for playback"}
 
         state.last_known_time = start_time
+        state.is_paused = False
         _restart_ffmpeg_only(start_time)
-        logger.info(f"[DeckLink] Playing from t={start_time:.3f}s")
+        logger.info(f"[DeckLink] Playing from t={start_time:.3f}s: {state.video_path}")
         return {"ok": True, "playing": True, "time": start_time}
 
 
