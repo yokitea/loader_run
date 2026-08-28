@@ -1943,8 +1943,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const ws = deckLinkWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
-    // Strict flow control during playback: max 2 frames in flight to prevent lag accumulation
-    if (!forceSync && deckLinkInFlightRef.current >= 2) return;
+    // High-performance hardware backpressure using native OS socket buffer (0ms roundtrip)
+    if (!forceSync && ws.bufferedAmount > 1920 * 1080 * 4 * 2) return;
 
     const FRAME_BYTES = 1920 * 1080 * 4;
 

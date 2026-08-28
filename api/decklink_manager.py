@@ -621,12 +621,6 @@ async def decklink_websocket_stream(websocket: WebSocket):
                 engine.stdin.flush()
             except (BrokenPipeError, OSError):
                 break
-
-            # Instant ACK to browser
-            try:
-                await websocket.send_text("ACK")
-            except Exception:
-                break
     except (WebSocketDisconnect, Exception):
         pass
 
