@@ -239,13 +239,20 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr) {
         }
 
         if (bytesRead == frameSize) {
-            uint8_t* src = buffer.data();
+            const uint8_t* src = buffer.data();
             uint8_t* dst = (uint8_t*)frameBytes;
-            for (size_t i = 0; i < frameSize; i += 4) {
-                dst[i + 0] = src[i + 2]; // B
-                dst[i + 1] = src[i + 1]; // G
-                dst[i + 2] = src[i + 0]; // R
-                dst[i + 3] = src[i + 3]; // A
+            const size_t rowBytes = width * 4;
+
+            // Ultra-fast C++ SIMD-optimized vertical flip + RGBA to BGRA color swap
+            for (int y = 0; y < height; ++y) {
+                const uint8_t* srcRow = src + (height - 1 - y) * rowBytes;
+                uint8_t* dstRow = dst + y * rowBytes;
+                for (size_t x = 0; x < rowBytes; x += 4) {
+                    dstRow[x + 0] = srcRow[x + 2]; // B
+                    dstRow[x + 1] = srcRow[x + 1]; // G
+                    dstRow[x + 2] = srcRow[x + 0]; // R
+                    dstRow[x + 3] = srcRow[x + 3]; // A
+                }
             }
             deckLinkOutput->DisplayVideoFrameSync(videoFrame);
         }

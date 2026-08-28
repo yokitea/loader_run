@@ -6,7 +6,7 @@ import threading
 import logging
 import base64
 from typing import Optional, Dict, Any, List
-from fastapi import APIRouter, HTTPException, Body, Request
+from fastapi import APIRouter, HTTPException, Body, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
 logger = logging.getLogger("decklink")
@@ -151,6 +151,20 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
         except Exception as e:
             logger.exception("Failed to start DeckLink output")
             raise HTTPException(status_code=500, detail=str(e))
+
+@router.websocket("/ws")
+async def decklink_websocket_stream(websocket: WebSocket):
+    """Zero-overhead WebSocket binary stream for 60/25/24 FPS smooth DeckLink SDI playback."""
+    await websocket.accept()
+    expected_size = 1920 * 1080 * 4
+    try:
+        while True:
+            data = await websocket.receive_bytes()
+            if len(data) == expected_size and state.is_streaming and state.process and state.process.stdin:
+                state.process.stdin.write(data)
+                state.process.stdin.flush()
+    except (WebSocketDisconnect, Exception):
+        pass
 
 @router.post("/push_frame")
 async def push_decklink_frame(request: Request):

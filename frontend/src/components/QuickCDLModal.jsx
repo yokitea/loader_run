@@ -1367,6 +1367,55 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const [deckLinkLoading, setDeckLinkLoading] = useState(false);
   const lastDeckLinkPushTimeRef = useRef(0);
   const isDeckLinkPushingRef = useRef(false);
+  const deckLinkWsRef = useRef(null);
+  const deckLinkBufferRef = useRef(null);
+
+  // Maintain persistent low-latency WebSocket connection for DeckLink SDI stream
+  useEffect(() => {
+    if (!deckLinkActive) {
+      if (deckLinkWsRef.current) {
+        try { deckLinkWsRef.current.close(); } catch (e) {}
+        deckLinkWsRef.current = null;
+      }
+      return;
+    }
+
+    let ws = null;
+    let isDisposed = false;
+    const connectDeckLinkWs = () => {
+      if (isDisposed || !deckLinkActive) return;
+      try {
+        ws = new WebSocket('ws://127.0.0.1:8000/api/decklink/ws');
+        ws.binaryType = 'arraybuffer';
+        deckLinkWsRef.current = ws;
+        ws.onopen = () => {
+          console.log('[DeckLink] WebSocket stream connected');
+        };
+        ws.onclose = () => {
+          deckLinkWsRef.current = null;
+          if (!isDisposed && deckLinkActive) {
+            setTimeout(connectDeckLinkWs, 1000);
+          }
+        };
+        ws.onerror = () => {
+          try { ws.close(); } catch (e) {}
+        };
+      } catch (e) {
+        if (!isDisposed && deckLinkActive) {
+          setTimeout(connectDeckLinkWs, 1000);
+        }
+      }
+    };
+    connectDeckLinkWs();
+
+    return () => {
+      isDisposed = true;
+      if (deckLinkWsRef.current) {
+        try { deckLinkWsRef.current.close(); } catch (e) {}
+        deckLinkWsRef.current = null;
+      }
+    };
+  }, [deckLinkActive]);
 
   // Probe available DeckLink devices on modal mount
   const probeDeckLink = useCallback(async () => {
@@ -1830,41 +1879,43 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     return true;
   }, []);
 
-  // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor ───
-  const pushFrameToDeckLink = useCallback(async () => {
+  // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor (Zero-Overhead Binary Stream) ───
+  const pushFrameToDeckLink = useCallback(() => {
     if (!deckLinkActive) return;
     const gl = glContextRef.current;
     if (!gl) return;
 
     const now = performance.now();
-    if (now - lastDeckLinkPushTimeRef.current < 33 || isDeckLinkPushingRef.current) return;
+    // Smooth lock at max 60 fps (16ms)
+    if (now - lastDeckLinkPushTimeRef.current < 16) return;
     lastDeckLinkPushTimeRef.current = now;
-    isDeckLinkPushingRef.current = true;
 
     try {
       const width = 1920;
       const height = 1080;
-      const pixelBuffer = new Uint8Array(width * height * 4);
+      if (!deckLinkBufferRef.current) {
+        deckLinkBufferRef.current = new Uint8Array(width * height * 4);
+      }
+      const pixelBuffer = deckLinkBufferRef.current;
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixelBuffer);
 
-      // WebGL readPixels is bottom-to-top, flip vertically for standard SDI raster
-      const flippedBuffer = new Uint8Array(width * height * 4);
-      const rowBytes = width * 4;
-      for (let y = 0; y < height; y++) {
-        const srcRow = (height - 1 - y) * rowBytes;
-        const dstRow = y * rowBytes;
-        flippedBuffer.set(pixelBuffer.subarray(srcRow, srcRow + rowBytes), dstRow);
+      const ws = deckLinkWsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        // Blazing Fast: Binary ArrayBuffer stream over persistent WebSocket
+        ws.send(pixelBuffer.buffer);
+      } else if (!isDeckLinkPushingRef.current) {
+        // Fallback HTTP POST if WebSocket handshake is pending
+        isDeckLinkPushingRef.current = true;
+        fetch(`${API}/api/decklink/push_frame`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: pixelBuffer
+        }).catch(() => {}).finally(() => {
+          isDeckLinkPushingRef.current = false;
+        });
       }
-
-      await fetch(`${API}/api/decklink/push_frame`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: flippedBuffer
-      });
     } catch (err) {
       console.error('DeckLink frame push error:', err);
-    } finally {
-      isDeckLinkPushingRef.current = false;
     }
   }, [deckLinkActive]);
 
