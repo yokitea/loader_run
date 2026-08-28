@@ -1390,6 +1390,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const isDeckLinkPushingRef = useRef(false);
   const deckLinkWsRef = useRef(null);
   const deckLinkBufferRef = useRef(null);
+  // WebGL2 PBO refs for async GPU→CPU readback (non-blocking)
+  const pbo0Ref = useRef(null);
+  const pbo1Ref = useRef(null);
+  const pboFlipRef = useRef(false);   // which PBO to read vs write
+  const pboReadyRef = useRef(false);  // skip send on first frame (PBO not yet populated)
 
   // Maintain persistent low-latency WebSocket connection for DeckLink SDI stream
   useEffect(() => {
@@ -1805,7 +1810,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const canvas = canvasRef.current;
     if (!canvas) return false;
 
-    let gl = canvas.getContext('webgl', { preserveDrawingBuffer: true });
+    // Upgrade ke WebGL2 untuk Pixel Buffer Object (PBO) async readback
+    // PBO mencegah gl.readPixels() memblock RAF loop — critical untuk smooth DeckLink push
+    let gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true });
+    if (!gl) {
+      // Fallback ke WebGL1 jika WebGL2 tidak tersedia
+      gl = canvas.getContext('webgl', { preserveDrawingBuffer: true });
+    }
     if (!gl) {
       gl = canvas.getContext('experimental-webgl');
     }
@@ -1900,57 +1911,93 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     return true;
   }, []);
 
-  // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor ───
-  // WebSocket push: baca piksel dari WebGL canvas (sudah ter-CDL/LUT) → kirim ke engine
+  // ─── DeckLink Frame Push — WebGL2 PBO Double-Buffer Async Readback ───
+  // Mengapa ini penting:
+  //   WebGL1 readPixels = BLOCKING GPU stall 20-50ms → RAF loop terhenti → video choppy
+  //   WebGL2 PBO readPixels = ASYNC → 0ms stall, 1-frame latency, RAF tetap smooth
+  //
+  // Flow double-buffer:
+  //   Frame N:   inisiasi async readback current canvas → WRITE_PBO (returns immediately)
+  //   Frame N+1: baca hasil dari READ_PBO (sudah selesai) → kirim via WebSocket
   const pushFrameToDeckLink = useCallback(() => {
     if (!deckLinkActive) return;
     const gl = glContextRef.current;
     if (!gl) return;
 
-    // Throttle ke framerate DeckLink yang dipilih
+    const FRAME_BYTES = 1920 * 1080 * 4;
+    const ws = deckLinkWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (ws.bufferedAmount > FRAME_BYTES * 2) return; // drop jika buffer congested
+
+    // ─── WebGL2 path: PBO async readback ───
+    const hasPBO = !!(gl.PIXEL_PACK_BUFFER); // WebGL2 only
+    if (hasPBO) {
+      // Init PBO objects pertama kali
+      if (!pbo0Ref.current) {
+        pbo0Ref.current = gl.createBuffer();
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo0Ref.current);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, FRAME_BYTES, gl.STREAM_READ);
+
+        pbo1Ref.current = gl.createBuffer();
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo1Ref.current);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, FRAME_BYTES, gl.STREAM_READ);
+
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        if (!deckLinkBufferRef.current) {
+          deckLinkBufferRef.current = new Uint8Array(FRAME_BYTES);
+        }
+      }
+
+      const WRITE_PBO = pboFlipRef.current ? pbo1Ref.current : pbo0Ref.current;
+      const READ_PBO  = pboFlipRef.current ? pbo0Ref.current : pbo1Ref.current;
+      pboFlipRef.current = !pboFlipRef.current;
+
+      // Inisiasi async readback frame SEKARANG ke WRITE_PBO (tidak blocking!)
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, WRITE_PBO);
+      gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+
+      // Baca frame SEBELUMNYA dari READ_PBO (sudah siap — 1 frame latency)
+      if (pboReadyRef.current) {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, READ_PBO);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, deckLinkBufferRef.current);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        ws.send(deckLinkBufferRef.current.buffer);
+      }
+      pboReadyRef.current = true;
+      return;
+    }
+
+    // ─── WebGL1 fallback: synchronous readPixels (tapi minimal ada throttle) ───
+    if (!deckLinkBufferRef.current) {
+      deckLinkBufferRef.current = new Uint8Array(FRAME_BYTES);
+    }
+    gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, deckLinkBufferRef.current);
+    ws.send(deckLinkBufferRef.current.buffer);
+  }, [deckLinkActive]);
+
+  // ─── DeckLink Push Interval: dedicated 25fps loop, independent dari RAF ───
+  // Dipisah dari RAF agar video playback tidak terpengaruh oleh DeckLink push timing
+  useEffect(() => {
+    if (!deckLinkActive) {
+      // Reset PBO state saat DeckLink nonaktif
+      pboReadyRef.current = false;
+      pboFlipRef.current = false;
+      return;
+    }
+
     const modeFrameMs = selectedDeckLinkMode.includes('24') ? 41.7
       : selectedDeckLinkMode.includes('30') ? 33.3
       : selectedDeckLinkMode.includes('60') ? 16.7
       : 40.0; // default 25fps
 
-    const now = performance.now();
-    if (now - lastDeckLinkPushTimeRef.current < modeFrameMs) return;
-    lastDeckLinkPushTimeRef.current = now;
+    const interval = setInterval(() => {
+      pushFrameToDeckLink();
+    }, modeFrameMs);
 
-    try {
-      const width = 1920;
-      const height = 1080;
-      const FRAME_BYTES = width * height * 4;
+    return () => clearInterval(interval);
+  }, [deckLinkActive, selectedDeckLinkMode, pushFrameToDeckLink]);
 
-      if (!deckLinkBufferRef.current) {
-        deckLinkBufferRef.current = new Uint8Array(FRAME_BYTES);
-      }
-      const pixelBuffer = deckLinkBufferRef.current;
-      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixelBuffer);
-
-      const ws = deckLinkWsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        // DROP frame jika WebSocket buffer sudah penuh — cegah lag queue buildup
-        // Max 2 frame worth of data in flight (2 x 8.3MB = 16.6MB)
-        if (ws.bufferedAmount > FRAME_BYTES * 2) {
-          return; // skip frame ini, jangan tambah ke antrian
-        }
-        ws.send(pixelBuffer.buffer);
-      } else if (!isDeckLinkPushingRef.current) {
-        // Fallback HTTP POST jika WebSocket belum tersambung
-        isDeckLinkPushingRef.current = true;
-        fetch(`${API}/api/decklink/push_frame`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/octet-stream' },
-          body: pixelBuffer
-        }).catch(() => {}).finally(() => {
-          isDeckLinkPushingRef.current = false;
-        });
-      }
-    } catch (err) {
-      console.error('DeckLink frame push error:', err);
-    }
-  }, [deckLinkActive, selectedDeckLinkMode]);
 
   const handleToggleDeckLink = async () => {
     if (deckLinkLoading) return;
@@ -2213,12 +2260,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
         renderWebGL();
-
-        // DeckLink push: setiap frame video yang playing → push ke broadcast monitor
-        // CDL/LUT sudah ter-apply di WebGL, tidak ada FFmpeg, tidak ada race condition
-        if (deckLinkActive) {
-          pushFrameToDeckLink();
-        }
+        // Note: DeckLink push ditangani oleh dedicated setInterval, tidak di sini
+        // Ini mencegah blocking readPixels menghambat RAF dan membuat video choppy
 
         const now = performance.now();
         // Update playback timecode at 10Hz to prevent React thrashing
@@ -2241,7 +2284,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       active = false;
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
-  }, [renderWebGL, deckLinkActive, pushFrameToDeckLink]);
+  }, [renderWebGL]);
 
   useEffect(() => {
     renderWebGL();
