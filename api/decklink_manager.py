@@ -356,25 +356,7 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     view_mode = (getattr(req, 'view_mode', 'lut1') or 'lut1').lower()
     bypass = bool(getattr(req, 'bypass', False))
 
-    if bypass or view_mode == 'log':
-        # Pure clean / LOG view — NO grading, NO 3D LUT
-        pass
-    elif view_mode == 'false_color':
-        # 15-Zone Stop False Color Assist
-        log_fmt = getattr(req, 'log_format', 'sony_slog3') or 'sony_slog3'
-        fc_lut = _get_or_create_false_color_lut(log_fmt)
-        if os.path.exists(fc_lut):
-            fc_escaped = fc_lut.replace("\\", "/").replace(":", "\\:")
-            filters.append(f"lut3d='{fc_escaped}'")
-    elif view_mode == 'zebra':
-        # Zebra Stripes Assist
-        z_mode = getattr(req, 'zebra_mode', 'highlights') or 'highlights'
-        z_lut = _get_or_create_zebra_lut(z_mode)
-        if os.path.exists(z_lut):
-            z_escaped = z_lut.replace("\\", "/").replace(":", "\\:")
-            filters.append(f"lut3d='{z_escaped}'")
-    else:
-        # Standard grading mode: 'lut1', 'blue_only', 'mono'
+    if not bypass and view_mode != 'log':
         # 1. Exposure (EV Stops multiplier)
         exp_val = getattr(req, 'exposure', 0.0) or 0.0
         exp_mult = 2.0 ** exp_val
@@ -403,13 +385,16 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
         final_og = base_og * contrast + pivot_offset
         final_ob = base_ob * contrast + pivot_offset
 
-        # Apply Color Channel Mixer (Gain / Slope / Exposure / WB)
-        if abs(final_sr - 1.0) > 0.001 or abs(final_sg - 1.0) > 0.001 or abs(final_sb - 1.0) > 0.001:
-            filters.append(f"colorchannelmixer=rr={final_sr:.4f}:gg={final_sg:.4f}:bb={final_sb:.4f}")
+        # Apply Slope (Gain / Exposure / WB / Contrast) and Offset (Lift / Contrast Pivot)
+        has_slope = abs(final_sr - 1.0) > 0.001 or abs(final_sg - 1.0) > 0.001 or abs(final_sb - 1.0) > 0.001
+        has_offset = abs(final_or) > 0.001 or abs(final_og) > 0.001 or abs(final_ob) > 0.001
 
-        # Apply Offset (Lift / Contrast Pivot) via lutrgb
-        if abs(final_or) > 0.001 or abs(final_og) > 0.001 or abs(final_ob) > 0.001:
-            filters.append(f"lutrgb=r='clip(val+({final_or:.4f}*255),0,255)':g='clip(val+({final_og:.4f}*255),0,255)':b='clip(val+({final_ob:.4f}*255),0,255)'")
+        if has_slope or has_offset:
+            filters.append(
+                f"lutrgb=r='clip(val*{final_sr:.4f}+({final_or:.4f}*255),0,255)'"
+                f":g='clip(val*{final_sg:.4f}+({final_og:.4f}*255),0,255)'"
+                f":b='clip(val*{final_sb:.4f}+({final_ob:.4f}*255),0,255)'"
+            )
 
         # CDL: Power (gamma per channel) via lut filter
         if req.cdl_power:
@@ -421,26 +406,43 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
                     f":b='clip(pow(val/255.0,{pb:.4f})*255,0,255)'"
                 )
 
-        # CDL: Saturation via hue filter
-        cdl_sat = getattr(req, 'cdl_saturation', 1.0) or 1.0
-        if abs(cdl_sat - 1.0) > 0.001:
-            filters.append(f"hue=s={cdl_sat:.4f}")
+        # CDL: Saturation via hue filter (only in standard grade / blue_only / mono)
+        if view_mode not in ('false_color', 'zebra'):
+            cdl_sat = getattr(req, 'cdl_saturation', 1.0) or 1.0
+            if abs(cdl_sat - 1.0) > 0.001:
+                filters.append(f"hue=s={cdl_sat:.4f}")
 
-        # LUT jika ada
-        if req.lut_path and os.path.exists(req.lut_path):
-            lut_escaped = req.lut_path.replace("\\", "/").replace(":", "\\:")
-            if req.lut_mix and req.lut_mix < 1.0:
-                filters.append(f"split[orig][lutinput]")
-                filters.append(f"[lutinput]lut3d='{lut_escaped}'[graded]")
-                filters.append(f"[orig][graded]blend=all_expr='A*{1.0 - req.lut_mix}+B*{req.lut_mix}'")
-            else:
-                filters.append(f"lut3d='{lut_escaped}'")
+        # ── Output Modes & Assists Layering ──
+        if view_mode == 'false_color':
+            # 15-Zone Stop False Color Assist mapped over graded/exposed signal
+            log_fmt = getattr(req, 'log_format', 'sony_slog3') or 'sony_slog3'
+            fc_lut = _get_or_create_false_color_lut(log_fmt)
+            if os.path.exists(fc_lut):
+                fc_escaped = fc_lut.replace("\\", "/").replace(":", "\\:")
+                filters.append(f"lut3d='{fc_escaped}'")
+        elif view_mode == 'zebra':
+            # Zebra Stripes Assist mapped over graded/exposed signal
+            z_mode = getattr(req, 'zebra_mode', 'highlights') or 'highlights'
+            z_lut = _get_or_create_zebra_lut(z_mode)
+            if os.path.exists(z_lut):
+                z_escaped = z_lut.replace("\\", "/").replace(":", "\\:")
+                filters.append(f"lut3d='{z_escaped}'")
+        else:
+            # Standard Production Look: apply 3D LUT if enabled
+            if req.lut_path and os.path.exists(req.lut_path):
+                lut_escaped = req.lut_path.replace("\\", "/").replace(":", "\\:")
+                if req.lut_mix and req.lut_mix < 1.0:
+                    filters.append(f"split[orig][lutinput]")
+                    filters.append(f"[lutinput]lut3d='{lut_escaped}'[graded]")
+                    filters.append(f"[orig][graded]blend=all_expr='A*{1.0 - req.lut_mix}+B*{req.lut_mix}'")
+                else:
+                    filters.append(f"lut3d='{lut_escaped}'")
 
-        # Assist overlays over graded picture:
-        if view_mode == 'blue_only':
-            filters.append("colorchannelmixer=0:0:1:0:0:0:1:0:0:0:1:0")
-        elif view_mode == 'mono':
-            filters.append("hue=s=0")
+            # Assists overlay on graded picture:
+            if view_mode == 'blue_only':
+                filters.append("colorchannelmixer=0:0:1:0:0:0:1:0:0:0:1:0")
+            elif view_mode == 'mono':
+                filters.append("hue=s=0")
 
     filter_str = ",".join(filters)
     cmd += ["-vf", filter_str]
