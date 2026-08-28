@@ -4,6 +4,9 @@
 #include <cstring>
 #include <csignal>
 #include <unistd.h>
+#include <thread>
+#include <mutex>
+#include <atomic>
 #include <CoreFoundation/CoreFoundation.h>
 #include "DeckLinkAPI.h"
 #include "DeckLinkAPIVideoOutput_v14_2_1.h"
@@ -220,12 +223,53 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr) {
     std::cout << "READY" << std::endl;
 
     const size_t frameSize = width * height * 4;
-    std::vector<uint8_t> buffer(frameSize);
+    std::atomic<bool> hasNewFrame(false);
+    std::mutex bufMutex;
+    std::vector<uint8_t> stagingBuf(frameSize);
 
+    // High-performance display worker thread that handles hardware VSYNC without blocking STDIN
+    std::thread displayThread([&]() {
+        std::vector<uint8_t> localBuf(frameSize);
+        const size_t rowBytes = width * 4;
+
+        while (g_running) {
+            bool hasWork = false;
+            if (hasNewFrame.load(std::memory_order_acquire)) {
+                {
+                    std::lock_guard<std::mutex> lock(bufMutex);
+                    memcpy(localBuf.data(), stagingBuf.data(), frameSize);
+                    hasNewFrame.store(false, std::memory_order_release);
+                }
+                hasWork = true;
+            }
+
+            if (hasWork) {
+                const uint8_t* src = localBuf.data();
+                uint8_t* dst = (uint8_t*)frameBytes;
+
+                // Ultra-fast C++ SIMD-optimized vertical flip + RGBA to BGRA color swap
+                for (int y = 0; y < height; ++y) {
+                    const uint8_t* srcRow = src + (height - 1 - y) * rowBytes;
+                    uint8_t* dstRow = dst + y * rowBytes;
+                    for (size_t x = 0; x < rowBytes; x += 4) {
+                        dstRow[x + 0] = srcRow[x + 2]; // B
+                        dstRow[x + 1] = srcRow[x + 1]; // G
+                        dstRow[x + 2] = srcRow[x + 0]; // R
+                        dstRow[x + 3] = srcRow[x + 3]; // A
+                    }
+                }
+                deckLinkOutput->DisplayVideoFrameSync(videoFrame);
+            } else {
+                usleep(1000); // 1ms sleep when idle
+            }
+        }
+    });
+
+    std::vector<uint8_t> readBuf(frameSize);
     while (g_running) {
         size_t bytesRead = 0;
         while (bytesRead < frameSize && g_running) {
-            ssize_t r = read(STDIN_FILENO, buffer.data() + bytesRead, frameSize - bytesRead);
+            ssize_t r = read(STDIN_FILENO, readBuf.data() + bytesRead, frameSize - bytesRead);
             if (r <= 0) {
                 if (r == 0) {
                     g_running = false;
@@ -239,23 +283,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr) {
         }
 
         if (bytesRead == frameSize) {
-            const uint8_t* src = buffer.data();
-            uint8_t* dst = (uint8_t*)frameBytes;
-            const size_t rowBytes = width * 4;
-
-            // Ultra-fast C++ SIMD-optimized vertical flip + RGBA to BGRA color swap
-            for (int y = 0; y < height; ++y) {
-                const uint8_t* srcRow = src + (height - 1 - y) * rowBytes;
-                uint8_t* dstRow = dst + y * rowBytes;
-                for (size_t x = 0; x < rowBytes; x += 4) {
-                    dstRow[x + 0] = srcRow[x + 2]; // B
-                    dstRow[x + 1] = srcRow[x + 1]; // G
-                    dstRow[x + 2] = srcRow[x + 0]; // R
-                    dstRow[x + 3] = srcRow[x + 3]; // A
-                }
-            }
-            deckLinkOutput->DisplayVideoFrameSync(videoFrame);
+            std::lock_guard<std::mutex> lock(bufMutex);
+            memcpy(stagingBuf.data(), readBuf.data(), frameSize);
+            hasNewFrame.store(true, std::memory_order_release);
         }
+    }
+
+    if (displayThread.joinable()) {
+        displayThread.join();
     }
 
     std::cerr << "[DeckLink Engine] Stopping SDI Output..." << std::endl;

@@ -2102,9 +2102,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     img.src = stillUrl;
   }, [viewMode, clip]);
 
-  // ─── 60fps Live Video Texture Loop (Silverstack-Style) ───
+  // ─── High-Performance Live Video Texture Loop (Silverstack-Style) ───
   useEffect(() => {
     let active = true;
+    let lastTimeUpdate = 0;
+    let lastScopeUpdate = 0;
 
     const renderLoop = () => {
       if (!active) return;
@@ -2122,8 +2124,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
         renderWebGL();
-        setCurrentTime(video.currentTime);
-        setScopeTrigger(prev => prev + 1);
+
+        const now = performance.now();
+        // Update playback timecode at 10Hz to prevent React thrashing
+        if (now - lastTimeUpdate > 100) {
+          lastTimeUpdate = now;
+          setCurrentTime(video.currentTime);
+        }
+
+        // Trigger scopes computation at smooth 20Hz (every 50ms) to free CPU for DeckLink & WebGL
+        if (now - lastScopeUpdate > 50) {
+          lastScopeUpdate = now;
+          setScopeTrigger(prev => prev + 1);
+        }
       }
       animFrameRef.current = requestAnimationFrame(renderLoop);
     };
