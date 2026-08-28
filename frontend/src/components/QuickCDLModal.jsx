@@ -1387,10 +1387,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const [selectedDeckLinkIndex, setSelectedDeckLinkIndex] = useState(0);
   const [selectedDeckLinkMode, setSelectedDeckLinkMode] = useState('1080p25');
   const [deckLinkLoading, setDeckLinkLoading] = useState(false);
-  const lastDeckLinkPushTimeRef = useRef(0);
-  const isDeckLinkPushingRef = useRef(false);
   const deckLinkWsRef = useRef(null);
   const deckLinkBufferRef = useRef(null);
+  const deckLinkPboBuf0Ref = useRef(null);
+  const deckLinkPboBuf1Ref = useRef(null);
+  const pbo0Ref = useRef(null);
+  const pbo1Ref = useRef(null);
+  const pboFlipRef = useRef(false);
+  const pboReadyRef = useRef(false);
   const deckLinkInFlightRef = useRef(0); // Track un-ACKed frames
 
   // Maintain persistent low-latency WebSocket connection for DeckLink SDI stream
@@ -1413,7 +1417,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         deckLinkWsRef.current = ws;
         ws.onopen = () => {
           console.log('[DeckLink] WebSocket stream connected');
-          deckLinkInFlightRef.current = 0; // reset
+          deckLinkInFlightRef.current = 0;
         };
         ws.onmessage = (msg) => {
           if (msg.data === 'ACK') {
@@ -1445,6 +1449,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         deckLinkWsRef.current = null;
       }
     };
+  }, [deckLinkActive]);
+
+  // Reset PBO state saat DeckLink nonaktif
+  useEffect(() => {
+    if (!deckLinkActive) {
+      pboReadyRef.current = false;
+      pboFlipRef.current = false;
+    }
   }, [deckLinkActive]);
 
   // Probe available DeckLink devices on modal mount
@@ -1918,31 +1930,64 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     return true;
   }, []);
 
-  // ─── DeckLink Frame Push — WebGL2 PBO Double-Buffer Async Readback ───
-  // Mengapa ini penting:
-  // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor (Zero-Overhead Binary Stream) ───
-  const pushFrameToDeckLink = useCallback(() => {
+  // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor (Dual Engine) ───
+  // - Still Frame (forceSync=true): Direct synchronous gl.readPixels for 0ms instant display on open / grade change
+  // - Live Video Playback (forceSync=false): WebGL2 PBO Async DMA for 60fps/25fps silky smooth non-blocking playback
+  const pushFrameToDeckLink = useCallback((forceSync = false) => {
     if (!deckLinkActive) return;
     const gl = glContextRef.current;
     if (!gl) return;
 
-    try {
-      const width = 1920;
-      const height = 1080;
+    const ws = deckLinkWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+    const FRAME_BYTES = 1920 * 1080 * 4;
+
+    // Mode 1: Still frame / Force Sync (for instant still on modal open & slider changes)
+    if (forceSync || !gl.PIXEL_PACK_BUFFER) {
       if (!deckLinkBufferRef.current) {
-        deckLinkBufferRef.current = new Uint8Array(width * height * 4);
+        deckLinkBufferRef.current = new Uint8Array(FRAME_BYTES);
       }
       const pixelBuffer = deckLinkBufferRef.current;
-      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixelBuffer);
-
-      const ws = deckLinkWsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        // Direct binary ArrayBuffer stream over persistent WebSocket
-        ws.send(pixelBuffer.buffer);
-      }
-    } catch (err) {
-      console.error('DeckLink frame push error:', err);
+      gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, pixelBuffer);
+      ws.send(pixelBuffer.buffer);
+      return;
     }
+
+    // Mode 2: Live Video Playback (WebGL2 Async PBO DMA — 0ms GPU pipeline stall)
+    if (!pbo0Ref.current) {
+      pbo0Ref.current = gl.createBuffer();
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo0Ref.current);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, FRAME_BYTES, gl.STREAM_READ);
+
+      pbo1Ref.current = gl.createBuffer();
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo1Ref.current);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, FRAME_BYTES, gl.STREAM_READ);
+
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      deckLinkPboBuf0Ref.current = new Uint8Array(FRAME_BYTES);
+      deckLinkPboBuf1Ref.current = new Uint8Array(FRAME_BYTES);
+    }
+
+    const WRITE_PBO = pboFlipRef.current ? pbo1Ref.current : pbo0Ref.current;
+    const READ_PBO  = pboFlipRef.current ? pbo0Ref.current : pbo1Ref.current;
+    const TARGET_BUF = pboFlipRef.current ? deckLinkPboBuf0Ref.current : deckLinkPboBuf1Ref.current;
+    pboFlipRef.current = !pboFlipRef.current;
+
+    // 1. Asynchronous non-blocking GPU DMA into WRITE_PBO (0.05ms)
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, WRITE_PBO);
+    gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+
+    // 2. Read previous ready frame from READ_PBO and stream to SDI
+    if (pboReadyRef.current && TARGET_BUF) {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, READ_PBO);
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, TARGET_BUF);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+
+      ws.send(TARGET_BUF.buffer);
+    }
+    pboReadyRef.current = true;
   }, [deckLinkActive]);
 
   // ─── Render WebGL Frame (Instant 60fps GPU Shader) ───
@@ -2007,9 +2052,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   useEffect(() => {
     if (deckLinkActive) {
       renderWebGL();
-      const t1 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 100);
-      const t2 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 350);
-      const t3 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 700);
+      const t1 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 100);
+      const t2 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 350);
+      const t3 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 700);
       return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); };
     }
   }, [deckLinkActive, clip, renderWebGL, pushFrameToDeckLink]);
@@ -2046,7 +2091,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           setDeckLinkActive(true);
           const dev = deckLinkDevices.find(d => d.index === selectedDeckLinkIndex);
           setPlaybackToast(`📺 DeckLink SDI LIVE: ${dev?.name || 'Port ' + selectedDeckLinkIndex} • ${selectedDeckLinkMode} • 🎨 Live Grade Sync`);
-          setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 150);
+          setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 150);
         } else {
           setPlaybackToast(`❌ Failed to start SDI: ${data.detail || data.error}`);
         }
@@ -2157,7 +2202,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
         renderWebGL();
 
-        // 🟢 Push frame to DeckLink SDI continuously during playback locked to target FPS
+        // 🟢 Push frame to DeckLink SDI continuously during playback using Async PBO DMA
         if (deckLinkActive) {
           const now = performance.now();
           const frameInterval = selectedDeckLinkMode.includes('24') ? 40
@@ -2166,7 +2211,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             : 38; // ~25fps (38ms)
           if (now - lastDeckLinkPushTimeRef.current >= frameInterval) {
             lastDeckLinkPushTimeRef.current = now;
-            pushFrameToDeckLink();
+            pushFrameToDeckLink(false);
           }
         }
 
@@ -2177,8 +2222,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           setCurrentTime(video.currentTime);
         }
 
-        // Trigger scopes computation at smooth 20Hz (every 50ms) to free CPU for WebGL
-        if (now - lastScopeUpdate > 50) {
+        // Trigger scopes computation at 8Hz (every 125ms) during playback to maximize GPU for video
+        if (now - lastScopeUpdate > 125) {
           lastScopeUpdate = now;
           setScopeTrigger(prev => prev + 1);
         }
@@ -2191,13 +2236,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       active = false;
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
-  }, [renderWebGL]);
+  }, [renderWebGL, deckLinkActive, selectedDeckLinkMode, pushFrameToDeckLink]);
 
   useEffect(() => {
     renderWebGL();
     // Jika sedang pause (still frame), langsung push frame ter-update ke DeckLink saat grade berubah
     if (deckLinkActive && (!videoRef.current || videoRef.current.paused)) {
-      pushFrameToDeckLink();
+      pushFrameToDeckLink(true);
     }
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
@@ -2225,7 +2270,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       video.pause();
       setIsPlaying(false);
       setScopeTrigger(prev => prev + 1);
-      if (deckLinkActive) setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 50);
+      if (deckLinkActive) setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
     }
   };
 
@@ -2249,7 +2294,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
-      if (deckLinkActive) pushFrameToDeckLink();
+      if (deckLinkActive) pushFrameToDeckLink(true);
     }
   };
 
@@ -2268,7 +2313,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
       if (deckLinkActive && !isPlaying) {
-        pushFrameToDeckLink();
+        pushFrameToDeckLink(true);
       }
     }
   };
