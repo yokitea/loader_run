@@ -1626,27 +1626,32 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   // ─── Upload 3D LUT Texture Buffer into WebGL Pipeline ───
   const uploadLutTexture = (gl, lutData) => {
     if (!gl || !lutData) return;
-    if (!glLutTextureRef.current) {
-      glLutTextureRef.current = gl.createTexture();
+    try {
+      if (!glLutTextureRef.current) {
+        glLutTextureRef.current = gl.createTexture();
+      }
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, glLutTextureRef.current);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        lutData.width,
+        lutData.height,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        lutData.textureData
+      );
+      gl.activeTexture(gl.TEXTURE0);
+    } catch (e) {
+      console.warn('uploadLutTexture error:', e);
     }
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, glLutTextureRef.current);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RGBA,
-      lutData.width,
-      lutData.height,
-      0,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      lutData.textureData
-    );
-    gl.activeTexture(gl.TEXTURE0);
   };
 
   // ─── Load LUT from path (Library / Custom) ───
@@ -2116,8 +2121,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           cdl_offset: offset,
           cdl_power: power,
           cdl_saturation: saturation,
-          // LUT artist jika aktif
-          lut_path: (customLutEnabled && customLutPath) ? customLutPath : null,
+          // LUT artist jika aktif (selalu pastikan absolute path untuk backend)
+          lut_path: (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null,
           lut_mix: customLutMix,
           bgra_native: true,
         };
@@ -2255,24 +2260,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         // Only upload to GPU texture if video has progressed to a new frame
         if (Math.abs(video.currentTime - lastRenderedTime) > 0.005) {
           lastRenderedTime = video.currentTime;
-          gl.activeTexture(gl.TEXTURE0);
-          gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-          renderWebGL();
-          setCurrentTime(video.currentTime);
-          // Hanya push via WebSocket jika BUKAN ffmpeg_native mode
-          // Di ffmpeg_native mode, FFmpeg yang decode langsung ke DeckLink —
-          // tidak butuh WebSocket push. WKWebView throttle ke 1-2fps saat background,
-          // jadi push dari browser akan menyebabkan patah-patah.
-          if (deckLinkActive && deckLinkMode !== 'ffmpeg_native') {
-            pushFrameToDeckLink(false);
-          }
-          // Update scope saat playing — throttle ke ~4fps (setiap 250ms)
-          // agar main thread tidak terbebani. Tanpa ini scope freeze saat playing.
-          const now = performance.now();
-          if (now - lastScopeTriggerTime > 250) {
-            lastScopeTriggerTime = now;
-            setScopeTrigger(prev => prev + 1);
+          try {
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+            renderWebGL();
+            setCurrentTime(video.currentTime);
+            // Hanya push via WebSocket jika BUKAN ffmpeg_native mode
+            // Di ffmpeg_native mode, FFmpeg yang decode langsung ke DeckLink —
+            // tidak butuh WebSocket push. WKWebView throttle ke 1-2fps saat background,
+            // jadi push dari browser akan menyebabkan patah-patah.
+            if (deckLinkActive && deckLinkMode !== 'ffmpeg_native') {
+              pushFrameToDeckLink(false);
+            }
+            // Update scope saat playing — throttle ke ~4fps (setiap 250ms)
+            // agar main thread tidak terbebani. Tanpa ini scope freeze saat playing.
+            const now = performance.now();
+            if (now - lastScopeTriggerTime > 250) {
+              lastScopeTriggerTime = now;
+              setScopeTrigger(prev => prev + 1);
+            }
+          } catch (err) {
+            console.warn('Frame render error:', err);
           }
         }
       }
@@ -2320,6 +2329,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       // hanya FFmpeg yang restart dari posisi saat ini. Tidak ada blank screen.
       const video = videoRef.current;
       const currentTime = video ? video.currentTime : 0;
+      const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
       try {
         await fetch(`${API}/api/decklink/update_grade`, {
           method: 'POST',
@@ -2334,7 +2344,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             cdl_offset: offset,
             cdl_power: power,
             cdl_saturation: saturation,
-            lut_path: (customLutEnabled && customLutPath) ? customLutPath : null,
+            lut_path: absLut,
             lut_mix: customLutMix,
             time: currentTime,
           })
@@ -2356,6 +2366,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setTimeout(() => setPlaybackToast(null), 4000);
       return;
     }
+    const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
     if (video.paused) {
       video.play().then(() => {
         setIsPlaying(true);
@@ -2377,7 +2388,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               cdl_offset: offset,
               cdl_power: power,
               cdl_saturation: saturation,
-              lut_path: (customLutEnabled && customLutPath) ? customLutPath : null,
+              lut_path: absLut,
               lut_mix: customLutMix,
             })
           }).catch(() => {});
@@ -2873,7 +2884,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                     cdl_offset: offset,
                     cdl_power: power,
                     cdl_saturation: saturation,
-                    lut_path: (customLutEnabled && customLutPath) ? customLutPath : null,
+                    lut_path: (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null,
                     lut_mix: customLutMix,
                   })
                 }).catch(() => {});
