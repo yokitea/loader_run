@@ -2197,51 +2197,54 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     img.src = stillUrl;
   }, [viewMode, clip, deckLinkActive, pushFrameToDeckLink]);
 
-  // ─── High-Performance Live Video Texture Loop (Silverstack-Style) ───
+  // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
   useEffect(() => {
     let active = true;
-    let lastTimeUpdate = 0;
-    let lastScopeUpdate = 0;
+    let rvfcId = null;
+    let animId = null;
+    let lastRenderedTime = -1;
 
-    const renderLoop = () => {
+    const updateFrame = () => {
       if (!active) return;
       const video = videoRef.current;
       const gl = glContextRef.current;
 
       if (video && !video.paused && !video.ended && gl && glTextureRef.current) {
-        const canvas = canvasRef.current;
-        if (canvas && (canvas.width !== 1920 || canvas.height !== 1080)) {
-          canvas.width = 1920;
-          canvas.height = 1080;
-        }
-
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-        renderWebGL();
-
-        const now = performance.now();
-        // Update playback timecode at 10Hz to prevent React thrashing
-        if (now - lastTimeUpdate > 100) {
-          lastTimeUpdate = now;
+        // Only upload to GPU texture if video has progressed to a new frame
+        if (Math.abs(video.currentTime - lastRenderedTime) > 0.005) {
+          lastRenderedTime = video.currentTime;
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+          renderWebGL();
           setCurrentTime(video.currentTime);
         }
-
-        // Trigger scopes computation at 8Hz (every 125ms) during playback to maximize GPU for video
-        if (now - lastScopeUpdate > 125) {
-          lastScopeUpdate = now;
-          setScopeTrigger(prev => prev + 1);
-        }
       }
-      animFrameRef.current = requestAnimationFrame(renderLoop);
+
+      const currentVid = videoRef.current;
+      if (currentVid && typeof currentVid.requestVideoFrameCallback === 'function') {
+        rvfcId = currentVid.requestVideoFrameCallback(updateFrame);
+      } else {
+        animId = requestAnimationFrame(updateFrame);
+      }
     };
 
-    animFrameRef.current = requestAnimationFrame(renderLoop);
+    const currentVid = videoRef.current;
+    if (currentVid && typeof currentVid.requestVideoFrameCallback === 'function') {
+      rvfcId = currentVid.requestVideoFrameCallback(updateFrame);
+    } else {
+      animId = requestAnimationFrame(updateFrame);
+    }
+
     return () => {
       active = false;
-      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      const vid = videoRef.current;
+      if (rvfcId && vid && typeof vid.cancelVideoFrameCallback === 'function') {
+        vid.cancelVideoFrameCallback(rvfcId);
+      }
+      if (animId) cancelAnimationFrame(animId);
     };
-  }, [renderWebGL, deckLinkActive, selectedDeckLinkMode, pushFrameToDeckLink]);
+  }, [renderWebGL]);
 
   useEffect(() => {
     renderWebGL();
