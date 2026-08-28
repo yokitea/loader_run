@@ -1996,37 +1996,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     pboReadyRef.current = true;
   }, [deckLinkActive]);
 
-  // ─── Real-Time Live Grade Parameter Dispatcher (Resolume / LiveGrade Architecture) ───
-  // Mengirim parameter ringan (~32 bytes JSON) ke Native GPU Fragment Shader di DeckLink Engine
-  const sendGradeToDeckLink = useCallback(() => {
-    if (!deckLinkActive) return;
-    const ws = deckLinkWsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-
-    try {
-      ws.send(JSON.stringify({
-        type: 'grade',
-        slope: slope,
-        offset: offset,
-        power: power,
-        saturation: saturation,
-        exposure: exposure,
-        contrast: contrast,
-        pivot: pivot,
-        temperature: temperature,
-        tint: tint,
-        highlights: highlights,
-        shadows: shadows,
-        bypass: bypass,
-        lut_enabled: customLutEnabled && customLutSize > 1,
-        lut_size: customLutSize,
-        lut_mix: customLutMix
-      }));
-    } catch (e) {
-      // ignore
-    }
-  }, [deckLinkActive, slope, offset, power, saturation, exposure, contrast, pivot, temperature, tint, highlights, shadows, bypass, customLutEnabled, customLutSize, customLutMix]);
-
   // ─── Render WebGL Frame (Instant 60fps GPU Shader) ───
   const renderWebGL = useCallback(() => {
     const gl = glContextRef.current;
@@ -2176,7 +2145,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         setTimeout(() => {
           renderWebGL();
           pushFrameToDeckLink(true);
-          sendGradeToDeckLink();
         }, 50);
       }
 
@@ -2216,7 +2184,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   setTimeout(() => {
                     renderWebGL();
                     pushFrameToDeckLink(true);
-                    sendGradeToDeckLink();
                   }, 50);
                 }
               };
@@ -2228,7 +2195,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
     };
     img.src = stillUrl;
-  }, [viewMode, clip, deckLinkActive, pushFrameToDeckLink, sendGradeToDeckLink]);
+  }, [viewMode, clip, deckLinkActive, pushFrameToDeckLink]);
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style) ───
   useEffect(() => {
@@ -2291,11 +2258,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   useEffect(() => {
     renderWebGL();
-    // Kirim parameter grading ke Native GPU Shader secara instan (<0.01ms)
-    if (deckLinkActive) {
-      sendGradeToDeckLink();
+    // Jika sedang pause (still frame), langsung push frame ter-update ke DeckLink saat grade berubah
+    if (deckLinkActive && (!videoRef.current || videoRef.current.paused)) {
+      pushFrameToDeckLink(true);
     }
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, renderWebGL, deckLinkActive, sendGradeToDeckLink]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
   // ─── DeckLink CDL/LUT Watcher — TIDAK DIPERLUKAN dalam mode WebSocket Push ─────
   // Karena: pushFrameToDeckLink membaca langsung dari WebGL canvas yang sudah ter-CDL.

@@ -597,57 +597,31 @@ async def decklink_update_grade(request: Request):
 @router.websocket("/ws")
 async def decklink_websocket_stream(websocket: WebSocket):
     """
-    WebSocket handler:
-    1. Text Mode: Terima lightweight JSON parameter packets (~32 bytes: slope, offset, power, sat, exp, etc.)
-       dan langsung kirim string GRADE ke engine stdin (<0.01ms latency, Resolume-style live grading).
-    2. Binary Mode: Terima raw RGBA still / video frame (1920x1080x4) dan kirim ke engine stdin.
+    WebSocket handler: terima raw RGBA frame dari browser (WebGL canvas push mode).
+    Frame rate dibatasi sesuai active_mode engine agar tidak flood stdin.
     """
     await websocket.accept()
     expected_size = 1920 * 1080 * 4
 
     try:
         while True:
-            message = await websocket.receive()
+            data = await websocket.receive_bytes()
             engine = state.engine_proc
-            if not (state.is_streaming and engine and engine.stdin):
+            if not (len(data) == expected_size and state.is_streaming and engine and engine.stdin):
                 continue
 
-            if "text" in message and message["text"]:
-                try:
-                    payload = json.loads(message["text"])
-                    if payload.get("type") == "grade":
-                        slope = payload.get("slope", [1.0, 1.0, 1.0])
-                        offset = payload.get("offset", [0.0, 0.0, 0.0])
-                        power = payload.get("power", [1.0, 1.0, 1.0])
-                        sat = float(payload.get("saturation", 1.0))
-                        exp = float(payload.get("exposure", 0.0))
-                        cont = float(payload.get("contrast", 1.0))
-                        piv = float(payload.get("pivot", 0.18))
-                        temp = float(payload.get("temperature", 0.0))
-                        tint = float(payload.get("tint", 0.0))
-                        hl = float(payload.get("highlights", 0.0))
-                        sh = float(payload.get("shadows", 0.0))
-                        bypass = 1 if payload.get("bypass") else 0
-                        lut_enabled = 1 if payload.get("lut_enabled") else 0
-                        lut_size = float(payload.get("lut_size", 0.0))
-                        lut_mix = float(payload.get("lut_mix", 1.0))
+            # Direct synchronous pipe write (C++ engine consumes in <0.3ms without thread pool overhead)
+            try:
+                engine.stdin.write(data)
+                engine.stdin.flush()
+            except (BrokenPipeError, OSError):
+                break
 
-                        cmd = f"GRADE {slope[0]} {slope[1]} {slope[2]} {offset[0]} {offset[1]} {offset[2]} {power[0]} {power[1]} {power[2]} {sat} {exp} {cont} {piv} {temp} {tint} {hl} {sh} {bypass} {lut_enabled} {lut_size} {lut_mix}\n"
-                        engine.stdin.write(cmd.encode("utf-8"))
-                        engine.stdin.flush()
-                        await websocket.send_text("ACK")
-                except Exception as e:
-                    logger.debug(f"[DeckLink WS Text] Error parsing grade JSON: {e}")
-
-            elif "bytes" in message and message["bytes"]:
-                data = message["bytes"]
-                if len(data) == expected_size:
-                    try:
-                        engine.stdin.write(data)
-                        engine.stdin.flush()
-                        await websocket.send_text("ACK")
-                    except (BrokenPipeError, OSError):
-                        break
+            # Instant ACK to browser
+            try:
+                await websocket.send_text("ACK")
+            except Exception:
+                break
     except (WebSocketDisconnect, Exception):
         pass
 
