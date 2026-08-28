@@ -1397,6 +1397,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const pboReadyRef = useRef(false);
   const deckLinkInFlightRef = useRef(0); // Track un-ACKed frames
   const lastDeckLinkPushTimeRef = useRef(0); // Cadence throttle for 24/25/60 fps playback
+  const gradeDebounceRef = useRef(null); // Debounce for real-time grade updates during video playback
 
   // Maintain persistent low-latency WebSocket connection for DeckLink SDI stream
   useEffect(() => {
@@ -2248,11 +2249,31 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   useEffect(() => {
     renderWebGL();
-    // Jika sedang pause (still frame), langsung push frame ter-update ke DeckLink saat grade berubah
-    if (deckLinkActive && (!videoRef.current || videoRef.current.paused)) {
-      pushFrameToDeckLink(true);
+    if (deckLinkActive) {
+      if (!videoRef.current || videoRef.current.paused) {
+        // Jika sedang pause (still frame), langsung push frame ter-update ke DeckLink secara instan (<1ms)
+        pushFrameToDeckLink(true);
+      } else {
+        // Jika sedang play (live video), hot-reload grade di FFmpeg native playback pipeline
+        if (gradeDebounceRef.current) clearTimeout(gradeDebounceRef.current);
+        gradeDebounceRef.current = setTimeout(() => {
+          const video = videoRef.current;
+          fetch(`${API}/api/decklink/update_grade`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              time: video ? video.currentTime : 0,
+              cdl_slope: slope,
+              cdl_offset: offset,
+              cdl_power: power,
+              lut_path: (customLutEnabled && customLutPath) ? resolveAbsPath(customLutPath) : '',
+              lut_mix: customLutMix
+            })
+          }).catch(() => {});
+        }, 120);
+      }
     }
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, customLutPath, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
   // ─── DeckLink CDL/LUT Watcher — TIDAK DIPERLUKAN dalam mode WebSocket Push ─────
   // Karena: pushFrameToDeckLink membaca langsung dari WebGL canvas yang sudah ter-CDL.
