@@ -207,39 +207,23 @@ def _get_or_create_false_color_lut(log_format: str) -> str:
         f.write("\n".join(lines))
     return lut_file
 
-def _get_or_create_zebra_lut(zebra_mode: str) -> str:
+def _get_or_create_zebra_stripes_png() -> str:
+    """Generate 1920x1080 45-degree diagonal black & white zebra stripe mask."""
     tmp_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "oc_temp")
     os.makedirs(tmp_dir, exist_ok=True)
-    mode_clean = (zebra_mode or "highlights").lower()
-    lut_file = os.path.join(tmp_dir, f"decklink_zebra_{mode_clean}.cube")
-    if os.path.exists(lut_file) and os.path.getsize(lut_file) > 10000:
-        return lut_file
-    
-    size = 33
-    lines = [f'TITLE "DeckLink_Zebra_{mode_clean}"', f'LUT_3D_SIZE {size}']
-    for b_idx in range(size):
-        b = b_idx / (size - 1)
-        for g_idx in range(size):
-            g = g_idx / (size - 1)
-            for r_idx in range(size):
-                r = r_idx / (size - 1)
-                lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-                is_zebra = False
-                if mode_clean == 'highlights' and lum >= 0.95:
-                    is_zebra = True
-                elif mode_clean == 'skin' and 0.68 <= lum <= 0.76:
-                    is_zebra = True
-                elif mode_clean == 'gray' and 0.38 <= lum <= 0.44:
-                    is_zebra = True
-                
-                if is_zebra:
-                    cr, cg, cb = (0.92, 0.28, 0.74) # Bright Zebra Magenta
-                else:
-                    cr, cg, cb = (lum * 0.7, lum * 0.7, lum * 0.7) # Dimmed monochrome
-                lines.append(f"{cr:.6f} {cg:.6f} {cb:.6f}")
-    with open(lut_file, "w") as f:
-        f.write("\n".join(lines))
-    return lut_file
+    pattern_path = os.path.join(tmp_dir, "zebra_stripes_1080p.png")
+    if not os.path.exists(pattern_path):
+        try:
+            from PIL import Image, ImageDraw
+            img = Image.new("RGB", (1920, 1080), color=(0, 0, 0))
+            draw = ImageDraw.Draw(img)
+            # 45-degree diagonal alternating black and white stripes (8px white, 8px black)
+            for i in range(-1080, 1920 + 1080, 16):
+                draw.line([(i, 0), (i + 1080, 1080)], fill=(255, 255, 255), width=8)
+            img.save(pattern_path)
+        except Exception as e:
+            logger.warning(f"[DeckLink] Failed to create zebra stripes PNG: {e}")
+    return pattern_path
 
 def get_engine_binary() -> str:
     if hasattr(sys, '_MEIPASS'):
@@ -421,12 +405,27 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
                 fc_escaped = fc_lut.replace("\\", "/").replace(":", "\\:")
                 filters.append(f"lut3d='{fc_escaped}'")
         elif view_mode == 'zebra':
-            # Zebra Stripes Assist mapped over graded/exposed signal
+            # Real 45-Degree Black & White Zebra Stripes Overlay (matching GUI)
             z_mode = getattr(req, 'zebra_mode', 'highlights') or 'highlights'
-            z_lut = _get_or_create_zebra_lut(z_mode)
-            if os.path.exists(z_lut):
-                z_escaped = z_lut.replace("\\", "/").replace(":", "\\:")
-                filters.append(f"lut3d='{z_escaped}'")
+            pat_path = _get_or_create_zebra_stripes_png()
+            pat_escaped = pat_path.replace("\\", "/").replace(":", "\\:")
+
+            if z_mode == 'skin':
+                # Skin tone: 68% - 76% IRE (173 - 194 / 255)
+                mask_expr = "clip(if(between(val,173,194),255,0),0,255)"
+            elif z_mode == 'gray':
+                # 18% Middle Gray: 38% - 44% IRE (97 - 112 / 255)
+                mask_expr = "clip(if(between(val,97,112),255,0),0,255)"
+            else:
+                # Highlights: >= 95% IRE (>= 242 / 255)
+                mask_expr = "clip(if(gte(val,242),255,0),0,255)"
+
+            filters.append(
+                f"split[zb_base][zb_luma];"
+                f"movie='{pat_escaped}':loop=0[zb_stripes];"
+                f"[zb_luma]format=gray,lut=c0='{mask_expr}'[zb_mask];"
+                f"[zb_base][zb_stripes][zb_mask]maskedmerge"
+            )
         else:
             # Standard Production Look: apply 3D LUT if enabled
             if req.lut_path and os.path.exists(req.lut_path):
