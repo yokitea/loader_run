@@ -2275,6 +2275,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             body: JSON.stringify({
               video_path: activeVideoPath,
               time: video.currentTime,
+              loop: isLooping,
               cdl_slope: slope,
               cdl_offset: offset,
               cdl_power: power,
@@ -2740,7 +2741,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             setIsPlaying(false);
             setScopeTrigger(prev => prev + 1);
           }}
-          onEnded={() => { if (!isLooping) setIsPlaying(false); }}
+          onEnded={() => {
+            if (!isLooping) {
+              setIsPlaying(false);
+              if (deckLinkActive) {
+                fetch(`${API}/api/decklink/pause`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ time: 0 })
+                }).catch(() => {});
+                setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
+              }
+            }
+          }}
           style={{
             position: 'fixed',
             top: '-9999px',

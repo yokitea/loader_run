@@ -549,6 +549,8 @@ async def decklink_play(request: Request):
         if video_path and os.path.exists(video_path):
             state.video_path = video_path
 
+        state.loop = bool(body.get("loop", False))
+
         if "cdl_slope" in body and body["cdl_slope"]:   state.cdl_slope  = body["cdl_slope"]
         if "cdl_offset" in body and body["cdl_offset"]:  state.cdl_offset = body["cdl_offset"]
         if "cdl_power" in body and body["cdl_power"]:   state.cdl_power  = body["cdl_power"]
