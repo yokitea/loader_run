@@ -1927,79 +1927,41 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   // ─── DeckLink Frame Push — WebGL2 PBO Double-Buffer Async Readback ───
   // Mengapa ini penting:
-  //   WebGL1 readPixels = BLOCKING GPU stall 20-50ms → RAF loop terhenti → video choppy
-  //   WebGL2 PBO readPixels = ASYNC → 0ms stall, 1-frame latency, RAF tetap smooth
-  //
-  // Flow double-buffer:
-  //   Frame N:   inisiasi async readback current canvas → WRITE_PBO (returns immediately)
-  //   Frame N+1: baca hasil dari READ_PBO (sudah selesai) → kirim via WebSocket
+  // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor (Zero-Overhead Binary Stream) ───
   const pushFrameToDeckLink = useCallback(() => {
     if (!deckLinkActive) return;
     const gl = glContextRef.current;
     if (!gl) return;
 
-    const FRAME_BYTES = 1920 * 1080 * 4;
-    const ws = deckLinkWsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    
-    // Strict ACK-based flow control: max 2 frames in flight
-    // Mencegah akumulasi buffer di network, OS TCP stack, atau Python memory
-    if (deckLinkInFlightRef.current >= 2) return; 
-
-    // ─── WebGL2 path: PBO async readback ───
-    const hasPBO = !!(gl.PIXEL_PACK_BUFFER); // WebGL2 only
-    if (hasPBO) {
-      if (!pbo0Ref.current) {
-        pbo0Ref.current = gl.createBuffer();
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo0Ref.current);
-        gl.bufferData(gl.PIXEL_PACK_BUFFER, FRAME_BYTES, gl.STREAM_READ);
-
-        pbo1Ref.current = gl.createBuffer();
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo1Ref.current);
-        gl.bufferData(gl.PIXEL_PACK_BUFFER, FRAME_BYTES, gl.STREAM_READ);
-
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-        deckLinkBuffer0Ref.current = new Uint8Array(FRAME_BYTES);
-        deckLinkBuffer1Ref.current = new Uint8Array(FRAME_BYTES);
+    try {
+      const width = 1920;
+      const height = 1080;
+      if (!deckLinkBufferRef.current) {
+        deckLinkBufferRef.current = new Uint8Array(width * height * 4);
       }
+      const pixelBuffer = deckLinkBufferRef.current;
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixelBuffer);
 
-      const WRITE_PBO = pboFlipRef.current ? pbo1Ref.current : pbo0Ref.current;
-      const READ_PBO  = pboFlipRef.current ? pbo0Ref.current : pbo1Ref.current;
-      const TARGET_BUF = pboFlipRef.current ? deckLinkBuffer0Ref.current : deckLinkBuffer1Ref.current;
-      pboFlipRef.current = !pboFlipRef.current;
-
-      // Inisiasi async readback frame SEKARANG ke WRITE_PBO (0ms non-blocking DMA)
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, WRITE_PBO);
-      gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-
-      // Baca frame SEBELUMNYA dari READ_PBO (sudah siap di GPU memory)
-      if (pboReadyRef.current && TARGET_BUF) {
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, READ_PBO);
-        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, TARGET_BUF);
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-
-        deckLinkInFlightRef.current++;
-        ws.send(TARGET_BUF.buffer);
+      const ws = deckLinkWsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        // Direct binary ArrayBuffer stream over persistent WebSocket
+        ws.send(pixelBuffer.buffer);
       }
-      pboReadyRef.current = true;
-      return;
+    } catch (err) {
+      console.error('DeckLink frame push error:', err);
     }
-
-    // ─── WebGL1 fallback: synchronous readPixels ───
-    if (!deckLinkBuffer0Ref.current) deckLinkBuffer0Ref.current = new Uint8Array(FRAME_BYTES);
-    gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, deckLinkBuffer0Ref.current);
-    deckLinkInFlightRef.current++;
-    ws.send(deckLinkBuffer0Ref.current.buffer);
   }, [deckLinkActive]);
 
-  // Reset PBO state saat DeckLink nonaktif
+  // Kirim still frame awal secara instan saat modal dibuka / clip berganti & DeckLink aktif
   useEffect(() => {
-    if (!deckLinkActive) {
-      pboReadyRef.current = false;
-      pboFlipRef.current = false;
+    if (deckLinkActive) {
+      renderWebGL();
+      const t1 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 100);
+      const t2 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 350);
+      const t3 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 700);
+      return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); };
     }
-  }, [deckLinkActive]);
+  }, [deckLinkActive, clip, renderWebGL, pushFrameToDeckLink]);
 
 
   const handleToggleDeckLink = async () => {
