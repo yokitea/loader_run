@@ -213,7 +213,8 @@ vec3 sample3DLUT(sampler2D lut, vec3 color, float size) {
 }
 
 void main() {
-    vec4 color = texture2D(u_image, v_texCoord);
+    vec2 flipped_uv = vec2(v_texCoord.x, 1.0 - v_texCoord.y);
+    vec4 color = texture2D(u_image, flipped_uv);
     vec3 cdl = color.rgb;
 
     if (u_bypass == 0 && u_viewMode != 1) {
@@ -1883,12 +1884,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const texCoordBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, texCoordBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-      0.0, 1.0,
-      1.0, 1.0,
       0.0, 0.0,
-      0.0, 0.0,
-      1.0, 1.0,
       1.0, 0.0,
+      0.0, 1.0,
+      0.0, 1.0,
+      1.0, 0.0,
+      1.0, 1.0,
     ]), gl.STATIC_DRAW);
 
     const aTex = gl.getAttribLocation(program, 'a_texCoord');
