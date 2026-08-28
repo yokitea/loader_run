@@ -116,6 +116,10 @@ LOG_FORMAT_INDEX = {
     'bmd_gen5': 4,
     'canon_clog2': 5,
     'canon_clog3': 6,
+    'dji_dlog': 7,
+    'dji_dlog_m': 8,
+    'panasonic_vlog': 9,
+    'fuji_flog': 10,
 }
 
 def _decode_log(v: float, fmt_idx: int) -> float:
@@ -147,6 +151,22 @@ def _decode_log(v: float, fmt_idx: int) -> float:
         if v < 0.09286:
             return max(0.0, -(pow(10.0, (0.09286 - v) / 0.24136)) * 0.135529 + 0.135529)
         return max(0.0, (pow(10.0, (v - 0.24136)) * 0.135529 - 0.135529))
+    if fmt_idx == 7:  # DJI D-Log (Ronin 4D, Inspire 3, Mavic 3 Pro)
+        if v <= 0.14:
+            return max(0.0, (v - 0.0929) / 6.025)
+        return max(0.0, (pow(10.0, (v - 0.398) / 0.261) - 0.0054) / 0.9946)
+    if fmt_idx == 8:  # DJI D-Log M (Pocket 3, Action 4/5, Air 3)
+        if v < 0.08:
+            return max(0.0, v / 1.5)
+        return max(0.0, pow(max(0.0, (v - 0.06) / 0.94), 2.4))
+    if fmt_idx == 9:  # Panasonic V-Log
+        if v < 0.181:
+            return max(0.0, (v - 0.125) / 5.6)
+        return max(0.0, pow(10.0, (v - 0.423) / 0.2415) - 0.0087)
+    if fmt_idx == 10:  # Fujifilm F-Log
+        if v < 0.100583:
+            return max(0.0, (v - 0.092864) / 8.799461)
+        return max(0.0, (pow(10.0, (v - 0.384316) / 0.245281) - 0.006497) / 0.993503)
     return pow(v, 2.2)
 
 def _get_false_color(ev: float):

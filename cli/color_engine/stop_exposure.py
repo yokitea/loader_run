@@ -14,13 +14,17 @@ from typing import Optional
 # ─── 18% Middle Gray Code Value Anchors (per-format log code values) ───
 # Normalized code values (0.0–1.0) that encode 18% gray for each format
 MIDDLE_GRAY_LOG = {
-    "arri_logc3":  0.391,    # ARRI LogC3 EI800 — CV 400/1023
-    "arri_logc4":  400/1023, # ARRI LogC4 EI800 — CV 400/1023 ≈ 0.3910
-    "red_log3g10": 0.339,    # RED Log3G10
-    "sony_slog3":  0.4105,   # Sony S-Log3 (410 CV / 41% IRE)
-    "bmd_gen5":    0.384,    # Blackmagic Film Gen5
-    "canon_clog2": 0.392,    # Canon C-Log2
-    "canon_clog3": 0.363,    # Canon C-Log3
+    "arri_logc3":     0.391,    # ARRI LogC3 EI800 — CV 400/1023
+    "arri_logc4":     400/1023, # ARRI LogC4 EI800 — CV 400/1023 ≈ 0.3910
+    "red_log3g10":    0.339,    # RED Log3G10
+    "sony_slog3":     0.4105,   # Sony S-Log3 (410 CV / 41% IRE)
+    "bmd_gen5":       0.384,    # Blackmagic Film Gen5
+    "canon_clog2":    0.392,    # Canon C-Log2
+    "canon_clog3":    0.363,    # Canon C-Log3
+    "dji_dlog":       0.398,    # DJI D-Log (Ronin 4D, Inspire 3, Mavic 3 Pro)
+    "dji_dlog_m":     0.380,    # DJI D-Log M (Pocket 3, Action 4/5, Air 3)
+    "panasonic_vlog": 0.423,    # Panasonic V-Log
+    "fuji_flog":      0.384,    # Fujifilm F-Log
 }
 
 # Pre-computed linear scene value of the middle gray anchor per format
@@ -106,14 +110,46 @@ def _decode_canon_clog3(v: float) -> float:
         return (10 ** ((v - 0.069599) / 0.42889)) - 1
 
 
+def _decode_dji_dlog(v: float) -> float:
+    """DJI D-Log (Ronin 4D, Inspire 3, Mavic 3 Pro, X9) → linear scene light"""
+    if v <= 0.14:
+        return max(0.0, (v - 0.0929) / 6.025)
+    return max(0.0, (10 ** ((v - 0.398) / 0.261) - 0.0054) / 0.9946)
+
+
+def _decode_dji_dlog_m(v: float) -> float:
+    """DJI D-Log M (Pocket 3, Action 4/5, Air 3) → linear scene light"""
+    if v < 0.08:
+        return max(0.0, v / 1.5)
+    return max(0.0, ((v - 0.06) / 0.94) ** 2.4)
+
+
+def _decode_panasonic_vlog(v: float) -> float:
+    """Panasonic V-Log (VariCam, S1H, S5II, GH6/GH7) → linear scene light"""
+    if v < 0.181:
+        return max(0.0, (v - 0.125) / 5.6)
+    return max(0.0, 10 ** ((v - 0.423) / 0.2415) - 0.0087)
+
+
+def _decode_fuji_flog(v: float) -> float:
+    """Fujifilm F-Log (X-T4, X-T5, X-H2S, GFX) → linear scene light"""
+    if v < 0.100583:
+        return max(0.0, (v - 0.092864) / 8.799461)
+    return max(0.0, (10 ** ((v - 0.384316) / 0.245281) - 0.006497) / 0.993503)
+
+
 _DECODERS = {
-    "arri_logc3":  _decode_arri_logc3,
-    "arri_logc4":  _decode_arri_logc4,
-    "red_log3g10": _decode_red_log3g10,
-    "sony_slog3":  _decode_sony_slog3,
-    "bmd_gen5":    _decode_bmd_gen5,
-    "canon_clog2": _decode_canon_clog2,
-    "canon_clog3": _decode_canon_clog3,
+    "arri_logc3":     _decode_arri_logc3,
+    "arri_logc4":     _decode_arri_logc4,
+    "red_log3g10":    _decode_red_log3g10,
+    "sony_slog3":     _decode_sony_slog3,
+    "bmd_gen5":       _decode_bmd_gen5,
+    "canon_clog2":    _decode_canon_clog2,
+    "canon_clog3":    _decode_canon_clog3,
+    "dji_dlog":       _decode_dji_dlog,
+    "dji_dlog_m":     _decode_dji_dlog_m,
+    "panasonic_vlog": _decode_panasonic_vlog,
+    "fuji_flog":      _decode_fuji_flog,
 }
 
 
@@ -327,11 +363,15 @@ def analyze_still_image(image_path: str, log_format: str, sample_step: int = 4) 
 def get_supported_formats() -> list:
     """Return list of supported log format identifiers with human labels."""
     return [
-        {"id": "arri_logc3",  "label": "ARRI LogC3 (AWG3 / Alexa Mini, LF, SXT)"},
-        {"id": "arri_logc4",  "label": "ARRI LogC4 (AWG4 / Alexa 35)"},
-        {"id": "red_log3g10", "label": "RED Log3G10 (DSMC2, Komodo, Raptor)"},
-        {"id": "sony_slog3",  "label": "Sony S-Log3 (Venice, Burano, FX3/FX6/FX9)"},
-        {"id": "bmd_gen5",    "label": "Blackmagic Film Gen5 (URSA Mini Pro, Pocket 6K)"},
-        {"id": "canon_clog2", "label": "Canon C-Log2 (C300 MkII, C500 MkII)"},
-        {"id": "canon_clog3", "label": "Canon C-Log3 (EOS C70, R5C, C300 MkIII)"},
+        {"id": "arri_logc3",     "label": "ARRI LogC3 (AWG3 / Alexa Mini, LF, SXT)"},
+        {"id": "arri_logc4",     "label": "ARRI LogC4 (AWG4 / Alexa 35)"},
+        {"id": "red_log3g10",    "label": "RED Log3G10 (DSMC2, Komodo, Raptor)"},
+        {"id": "sony_slog3",     "label": "Sony S-Log3 (Venice, Burano, FX3/FX6/FX9)"},
+        {"id": "bmd_gen5",       "label": "Blackmagic Film Gen5 (URSA Mini Pro, Pocket 6K)"},
+        {"id": "canon_clog2",    "label": "Canon C-Log2 (C300 MkII, C500 MkII)"},
+        {"id": "canon_clog3",    "label": "Canon C-Log3 (EOS C70, R5C, C300 MkIII)"},
+        {"id": "dji_dlog",       "label": "DJI D-Log (Ronin 4D, Inspire 3, Mavic 3 Pro, X9)"},
+        {"id": "dji_dlog_m",     "label": "DJI D-Log M (Osmo Pocket 3, Action 4/5, Air 3)"},
+        {"id": "panasonic_vlog", "label": "Panasonic V-Log (VariCam, S1H, S5II, GH6/GH7)"},
+        {"id": "fuji_flog",      "label": "Fujifilm F-Log (X-T4, X-T5, X-H2S, GFX)"},
     ]

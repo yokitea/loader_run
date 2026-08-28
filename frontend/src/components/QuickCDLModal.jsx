@@ -15,13 +15,17 @@ const FALLBACK_FORMATS = [
 ];
 
 const LOG_FORMAT_INDEX = {
-  'arri_logc3':  0,
-  'arri_logc4':  1,
-  'red_log3g10': 2,
-  'sony_slog3':  3,
-  'bmd_gen5':    4,
-  'canon_clog2': 5,
-  'canon_clog3': 6,
+  'arri_logc3':     0,
+  'arri_logc4':     1,
+  'red_log3g10':    2,
+  'sony_slog3':     3,
+  'bmd_gen5':       4,
+  'canon_clog2':    5,
+  'canon_clog3':    6,
+  'dji_dlog':       7,
+  'dji_dlog_m':     8,
+  'panasonic_vlog': 9,
+  'fuji_flog':      10,
 };
 
 // ─── Timecode Math Helper ───
@@ -178,6 +182,22 @@ float decodeLog(float v, int fmt) {
     if (fmt == 5 || fmt == 6) { // Canon C-Log2 / C-Log3
         if (v < 0.09286) return max(0.0, -(pow(10.0, (0.09286 - v) / 0.24136)) * 0.135529 + 0.135529);
         return max(0.0, (pow(10.0, (v - 0.24136)) * 0.135529 - 0.135529));
+    }
+    if (fmt == 7) { // DJI D-Log (Ronin 4D, Inspire 3, Mavic 3 Pro)
+        if (v <= 0.14) return max(0.0, (v - 0.0929) / 6.025);
+        return max(0.0, (pow(10.0, (v - 0.398) / 0.261) - 0.0054) / 0.9946);
+    }
+    if (fmt == 8) { // DJI D-Log M (Pocket 3, Action 4/5, Air 3)
+        if (v < 0.08) return max(0.0, v / 1.5);
+        return max(0.0, pow(max(0.0, (v - 0.06) / 0.94), 2.4));
+    }
+    if (fmt == 9) { // Panasonic V-Log
+        if (v < 0.181) return max(0.0, (v - 0.125) / 5.6);
+        return max(0.0, pow(10.0, (v - 0.423) / 0.2415) - 0.0087);
+    }
+    if (fmt == 10) { // Fujifilm F-Log
+        if (v < 0.100583) return max(0.0, (v - 0.092864) / 8.799461);
+        return max(0.0, (pow(10.0, (v - 0.384316) / 0.245281) - 0.006497) / 0.993503);
     }
     return v;
 }
@@ -1791,6 +1811,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     else if (camStr.includes('ALEXA') || camStr.includes('ARRI') || camStr.includes('LOGC3')) detected = 'arri_logc3';
     else if (camStr.includes('SONY') || camStr.includes('FX3') || camStr.includes('FX6') || camStr.includes('FX9') || camStr.includes('A7S') || camStr.includes('VENICE') || camStr.includes('SLOG') || camStr.includes('S-LOG')) detected = 'sony_slog3';
     else if (camStr.includes('CANON') || camStr.includes('C300') || camStr.includes('C70') || camStr.includes('C500') || camStr.includes('R5C') || camStr.includes('CLOG') || camStr.includes('C-LOG')) detected = 'canon_clog3';
+    else if (camStr.includes('DJI') || camStr.includes('RONIN') || camStr.includes('INSPIRE') || camStr.includes('MAVIC') || camStr.includes('OSMO') || camStr.includes('DLOG') || camStr.includes('D-LOG')) detected = (camStr.includes('D-LOG M') || camStr.includes('DLOG M') || camStr.includes('DLOGM') || camStr.includes('ACTION') || camStr.includes('POCKET') || camStr.includes('AIR')) ? 'dji_dlog_m' : 'dji_dlog';
+    else if (camStr.includes('PANASONIC') || camStr.includes('LUMIX') || camStr.includes('GH6') || camStr.includes('GH7') || camStr.includes('S5') || camStr.includes('S1H') || camStr.includes('VLOG') || camStr.includes('V-LOG')) detected = 'panasonic_vlog';
+    else if (camStr.includes('FUJI') || camStr.includes('X-T') || camStr.includes('X-H') || camStr.includes('GFX') || camStr.includes('FLOG') || camStr.includes('F-LOG')) detected = 'fuji_flog';
 
     if (detected) {
       setLogFormat(detected);
