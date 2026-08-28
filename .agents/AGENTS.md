@@ -146,7 +146,19 @@
   1. **Mandatory Git Commit on Stabilized Milestone**: Setiap kali sebuah fitur, perbaikan bug, atau sinkronisasi arsitektur selesai diverifikasi dan dinyatakan stabil, **WAJIB LANGSUNG DI-COMMIT KE GIT** dengan pesan commit yang deskriptif dan detail.
   2. **Build-Triggered Git Checkpoint**: Setiap kali proses build installer dijalankan (`build_mac.command` atau `build_windows.bat`), pastikan status git bersih (*clean working tree*) atau lakukan commit segera sebelum/sesudah build agar installer yang dihasilkan memiliki keterikatan (*traceability*) 100% dengan snapshot commit yang jelas di repositori.
 
-
-
-
+### LoaderFlow Pro (LFP) Final Release Feature Spec (LoaderFlow Rule)
+- **Core Value**: Menjaga konsistensi dan integritas perbedaan fitur antara LoaderFlow Pro (LFP) dan LoaderFlow Studio (LFS). LFP adalah edisi lapangan yang fokus pada ingest, metadata, dan conforming — tanpa fitur color grading artistik yang menjadi domain LFS.
+- **Hard Boundaries** — Fitur berikut adalah **EKSKLUSIF LFS (Studio)** dan **DILARANG KERAS ada/aktif di LFP (Pro)**:
+  1. **Theme Color / Console Theme**: LFP TIDAK memiliki theme selector. Theme terkunci permanen ke **Cinema Dark** (`theme-cinema`). Sidebar badge tidak bisa diklik untuk cycle theme (`cursor: default`, `onClick: undefined`). Section "Console Theme & Appearance" di Settings **WAJIB DISEMBUNYIKAN** untuk Pro (`isStudio` prop gate).
+  2. **Live Grade Inspector (QuickCDL)**: LFP TIDAK memiliki akses ke QuickCDL modal / Color Inspector. Thumbnail klip di Shoot List **tidak bisa diklik** untuk membuka inspector (`cursor: default`, `onClick: undefined`). `QuickCDLModal` component **WAJIB TIDAK DI-RENDER** untuk Pro (`systemEdition?.is_studio` guard di App.jsx). Tooltip thumbnail Pro wajib bertuliskan: `"Live Grade Inspector — Studio Edition only"`.
+- **Implementation Reference** (selalu cross-check saat modifikasi fitur terkait):
+  - Gate di `frontend/src/App.jsx`: `systemEdition?.is_studio` check di sidebar header, thumbnail onClick (2 tempat), dan QuickCDLModal render.
+  - Gate di `frontend/src/components/Settings.jsx`: prop `isStudio` mengontrol visibilitas section Console Theme.
+  - Theme lock di `App.jsx`: `useEffect` yang watch `systemEdition` → force `setCurrentTheme('theme-cinema')` jika `!is_studio`.
+- **Build Identity**:
+  - App bundle: `LoaderFlow Pro.app` (bukan `LoaderFlow.app` atau `LoaderFlow v1.1.app`)
+  - PKG scripts: `build_scripts/pkg_scripts_pro/postinstall` — otomatis hapus `LoaderFlow Studio.app`, `LoaderFlow v1.1.app`, `LoaderFlow.app` lama sebelum install.
+  - Window title pywebview: `"LoaderFlow Pro"` (namespace WebKit terpisah dari Studio).
+  - Edition detection: `detect_edition_at_launch()` di `start_app.py` → frozen exe name `LoaderFlow` (tanpa "Studio") → return `PRO`.
+- **Actionable**: Setiap kali menambah atau memodifikasi fitur apapun di QuickCDLModal, tema/appearance, atau fitur Studio-eksklusif lainnya, **WAJIB LANGSUNG CEK** apakah gate `systemEdition?.is_studio` sudah terpasang di semua entry point. Jangan berasumsi fitur baru otomatis ter-gate hanya karena modal-nya Studio.
 
