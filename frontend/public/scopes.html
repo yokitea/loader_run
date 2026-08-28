@@ -384,7 +384,10 @@
     function handleIncomingFrame(data) {
       if (!data || data.type !== 'FRAME_DATA') return;
 
-      document.getElementById('offline-overlay').style.display = 'none';
+      // Hide offline overlay permanently once frame is received
+      const overlay = document.getElementById('offline-overlay');
+      if (overlay) overlay.style.display = 'none';
+
       if (data.clipName) {
         document.getElementById('clip-info').innerText = `${data.clipName} — ${data.resolution || 'ProRes'} (${data.timecode || '00:00:00:00'})`;
       }
@@ -406,13 +409,15 @@
         frameCount = 0;
         lastFrameTime = now;
       }
-
-      clearTimeout(activeFeedTimeout);
-      activeFeedTimeout = setTimeout(() => {
-        document.getElementById('offline-overlay').style.display = 'flex';
-        document.getElementById('clip-info').innerText = 'Feed paused / disconnected';
-      }, 3500);
     }
+
+    // Interval to show STILL / PAUSED status when video is paused
+    setInterval(() => {
+      const now = performance.now();
+      if (now - lastFrameTime > 1200 && frameCount === 0 && gradedR) {
+        document.getElementById('fps-counter').innerText = 'PAUSED (HOLD)';
+      }
+    }, 1000);
 
     // 1. BroadcastChannel Listener (Same-process fast path)
     try {
