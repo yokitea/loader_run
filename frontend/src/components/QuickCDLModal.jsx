@@ -2265,7 +2265,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       return;
     }
     if (video.paused) {
-      const activeVideoPath = resolveAbsPath(proxyPath || clip.proxy_path || clip.ingested_path || clip.path);
+      const activeVideoPath = videoPath;
       video.play().then(() => {
         setIsPlaying(true);
         if (deckLinkActive && activeVideoPath) {
