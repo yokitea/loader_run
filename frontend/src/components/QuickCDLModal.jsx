@@ -1945,129 +1945,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
   }, [deckLinkActive]);
 
-  // Kirim still frame awal secara instan saat modal dibuka / clip berganti & DeckLink aktif
-  useEffect(() => {
-    if (deckLinkActive) {
-      renderWebGL();
-      const t1 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 100);
-      const t2 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 350);
-      const t3 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 700);
-      return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); };
-    }
-  }, [deckLinkActive, clip, renderWebGL, pushFrameToDeckLink]);
-
-
-  const handleToggleDeckLink = async () => {
-    if (deckLinkLoading) return;
-    setDeckLinkLoading(true);
-
-    if (deckLinkActive) {
-      try {
-        await fetch(`${API}/api/decklink/stop`, { method: 'POST' });
-        setDeckLinkActive(false);
-        setPlaybackToast('📺 DeckLink SDI Output: STOPPED');
-      } catch (e) {
-        setPlaybackToast(`❌ DeckLink error: ${e.message}`);
-      } finally {
-        setDeckLinkLoading(false);
-        setTimeout(() => setPlaybackToast(null), 3000);
-      }
-    } else {
-      try {
-        // ⚠️ JANGAN kirim video_path — gunakan pure WebSocket push mode.
-        // WebGL canvas sudah render frame dengan CDL/LUT applied secara real-time.
-        // FFmpeg native mode = 2 writer ke engine.stdin secara bersamaan = corrupt.
-        const payload = {
-          device_index: selectedDeckLinkIndex,
-          display_mode: selectedDeckLinkMode,
-          // Tidak ada video_path = engine start dalam mode stdin (siap terima WS push)
-        };
-
-        const res = await fetch(`${API}/api/decklink/start`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        const data = await res.json();
-        if (data.ok) {
-          setDeckLinkActive(true);
-          const dev = deckLinkDevices.find(d => d.index === selectedDeckLinkIndex);
-          setPlaybackToast(`📺 DeckLink SDI LIVE: ${dev?.name || 'Port ' + selectedDeckLinkIndex} • ${selectedDeckLinkMode} • 🎨 Live Grade Sync`);
-          // Kirim still frame awal agar monitor tidak blank
-          setTimeout(() => pushFrameToDeckLink(), 200);
-        } else {
-          setPlaybackToast(`❌ Failed to start SDI: ${data.detail || data.error}`);
-        }
-      } catch (e) {
-        setPlaybackToast(`❌ DeckLink start error: ${e.message}`);
-      } finally {
-        setDeckLinkLoading(false);
-        setTimeout(() => setPlaybackToast(null), 4000);
-      }
-    }
-  };
-
-  // ─── DeckLink Sync Helpers ───────────────────────────────────────────────────
-  // Semua fungsi ini fire-and-forget (no await di caller) agar tidak block UI
-
-  const deckLinkPlay = useCallback((time) => {
-    if (!deckLinkActive) return;
-    const masterOrProxy = resolveAbsPath(clip?.proxy_path || clip?.ingested_path || clip?.path);
-    fetch(`${API}/api/decklink/play`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        time: time ?? 0,
-        video_path: masterOrProxy,
-        cdl_slope: slope,
-        cdl_offset: offset,
-        cdl_power: power,
-        lut_path: (customLutEnabled && customLutPath) ? customLutPath : null,
-        lut_mix: customLutMix,
-        exposure: exposure,
-        contrast: contrast
-      })
-    }).catch(() => {});
-  }, [deckLinkActive, clip, slope, offset, power, customLutEnabled, customLutPath, customLutMix, exposure, contrast]);
-
-  const deckLinkPause = useCallback((time) => {
-    if (!deckLinkActive) return;
-    fetch(`${API}/api/decklink/pause`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ time: time ?? 0 })
-    }).catch(() => {});
-  }, [deckLinkActive]);
-
-  const deckLinkSeek = useCallback((time) => {
-    if (!deckLinkActive) return;
-    fetch(`${API}/api/decklink/seek`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ time: time ?? 0 })
-    }).catch(() => {});
-  }, [deckLinkActive]);
-
-  // Update CDL/LUT ke FFmpeg — dipanggil debounced dari CDL watcher
-  const deckLinkUpdateGradeRef = useRef(null);
-  const deckLinkUpdateGrade = useCallback((gradePayload) => {
-    if (!deckLinkActive) return;
-    // Debounce 400ms — jangan restart FFmpeg setiap geser slider
-    if (deckLinkUpdateGradeRef.current) clearTimeout(deckLinkUpdateGradeRef.current);
-    deckLinkUpdateGradeRef.current = setTimeout(() => {
-      const video = videoRef.current;
-      fetch(`${API}/api/decklink/update_grade`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...gradePayload,
-          time: video ? video.currentTime : 0,
-        })
-      }).catch(() => {});
-    }, 400);
-  }, [deckLinkActive]);
-
-
   // ─── Render WebGL Frame (Instant 60fps GPU Shader) ───
   const renderWebGL = useCallback(() => {
     const gl = glContextRef.current;
@@ -2124,13 +2001,63 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       gl.activeTexture(gl.TEXTURE0);
     }
     gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix]);
 
-    // DeckLink WebSocket push: kirim frame SETIAP kali WebGL render (playing MAUPUN paused)
-    // CDL/LUT sudah ter-apply di canvas — tidak perlu restart FFmpeg sama sekali
+  // Kirim still frame awal secara instan saat modal dibuka / clip berganti & DeckLink aktif
+  useEffect(() => {
     if (deckLinkActive) {
-      pushFrameToDeckLink();
+      renderWebGL();
+      const t1 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 100);
+      const t2 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 350);
+      const t3 = setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 700);
+      return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); };
     }
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, deckLinkActive, pushFrameToDeckLink]);
+  }, [deckLinkActive, clip, renderWebGL, pushFrameToDeckLink]);
+
+  const handleToggleDeckLink = async () => {
+    if (deckLinkLoading) return;
+    setDeckLinkLoading(true);
+
+    if (deckLinkActive) {
+      try {
+        await fetch(`${API}/api/decklink/stop`, { method: 'POST' });
+        setDeckLinkActive(false);
+        setPlaybackToast('📺 DeckLink SDI Output: STOPPED');
+      } catch (e) {
+        setPlaybackToast(`❌ DeckLink error: ${e.message}`);
+      } finally {
+        setDeckLinkLoading(false);
+        setTimeout(() => setPlaybackToast(null), 3000);
+      }
+    } else {
+      try {
+        const payload = {
+          device_index: selectedDeckLinkIndex,
+          display_mode: selectedDeckLinkMode,
+        };
+
+        const res = await fetch(`${API}/api/decklink/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.ok) {
+          setDeckLinkActive(true);
+          const dev = deckLinkDevices.find(d => d.index === selectedDeckLinkIndex);
+          setPlaybackToast(`📺 DeckLink SDI LIVE: ${dev?.name || 'Port ' + selectedDeckLinkIndex} • ${selectedDeckLinkMode} • 🎨 Live Grade Sync`);
+          setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 150);
+        } else {
+          setPlaybackToast(`❌ Failed to start SDI: ${data.detail || data.error}`);
+        }
+      } catch (e) {
+        setPlaybackToast(`❌ DeckLink start error: ${e.message}`);
+      } finally {
+        setDeckLinkLoading(false);
+        setTimeout(() => setPlaybackToast(null), 4000);
+      }
+    }
+  };
 
   // ─── Initial Still Image Load & Auto-Upgrade ───
   useEffect(() => {
