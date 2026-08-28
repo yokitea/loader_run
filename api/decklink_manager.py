@@ -44,6 +44,11 @@ class StartDeckLinkRequest(BaseModel):
     display_mode: str = "1080p25"
     # FFmpeg-native mode: langsung baca file ini dari disk
     video_path: Optional[str] = None
+    # Top-bar display modes & assists: 'lut1' | 'log' | 'false_color' | 'zebra' | 'blue_only' | 'mono'
+    view_mode: Optional[str] = "lut1"
+    bypass: Optional[bool] = False
+    zebra_mode: Optional[str] = "highlights"  # 'highlights' | 'skin' | 'gray'
+    log_format: Optional[str] = "sony_slog3"
     # Primary & CDL parameters untuk live grade
     exposure: Optional[float] = 0.0       # EV stops (-4.0 to +4.0)
     contrast: Optional[float] = 1.0       # Contrast (0.5 to 2.0)
@@ -78,6 +83,11 @@ class DeckLinkState:
         self._pipe_stop_event: threading.Event = threading.Event()
         # Write lock — pastikan hanya 1 thread yang tulis ke engine.stdin
         self._engine_write_lock: threading.Lock = threading.Lock()
+        # Top bar view assists & bypass state
+        self.view_mode: str = "lut1"
+        self.bypass: bool = False
+        self.zebra_mode: str = "highlights"
+        self.log_format: str = "sony_slog3"
         # Primary & CDL/LUT state
         self.exposure: float = 0.0
         self.contrast: float = 1.0
@@ -97,6 +107,119 @@ class DeckLinkState:
         self._reader_thread: Optional[threading.Thread] = None
 
 state = DeckLinkState()
+
+LOG_FORMAT_INDEX = {
+    'arri_logc3': 0,
+    'arri_logc4': 1,
+    'red_log3g10': 2,
+    'sony_slog3': 3,
+    'bmd_gen5': 4,
+    'canon_clog2': 5,
+    'canon_clog3': 6,
+}
+
+def _decode_log(v: float, fmt_idx: int) -> float:
+    v = max(0.0, min(1.0, v))
+    if fmt_idx == 0:  # ARRI LogC3
+        if v < 0.1496582:
+            return max(0.0, (v - 0.0928) / 5.555556)
+        return max(0.0, (pow(10.0, (v - 0.385537) / 0.247190) - 0.052272) / 5.555556)
+    if fmt_idx == 1:  # ARRI LogC4
+        a = (262144.0 - 16.0) / 117.45
+        b = 928.0 / 1023.0
+        c = 95.0 / 1023.0
+        lin = (pow(2.0, (v - c) / b * 14.0) - 0.015625) / (a * 0.015625)
+        return max(0.0, lin * (0.18 / 0.695612))
+    if fmt_idx == 2:  # RED Log3G10
+        if v < 0.0:
+            return max(0.0, (v / 15.1927) - 0.01)
+        return max(0.0, (pow(10.0, v / 0.224282) - 1.0) / 155.975327 - 0.01)
+    if fmt_idx == 3:  # Sony S-Log3
+        if v >= 0.16736:
+            return max(0.0, pow(10.0, (v - 0.410557) / 0.25562) * 0.18 - 0.01)
+        return max(0.0, (v - 0.09286) * 0.01 / (0.16736 - 0.09286))
+    if fmt_idx == 4:  # BMD Gen5
+        if v < 0.13388:
+            return max(0.0, (v - 0.005494) / 0.086928)
+        import math
+        return max(0.0, math.exp((v - 0.6300586) * 8.2836059))
+    if fmt_idx in (5, 6):  # Canon C-Log2 / C-Log3
+        if v < 0.09286:
+            return max(0.0, -(pow(10.0, (0.09286 - v) / 0.24136)) * 0.135529 + 0.135529)
+        return max(0.0, (pow(10.0, (v - 0.24136)) * 0.135529 - 0.135529))
+    return pow(v, 2.2)
+
+def _get_false_color(ev: float):
+    if ev >= 6.0: return (1.0, 1.0, 1.0)        # Clip White (+6 EV)
+    if ev >= 4.0: return (0.902, 0.0, 0.0)      # Over Danger (+4 to +6 EV)
+    if ev >= 2.0: return (1.0, 0.647, 0.0)      # Skin Highlight (+2 to +4 EV)
+    if ev >= 1.0: return (0.463, 0.843, 0.769)  # Upper Mid (+1 to +2 EV)
+    if ev >= -0.5: return (0.502, 0.502, 0.502) # 18% Middle Gray (-0.5 to +1 EV)
+    if ev >= -2.0: return (0.204, 0.596, 0.859) # Lower Mid (-2 to -0.5 EV)
+    if ev >= -4.0: return (0.122, 0.306, 0.475) # Shadow (-4 to -2 EV)
+    if ev >= -6.0: return (0.424, 0.204, 0.514) # Deep Shadow (-6 to -4 EV)
+    return (0.0, 0.0, 0.0)                      # Clip Black (< -6 EV)
+
+def _get_or_create_false_color_lut(log_format: str) -> str:
+    import math
+    tmp_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "oc_temp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    fmt_clean = (log_format or "sony_slog3").lower().replace("-", "_")
+    fmt_idx = LOG_FORMAT_INDEX.get(fmt_clean, 3)
+    lut_file = os.path.join(tmp_dir, f"decklink_false_color_{fmt_idx}.cube")
+    if os.path.exists(lut_file) and os.path.getsize(lut_file) > 10000:
+        return lut_file
+    
+    size = 33
+    lines = [f'TITLE "DeckLink_FalseColor_{fmt_clean}"', f'LUT_3D_SIZE {size}']
+    for b_idx in range(size):
+        b = b_idx / (size - 1)
+        for g_idx in range(size):
+            g = g_idx / (size - 1)
+            for r_idx in range(size):
+                r = r_idx / (size - 1)
+                lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                lin = _decode_log(lum, fmt_idx)
+                ev = math.log2(max(0.000001, lin / 0.18))
+                cr, cg, cb = _get_false_color(ev)
+                lines.append(f"{cr:.6f} {cg:.6f} {cb:.6f}")
+    with open(lut_file, "w") as f:
+        f.write("\n".join(lines))
+    return lut_file
+
+def _get_or_create_zebra_lut(zebra_mode: str) -> str:
+    tmp_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "oc_temp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    mode_clean = (zebra_mode or "highlights").lower()
+    lut_file = os.path.join(tmp_dir, f"decklink_zebra_{mode_clean}.cube")
+    if os.path.exists(lut_file) and os.path.getsize(lut_file) > 10000:
+        return lut_file
+    
+    size = 33
+    lines = [f'TITLE "DeckLink_Zebra_{mode_clean}"', f'LUT_3D_SIZE {size}']
+    for b_idx in range(size):
+        b = b_idx / (size - 1)
+        for g_idx in range(size):
+            g = g_idx / (size - 1)
+            for r_idx in range(size):
+                r = r_idx / (size - 1)
+                lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                is_zebra = False
+                if mode_clean == 'highlights' and lum >= 0.95:
+                    is_zebra = True
+                elif mode_clean == 'skin' and 0.68 <= lum <= 0.76:
+                    is_zebra = True
+                elif mode_clean == 'gray' and 0.38 <= lum <= 0.44:
+                    is_zebra = True
+                
+                if is_zebra:
+                    cr, cg, cb = (0.92, 0.28, 0.74) # Bright Zebra Magenta
+                else:
+                    cr, cg, cb = (lum * 0.7, lum * 0.7, lum * 0.7) # Dimmed monochrome
+                lines.append(f"{cr:.6f} {cg:.6f} {cb:.6f}")
+    with open(lut_file, "w") as f:
+        f.write("\n".join(lines))
+    return lut_file
 
 def get_engine_binary() -> str:
     if hasattr(sys, '_MEIPASS'):
@@ -209,67 +332,95 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     # Framerate target — letakkan setelah scale untuk efisiensi
     filters.append(f"fps={fps}")
 
-    # ── Full Primary & CDL Fusion ───────────────────────────────────────────
-    # 1. Exposure (EV Stops multiplier)
-    exp_val = getattr(req, 'exposure', 0.0) or 0.0
-    exp_mult = 2.0 ** exp_val
+    # ── Top-Bar View Assists & Bypass Handling ───────────────────────────────
+    view_mode = (getattr(req, 'view_mode', 'lut1') or 'lut1').lower()
+    bypass = bool(getattr(req, 'bypass', False))
 
-    # 2. White Balance: Temperature & Tint
-    temp = getattr(req, 'temperature', 0.0) or 0.0
-    tint = getattr(req, 'tint', 0.0) or 0.0
-    gain_r = max(0.0, 1.0 + temp * 0.4 + tint * 0.2)
-    gain_g = max(0.0, 1.0 - tint * 0.4)
-    gain_b = max(0.0, 1.0 - temp * 0.4 + tint * 0.2)
+    if bypass or view_mode == 'log':
+        # Pure clean / LOG view — NO grading, NO 3D LUT
+        pass
+    elif view_mode == 'false_color':
+        # 15-Zone Stop False Color Assist
+        log_fmt = getattr(req, 'log_format', 'sony_slog3') or 'sony_slog3'
+        fc_lut = _get_or_create_false_color_lut(log_fmt)
+        if os.path.exists(fc_lut):
+            fc_escaped = fc_lut.replace("\\", "/").replace(":", "\\:")
+            filters.append(f"lut3d='{fc_escaped}'")
+    elif view_mode == 'zebra':
+        # Zebra Stripes Assist
+        z_mode = getattr(req, 'zebra_mode', 'highlights') or 'highlights'
+        z_lut = _get_or_create_zebra_lut(z_mode)
+        if os.path.exists(z_lut):
+            z_escaped = z_lut.replace("\\", "/").replace(":", "\\:")
+            filters.append(f"lut3d='{z_escaped}'")
+    else:
+        # Standard grading mode: 'lut1', 'blue_only', 'mono'
+        # 1. Exposure (EV Stops multiplier)
+        exp_val = getattr(req, 'exposure', 0.0) or 0.0
+        exp_mult = 2.0 ** exp_val
 
-    # 3. Contrast around Pivot
-    contrast = getattr(req, 'contrast', 1.0) or 1.0
-    pivot = getattr(req, 'pivot', 0.18) or 0.18
-    pivot_offset = pivot * (1.0 - contrast)
+        # 2. White Balance: Temperature & Tint
+        temp = getattr(req, 'temperature', 0.0) or 0.0
+        tint = getattr(req, 'tint', 0.0) or 0.0
+        gain_r = max(0.0, 1.0 + temp * 0.4 + tint * 0.2)
+        gain_g = max(0.0, 1.0 - tint * 0.4)
+        gain_b = max(0.0, 1.0 - temp * 0.4 + tint * 0.2)
 
-    # 4. CDL: Slope (Gain) combined with WB, Exposure, Contrast
-    base_sr, base_sg, base_sb = req.cdl_slope if req.cdl_slope else [1.0, 1.0, 1.0]
-    final_sr = base_sr * gain_r * exp_mult * contrast
-    final_sg = base_sg * gain_g * exp_mult * contrast
-    final_sb = base_sb * gain_b * exp_mult * contrast
+        # 3. Contrast around Pivot
+        contrast = getattr(req, 'contrast', 1.0) or 1.0
+        pivot = getattr(req, 'pivot', 0.18) or 0.18
+        pivot_offset = pivot * (1.0 - contrast)
 
-    # 5. CDL: Offset (Lift) combined with Contrast Pivot
-    base_or, base_og, base_ob = req.cdl_offset if req.cdl_offset else [0.0, 0.0, 0.0]
-    final_or = base_or * contrast + pivot_offset
-    final_og = base_og * contrast + pivot_offset
-    final_ob = base_ob * contrast + pivot_offset
+        # 4. CDL: Slope (Gain) combined with WB, Exposure, Contrast
+        base_sr, base_sg, base_sb = req.cdl_slope if req.cdl_slope else [1.0, 1.0, 1.0]
+        final_sr = base_sr * gain_r * exp_mult * contrast
+        final_sg = base_sg * gain_g * exp_mult * contrast
+        final_sb = base_sb * gain_b * exp_mult * contrast
 
-    # Apply Color Channel Mixer (Gain / Slope / Exposure / WB)
-    if abs(final_sr - 1.0) > 0.001 or abs(final_sg - 1.0) > 0.001 or abs(final_sb - 1.0) > 0.001:
-        filters.append(f"colorchannelmixer=rr={final_sr:.4f}:gg={final_sg:.4f}:bb={final_sb:.4f}")
+        # 5. CDL: Offset (Lift) combined with Contrast Pivot
+        base_or, base_og, base_ob = req.cdl_offset if req.cdl_offset else [0.0, 0.0, 0.0]
+        final_or = base_or * contrast + pivot_offset
+        final_og = base_og * contrast + pivot_offset
+        final_ob = base_ob * contrast + pivot_offset
 
-    # Apply Offset (Lift / Contrast Pivot) via lutrgb
-    if abs(final_or) > 0.001 or abs(final_og) > 0.001 or abs(final_ob) > 0.001:
-        filters.append(f"lutrgb=r='clip(val+({final_or:.4f}*255),0,255)':g='clip(val+({final_og:.4f}*255),0,255)':b='clip(val+({final_ob:.4f}*255),0,255)'")
+        # Apply Color Channel Mixer (Gain / Slope / Exposure / WB)
+        if abs(final_sr - 1.0) > 0.001 or abs(final_sg - 1.0) > 0.001 or abs(final_sb - 1.0) > 0.001:
+            filters.append(f"colorchannelmixer=rr={final_sr:.4f}:gg={final_sg:.4f}:bb={final_sb:.4f}")
 
-    # CDL: Power (gamma per channel) via lut filter
-    if req.cdl_power:
-        pr, pg, pb = req.cdl_power
-        if abs(pr - 1.0) > 0.001 or abs(pg - 1.0) > 0.001 or abs(pb - 1.0) > 0.001:
-            filters.append(
-                f"lut=r='clip(pow(val/255.0,{pr:.4f})*255,0,255)'"
-                f":g='clip(pow(val/255.0,{pg:.4f})*255,0,255)'"
-                f":b='clip(pow(val/255.0,{pb:.4f})*255,0,255)'"
-            )
+        # Apply Offset (Lift / Contrast Pivot) via lutrgb
+        if abs(final_or) > 0.001 or abs(final_og) > 0.001 or abs(final_ob) > 0.001:
+            filters.append(f"lutrgb=r='clip(val+({final_or:.4f}*255),0,255)':g='clip(val+({final_og:.4f}*255),0,255)':b='clip(val+({final_ob:.4f}*255),0,255)'")
 
-    # CDL: Saturation via hue filter
-    cdl_sat = getattr(req, 'cdl_saturation', 1.0) or 1.0
-    if abs(cdl_sat - 1.0) > 0.001:
-        filters.append(f"hue=s={cdl_sat:.4f}")
+        # CDL: Power (gamma per channel) via lut filter
+        if req.cdl_power:
+            pr, pg, pb = req.cdl_power
+            if abs(pr - 1.0) > 0.001 or abs(pg - 1.0) > 0.001 or abs(pb - 1.0) > 0.001:
+                filters.append(
+                    f"lut=r='clip(pow(val/255.0,{pr:.4f})*255,0,255)'"
+                    f":g='clip(pow(val/255.0,{pg:.4f})*255,0,255)'"
+                    f":b='clip(pow(val/255.0,{pb:.4f})*255,0,255)'"
+                )
 
-    # LUT jika ada
-    if req.lut_path and os.path.exists(req.lut_path):
-        lut_escaped = req.lut_path.replace("\\", "/").replace(":", "\\:")
-        if req.lut_mix and req.lut_mix < 1.0:
-            filters.append(f"split[orig][lutinput]")
-            filters.append(f"[lutinput]lut3d='{lut_escaped}'[graded]")
-            filters.append(f"[orig][graded]blend=all_expr='A*{1.0 - req.lut_mix}+B*{req.lut_mix}'")
-        else:
-            filters.append(f"lut3d='{lut_escaped}'")
+        # CDL: Saturation via hue filter
+        cdl_sat = getattr(req, 'cdl_saturation', 1.0) or 1.0
+        if abs(cdl_sat - 1.0) > 0.001:
+            filters.append(f"hue=s={cdl_sat:.4f}")
+
+        # LUT jika ada
+        if req.lut_path and os.path.exists(req.lut_path):
+            lut_escaped = req.lut_path.replace("\\", "/").replace(":", "\\:")
+            if req.lut_mix and req.lut_mix < 1.0:
+                filters.append(f"split[orig][lutinput]")
+                filters.append(f"[lutinput]lut3d='{lut_escaped}'[graded]")
+                filters.append(f"[orig][graded]blend=all_expr='A*{1.0 - req.lut_mix}+B*{req.lut_mix}'")
+            else:
+                filters.append(f"lut3d='{lut_escaped}'")
+
+        # Assist overlays over graded picture:
+        if view_mode == 'blue_only':
+            filters.append("colorchannelmixer=0:0:1:0:0:0:1:0:0:0:1:0")
+        elif view_mode == 'mono':
+            filters.append("hue=s=0")
 
     filter_str = ",".join(filters)
     cmd += ["-vf", filter_str]
@@ -283,170 +434,97 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
         "-an",           # no audio
         "pipe:1"
     ]
-
     return cmd
 
 def _stop_ffmpeg_only():
-    """
-    Hentikan FFmpeg + sinyal stop ke pipe thread.
-    Tunggu pipe thread benar-benar berhenti sebelum return.
-    Engine tetap hidup — hold last frame.
-    """
-    # 1. Kirim stop signal ke pipe thread yang sedang berjalan
+    """Hentikan HANYA proses FFmpeg dan reader/writer thread, biarkan engine tetap hidup."""
     state._pipe_stop_event.set()
 
-    # 2. Kill FFmpeg process
     proc = state.ffmpeg_proc
     if proc:
         try:
-            proc.stdout.close()  # unblock .read() di pipe thread
-        except Exception:
-            pass
-        try:
             proc.terminate()
-            proc.wait(timeout=2)
+            proc.wait(timeout=0.2)
         except Exception:
-            try: proc.kill()
-            except: pass
+            try:
+                proc.kill()
+            except Exception:
+                pass
         state.ffmpeg_proc = None
 
-    # 3. Tunggu KEDUA threads selesai (reader + writer)
     t = state._pipe_thread
     if t and t.is_alive():
-        t.join(timeout=2.0)
+        t.join(timeout=0.3)
     state._pipe_thread = None
-
-    t_r = state._reader_thread
-    if t_r and t_r.is_alive():
-        t_r.join(timeout=2.0)
     state._reader_thread = None
 
-    logger.info("[DeckLink] FFmpeg stopped, reader+writer threads joined")
+    state._pipe_stop_event.clear()
 
 def _start_pipe_thread(ffmpeg_proc):
     """
-    Dual-thread ring-buffer pipe: zero-copy, zero-stutter.
-
-    ARSITEKTUR:
-      Thread READER: baca frame dari FFmpeg stdout → simpan ke slot ring buffer
-      Thread WRITER: ambil slot dari ring buffer → tulis ke engine stdin
-
-    Kenapa lebih smooth dari single-thread pipe:
-      Single-thread: baca FFmpeg → tulis engine (sequential, blocking both ways)
-        Kalau FFmpeg lambat (I-frame decode, VFR gap), engine stdin KELAPARAN.
-        Display thread repeat frame → terlihat putus-putus.
-
-      Dual-thread + ring buffer (8 slot × 8MB = 64MB pre-buffer):
-        Reader mengisi buffer independen. Writer menguras ke engine independen.
-        Selama FFmpeg average lebih cepat dari real-time (VideoToolbox: ~10x),
-        ring buffer SELALU penuh → engine tidak pernah kelaparan.
-
-    Ring buffer protocol:
-      free_queue  → slot index siap diisi oleh reader
-      ready_queue → slot index berisi frame siap dikirim oleh writer
-      Setelah writer selesai kirim, slot dikembalikan ke free_queue.
-      Zero memcpy: frame_views[idx] langsung di-write ke engine stdin.
+    Start dual-thread ring buffer pipeline untuk stream FFmpeg stdout -> engine.stdin.
     """
     state._pipe_stop_event.clear()
+    FRAME_BYTES = 1920 * 1080 * 4
+    BUFFER_SLOTS = 4
 
-    FRAME_W, FRAME_H = 1920, 1080
-    FRAME_SIZE = FRAME_W * FRAME_H * 4
-    POOL_SIZE = 8  # 8 slot × ~8MB = ~64MB pre-buffer ≈ 8 frames @ 30fps
-
-    import queue as _queue
-
-    # Pre-allocate ring buffer (zero GC pressure)
-    _pool = [bytearray(FRAME_SIZE) for _ in range(POOL_SIZE)]
-    _pool_views = [memoryview(b) for b in _pool]
-
-    free_q = _queue.Queue()
-    ready_q = _queue.Queue()
-    for i in range(POOL_SIZE):
+    frame_pool = [bytearray(FRAME_BYTES) for _ in range(BUFFER_SLOTS)]
+    free_q = queue.Queue(maxsize=BUFFER_SLOTS)
+    for i in range(BUFFER_SLOTS):
         free_q.put(i)
 
-    stop = state._pipe_stop_event
+    ready_q = queue.Queue(maxsize=BUFFER_SLOTS)
 
-    # ── Thread READER: FFmpeg stdout → ring buffer slot ──────────────────────
     def _reader_worker():
-        logger.info(f"[DeckLink] Reader thread started (ring-buffer {POOL_SIZE}×{FRAME_SIZE//1024//1024}MB)")
-        while not stop.is_set():
-            # Validasi: pastikan FFmpeg proc masih yang sama
-            if state.ffmpeg_proc is not ffmpeg_proc or not state.engine_proc:
+        while not state._pipe_stop_event.is_set():
+            if ffmpeg_proc.poll() is not None:
                 break
-
-            # Ambil slot kosong dari pool
             try:
-                idx = free_q.get(timeout=0.5)
-            except _queue.Empty:
-                continue  # ready_q penuh (writer lambat?), coba lagi
-
-            if stop.is_set():
-                free_q.put(idx)
-                break
-
-            # Baca tepat FRAME_SIZE bytes ke slot (zero-copy via memoryview)
-            view = _pool_views[idx]
-            pos = 0
-            ok = True
-            while pos < FRAME_SIZE:
-                if stop.is_set():
-                    ok = False
-                    break
-                try:
-                    r = ffmpeg_proc.stdout.readinto(view[pos:])
-                except Exception:
-                    ok = False
-                    break
-                if not r:
-                    ok = False
-                    break
-                pos += r
-
-            if not ok or stop.is_set():
-                free_q.put(idx)
-                break
-
-            # Push slot berisi frame ke ready queue
-            try:
-                ready_q.put(idx, timeout=1.0)
-            except _queue.Full:
-                # ready_q penuh (seharusnya tidak terjadi dengan maxsize unbounded)
-                free_q.put(idx)
-
-        logger.info("[DeckLink] Reader thread exited")
-
-    # ── Thread WRITER: ring buffer slot → engine stdin ───────────────────────
-    def _writer_worker():
-        logger.info("[DeckLink] Writer thread started")
-        engine = state.engine_proc
-        while not stop.is_set():
-            # Ambil slot berisi frame
-            try:
-                idx = ready_q.get(timeout=0.5)
-            except _queue.Empty:
+                idx = free_q.get(timeout=0.05)
+            except queue.Empty:
                 continue
 
-            if stop.is_set():
+            buf = frame_pool[idx]
+            view = memoryview(buf)
+            bytes_read = 0
+            while bytes_read < FRAME_BYTES and not state._pipe_stop_event.is_set():
+                try:
+                    n = ffmpeg_proc.stdout.readinto(view[bytes_read:])
+                    if n is None or n == 0:
+                        break
+                    bytes_read += n
+                except Exception:
+                    break
+
+            if bytes_read == FRAME_BYTES:
+                ready_q.put(idx)
+            else:
                 free_q.put(idx)
                 break
+        logger.info("[DeckLink] Reader thread exited")
 
-            # Tulis ke engine stdin (zero-copy memoryview write)
+    def _writer_worker():
+        while not state._pipe_stop_event.is_set():
+            try:
+                idx = ready_q.get(timeout=0.05)
+            except queue.Empty:
+                if ffmpeg_proc.poll() is not None and ready_q.empty():
+                    break
+                continue
+
+            buf = frame_pool[idx]
             with state._engine_write_lock:
-                if stop.is_set():
-                    free_q.put(idx)
-                    break
-                current_engine = state.engine_proc
-                if not current_engine or not current_engine.stdin:
-                    free_q.put(idx)
-                    break
-                try:
-                    current_engine.stdin.write(_pool_views[idx])
-                    current_engine.stdin.flush()
-                except (BrokenPipeError, OSError):
+                if state.engine_proc and state.engine_proc.stdin:
+                    try:
+                        state.engine_proc.stdin.write(buf)
+                        state.engine_proc.stdin.flush()
+                    except (BrokenPipeError, IOError):
+                        free_q.put(idx)
+                        break
+                else:
                     free_q.put(idx)
                     break
 
-            # Kembalikan slot ke free pool
             free_q.put(idx)
 
         logger.info("[DeckLink] Writer thread exited")
@@ -477,6 +555,10 @@ def _send_single_frame_to_engine(seek_time: float):
         video_path=state.video_path,
         loop=False,
         start_time=seek_time,
+        view_mode=state.view_mode,
+        bypass=state.bypass,
+        zebra_mode=state.zebra_mode,
+        log_format=state.log_format,
         exposure=state.exposure,
         contrast=state.contrast,
         pivot=state.pivot,
@@ -501,7 +583,7 @@ def _send_single_frame_to_engine(seek_time: float):
                 if state.engine_proc and state.engine_proc.stdin:
                     state.engine_proc.stdin.write(raw_frame)
                     state.engine_proc.stdin.flush()
-            logger.info(f"[DeckLink] Single frame rendered at t={seek_time:.3f}s (paused hold, exp={state.exposure})")
+            logger.info(f"[DeckLink] Single frame rendered at t={seek_time:.3f}s (mode={state.view_mode}, exp={state.exposure})")
     except Exception as e:
         logger.error(f"[DeckLink] Failed to render single frame: {e}")
 
@@ -518,13 +600,17 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
     # KRITIS: Stop thread lama dulu, tunggu hingga benar-benar mati
     _stop_ffmpeg_only()
 
-    # Rebuild FFmpeg command dengan CDL/LUT terkini dari state
+    # Rebuild FFmpeg command dengan CDL/LUT/Assists terkini dari state
     req = StartDeckLinkRequest(
         device_index=state.active_device_index or 0,
         display_mode=state.active_mode or "1080p25",
         video_path=state.video_path,
         loop=state.loop,
         start_time=seek_time,
+        view_mode=state.view_mode,
+        bypass=state.bypass,
+        zebra_mode=state.zebra_mode,
+        log_format=state.log_format,
         exposure=state.exposure,
         contrast=state.contrast,
         pivot=state.pivot,
@@ -540,7 +626,7 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
     )
 
     ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req, single_frame=False)
-    logger.info(f"[DeckLink] FFmpeg restart t={seek_time:.3f}s (exp={state.exposure})")
+    logger.info(f"[DeckLink] FFmpeg restart t={seek_time:.3f}s (mode={state.view_mode}, exp={state.exposure})")
 
     ffmpeg_proc = subprocess.Popen(
         ffmpeg_cmd,
@@ -673,7 +759,11 @@ async def start_decklink_output(req: StartDeckLinkRequest):
                 state.video_path = req.video_path
                 state.loop = req.loop
                 state.bgra_native = req.bgra_native
-                # Simpan Primary & CDL/LUT ke state agar _restart_ffmpeg_only bisa rebuild
+                # Simpan View Assists, Bypass, & Primary/CDL/LUT ke state
+                state.view_mode      = req.view_mode or "lut1"
+                state.bypass         = bool(req.bypass)
+                state.zebra_mode     = req.zebra_mode or "highlights"
+                state.log_format     = req.log_format or "sony_slog3"
                 state.exposure       = req.exposure or 0.0
                 state.contrast       = req.contrast if req.contrast is not None else 1.0
                 state.pivot          = req.pivot if req.pivot is not None else 0.18
@@ -691,11 +781,11 @@ async def start_decklink_output(req: StartDeckLinkRequest):
                 if req.is_paused:
                     # Mulai dalam kondisi PAUSED — render 1 frame instan dan hold pada hardware VSYNC
                     _send_single_frame_to_engine(req.start_time)
-                    logger.info(f"[DeckLink] Started in PAUSED hold mode at t={req.start_time:.3f}s")
+                    logger.info(f"[DeckLink] Started in PAUSED hold mode at t={req.start_time:.3f}s (mode={state.view_mode})")
                 else:
                     # Mulai langsung playback continuous
                     ffmpeg_cmd = _build_ffmpeg_cmd(req.video_path, req.display_mode, req, single_frame=False)
-                    logger.info(f"[DeckLink] FFmpeg native playing (bgra={req.bgra_native}): {' '.join(ffmpeg_cmd)}")
+                    logger.info(f"[DeckLink] FFmpeg native playing (bgra={req.bgra_native}, mode={state.view_mode}): {' '.join(ffmpeg_cmd)}")
 
                     ffmpeg_proc = subprocess.Popen(
                         ffmpeg_cmd,
@@ -794,6 +884,10 @@ async def decklink_play(request: Request):
 
         state.loop = bool(body.get("loop", False))
 
+        if "view_mode" in body and body["view_mode"] is not None: state.view_mode = body["view_mode"]
+        if "bypass" in body and body["bypass"] is not None:       state.bypass = bool(body["bypass"])
+        if "zebra_mode" in body and body["zebra_mode"] is not None: state.zebra_mode = body["zebra_mode"]
+        if "log_format" in body and body["log_format"] is not None: state.log_format = body["log_format"]
         if "exposure" in body and body["exposure"] is not None: state.exposure       = float(body["exposure"])
         if "contrast" in body and body["contrast"] is not None: state.contrast       = float(body["contrast"])
         if "pivot" in body and body["pivot"] is not None:       state.pivot          = float(body["pivot"])
@@ -812,15 +906,15 @@ async def decklink_play(request: Request):
         state.last_known_time = start_time
         state.is_paused = False
         _restart_ffmpeg_only(start_time)
-        logger.info(f"[DeckLink] Playing from t={start_time:.3f}s: {state.video_path}")
+        logger.info(f"[DeckLink] Playing from t={start_time:.3f}s (mode={state.view_mode}): {state.video_path}")
         return {"ok": True, "playing": True, "time": start_time}
 
 
 @router.post("/update_grade")
 async def decklink_update_grade(request: Request):
     """
-    Live Grade Sync: update Primary & CDL/LUT.
-    Jika sedang paused: render 1 frame instan dengan grade baru dan hold.
+    Live Grade & View Mode Sync: update view assists (Log, False Color, Zebra, Blue Only, Mono, Bypass) & Primary/CDL.
+    Jika sedang paused: render 1 frame instan dengan grade/assist baru dan hold.
     Jika sedang playing: hot-reload FFmpeg continuous stream.
     """
     body = await request.json()
@@ -830,6 +924,12 @@ async def decklink_update_grade(request: Request):
             return {"ok": False, "error": "Not streaming"}
         if not state.video_path:
             return {"ok": False, "error": "Not in FFmpeg native mode"}
+
+        # Update Top-Bar View Assists & Bypass state
+        if "view_mode" in body and body["view_mode"] is not None: state.view_mode = body["view_mode"]
+        if "bypass" in body and body["bypass"] is not None:       state.bypass = bool(body["bypass"])
+        if "zebra_mode" in body and body["zebra_mode"] is not None: state.zebra_mode = body["zebra_mode"]
+        if "log_format" in body and body["log_format"] is not None: state.log_format = body["log_format"]
 
         # Update Primary & CDL/LUT state dari payload frontend
         if "exposure" in body and body["exposure"] is not None: state.exposure       = float(body["exposure"])
@@ -847,12 +947,12 @@ async def decklink_update_grade(request: Request):
 
         if state.is_paused:
             _send_single_frame_to_engine(state.last_known_time)
-            logger.info(f"[DeckLink] Grade updated for paused frame at t={state.last_known_time:.3f}s (exp={state.exposure})")
+            logger.info(f"[DeckLink] View/Grade updated for paused frame at t={state.last_known_time:.3f}s (mode={state.view_mode}, bypass={state.bypass}, exp={state.exposure})")
             return {"ok": True, "applied": True, "mode": "paused_single_frame"}
         else:
-            # Restart FFmpeg dari posisi terakhir dengan grade baru
+            # Restart FFmpeg dari posisi terakhir dengan grade/assist baru
             _restart_ffmpeg_only(state.last_known_time)
-            logger.info(f"[DeckLink] Grade hot-reloaded (FFmpeg restarted from t={state.last_known_time:.3f}s, exp={state.exposure})")
+            logger.info(f"[DeckLink] View/Grade hot-reloaded (mode={state.view_mode}, bypass={state.bypass}, t={state.last_known_time:.3f}s)")
             return {"ok": True, "applied": True, "mode": "playing_continuous"}
 
 @router.websocket("/ws")

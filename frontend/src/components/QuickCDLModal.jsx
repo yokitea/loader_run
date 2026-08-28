@@ -2111,6 +2111,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           loop: isLooping,
           start_time: currentPos,
           is_paused: !isCurrentlyPlaying,
+          // Top-Bar View assists & bypass
+          view_mode: viewMode,
+          bypass: bypass,
+          zebra_mode: zebraMode,
+          log_format: logFormat,
           // Primary & CDL live grade — FFmpeg apply langsung tanpa browser
           exposure: exposure,
           contrast: contrast,
@@ -2318,7 +2323,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, customLutPath, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
-  // ── FFmpeg Native Grade Update: hot reload FFmpeg saat Primary/CDL/LUT berubah ──
+  // ── FFmpeg Native Grade Update: hot reload FFmpeg saat Primary/CDL/LUT/Assists berubah ──
   const deckLinkModeRef = useRef(null);
   useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
 
@@ -2335,6 +2340,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            view_mode: viewMode,
+            bypass: bypass,
+            zebra_mode: zebraMode,
+            log_format: logFormat,
             exposure: exposure,
             contrast: contrast,
             pivot: pivot,
@@ -2354,7 +2363,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
     }, 150);  // debounce 150ms — responsif & instan di layar DeckLink
     return () => clearTimeout(timer);
-  }, [exposure, contrast, pivot, temperature, tint, slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix]);
+  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix]);
 
 
 
@@ -2379,6 +2388,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               time: video.currentTime,
               video_path: videoPath,
               loop: isLooping,
+              view_mode: viewMode,
+              bypass: bypass,
+              zebra_mode: zebraMode,
+              log_format: logFormat,
               exposure: exposure,
               contrast: contrast,
               pivot: pivot,
@@ -2875,6 +2888,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                     time: 0,
                     video_path: videoPath,
                     loop: isLooping,
+                    view_mode: viewMode,
+                    bypass: bypass,
+                    zebra_mode: zebraMode,
+                    log_format: logFormat,
                     exposure: exposure,
                     contrast: contrast,
                     pivot: pivot,
