@@ -2341,17 +2341,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       return;
     }
     if (video.paused) {
+      const curTime = Number(video.currentTime) || 0;
       video.play().then(() => {
         setIsPlaying(true);
-        deckLinkPlay(video.currentTime);
+        deckLinkPlay(curTime);
       }).catch((e) => {
         setPlaybackToast(`⚠️ Video play error: ${e.message}`);
         setTimeout(() => setPlaybackToast(null), 3000);
       });
     } else {
+      const curTime = Number(video.currentTime) || 0;
       video.pause();
       setIsPlaying(false);
-      deckLinkPause(video.currentTime);
+      deckLinkPause(curTime);
       setScopeTrigger(prev => prev + 1);
       // DeckLink: push current frame satu kali saat pause agar monitor tidak freeze di frame lama
       if (deckLinkActive) setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 50);
@@ -2389,7 +2391,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const safeTime = Math.max(0, Math.min(video.duration || 100, seconds));
     video.currentTime = safeTime;
     setCurrentTime(safeTime);
-    deckLinkSeek(safeTime);   // 🔴 Sync scrub/seek ke DeckLink
+
+    if (isPlaying) {
+      deckLinkSeek(safeTime);
+    }
 
     const gl = glContextRef.current;
     if (gl && glTextureRef.current) {
@@ -2398,6 +2403,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
+      if (deckLinkActive && !isPlaying) {
+        pushFrameToDeckLink();
+      }
     }
   };
 
