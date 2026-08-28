@@ -80,6 +80,8 @@ class DeckLinkState:
         self.last_known_time: float = 0.0
         # Mode flag — True = FFmpeg output bgra pix_fmt (engine pakai memcpy, lebih cepat)
         self.bgra_native: bool = True
+        # Dual-thread ring buffer: reader + writer
+        self._reader_thread: Optional[threading.Thread] = None
 
 state = DeckLinkState()
 
@@ -169,9 +171,15 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     if req.start_time and req.start_time > 0:
         cmd += ["-ss", f"{req.start_time:.3f}", "-accurate_seek"]
 
-    # TIDAK ada -re — biarkan FFmpeg decode ahead ke quad-buffer.
+    # TIDAK ada -re — biarkan FFmpeg decode ahead ke ring buffer.
     # DisplayVideoFrameSync() di engine sudah lock ke hardware VSYNC —
     # itulah jam yang mengatur laju output, bukan software clock.
+
+    # Force CFR output — WAJIB untuk VFR source (proxy dari kamera yang
+    # di-encode dengan variable frame rate). Tanpa ini, pipe mengirim
+    # frame dengan interval tidak konsisten → display thread starved.
+    # -vsync cfr memastikan setiap frame durasinya tepat 1/fps.
+    cmd += ["-vsync", "cfr"]
 
     # Hardware acceleration di macOS (VideoToolbox)
     if sys.platform == "darwin":
@@ -252,74 +260,156 @@ def _stop_ffmpeg_only():
             except: pass
         state.ffmpeg_proc = None
 
-    # 3. Tunggu pipe thread selesai (max 2 detik)
+    # 3. Tunggu KEDUA threads selesai (reader + writer)
     t = state._pipe_thread
     if t and t.is_alive():
         t.join(timeout=2.0)
     state._pipe_thread = None
 
-    logger.info("[DeckLink] FFmpeg stopped, pipe thread joined")
+    t_r = state._reader_thread
+    if t_r and t_r.is_alive():
+        t_r.join(timeout=2.0)
+    state._reader_thread = None
+
+    logger.info("[DeckLink] FFmpeg stopped, reader+writer threads joined")
 
 def _start_pipe_thread(ffmpeg_proc):
     """
-    Buat dan jalankan pipe thread baru dengan zero-heap allocation.
+    Dual-thread ring-buffer pipe: zero-copy, zero-stutter.
+
+    ARSITEKTUR:
+      Thread READER: baca frame dari FFmpeg stdout → simpan ke slot ring buffer
+      Thread WRITER: ambil slot dari ring buffer → tulis ke engine stdin
+
+    Kenapa lebih smooth dari single-thread pipe:
+      Single-thread: baca FFmpeg → tulis engine (sequential, blocking both ways)
+        Kalau FFmpeg lambat (I-frame decode, VFR gap), engine stdin KELAPARAN.
+        Display thread repeat frame → terlihat putus-putus.
+
+      Dual-thread + ring buffer (8 slot × 8MB = 64MB pre-buffer):
+        Reader mengisi buffer independen. Writer menguras ke engine independen.
+        Selama FFmpeg average lebih cepat dari real-time (VideoToolbox: ~10x),
+        ring buffer SELALU penuh → engine tidak pernah kelaparan.
+
+    Ring buffer protocol:
+      free_queue  → slot index siap diisi oleh reader
+      ready_queue → slot index berisi frame siap dikirim oleh writer
+      Setelah writer selesai kirim, slot dikembalikan ke free_queue.
+      Zero memcpy: frame_views[idx] langsung di-write ke engine stdin.
     """
     state._pipe_stop_event.clear()
 
     FRAME_W, FRAME_H = 1920, 1080
     FRAME_SIZE = FRAME_W * FRAME_H * 4
+    POOL_SIZE = 8  # 8 slot × ~8MB = ~64MB pre-buffer ≈ 8 frames @ 30fps
 
-    frame_buf = bytearray(FRAME_SIZE)
-    frame_view = memoryview(frame_buf)
+    import queue as _queue
 
-    def _read_exact(pipe, n):
-        """Baca tepat n bytes ke memoryview tanpa garbage collection overhead."""
-        pos = 0
-        while pos < n:
-            if state._pipe_stop_event.is_set():
-                return False
-            try:
-                r = pipe.readinto(frame_view[pos:])
-            except Exception:
-                return False
-            if not r:
-                return False
-            pos += r
-        return True
+    # Pre-allocate ring buffer (zero GC pressure)
+    _pool = [bytearray(FRAME_SIZE) for _ in range(POOL_SIZE)]
+    _pool_views = [memoryview(b) for b in _pool]
 
-    def _pipe_worker():
-        stop = state._pipe_stop_event
-        logger.info("[DeckLink] Pipe thread started (zero-alloc hardware clocked)")
+    free_q = _queue.Queue()
+    ready_q = _queue.Queue()
+    for i in range(POOL_SIZE):
+        free_q.put(i)
+
+    stop = state._pipe_stop_event
+
+    # ── Thread READER: FFmpeg stdout → ring buffer slot ──────────────────────
+    def _reader_worker():
+        logger.info(f"[DeckLink] Reader thread started (ring-buffer {POOL_SIZE}×{FRAME_SIZE//1024//1024}MB)")
         while not stop.is_set():
-            current_ffmpeg = state.ffmpeg_proc
-            engine = state.engine_proc
-
-            if current_ffmpeg is not ffmpeg_proc or not engine:
+            # Validasi: pastikan FFmpeg proc masih yang sama
+            if state.ffmpeg_proc is not ffmpeg_proc or not state.engine_proc:
                 break
 
-            if not _read_exact(ffmpeg_proc.stdout, FRAME_SIZE):
-                if not stop.is_set():
-                    time.sleep(0.01)
+            # Ambil slot kosong dari pool
+            try:
+                idx = free_q.get(timeout=0.5)
+            except _queue.Empty:
+                continue  # ready_q penuh (writer lambat?), coba lagi
+
+            if stop.is_set():
+                free_q.put(idx)
+                break
+
+            # Baca tepat FRAME_SIZE bytes ke slot (zero-copy via memoryview)
+            view = _pool_views[idx]
+            pos = 0
+            ok = True
+            while pos < FRAME_SIZE:
+                if stop.is_set():
+                    ok = False
+                    break
+                try:
+                    r = ffmpeg_proc.stdout.readinto(view[pos:])
+                except Exception:
+                    ok = False
+                    break
+                if not r:
+                    ok = False
+                    break
+                pos += r
+
+            if not ok or stop.is_set():
+                free_q.put(idx)
+                break
+
+            # Push slot berisi frame ke ready queue
+            try:
+                ready_q.put(idx, timeout=1.0)
+            except _queue.Full:
+                # ready_q penuh (seharusnya tidak terjadi dengan maxsize unbounded)
+                free_q.put(idx)
+
+        logger.info("[DeckLink] Reader thread exited")
+
+    # ── Thread WRITER: ring buffer slot → engine stdin ───────────────────────
+    def _writer_worker():
+        logger.info("[DeckLink] Writer thread started")
+        engine = state.engine_proc
+        while not stop.is_set():
+            # Ambil slot berisi frame
+            try:
+                idx = ready_q.get(timeout=0.5)
+            except _queue.Empty:
                 continue
 
             if stop.is_set():
+                free_q.put(idx)
                 break
 
+            # Tulis ke engine stdin (zero-copy memoryview write)
             with state._engine_write_lock:
                 if stop.is_set():
+                    free_q.put(idx)
+                    break
+                current_engine = state.engine_proc
+                if not current_engine or not current_engine.stdin:
+                    free_q.put(idx)
                     break
                 try:
-                    engine.stdin.write(frame_view)
-                    engine.stdin.flush()
+                    current_engine.stdin.write(_pool_views[idx])
+                    current_engine.stdin.flush()
                 except (BrokenPipeError, OSError):
+                    free_q.put(idx)
                     break
 
-        logger.info("[DeckLink] Pipe thread exited cleanly")
+            # Kembalikan slot ke free pool
+            free_q.put(idx)
 
-    t = threading.Thread(target=_pipe_worker, daemon=True, name="decklink-pipe")
-    t.start()
-    state._pipe_thread = t
-    return t
+        logger.info("[DeckLink] Writer thread exited")
+
+    t_reader = threading.Thread(target=_reader_worker, daemon=True, name="dl-reader")
+    t_writer = threading.Thread(target=_writer_worker, daemon=True, name="dl-writer")
+    t_reader.start()
+    t_writer.start()
+
+    state._pipe_thread = t_writer
+    state._reader_thread = t_reader
+    return t_writer
+
 
 def _restart_ffmpeg_only(seek_time: float = 0.0):
     """
@@ -355,7 +445,7 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
         ffmpeg_cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        bufsize=8*1024*1024  # 8 MB pipe buffer
+        bufsize=0   # unbuffered raw — ring buffer handles jitter
     )
     state.ffmpeg_proc = ffmpeg_proc
     state.is_paused = False
@@ -498,7 +588,7 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
                     ffmpeg_cmd,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    bufsize=8*1024*1024  # 8 MB pipe buffer
+                    bufsize=0   # unbuffered raw — ring buffer handles jitter
                 )
                 state.ffmpeg_proc = ffmpeg_proc
                 _start_pipe_thread(ffmpeg_proc)
