@@ -224,6 +224,8 @@ def _get_or_create_zebra_stripes_png() -> str:
             img.save(pattern_path)
         except Exception as e:
             logger.warning(f"[DeckLink] Failed to create zebra stripes PNG: {e}")
+    return pattern_path
+
 def _sanitize_lut_for_ffmpeg(lut_path: str) -> str:
     """
     Sanitasi file .cube agar 100% kompatibel dengan parser FFmpeg vf_lut3d.
@@ -454,24 +456,25 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
             # Real 45-Degree Black & White Zebra Stripes Overlay (matching GUI)
             z_mode = getattr(req, 'zebra_mode', 'highlights') or 'highlights'
             pat_path = _get_or_create_zebra_stripes_png()
-            pat_escaped = pat_path.replace("\\", "/").replace(":", "\\:")
+            if pat_path and os.path.exists(pat_path):
+                pat_escaped = pat_path.replace("\\", "/").replace(":", "\\:")
 
-            if z_mode == 'skin':
-                # Skin tone: 68% - 76% IRE (173 - 194 / 255)
-                mask_expr = "clip(if(between(val,173,194),255,0),0,255)"
-            elif z_mode == 'gray':
-                # 18% Middle Gray: 38% - 44% IRE (97 - 112 / 255)
-                mask_expr = "clip(if(between(val,97,112),255,0),0,255)"
-            else:
-                # Highlights: >= 95% IRE (>= 242 / 255)
-                mask_expr = "clip(if(gte(val,242),255,0),0,255)"
+                if z_mode == 'skin':
+                    # Skin tone: 68% - 76% IRE (173 - 194 / 255)
+                    mask_expr = "clip(if(between(val,173,194),255,0),0,255)"
+                elif z_mode == 'gray':
+                    # 18% Middle Gray: 38% - 44% IRE (97 - 112 / 255)
+                    mask_expr = "clip(if(between(val,97,112),255,0),0,255)"
+                else:
+                    # Highlights: >= 95% IRE (>= 242 / 255)
+                    mask_expr = "clip(if(gte(val,242),255,0),0,255)"
 
-            filters.append(
-                f"split[zb_base][zb_luma];"
-                f"movie='{pat_escaped}':loop=0[zb_stripes];"
-                f"[zb_luma]format=gray,lut=c0='{mask_expr}'[zb_mask];"
-                f"[zb_base][zb_stripes][zb_mask]maskedmerge"
-            )
+                filters.append(
+                    f"split[zb_base][zb_luma];"
+                    f"movie='{pat_escaped}':loop=0[zb_stripes];"
+                    f"[zb_luma]format=gray,lut=c0='{mask_expr}'[zb_mask];"
+                    f"[zb_base][zb_stripes][zb_mask]maskedmerge"
+                )
         else:
             # Standard Production Look: apply 3D LUT if enabled
             if req.lut_path and os.path.exists(req.lut_path):
