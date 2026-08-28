@@ -2140,6 +2140,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
+      if (deckLinkActive) {
+        setTimeout(() => {
+          renderWebGL();
+          pushFrameToDeckLink(true);
+          sendGradeToDeckLink();
+        }, 50);
+      }
 
       if (img.naturalWidth > 0 && img.naturalWidth < 1200) {
         const masterPath = resolveAbsPath(clip.ingested_path || clip.path);
@@ -2173,6 +2180,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 }
                 renderWebGL();
                 setScopeTrigger(prev => prev + 1);
+                if (deckLinkActive) {
+                  setTimeout(() => {
+                    renderWebGL();
+                    pushFrameToDeckLink(true);
+                    sendGradeToDeckLink();
+                  }, 50);
+                }
               };
               freshImg.src = `${API}/api/file?path=${encodeURIComponent(targetStill)}&t=${Date.now()}`;
             }
@@ -2182,7 +2196,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
     };
     img.src = stillUrl;
-  }, [viewMode, clip]);
+  }, [viewMode, clip, deckLinkActive, pushFrameToDeckLink, sendGradeToDeckLink]);
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style) ───
   useEffect(() => {
