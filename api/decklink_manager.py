@@ -53,6 +53,7 @@ class StartDeckLinkRequest(BaseModel):
     lut_mix: float = 1.0
     loop: bool = True
     start_time: float = 0.0
+    is_paused: bool = True  # Default: mulai dalam kondisi PAUSED (render 1 frame & hold), bukan langsung putar
     # FFmpeg native mode — output BGRA langsung (skip R/B swap di engine, ~10x lebih cepat)
     bgra_native: bool = True
 
@@ -634,23 +635,32 @@ async def start_decklink_output(req: StartDeckLinkRequest):
                 state.cdl_saturation = req.cdl_saturation
                 state.lut_path       = req.lut_path
                 state.lut_mix        = req.lut_mix
+                state.last_known_time = req.start_time
+                state.is_paused      = req.is_paused
 
-                ffmpeg_cmd = _build_ffmpeg_cmd(req.video_path, req.display_mode, req, single_frame=False)
-                logger.info(f"[DeckLink] FFmpeg native (bgra={req.bgra_native}): {' '.join(ffmpeg_cmd)}")
+                if req.is_paused:
+                    # Mulai dalam kondisi PAUSED — render 1 frame instan dan hold pada hardware VSYNC
+                    _send_single_frame_to_engine(req.start_time)
+                    logger.info(f"[DeckLink] Started in PAUSED hold mode at t={req.start_time:.3f}s")
+                else:
+                    # Mulai langsung playback continuous
+                    ffmpeg_cmd = _build_ffmpeg_cmd(req.video_path, req.display_mode, req, single_frame=False)
+                    logger.info(f"[DeckLink] FFmpeg native playing (bgra={req.bgra_native}): {' '.join(ffmpeg_cmd)}")
 
-                ffmpeg_proc = subprocess.Popen(
-                    ffmpeg_cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    bufsize=0   # unbuffered raw — ring buffer handles jitter
-                )
-                state.ffmpeg_proc = ffmpeg_proc
-                _start_pipe_thread(ffmpeg_proc)
+                    ffmpeg_proc = subprocess.Popen(
+                        ffmpeg_cmd,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        bufsize=0   # unbuffered raw — ring buffer handles jitter
+                    )
+                    state.ffmpeg_proc = ffmpeg_proc
+                    _start_pipe_thread(ffmpeg_proc)
 
                 return {
                     "ok": True,
                     "status": "active",
                     "mode": "ffmpeg_native",
+                    "is_paused": state.is_paused,
                     "device_index": req.device_index,
                     "display_mode": req.display_mode,
                     "video_path": req.video_path,

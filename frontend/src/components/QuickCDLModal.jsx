@@ -2095,18 +2095,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         // FFmpeg Native: browser cuma untuk UI, DeckLink driven langsung oleh FFmpeg.
         // Ini satu-satunya cara yang bisa smooth — WKWebView throttle ke 1-2fps
         // saat window tidak fokus, yang menyebabkan DeckLink patah-patah.
-        const absVideoPath = videoPath;  // sudah resolved oleh getVideoPath()
+        const isCurrentlyPlaying = videoRef.current && !videoRef.current.paused;
+        const currentPos = videoRef.current ? videoRef.current.currentTime : 0;
 
         const payload = {
           device_index: selectedDeckLinkIndex,
           display_mode: selectedDeckLinkMode,
           // Kirim video_path jika ada proxy — ini memicu FFmpeg native mode
           video_path: absVideoPath || null,
-          loop: true,
+          loop: isLooping,
+          start_time: currentPos,
+          is_paused: !isCurrentlyPlaying,
           // CDL live grade — FFmpeg apply langsung tanpa browser
           cdl_slope: slope,
           cdl_offset: offset,
           cdl_power: power,
+          cdl_saturation: saturation,
           // LUT artist jika aktif
           lut_path: (customLutEnabled && customLutPath) ? customLutPath : null,
           lut_mix: customLutMix,
