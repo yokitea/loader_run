@@ -1372,6 +1372,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const videoRef = useRef(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  // Track mode DeckLink yang aktif: 'ffmpeg_native' atau 'websocket_push'
+  const [deckLinkMode, setDeckLinkMode] = useState(null);
   const [duration, setDuration] = useState(0);
   const [isLooping, setIsLooping] = useState(true);
   const [scopeTrigger, setScopeTrigger] = useState(0);
@@ -2074,6 +2076,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       try {
         await fetch(`${API}/api/decklink/stop`, { method: 'POST' });
         setDeckLinkActive(false);
+        setDeckLinkMode(null);
         setPlaybackToast('📺 DeckLink SDI Output: STOPPED');
       } catch (e) {
         setPlaybackToast(`❌ DeckLink error: ${e.message}`);
@@ -2083,9 +2086,26 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
     } else {
       try {
+        // ── Tentukan mode: FFmpeg Native jika ada proxy path, WebSocket Push jika tidak ──
+        // FFmpeg Native: browser cuma untuk UI, DeckLink driven langsung oleh FFmpeg.
+        // Ini satu-satunya cara yang bisa smooth — WKWebView throttle ke 1-2fps
+        // saat window tidak fokus, yang menyebabkan DeckLink patah-patah.
+        const absVideoPath = videoPath;  // sudah resolved oleh getVideoPath()
+
         const payload = {
           device_index: selectedDeckLinkIndex,
           display_mode: selectedDeckLinkMode,
+          // Kirim video_path jika ada proxy — ini memicu FFmpeg native mode
+          video_path: absVideoPath || null,
+          loop: true,
+          // CDL live grade — FFmpeg apply langsung tanpa browser
+          cdl_slope: slope,
+          cdl_offset: offset,
+          cdl_power: power,
+          // LUT artist jika aktif
+          lut_path: (customLutEnabled && customLutPath) ? customLutPath : null,
+          lut_mix: customLutMix,
+          bgra_native: true,
         };
 
         const res = await fetch(`${API}/api/decklink/start`, {
@@ -2096,9 +2116,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         const data = await res.json();
         if (data.ok) {
           setDeckLinkActive(true);
+          const mode = data.mode || 'websocket_push';
+          setDeckLinkMode(mode);
           const dev = deckLinkDevices.find(d => d.index === selectedDeckLinkIndex);
-          setPlaybackToast(`📺 DeckLink SDI LIVE: ${dev?.name || 'Port ' + selectedDeckLinkIndex} • ${selectedDeckLinkMode} • 🎨 Live Grade Sync`);
-          setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 150);
+          const modeLabel = mode === 'ffmpeg_native' ? '🎬 FFmpeg Native' : '🌐 WebSocket';
+          setPlaybackToast(`📺 DeckLink SDI LIVE: ${dev?.name || 'Port ' + selectedDeckLinkIndex} • ${selectedDeckLinkMode} • ${modeLabel}`);
+          // WebSocket Push mode: kirim still frame awal
+          if (mode !== 'ffmpeg_native') {
+            setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 150);
+          }
         } else {
           setPlaybackToast(`❌ Failed to start SDI: ${data.detail || data.error}`);
         }
@@ -2219,7 +2245,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
           renderWebGL();
           setCurrentTime(video.currentTime);
-          if (deckLinkActive) {
+          // Hanya push via WebSocket jika BUKAN ffmpeg_native mode
+          // Di ffmpeg_native mode, FFmpeg yang decode langsung ke DeckLink —
+          // tidak butuh WebSocket push. WKWebView throttle ke 1-2fps saat background,
+          // jadi push dari browser akan menyebabkan patah-patah.
+          if (deckLinkActive && deckLinkMode !== 'ffmpeg_native') {
             pushFrameToDeckLink(false);
           }
         }
@@ -2256,6 +2286,42 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       pushFrameToDeckLink(true);
     }
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, customLutPath, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
+
+  // ── FFmpeg Native Grade Update: restart FFmpeg saat CDL/LUT berubah ───────
+  // Di ffmpeg_native mode, grade diapply oleh FFmpeg — bukan WebGL push.
+  // Saat user menggeser slider, debounce 500ms lalu restart FFmpeg dengan
+  // filter CDL/LUT terbaru. Hasilnya langsung terlihat di DeckLink.
+  const deckLinkModeRef = useRef(null);
+  useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
+
+  useEffect(() => {
+    if (!deckLinkActive || deckLinkModeRef.current !== 'ffmpeg_native') return;
+    const timer = setTimeout(async () => {
+      try {
+        const payload = {
+          device_index: selectedDeckLinkIndex,
+          display_mode: selectedDeckLinkMode,
+          video_path: videoPath || null,
+          loop: true,
+          cdl_slope: slope,
+          cdl_offset: offset,
+          cdl_power: power,
+          lut_path: (customLutEnabled && customLutPath) ? customLutPath : null,
+          lut_mix: customLutMix,
+          bgra_native: true,
+        };
+        await fetch(`${API}/api/decklink/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+      } catch (e) {
+        console.warn('[DeckLink] Grade restart failed:', e);
+      }
+    }, 500);  // debounce 500ms — jangan restart di setiap pixel geser slider
+    return () => clearTimeout(timer);
+  }, [slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix]);
+
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
   const togglePlayPause = () => {

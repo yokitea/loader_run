@@ -734,7 +734,16 @@ async def decklink_websocket_stream(websocket: WebSocket):
     frame_q = queue.Queue(maxsize=3)
     stop_event = threading.Event()
 
+    # ── FPS Diagnostics ─────────────────────────────────────────────────────
+    import time as _time
+    _diag_received  = 0   # frames received from browser
+    _diag_dropped   = 0   # frames dropped (queue full)
+    _diag_written   = 0   # frames written to engine stdin
+    _diag_start     = _time.monotonic()
+    _diag_last_log  = _diag_start
+
     def _writer_thread():
+        nonlocal _diag_written, _diag_last_log
         while not stop_event.is_set():
             try:
                 data = frame_q.get(timeout=0.1)
@@ -745,8 +754,24 @@ async def decklink_websocket_stream(websocket: WebSocket):
             engine = state.engine_proc
             if engine and engine.stdin:
                 try:
+                    t0 = _time.monotonic()
                     engine.stdin.write(data)
                     engine.stdin.flush()
+                    write_ms = (_time.monotonic() - t0) * 1000
+                    _diag_written += 1
+
+                    # Log setiap 2 detik
+                    now = _time.monotonic()
+                    if now - _diag_last_log >= 2.0:
+                        elapsed = now - _diag_start
+                        logger.info(
+                            f"[DeckLink WS] DIAG — "
+                            f"received={_diag_received/elapsed:.1f}fps  "
+                            f"dropped={_diag_dropped/elapsed:.1f}fps  "
+                            f"written={_diag_written/elapsed:.1f}fps  "
+                            f"write_latency={write_ms:.1f}ms"
+                        )
+                        _diag_last_log = now
                 except (BrokenPipeError, OSError):
                     break
 
@@ -756,10 +781,12 @@ async def decklink_websocket_stream(websocket: WebSocket):
     try:
         while True:
             data = await websocket.receive_bytes()
+            _diag_received += 1
             if len(data) == expected_size and state.is_streaming and state.engine_proc:
                 if frame_q.full():
                     try:
                         frame_q.get_nowait()
+                        _diag_dropped += 1
                     except queue.Empty:
                         pass
                 frame_q.put_nowait(data)
@@ -772,6 +799,15 @@ async def decklink_websocket_stream(websocket: WebSocket):
         except Exception:
             pass
         t.join(timeout=0.5)
+        elapsed = _time.monotonic() - _diag_start
+        if elapsed > 0:
+            logger.info(
+                f"[DeckLink WS] SESSION END — "
+                f"total_received={_diag_received} ({_diag_received/elapsed:.1f}fps avg)  "
+                f"total_dropped={_diag_dropped} ({_diag_dropped/elapsed:.1f}fps avg)  "
+                f"total_written={_diag_written}"
+            )
+
 
 @router.post("/push_frame")
 async def push_decklink_frame(request: Request):
