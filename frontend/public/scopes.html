@@ -49,7 +49,7 @@
       background: rgba(245, 158, 11, 0.12);
       border: 1px solid rgba(245, 158, 11, 0.3);
       padding: 3px 8px;
-      borderRadius: 4px;
+      border-radius: 4px;
     }
     .clip-title {
       font-size: 12px;
@@ -181,7 +181,7 @@
       left: 0;
       right: 0;
       bottom: 0;
-      background: rgba(4, 6, 8, 0.92);
+      background: rgba(4, 6, 8, 0.94);
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -212,7 +212,7 @@
         <span>🎬</span>
         <span>LOADERFLOW STUDIO SCOPES</span>
       </div>
-      <div class="clip-title" id="clip-info">Waiting for Live Grade feed...</div>
+      <div class="clip-title" id="clip-info">Connecting to Live Grade feed...</div>
     </div>
 
     <div class="header-center">
@@ -380,43 +380,71 @@
       renderAllScopes();
     });
 
-    // ─── BroadcastChannel Receiver ───
-    const channel = new BroadcastChannel('loaderflow_scopes_channel');
-    channel.onmessage = (event) => {
-      const data = event.data;
-      if (!data) return;
+    // ─── Unified Frame Handler (from WebSocket or BroadcastChannel) ───
+    function handleIncomingFrame(data) {
+      if (!data || data.type !== 'FRAME_DATA') return;
 
-      if (data.type === 'FRAME_DATA') {
-        document.getElementById('offline-overlay').style.display = 'none';
-        if (data.clipName) {
-          document.getElementById('clip-info').innerText = `${data.clipName} — ${data.resolution || 'ProRes'} (${data.timecode || '00:00:00:00'})`;
-        }
-
-        frameW = data.width;
-        frameH = data.height;
-        gradedR = new Float32Array(data.r);
-        gradedG = new Float32Array(data.g);
-        gradedB = new Float32Array(data.b);
-
-        renderAllScopes();
-
-        // FPS meter
-        frameCount++;
-        const now = performance.now();
-        if (now - lastFrameTime >= 1000) {
-          const fps = Math.round((frameCount * 1000) / (now - lastFrameTime));
-          document.getElementById('fps-counter').innerText = `${fps} FPS`;
-          frameCount = 0;
-          lastFrameTime = now;
-        }
-
-        clearTimeout(activeFeedTimeout);
-        activeFeedTimeout = setTimeout(() => {
-          document.getElementById('offline-overlay').style.display = 'flex';
-          document.getElementById('clip-info').innerText = 'Feed paused / disconnected';
-        }, 3000);
+      document.getElementById('offline-overlay').style.display = 'none';
+      if (data.clipName) {
+        document.getElementById('clip-info').innerText = `${data.clipName} — ${data.resolution || 'ProRes'} (${data.timecode || '00:00:00:00'})`;
       }
-    };
+
+      frameW = data.width;
+      frameH = data.height;
+      gradedR = new Float32Array(data.r);
+      gradedG = new Float32Array(data.g);
+      gradedB = new Float32Array(data.b);
+
+      renderAllScopes();
+
+      // FPS meter
+      frameCount++;
+      const now = performance.now();
+      if (now - lastFrameTime >= 1000) {
+        const fps = Math.round((frameCount * 1000) / (now - lastFrameTime));
+        document.getElementById('fps-counter').innerText = `${fps} FPS`;
+        frameCount = 0;
+        lastFrameTime = now;
+      }
+
+      clearTimeout(activeFeedTimeout);
+      activeFeedTimeout = setTimeout(() => {
+        document.getElementById('offline-overlay').style.display = 'flex';
+        document.getElementById('clip-info').innerText = 'Feed paused / disconnected';
+      }, 3500);
+    }
+
+    // 1. BroadcastChannel Listener (Same-process fast path)
+    try {
+      const channel = new BroadcastChannel('loaderflow_scopes_channel');
+      channel.onmessage = (event) => handleIncomingFrame(event.data);
+    } catch (e) {}
+
+    // 2. WebSocket Listener (Inter-process WKWebView / Dual-Monitor reliable path)
+    function initWebSocket() {
+      let ws = null;
+      try {
+        ws = new WebSocket('ws://127.0.0.1:8000/ws/scopes');
+        ws.onopen = () => {
+          console.log('[Scopes] Connected to WebSocket hub');
+        };
+        ws.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            handleIncomingFrame(data);
+          } catch (err) {}
+        };
+        ws.onclose = () => {
+          setTimeout(initWebSocket, 1500);
+        };
+        ws.onerror = () => {
+          try { ws.close(); } catch (e) {}
+        };
+      } catch (err) {
+        setTimeout(initWebSocket, 1500);
+      }
+    }
+    initWebSocket();
 
     // ─── Render Scopes ───
     function renderAllScopes() {
@@ -558,7 +586,7 @@
 
       ctx.beginPath();
       ctx.moveTo(cX - radius, cY); ctx.lineTo(cX + radius, cY);
-      ctx.moveTo(cX, cY - radius); ctx.lineTo(cX, cY + radius);
+      ctx.moveTo(cX, cY - radius); ctx.lineTo(cX + radius, cY);
       ctx.stroke();
 
       // Skin Tone I-Line (123°)

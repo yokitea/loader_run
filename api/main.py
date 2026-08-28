@@ -1459,6 +1459,38 @@ def list_luts():
 
     return {"luts": sorted(luts, key=_lut_sort_key)}
 
+# ─── Live Video Scopes WebSocket Streamer (2nd Monitor Hub) ─────────────────
+_scope_clients = set()
+_latest_scope_frame = {}
+
+@app.websocket("/ws/scopes")
+async def websocket_scopes(websocket: WebSocket):
+    await websocket.accept()
+    _scope_clients.add(websocket)
+    # Send latest frame immediately on connection if available
+    global _latest_scope_frame
+    if _latest_scope_frame:
+        try:
+            await websocket.send_json(_latest_scope_frame)
+        except Exception:
+            pass
+    try:
+        while True:
+            data = await websocket.receive_json()
+            if data and data.get("type") == "FRAME_DATA":
+                _latest_scope_frame = data
+                # Broadcast to all other connected scope windows
+                for client in list(_scope_clients):
+                    if client != websocket:
+                        try:
+                            await client.send_json(data)
+                        except Exception:
+                            _scope_clients.discard(client)
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
+        _scope_clients.discard(websocket)
+
 @app.websocket("/ws/progress")
 async def websocket_progress(websocket: WebSocket):
     await websocket.accept()

@@ -320,18 +320,55 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
   const floatResizeRef  = useRef(null); // resize drag
   const floatWindowRef  = useRef(null);
   const scopesChannelRef = useRef(null);
+  const scopesSocketRef  = useRef(null);
 
-  // Initialize BroadcastChannel for 2nd monitor window
+  // Initialize WebSocket & BroadcastChannel for 2nd monitor window
   useEffect(() => {
     try {
       scopesChannelRef.current = new BroadcastChannel('loaderflow_scopes_channel');
     } catch (e) {
       scopesChannelRef.current = null;
     }
+
+    let ws = null;
+    let reconnectTimer = null;
+    let isUnmounted = false;
+
+    const connectWs = () => {
+      if (isUnmounted) return;
+      try {
+        ws = new WebSocket('ws://127.0.0.1:8000/ws/scopes');
+        scopesSocketRef.current = ws;
+        ws.onopen = () => {
+          console.log('[QuickCDL] Connected to /ws/scopes WebSocket hub');
+        };
+        ws.onclose = () => {
+          scopesSocketRef.current = null;
+          if (!isUnmounted) {
+            reconnectTimer = setTimeout(connectWs, 2000);
+          }
+        };
+        ws.onerror = () => {
+          try { ws.close(); } catch (e) {}
+        };
+      } catch (e) {
+        if (!isUnmounted) {
+          reconnectTimer = setTimeout(connectWs, 2000);
+        }
+      }
+    };
+    connectWs();
+
     return () => {
+      isUnmounted = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (scopesChannelRef.current) {
         scopesChannelRef.current.close();
         scopesChannelRef.current = null;
+      }
+      if (scopesSocketRef.current) {
+        try { scopesSocketRef.current.close(); } catch (e) {}
+        scopesSocketRef.current = null;
       }
     };
   }, []);
@@ -518,19 +555,27 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
     }
 
     // Broadcast frame data to external monitor scopes window if active
+    const framePayload = {
+      type: 'FRAME_DATA',
+      clipName: clip?.name || '',
+      timecode: clip?.start_tc || '',
+      resolution: clip?.resolution || '',
+      width: w,
+      height: h,
+      r: Array.from(gradedR),
+      g: Array.from(gradedG),
+      b: Array.from(gradedB)
+    };
+
     if (scopesChannelRef.current) {
       try {
-        scopesChannelRef.current.postMessage({
-          type: 'FRAME_DATA',
-          clipName: clip?.name || '',
-          timecode: clip?.start_tc || '',
-          resolution: clip?.resolution || '',
-          width: w,
-          height: h,
-          r: gradedR,
-          g: gradedG,
-          b: gradedB
-        });
+        scopesChannelRef.current.postMessage(framePayload);
+      } catch (err) {}
+    }
+
+    if (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN) {
+      try {
+        scopesSocketRef.current.send(JSON.stringify(framePayload));
       } catch (err) {}
     }
 
