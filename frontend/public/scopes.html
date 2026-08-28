@@ -1,0 +1,678 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LoaderFlow Studio — Broadcast Scopes Suite</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+    body {
+      background-color: #07090e;
+      color: #f1f5f9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    /* Top Bar */
+    .header {
+      height: 42px;
+      background: #0d1117;
+      border-bottom: 1px solid #1e293b;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      flex-shrink: 0;
+    }
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .app-badge {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      color: #f59e0b;
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      padding: 3px 8px;
+      borderRadius: 4px;
+    }
+    .clip-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: #94a3b8;
+      max-width: 320px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .header-center {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: #06080c;
+      padding: 3px;
+      border-radius: 6px;
+      border: 1px solid #1e293b;
+    }
+    .nav-btn {
+      background: transparent;
+      border: none;
+      color: #94a3b8;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .nav-btn:hover {
+      color: #f8fafc;
+      background: #1e293b;
+    }
+    .nav-btn.active {
+      background: #38bdf8;
+      color: #000;
+      font-weight: 800;
+    }
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .fps-badge {
+      font-family: monospace;
+      font-size: 11px;
+      font-weight: 700;
+      color: #22c55e;
+      background: rgba(34, 197, 94, 0.12);
+      border: 1px solid rgba(34, 197, 94, 0.3);
+      padding: 2px 6px;
+      border-radius: 3px;
+    }
+    .action-btn {
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: #cbd5e1;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .action-btn:hover {
+      background: #334155;
+      color: #fff;
+    }
+    /* Main Content */
+    .scopes-container {
+      flex: 1;
+      padding: 10px;
+      display: grid;
+      gap: 10px;
+      width: 100%;
+      height: calc(100vh - 42px);
+      background: #040608;
+    }
+    /* Quad 4-Up Layout (2x2) */
+    .layout-quad {
+      grid-template-columns: 1fr 1fr;
+      grid-template-rows: 1fr 1fr;
+    }
+    /* Single Fullscreen Layout */
+    .layout-single {
+      grid-template-columns: 1fr;
+      grid-template-rows: 1fr;
+    }
+    .scope-card {
+      background: #080b10;
+      border: 1px solid #1e293b;
+      border-radius: 6px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+    .scope-card-header {
+      height: 26px;
+      background: #0d121a;
+      border-bottom: 1px solid #1e293b;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      color: #94a3b8;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+    .scope-canvas-wrap {
+      flex: 1;
+      position: relative;
+      width: 100%;
+      height: 100%;
+      background: #030406;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    /* Waiting Overlay */
+    .offline-overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(4, 6, 8, 0.92);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      z-index: 100;
+    }
+    .pulse-dot {
+      width: 12px;
+      height: 12px;
+      background: #f59e0b;
+      border-radius: 50%;
+      box-shadow: 0 0 16px #f59e0b;
+      animation: pulse 1.5s infinite;
+    }
+    @keyframes pulse {
+      0% { transform: scale(0.9); opacity: 0.6; }
+      50% { transform: scale(1.2); opacity: 1; }
+      100% { transform: scale(0.9); opacity: 0.6; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Header Bar -->
+  <div class="header">
+    <div class="header-left">
+      <div class="app-badge">
+        <span>🎬</span>
+        <span>LOADERFLOW STUDIO SCOPES</span>
+      </div>
+      <div class="clip-title" id="clip-info">Waiting for Live Grade feed...</div>
+    </div>
+
+    <div class="header-center">
+      <button class="nav-btn active" id="btn-quad" onclick="setLayout('quad')">🎛️ Quad 4-Up</button>
+      <button class="nav-btn" id="btn-waveform" onclick="setLayout('waveform')">📈 Waveform</button>
+      <button class="nav-btn" id="btn-parade" onclick="setLayout('parade')">🚦 RGB Parade</button>
+      <button class="nav-btn" id="btn-vectorscope" onclick="setLayout('vectorscope')">🎯 Vectorscope</button>
+      <button class="nav-btn" id="btn-histogram" onclick="setLayout('histogram')">📊 Histogram</button>
+    </div>
+
+    <div class="header-right">
+      <button class="action-btn" id="btn-zoom" onclick="cycleVectorscopeZoom()" style="display: none;">🔍 1x Zoom</button>
+      <div class="fps-badge" id="fps-counter">60 FPS</div>
+      <button class="action-btn" onclick="toggleFullscreen()">⛶ Fullscreen</button>
+    </div>
+  </div>
+
+  <!-- Main Scopes Container -->
+  <div class="scopes-container layout-quad" id="scopes-root">
+    <!-- Card 1: Waveform -->
+    <div class="scope-card" id="card-waveform">
+      <div class="scope-card-header">
+        <span style="color: #38bdf8;">📈 Luma Waveform (IRE 0 – 100)</span>
+        <span style="font-size: 9px; color: #64748b;">Rec.709 Standard</span>
+      </div>
+      <div class="scope-canvas-wrap">
+        <canvas id="canvas-waveform"></canvas>
+      </div>
+    </div>
+
+    <!-- Card 2: RGB Parade -->
+    <div class="scope-card" id="card-parade">
+      <div class="scope-card-header">
+        <span style="color: #4ade80;">🚦 3-Channel RGB Parade</span>
+        <span style="font-size: 9px; color: #64748b;">R / G / B Balance</span>
+      </div>
+      <div class="scope-canvas-wrap">
+        <canvas id="canvas-parade"></canvas>
+      </div>
+    </div>
+
+    <!-- Card 3: Vectorscope -->
+    <div class="scope-card" id="card-vectorscope">
+      <div class="scope-card-header">
+        <span style="color: #f59e0b;">🎯 Broadcast Vectorscope</span>
+        <span style="font-size: 9px; color: #f59e0b;" id="v-zoom-label">Skin-tone I-Line (1x)</span>
+      </div>
+      <div class="scope-canvas-wrap">
+        <canvas id="canvas-vectorscope"></canvas>
+      </div>
+    </div>
+
+    <!-- Card 4: Histogram -->
+    <div class="scope-card" id="card-histogram">
+      <div class="scope-card-header">
+        <span style="color: #c084fc;">📊 128-Bin Color Histogram</span>
+        <span style="font-size: 9px; color: #64748b;">Shadows / Mid / Highlights</span>
+      </div>
+      <div class="scope-canvas-wrap">
+        <canvas id="canvas-histogram"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- Waiting Feed Overlay -->
+  <div class="offline-overlay" id="offline-overlay">
+    <div class="pulse-dot"></div>
+    <div style="font-size: 15px; font-weight: 700; color: #f8fafc;">Awaiting Video Feed from Live Grade Inspector...</div>
+    <div style="font-size: 12px; color: #64748b; max-width: 440px; text-align: center;">
+      Open QuickCDL / Live Grade in LoaderFlow Studio on your primary monitor to broadcast real-time video telemetry here.
+    </div>
+  </div>
+
+  <script>
+    // State
+    let currentLayout = 'quad';
+    let vectorZoom = 1;
+    let lastFrameTime = performance.now();
+    let frameCount = 0;
+    let activeFeedTimeout = null;
+
+    // Pixel buffers
+    let gradedR = null;
+    let gradedG = null;
+    let gradedB = null;
+    let frameW = 0;
+    let frameH = 0;
+
+    // Canvases & Contexts
+    const cvsWaveform = document.getElementById('canvas-waveform');
+    const cvsParade   = document.getElementById('canvas-parade');
+    const cvsVector   = document.getElementById('canvas-vectorscope');
+    const cvsHist     = document.getElementById('canvas-histogram');
+
+    const ctxWaveform = cvsWaveform.getContext('2d');
+    const ctxParade   = cvsParade.getContext('2d');
+    const ctxVector   = cvsVector.getContext('2d');
+    const ctxHist     = cvsHist.getContext('2d');
+
+    // Layout Switcher
+    function setLayout(mode) {
+      currentLayout = mode;
+      const root = document.getElementById('scopes-root');
+      const cards = {
+        waveform: document.getElementById('card-waveform'),
+        parade: document.getElementById('card-parade'),
+        vectorscope: document.getElementById('card-vectorscope'),
+        histogram: document.getElementById('card-histogram'),
+      };
+      const btns = {
+        quad: document.getElementById('btn-quad'),
+        waveform: document.getElementById('btn-waveform'),
+        parade: document.getElementById('btn-parade'),
+        vectorscope: document.getElementById('btn-vectorscope'),
+        histogram: document.getElementById('btn-histogram'),
+      };
+
+      Object.values(btns).forEach(b => b.classList.remove('active'));
+      btns[mode].classList.add('active');
+
+      document.getElementById('btn-zoom').style.display = (mode === 'vectorscope') ? 'inline-block' : 'none';
+
+      if (mode === 'quad') {
+        root.className = 'scopes-container layout-quad';
+        Object.values(cards).forEach(c => c.style.display = 'flex');
+      } else {
+        root.className = 'scopes-container layout-single';
+        Object.entries(cards).forEach(([key, card]) => {
+          card.style.display = (key === mode) ? 'flex' : 'none';
+        });
+      }
+
+      resizeCanvases();
+      renderAllScopes();
+    }
+
+    function cycleVectorscopeZoom() {
+      vectorZoom = vectorZoom === 1 ? 2 : vectorZoom === 2 ? 4 : 1;
+      document.getElementById('btn-zoom').innerText = `🔍 ${vectorZoom}x Zoom`;
+      document.getElementById('v-zoom-label').innerText = `Skin-tone I-Line (${vectorZoom}x)`;
+      renderAllScopes();
+    }
+
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+
+    function resizeCanvases() {
+      [cvsWaveform, cvsParade, cvsVector, cvsHist].forEach(cvs => {
+        const wrap = cvs.parentElement;
+        if (wrap && wrap.clientWidth > 0 && wrap.clientHeight > 0) {
+          if (cvs.width !== wrap.clientWidth || cvs.height !== wrap.clientHeight) {
+            cvs.width = wrap.clientWidth;
+            cvs.height = wrap.clientHeight;
+          }
+        }
+      });
+    }
+    window.addEventListener('resize', () => {
+      resizeCanvases();
+      renderAllScopes();
+    });
+
+    // ─── BroadcastChannel Receiver ───
+    const channel = new BroadcastChannel('loaderflow_scopes_channel');
+    channel.onmessage = (event) => {
+      const data = event.data;
+      if (!data) return;
+
+      if (data.type === 'FRAME_DATA') {
+        document.getElementById('offline-overlay').style.display = 'none';
+        if (data.clipName) {
+          document.getElementById('clip-info').innerText = `${data.clipName} — ${data.resolution || 'ProRes'} (${data.timecode || '00:00:00:00'})`;
+        }
+
+        frameW = data.width;
+        frameH = data.height;
+        gradedR = new Float32Array(data.r);
+        gradedG = new Float32Array(data.g);
+        gradedB = new Float32Array(data.b);
+
+        renderAllScopes();
+
+        // FPS meter
+        frameCount++;
+        const now = performance.now();
+        if (now - lastFrameTime >= 1000) {
+          const fps = Math.round((frameCount * 1000) / (now - lastFrameTime));
+          document.getElementById('fps-counter').innerText = `${fps} FPS`;
+          frameCount = 0;
+          lastFrameTime = now;
+        }
+
+        clearTimeout(activeFeedTimeout);
+        activeFeedTimeout = setTimeout(() => {
+          document.getElementById('offline-overlay').style.display = 'flex';
+          document.getElementById('clip-info').innerText = 'Feed paused / disconnected';
+        }, 3000);
+      }
+    };
+
+    // ─── Render Scopes ───
+    function renderAllScopes() {
+      if (!gradedR || frameW === 0 || frameH === 0) return;
+
+      resizeCanvases();
+
+      if (currentLayout === 'quad' || currentLayout === 'waveform')    drawWaveform();
+      if (currentLayout === 'quad' || currentLayout === 'parade')      drawParade();
+      if (currentLayout === 'quad' || currentLayout === 'vectorscope') drawVectorscope();
+      if (currentLayout === 'quad' || currentLayout === 'histogram')   drawHistogram();
+    }
+
+    function drawWaveform() {
+      const ctx = ctxWaveform;
+      const cW = cvsWaveform.width;
+      const cH = cvsWaveform.height;
+      if (cW === 0 || cH === 0) return;
+
+      ctx.fillStyle = '#030406';
+      ctx.fillRect(0, 0, cW, cH);
+
+      // Graticule
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      [0, 0.2, 0.4, 0.6, 0.7, 0.8, 1.0].forEach(ire => {
+        const y = cH - 14 - ire * (cH - 28);
+        ctx.beginPath();
+        ctx.moveTo(34, y);
+        ctx.lineTo(cW - 10, y);
+        ctx.stroke();
+      });
+
+      ctx.fillStyle = '#64748b';
+      ctx.font = '9px monospace';
+      ctx.fillText('100', 6, cH - 14 - 1.0 * (cH - 28) + 3);
+      ctx.fillText(' 70', 6, cH - 14 - 0.7 * (cH - 28) + 3);
+      ctx.fillText(' 40', 6, cH - 14 - 0.4 * (cH - 28) + 3);
+      ctx.fillText('  0', 6, cH - 14 - 0.0 * (cH - 28) + 3);
+
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.38)';
+      const plotW = cW - 44;
+      for (let x = 0; x < frameW; x++) {
+        const screenX = 34 + (x / frameW) * plotW;
+        for (let y = 0; y < frameH; y++) {
+          const idx = y * frameW + x;
+          const luma = 0.2126 * gradedR[idx] + 0.7152 * gradedG[idx] + 0.0722 * gradedB[idx];
+          const screenY = cH - 14 - Math.max(0, Math.min(1, luma)) * (cH - 28);
+          ctx.fillRect(screenX, screenY, 1.8, 1.8);
+        }
+      }
+    }
+
+    function drawParade() {
+      const ctx = ctxParade;
+      const cW = cvsParade.width;
+      const cH = cvsParade.height;
+      if (cW === 0 || cH === 0) return;
+
+      ctx.fillStyle = '#030406';
+      ctx.fillRect(0, 0, cW, cH);
+
+      const colW = (cW - 30) / 3;
+
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      [0, 0.5, 1.0].forEach(ire => {
+        const y = cH - 14 - ire * (cH - 28);
+        ctx.beginPath();
+        ctx.moveTo(10, y);
+        ctx.lineTo(cW - 10, y);
+        ctx.stroke();
+      });
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.15)';
+      [1, 2].forEach(colIdx => {
+        ctx.beginPath();
+        ctx.moveTo(10 + colIdx * colW, 4);
+        ctx.lineTo(10 + colIdx * colW, cH - 4);
+        ctx.stroke();
+      });
+
+      ctx.font = 'bold 10px monospace';
+      ctx.fillStyle = '#f87171';
+      ctx.fillText('RED', 10 + colW * 0.4, 16);
+      ctx.fillStyle = '#4ade80';
+      ctx.fillText('GREEN', 10 + colW * 1.35, 16);
+      ctx.fillStyle = '#60a5fa';
+      ctx.fillText('BLUE', 10 + colW * 2.4, 16);
+
+      for (let x = 0; x < frameW; x++) {
+        for (let y = 0; y < frameH; y++) {
+          const idx = y * frameW + x;
+
+          ctx.fillStyle = 'rgba(248, 113, 113, 0.35)';
+          const rx = 10 + (x / frameW) * (colW - 8);
+          const ry = cH - 14 - Math.max(0, Math.min(1, gradedR[idx])) * (cH - 32);
+          ctx.fillRect(rx, ry, 1.6, 1.6);
+
+          ctx.fillStyle = 'rgba(74, 222, 128, 0.35)';
+          const gx = 10 + colW + (x / frameW) * (colW - 8);
+          const gy = cH - 14 - Math.max(0, Math.min(1, gradedG[idx])) * (cH - 32);
+          ctx.fillRect(gx, gy, 1.6, 1.6);
+
+          ctx.fillStyle = 'rgba(96, 165, 250, 0.35)';
+          const bx = 10 + colW * 2 + (x / frameW) * (colW - 8);
+          const by = cH - 14 - Math.max(0, Math.min(1, gradedB[idx])) * (cH - 32);
+          ctx.fillRect(bx, by, 1.6, 1.6);
+        }
+      }
+    }
+
+    function drawVectorscope() {
+      const ctx = ctxVector;
+      const cW = cvsVector.width;
+      const cH = cvsVector.height;
+      if (cW === 0 || cH === 0) return;
+
+      ctx.fillStyle = '#030406';
+      ctx.fillRect(0, 0, cW, cH);
+
+      const cX = cW / 2;
+      const cY = cH / 2;
+      const baseRadius = Math.min(cW, cH) * 0.44;
+      const radius = baseRadius * vectorZoom;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, cW, cH);
+      ctx.clip();
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 1;
+      [0.25, 0.5, 0.75, 1.0].forEach(rRatio => {
+        ctx.beginPath();
+        ctx.arc(cX, cY, radius * rRatio, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+
+      ctx.beginPath();
+      ctx.moveTo(cX - radius, cY); ctx.lineTo(cX + radius, cY);
+      ctx.moveTo(cX, cY - radius); ctx.lineTo(cX, cY + radius);
+      ctx.stroke();
+
+      // Skin Tone I-Line (123°)
+      const skinAngle = 123 * (Math.PI / 180);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.6)';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(cX, cY);
+      ctx.lineTo(cX - Math.cos(skinAngle - Math.PI/2) * radius, cY - Math.sin(skinAngle - Math.PI/2) * radius);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = '#f59e0b';
+      ctx.font = 'bold 9px monospace';
+      const skinLabelX = cX - Math.cos(skinAngle - Math.PI/2) * radius * 0.7;
+      const skinLabelY = cY - Math.sin(skinAngle - Math.PI/2) * radius * 0.7;
+      if (skinLabelX >= 5 && skinLabelX <= cW - 30 && skinLabelY >= 10 && skinLabelY <= cH - 5) {
+        ctx.fillText('SKIN TONE', skinLabelX, skinLabelY);
+      }
+
+      const targets = [
+        { name: 'R',  angle: 104, col: '#f87171' },
+        { name: 'Mg', angle: 61,  col: '#ec4899' },
+        { name: 'B',  angle: 347, col: '#60a5fa' },
+        { name: 'Cy', angle: 284, col: '#06b6d4' },
+        { name: 'G',  angle: 241, col: '#4ade80' },
+        { name: 'Yl', angle: 167, col: '#facc15' },
+      ];
+
+      targets.forEach(t => {
+        const aRad = t.angle * (Math.PI / 180);
+        const tx = cX + Math.cos(aRad) * (radius * 0.75);
+        const ty = cY - Math.sin(aRad) * (radius * 0.75);
+
+        if (tx >= 6 && tx <= cW - 6 && ty >= 6 && ty <= cH - 6) {
+          ctx.strokeStyle = t.col;
+          ctx.strokeRect(tx - 4, ty - 4, 8, 8);
+          ctx.fillStyle = t.col;
+          ctx.fillText(t.name, tx + 6, ty + 4);
+        }
+      });
+
+      const len = frameW * frameH;
+      for (let i = 0; i < len; i += 2) {
+        const r = gradedR[i];
+        const g = gradedG[i];
+        const b = gradedB[i];
+
+        const u = -0.14713 * r - 0.28886 * g + 0.436 * b;
+        const v =  0.615   * r - 0.51499 * g - 0.10001 * b;
+
+        const px = cX + u * radius * 3.6;
+        const py = cY - v * radius * 3.6;
+
+        if (px >= 0 && px < cW && py >= 0 && py < cH) {
+          ctx.fillStyle = `rgba(${Math.round(r*255)}, ${Math.round(g*255)}, ${Math.round(b*255)}, 0.45)`;
+          ctx.fillRect(px, py, 1.8, 1.8);
+        }
+      }
+
+      ctx.restore();
+    }
+
+    function drawHistogram() {
+      const ctx = ctxHist;
+      const cW = cvsHist.width;
+      const cH = cvsHist.height;
+      if (cW === 0 || cH === 0) return;
+
+      ctx.fillStyle = '#030406';
+      ctx.fillRect(0, 0, cW, cH);
+
+      const len = frameW * frameH;
+      const binsR = new Uint32Array(128);
+      const binsG = new Uint32Array(128);
+      const binsB = new Uint32Array(128);
+
+      for (let i = 0; i < len; i++) {
+        binsR[Math.min(127, Math.floor(gradedR[i] * 128))]++;
+        binsG[Math.min(127, Math.floor(gradedG[i] * 128))]++;
+        binsB[Math.min(127, Math.floor(gradedB[i] * 128))]++;
+      }
+
+      let maxCount = 1;
+      for (let i = 0; i < 128; i++) {
+        maxCount = Math.max(maxCount, binsR[i], binsG[i], binsB[i]);
+      }
+
+      const stepX = (cW - 24) / 128;
+      const plotH = cH - 32;
+
+      const drawHistChannel = (bins, strokeStyle) => {
+        ctx.strokeStyle = strokeStyle;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        for (let i = 0; i < 128; i++) {
+          const x = 12 + i * stepX;
+          const y = cH - 14 - (bins[i] / maxCount) * plotH;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      };
+
+      drawHistChannel(binsR, 'rgba(248, 113, 113, 0.85)');
+      drawHistChannel(binsG, 'rgba(74, 222, 128, 0.85)');
+      drawHistChannel(binsB, 'rgba(96, 165, 250, 0.85)');
+
+      ctx.fillStyle = '#64748b';
+      ctx.font = '9px monospace';
+      ctx.fillText('0 (Black)', 12, cH - 2);
+      ctx.fillText('128 (Midtone)', cW / 2 - 24, cH - 2);
+      ctx.fillText('255 (White)', cW - 65, cH - 2);
+    }
+  </script>
+</body>
+</html>

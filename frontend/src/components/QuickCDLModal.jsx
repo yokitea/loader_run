@@ -306,11 +306,12 @@ void main() {
 `;
 
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade / Histogram) ───
-function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey }) {
+function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip }) {
   const [scopeMode, setScopeMode] = useState('waveform');
   const [scopeZoom, setScopeZoom] = useState(1); // 1 | 2 | 4 (for Vectorscope)
   const [isExpanded, setIsExpanded] = useState(false); // false (140px) | true (260px)
   const [isFloating, setIsFloating] = useState(false); // floating detached window
+  const [isExtMonitorOpen, setIsExtMonitorOpen] = useState(false); // external OS window on 2nd monitor
   const [floatSize, setFloatSize]   = useState({ w: 400, h: 400 }); // float window canvas size
   const [floatPos, setFloatPos]     = useState({ x: null, y: null }); // null = auto-center on first open
   const scopeCanvasRef  = useRef(null);
@@ -318,6 +319,38 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
   const floatDragRef    = useRef(null); // { startX, startY, origX, origY }
   const floatResizeRef  = useRef(null); // resize drag
   const floatWindowRef  = useRef(null);
+  const scopesChannelRef = useRef(null);
+
+  // Initialize BroadcastChannel for 2nd monitor window
+  useEffect(() => {
+    try {
+      scopesChannelRef.current = new BroadcastChannel('loaderflow_scopes_channel');
+    } catch (e) {
+      scopesChannelRef.current = null;
+    }
+    return () => {
+      if (scopesChannelRef.current) {
+        scopesChannelRef.current.close();
+        scopesChannelRef.current = null;
+      }
+    };
+  }, []);
+
+  const toggleExternalMonitor = () => {
+    if (isExtMonitorOpen) {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.close_scopes_external) {
+        window.pywebview.api.close_scopes_external();
+      }
+      setIsExtMonitorOpen(false);
+    } else {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.open_scopes_external) {
+        window.pywebview.api.open_scopes_external();
+      } else {
+        window.open('http://127.0.0.1:8000/scopes.html', 'LoaderFlowScopes', 'width=1100,height=750,left=1920,top=0');
+      }
+      setIsExtMonitorOpen(true);
+    }
+  };
 
   // Centre float window on first open
   const openFloat = () => {
@@ -482,6 +515,23 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
       gradedR[i] = r;
       gradedG[i] = g;
       gradedB[i] = b;
+    }
+
+    // Broadcast frame data to external monitor scopes window if active
+    if (scopesChannelRef.current) {
+      try {
+        scopesChannelRef.current.postMessage({
+          type: 'FRAME_DATA',
+          clipName: clip?.name || '',
+          timecode: clip?.start_tc || '',
+          resolution: clip?.resolution || '',
+          width: w,
+          height: h,
+          r: gradedR,
+          g: gradedG,
+          b: gradedB
+        });
+      } catch (err) {}
     }
 
     const canvas = scopeCanvasRef.current;
@@ -796,6 +846,25 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
         title={isFloating ? 'Dock scope back (F)' : 'Pop out as floating window (F)'}
       >
         {isFloating ? '📌 Dock' : '⧉ Float'}
+      </button>
+
+      {/* External 2nd Monitor Pop-out Button */}
+      <button
+        onClick={toggleExternalMonitor}
+        style={{
+          marginLeft: '2px',
+          padding: '2px 6px',
+          fontSize: '0.65rem',
+          fontWeight: 800,
+          borderRadius: '3px',
+          border: isExtMonitorOpen ? '1px solid #22c55e' : '1px solid #334155',
+          background: isExtMonitorOpen ? 'rgba(34, 197, 94, 0.25)' : 'transparent',
+          color: isExtMonitorOpen ? '#22c55e' : 'var(--text-muted)',
+          cursor: 'pointer'
+        }}
+        title="Open Scopes in dedicated window on 2nd / External Monitor"
+      >
+        {isExtMonitorOpen ? '🖥️ 2nd Screen ON' : '🖥️ 2nd Screen'}
       </button>
     </div>
   );
@@ -3967,6 +4036,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             saturation={saturation}
             bypass={bypass}
             triggerKey={scopeTrigger}
+            clip={clip}
           />
 
           {/* ─── SECTION 3: COLORIST / DIT NOTES (Positioned at bottom) ─── */}
