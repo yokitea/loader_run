@@ -2106,7 +2106,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           loop: isLooping,
           start_time: currentPos,
           is_paused: !isCurrentlyPlaying,
-          // CDL live grade — FFmpeg apply langsung tanpa browser
+          // Primary & CDL live grade — FFmpeg apply langsung tanpa browser
+          exposure: exposure,
+          contrast: contrast,
+          pivot: pivot,
+          temperature: temperature,
+          tint: tint,
           cdl_slope: slope,
           cdl_offset: offset,
           cdl_power: power,
@@ -2304,10 +2309,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, customLutPath, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
-  // ── FFmpeg Native Grade Update: restart FFmpeg saat CDL/LUT berubah ───────
-  // Di ffmpeg_native mode, grade diapply oleh FFmpeg — bukan WebGL push.
-  // Saat user menggeser slider, debounce 500ms lalu restart FFmpeg dengan
-  // filter CDL/LUT terbaru. Hasilnya langsung terlihat di DeckLink.
+  // ── FFmpeg Native Grade Update: hot reload FFmpeg saat Primary/CDL/LUT berubah ──
   const deckLinkModeRef = useRef(null);
   useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
 
@@ -2323,6 +2325,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            exposure: exposure,
+            contrast: contrast,
+            pivot: pivot,
+            temperature: temperature,
+            tint: tint,
             cdl_slope: slope,
             cdl_offset: offset,
             cdl_power: power,
@@ -2335,9 +2342,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       } catch (e) {
         console.warn('[DeckLink] Grade update failed:', e);
       }
-    }, 500);  // debounce 500ms — jangan restart di setiap pixel geser slider
+    }, 150);  // debounce 150ms — responsif & instan di layar DeckLink
     return () => clearTimeout(timer);
-  }, [slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix]);
+  }, [exposure, contrast, pivot, temperature, tint, slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix]);
 
 
 
@@ -2360,7 +2367,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             body: JSON.stringify({
               time: video.currentTime,
               video_path: videoPath,
-              loop: true,
+              loop: isLooping,
+              exposure: exposure,
+              contrast: contrast,
+              pivot: pivot,
+              temperature: temperature,
+              tint: tint,
               cdl_slope: slope,
               cdl_offset: offset,
               cdl_power: power,
@@ -2852,6 +2864,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                     time: 0,
                     video_path: videoPath,
                     loop: isLooping,
+                    exposure: exposure,
+                    contrast: contrast,
+                    pivot: pivot,
+                    temperature: temperature,
+                    tint: tint,
                     cdl_slope: slope,
                     cdl_offset: offset,
                     cdl_power: power,

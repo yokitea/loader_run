@@ -44,7 +44,12 @@ class StartDeckLinkRequest(BaseModel):
     display_mode: str = "1080p25"
     # FFmpeg-native mode: langsung baca file ini dari disk
     video_path: Optional[str] = None
-    # CDL parameters untuk live grade (optional — bila None, pass-through)
+    # Primary & CDL parameters untuk live grade
+    exposure: Optional[float] = 0.0       # EV stops (-4.0 to +4.0)
+    contrast: Optional[float] = 1.0       # Contrast (0.5 to 2.0)
+    pivot: Optional[float] = 0.18         # Contrast pivot (0.0 to 1.0)
+    temperature: Optional[float] = 0.0    # Color Temp (-1.0 to +1.0)
+    tint: Optional[float] = 0.0           # Color Tint (-1.0 to +1.0)
     cdl_slope: Optional[list] = None      # [r, g, b]
     cdl_offset: Optional[list] = None     # [r, g, b]
     cdl_power: Optional[list] = None      # [r, g, b]
@@ -73,7 +78,12 @@ class DeckLinkState:
         self._pipe_stop_event: threading.Event = threading.Event()
         # Write lock — pastikan hanya 1 thread yang tulis ke engine.stdin
         self._engine_write_lock: threading.Lock = threading.Lock()
-        # CDL/LUT state
+        # Primary & CDL/LUT state
+        self.exposure: float = 0.0
+        self.contrast: float = 1.0
+        self.pivot: float = 0.18
+        self.temperature: float = 0.0
+        self.tint: float = 0.0
         self.cdl_slope: Optional[list] = None
         self.cdl_offset: Optional[list] = None
         self.cdl_power: Optional[list] = None
@@ -199,17 +209,42 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     # Framerate target — letakkan setelah scale untuk efisiensi
     filters.append(f"fps={fps}")
 
-    # CDL: Slope (gain per channel)
-    if req.cdl_slope:
-        rs, gs, bs = req.cdl_slope
-        if abs(rs - 1.0) > 0.001 or abs(gs - 1.0) > 0.001 or abs(bs - 1.0) > 0.001:
-            filters.append(f"colorchannelmixer=rr={rs:.4f}:gg={gs:.4f}:bb={bs:.4f}")
+    # ── Full Primary & CDL Fusion ───────────────────────────────────────────
+    # 1. Exposure (EV Stops multiplier)
+    exp_val = getattr(req, 'exposure', 0.0) or 0.0
+    exp_mult = 2.0 ** exp_val
 
-    # CDL: Offset (lift per channel) via lutrgb
-    if req.cdl_offset:
-        ro, go, bo = req.cdl_offset
-        if abs(ro) > 0.001 or abs(go) > 0.001 or abs(bo) > 0.001:
-            filters.append(f"lutrgb=r='clip(val+({ro:.4f}*255),0,255)':g='clip(val+({go:.4f}*255),0,255)':b='clip(val+({bo:.4f}*255),0,255)'")
+    # 2. White Balance: Temperature & Tint
+    temp = getattr(req, 'temperature', 0.0) or 0.0
+    tint = getattr(req, 'tint', 0.0) or 0.0
+    gain_r = max(0.0, 1.0 + temp * 0.4 + tint * 0.2)
+    gain_g = max(0.0, 1.0 - tint * 0.4)
+    gain_b = max(0.0, 1.0 - temp * 0.4 + tint * 0.2)
+
+    # 3. Contrast around Pivot
+    contrast = getattr(req, 'contrast', 1.0) or 1.0
+    pivot = getattr(req, 'pivot', 0.18) or 0.18
+    pivot_offset = pivot * (1.0 - contrast)
+
+    # 4. CDL: Slope (Gain) combined with WB, Exposure, Contrast
+    base_sr, base_sg, base_sb = req.cdl_slope if req.cdl_slope else [1.0, 1.0, 1.0]
+    final_sr = base_sr * gain_r * exp_mult * contrast
+    final_sg = base_sg * gain_g * exp_mult * contrast
+    final_sb = base_sb * gain_b * exp_mult * contrast
+
+    # 5. CDL: Offset (Lift) combined with Contrast Pivot
+    base_or, base_og, base_ob = req.cdl_offset if req.cdl_offset else [0.0, 0.0, 0.0]
+    final_or = base_or * contrast + pivot_offset
+    final_og = base_og * contrast + pivot_offset
+    final_ob = base_ob * contrast + pivot_offset
+
+    # Apply Color Channel Mixer (Gain / Slope / Exposure / WB)
+    if abs(final_sr - 1.0) > 0.001 or abs(final_sg - 1.0) > 0.001 or abs(final_sb - 1.0) > 0.001:
+        filters.append(f"colorchannelmixer=rr={final_sr:.4f}:gg={final_sg:.4f}:bb={final_sb:.4f}")
+
+    # Apply Offset (Lift / Contrast Pivot) via lutrgb
+    if abs(final_or) > 0.001 or abs(final_og) > 0.001 or abs(final_ob) > 0.001:
+        filters.append(f"lutrgb=r='clip(val+({final_or:.4f}*255),0,255)':g='clip(val+({final_og:.4f}*255),0,255)':b='clip(val+({final_ob:.4f}*255),0,255)'")
 
     # CDL: Power (gamma per channel) via lut filter
     if req.cdl_power:
@@ -442,6 +477,11 @@ def _send_single_frame_to_engine(seek_time: float):
         video_path=state.video_path,
         loop=False,
         start_time=seek_time,
+        exposure=state.exposure,
+        contrast=state.contrast,
+        pivot=state.pivot,
+        temperature=state.temperature,
+        tint=state.tint,
         cdl_slope=state.cdl_slope,
         cdl_offset=state.cdl_offset,
         cdl_power=state.cdl_power,
@@ -461,7 +501,7 @@ def _send_single_frame_to_engine(seek_time: float):
                 if state.engine_proc and state.engine_proc.stdin:
                     state.engine_proc.stdin.write(raw_frame)
                     state.engine_proc.stdin.flush()
-            logger.info(f"[DeckLink] Single frame rendered at t={seek_time:.3f}s (paused hold)")
+            logger.info(f"[DeckLink] Single frame rendered at t={seek_time:.3f}s (paused hold, exp={state.exposure})")
     except Exception as e:
         logger.error(f"[DeckLink] Failed to render single frame: {e}")
 
@@ -485,6 +525,11 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
         video_path=state.video_path,
         loop=state.loop,
         start_time=seek_time,
+        exposure=state.exposure,
+        contrast=state.contrast,
+        pivot=state.pivot,
+        temperature=state.temperature,
+        tint=state.tint,
         cdl_slope=state.cdl_slope,
         cdl_offset=state.cdl_offset,
         cdl_power=state.cdl_power,
@@ -495,7 +540,7 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
     )
 
     ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req, single_frame=False)
-    logger.info(f"[DeckLink] FFmpeg restart t={seek_time:.3f}s")
+    logger.info(f"[DeckLink] FFmpeg restart t={seek_time:.3f}s (exp={state.exposure})")
 
     ffmpeg_proc = subprocess.Popen(
         ffmpeg_cmd,
@@ -628,7 +673,12 @@ async def start_decklink_output(req: StartDeckLinkRequest):
                 state.video_path = req.video_path
                 state.loop = req.loop
                 state.bgra_native = req.bgra_native
-                # Simpan CDL/LUT ke state agar _restart_ffmpeg_only bisa rebuild
+                # Simpan Primary & CDL/LUT ke state agar _restart_ffmpeg_only bisa rebuild
+                state.exposure       = req.exposure or 0.0
+                state.contrast       = req.contrast if req.contrast is not None else 1.0
+                state.pivot          = req.pivot if req.pivot is not None else 0.18
+                state.temperature    = req.temperature or 0.0
+                state.tint           = req.tint or 0.0
                 state.cdl_slope      = req.cdl_slope
                 state.cdl_offset     = req.cdl_offset
                 state.cdl_power      = req.cdl_power
@@ -744,6 +794,11 @@ async def decklink_play(request: Request):
 
         state.loop = bool(body.get("loop", False))
 
+        if "exposure" in body and body["exposure"] is not None: state.exposure       = float(body["exposure"])
+        if "contrast" in body and body["contrast"] is not None: state.contrast       = float(body["contrast"])
+        if "pivot" in body and body["pivot"] is not None:       state.pivot          = float(body["pivot"])
+        if "temperature" in body and body["temperature"] is not None: state.temperature = float(body["temperature"])
+        if "tint" in body and body["tint"] is not None:         state.tint           = float(body["tint"])
         if "cdl_slope" in body and body["cdl_slope"]:           state.cdl_slope      = body["cdl_slope"]
         if "cdl_offset" in body and body["cdl_offset"]:         state.cdl_offset     = body["cdl_offset"]
         if "cdl_power" in body and body["cdl_power"]:           state.cdl_power      = body["cdl_power"]
@@ -764,7 +819,7 @@ async def decklink_play(request: Request):
 @router.post("/update_grade")
 async def decklink_update_grade(request: Request):
     """
-    Live Grade Sync: update CDL/LUT.
+    Live Grade Sync: update Primary & CDL/LUT.
     Jika sedang paused: render 1 frame instan dengan grade baru dan hold.
     Jika sedang playing: hot-reload FFmpeg continuous stream.
     """
@@ -776,23 +831,28 @@ async def decklink_update_grade(request: Request):
         if not state.video_path:
             return {"ok": False, "error": "Not in FFmpeg native mode"}
 
-        # Update CDL/LUT state dari payload frontend
+        # Update Primary & CDL/LUT state dari payload frontend
+        if "exposure" in body and body["exposure"] is not None: state.exposure       = float(body["exposure"])
+        if "contrast" in body and body["contrast"] is not None: state.contrast       = float(body["contrast"])
+        if "pivot" in body and body["pivot"] is not None:       state.pivot          = float(body["pivot"])
+        if "temperature" in body and body["temperature"] is not None: state.temperature = float(body["temperature"])
+        if "tint" in body and body["tint"] is not None:         state.tint           = float(body["tint"])
         if "cdl_slope" in body:      state.cdl_slope      = body["cdl_slope"]
         if "cdl_offset" in body:     state.cdl_offset     = body["cdl_offset"]
         if "cdl_power" in body:      state.cdl_power      = body["cdl_power"]
-        if "cdl_saturation" in body: state.cdl_saturation = body["cdl_saturation"]
+        if "cdl_saturation" in body: state.cdl_saturation = float(body["cdl_saturation"]) if body["cdl_saturation"] is not None else None
         if "lut_path" in body:       state.lut_path       = body["lut_path"]
         if "lut_mix" in body:        state.lut_mix        = float(body["lut_mix"])
         if "time" in body:           state.last_known_time = float(body["time"])
 
         if state.is_paused:
             _send_single_frame_to_engine(state.last_known_time)
-            logger.info(f"[DeckLink] Grade updated for paused frame at t={state.last_known_time:.3f}s")
+            logger.info(f"[DeckLink] Grade updated for paused frame at t={state.last_known_time:.3f}s (exp={state.exposure})")
             return {"ok": True, "applied": True, "mode": "paused_single_frame"}
         else:
             # Restart FFmpeg dari posisi terakhir dengan grade baru
             _restart_ffmpeg_only(state.last_known_time)
-            logger.info(f"[DeckLink] Grade hot-reloaded (FFmpeg restarted from t={state.last_known_time:.3f}s)")
+            logger.info(f"[DeckLink] Grade hot-reloaded (FFmpeg restarted from t={state.last_known_time:.3f}s, exp={state.exposure})")
             return {"ok": True, "applied": True, "mode": "playing_continuous"}
 
 @router.websocket("/ws")
