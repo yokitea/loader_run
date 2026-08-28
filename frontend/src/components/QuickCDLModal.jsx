@@ -1997,19 +1997,55 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
   };
 
-  // Saat video play/pause/seek di browser, sync posisi ke DeckLink FFmpeg backend
-  const syncDeckLinkPosition = async (time) => {
+  // ─── DeckLink Sync Helpers ───────────────────────────────────────────────────
+  // Semua fungsi ini fire-and-forget (no await di caller) agar tidak block UI
+
+  const deckLinkPlay = useCallback((time) => {
     if (!deckLinkActive) return;
-    try {
-      await fetch(`${API}/api/decklink/seek`, {
+    fetch(`${API}/api/decklink/play`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ time: time ?? 0 })
+    }).catch(() => {});
+  }, [deckLinkActive]);
+
+  const deckLinkPause = useCallback((time) => {
+    if (!deckLinkActive) return;
+    fetch(`${API}/api/decklink/pause`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ time: time ?? 0 })
+    }).catch(() => {});
+  }, [deckLinkActive]);
+
+  const deckLinkSeek = useCallback((time) => {
+    if (!deckLinkActive) return;
+    fetch(`${API}/api/decklink/seek`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ time: time ?? 0 })
+    }).catch(() => {});
+  }, [deckLinkActive]);
+
+  // Update CDL/LUT ke FFmpeg — dipanggil debounced dari CDL watcher
+  const deckLinkUpdateGradeRef = useRef(null);
+  const deckLinkUpdateGrade = useCallback((gradePayload) => {
+    if (!deckLinkActive) return;
+    // Debounce 400ms — jangan restart FFmpeg setiap geser slider
+    if (deckLinkUpdateGradeRef.current) clearTimeout(deckLinkUpdateGradeRef.current);
+    deckLinkUpdateGradeRef.current = setTimeout(() => {
+      const video = videoRef.current;
+      fetch(`${API}/api/decklink/update_grade`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ time })
-      });
-    } catch (e) {
-      // silent
-    }
-  };
+        body: JSON.stringify({
+          ...gradePayload,
+          time: video ? video.currentTime : 0,
+        })
+      }).catch(() => {});
+    }, 400);
+  }, [deckLinkActive]);
+
 
   // ─── Render WebGL Frame (Instant 60fps GPU Shader) ───
   const renderWebGL = useCallback(() => {
@@ -2207,7 +2243,29 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     renderWebGL();
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, renderWebGL]);
 
-  // ─── Transport Controls & Shortcuts ───
+  // ─── DeckLink CDL/LUT Live Grade Watcher ───────────────────────────────────
+  // Setiap kali grade berubah dan DeckLink aktif → restart FFmpeg dengan filter baru
+  useEffect(() => {
+    if (!deckLinkActive) return;
+
+    // Hitung CDL yang sudah di-composite (slope/offset/power dari wheels)
+    const gradePayload = {
+      cdl_slope: slope,
+      cdl_offset: offset,
+      cdl_power: power,
+      lut_mix: customLutEnabled ? customLutMix : 0.0,
+    };
+
+    // Hanya kirim lut_path jika LUT aktif dan path ada
+    if (customLutEnabled && customLutPath) {
+      gradePayload.lut_path = customLutPath;
+    } else {
+      gradePayload.lut_path = null;
+    }
+
+    deckLinkUpdateGrade(gradePayload);
+  }, [slope, offset, power, customLutEnabled, customLutMix, customLutPath, deckLinkActive, deckLinkUpdateGrade]);
+
   const togglePlayPause = () => {
     const video = videoRef.current;
     if (!hasVideo || !video) {
@@ -2216,7 +2274,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       return;
     }
     if (video.paused) {
-      video.play().then(() => setIsPlaying(true)).catch((e) => {
+      video.play().then(() => {
+        setIsPlaying(true);
+        deckLinkPlay(video.currentTime);   // 🔴 Sync play ke DeckLink
+      }).catch((e) => {
         setPlaybackToast(`⚠️ Video play error: ${e.message}`);
         setTimeout(() => setPlaybackToast(null), 3000);
       });
@@ -2224,6 +2285,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       video.pause();
       setIsPlaying(false);
       setScopeTrigger(prev => prev + 1);
+      deckLinkPause(video.currentTime);   // 🔴 Sync pause ke DeckLink
     }
   };
 
@@ -2239,6 +2301,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const newTime = Math.max(0, Math.min(video.duration || 100, video.currentTime + (frames / clipFps)));
     video.currentTime = newTime;
     setCurrentTime(newTime);
+    deckLinkSeek(newTime);   // 🔴 Sync frame step ke DeckLink
 
     const gl = glContextRef.current;
     if (gl && glTextureRef.current) {
@@ -2256,6 +2319,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const safeTime = Math.max(0, Math.min(video.duration || 100, seconds));
     video.currentTime = safeTime;
     setCurrentTime(safeTime);
+    deckLinkSeek(safeTime);   // 🔴 Sync scrub/seek ke DeckLink
 
     const gl = glContextRef.current;
     if (gl && glTextureRef.current) {

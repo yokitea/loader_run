@@ -55,10 +55,20 @@ class DeckLinkState:
         self.active_device_index: Optional[int] = None
         self.active_mode: Optional[str] = None
         self.is_streaming: bool = False
+        self.is_paused: bool = False
         self.lock = threading.Lock()
         self.video_path: Optional[str] = None
-        self.loop: bool = False
+        self.loop: bool = True
         self._pipe_thread: Optional[threading.Thread] = None
+        # CDL/LUT state — disimpan agar bisa di-replay saat restart FFmpeg
+        self.cdl_slope: Optional[list] = None
+        self.cdl_offset: Optional[list] = None
+        self.cdl_power: Optional[list] = None
+        self.cdl_saturation: float = 1.0
+        self.cdl_exposure: float = 0.0
+        self.lut_path: Optional[str] = None
+        self.lut_mix: float = 1.0
+        self.last_known_time: float = 0.0  # posisi video terakhir dari frontend
 
 state = DeckLinkState()
 
@@ -181,28 +191,63 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
 
     return cmd
 
-def _stop_all_procs():
-    """Hentikan engine + ffmpeg secara paksa."""
-    for attr, name in [("engine_proc", "engine"), ("ffmpeg_proc", "ffmpeg")]:
-        proc = getattr(state, attr)
-        if proc:
-            try:
-                proc.stdin.close() if hasattr(proc, 'stdin') and proc.stdin else None
-            except Exception:
-                pass
-            try:
-                proc.terminate()
-                proc.wait(timeout=2)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-            setattr(state, attr, None)
-            logger.info(f"[DeckLink] {name} stopped")
+def _stop_ffmpeg_only():
+    """Hentikan HANYA FFmpeg — engine tetap hidup, last frame di-hold di broadcast monitor."""
+    proc = state.ffmpeg_proc
+    if proc:
+        try:
+            proc.terminate()
+            proc.wait(timeout=1)
+        except Exception:
+            try: proc.kill()
+            except: pass
+        state.ffmpeg_proc = None
+        logger.info("[DeckLink] FFmpeg stopped (engine still running)")
 
-    state.is_streaming = False
-    state.video_path = None
+def _restart_ffmpeg_only(seek_time: float = 0.0):
+    """
+    Restart FFmpeg saja (tidak menyentuh engine).
+    Digunakan untuk: seek, update_grade, play setelah pause.
+    CDL/LUT diambil dari state.cdl_* yang sudah tersimpan.
+    """
+    if not state.video_path or not state.engine_proc:
+        return
+
+    _stop_ffmpeg_only()
+
+    # Rebuild request dari state tersimpan
+    req = StartDeckLinkRequest(
+        device_index=state.active_device_index or 0,
+        display_mode=state.active_mode or "1080p25",
+        video_path=state.video_path,
+        loop=state.loop,
+        start_time=seek_time,
+        cdl_slope=state.cdl_slope,
+        cdl_offset=state.cdl_offset,
+        cdl_power=state.cdl_power,
+        lut_path=state.lut_path,
+        lut_mix=state.lut_mix,
+    )
+
+    ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req)
+    logger.info(f"[DeckLink] Restarting FFmpeg: {' '.join(ffmpeg_cmd)}")
+
+    ffmpeg_proc = subprocess.Popen(
+        ffmpeg_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        bufsize=0
+    )
+    state.ffmpeg_proc = ffmpeg_proc
+    state.is_paused = False
+
+    pipe_thread = threading.Thread(
+        target=_pipe_ffmpeg_to_engine_thread,
+        daemon=True,
+        name="decklink-pipe"
+    )
+    pipe_thread.start()
+    state._pipe_thread = pipe_thread
 
 def _pipe_ffmpeg_to_engine_thread():
     """
@@ -237,6 +282,31 @@ def _pipe_ffmpeg_to_engine_thread():
             break
 
     logger.info("[DeckLink] Pipe thread exited")
+
+def _stop_all_procs():
+    """Hentikan engine + ffmpeg secara paksa."""
+    for attr, name in [("engine_proc", "engine"), ("ffmpeg_proc", "ffmpeg")]:
+        proc = getattr(state, attr)
+        if proc:
+            try:
+                proc.stdin.close() if hasattr(proc, 'stdin') and proc.stdin else None
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            setattr(state, attr, None)
+            logger.info(f"[DeckLink] {name} stopped")
+
+    state.is_streaming = False
+    state.is_paused = False
+    state.video_path = None
+    state.last_known_time = 0.0
 
 @router.get("/devices")
 async def get_decklink_devices():
@@ -377,8 +447,7 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
 @router.post("/seek")
 async def decklink_seek(request: Request):
     """
-    Seek ke posisi baru: restart FFmpeg dari waktu tertentu.
-    Hanya berfungsi pada mode FFmpeg native.
+    Seek ke posisi baru. FFmpeg di-restart dari timestamp baru, CDL/LUT dipertahankan.
     """
     body = await request.json()
     seek_time = float(body.get("time", 0))
@@ -389,44 +458,81 @@ async def decklink_seek(request: Request):
         if not state.video_path:
             return {"ok": False, "error": "Not in FFmpeg native mode"}
 
-        # Hentikan FFmpeg lama
-        if state.ffmpeg_proc:
-            try:
-                state.ffmpeg_proc.terminate()
-                state.ffmpeg_proc.wait(timeout=1)
-            except Exception:
-                try: state.ffmpeg_proc.kill()
-                except: pass
-            state.ffmpeg_proc = None
-
-        # Buat StartDeckLinkRequest minimal untuk rebuild command
-        req = StartDeckLinkRequest(
-            device_index=state.active_device_index or 0,
-            display_mode=state.active_mode or "1080p25",
-            video_path=state.video_path,
-            loop=state.loop,
-            start_time=seek_time
-        )
-        ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req)
-
-        ffmpeg_proc = subprocess.Popen(
-            ffmpeg_cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            bufsize=0
-        )
-        state.ffmpeg_proc = ffmpeg_proc
-
-        # Restart pipe thread
-        pipe_thread = threading.Thread(
-            target=_pipe_ffmpeg_to_engine_thread,
-            daemon=True,
-            name="decklink-pipe"
-        )
-        pipe_thread.start()
-        state._pipe_thread = pipe_thread
-
+        state.last_known_time = seek_time
+        _restart_ffmpeg_only(seek_time)
         return {"ok": True, "seek_time": seek_time}
+
+
+@router.post("/pause")
+async def decklink_pause(request: Request):
+    """
+    Pause: matikan FFmpeg. Engine tetap hidup dan hold last frame.
+    """
+    body = await request.json()
+    current_time = float(body.get("time", state.last_known_time))
+
+    with state.lock:
+        if not state.is_streaming or not state.engine_proc:
+            return {"ok": False, "error": "Not streaming"}
+
+        state.last_known_time = current_time
+        _stop_ffmpeg_only()
+        state.is_paused = True
+        logger.info(f"[DeckLink] Paused at t={current_time:.3f}s — engine holding last frame")
+        return {"ok": True, "paused": True, "time": current_time}
+
+
+@router.post("/play")
+async def decklink_play(request: Request):
+    """
+    Play: restart FFmpeg dari posisi yang dikirim frontend.
+    """
+    body = await request.json()
+    start_time = float(body.get("time", state.last_known_time))
+
+    with state.lock:
+        if not state.is_streaming or not state.engine_proc:
+            return {"ok": False, "error": "Not streaming"}
+        if not state.video_path:
+            return {"ok": False, "error": "Not in FFmpeg native mode"}
+
+        state.last_known_time = start_time
+        _restart_ffmpeg_only(start_time)
+        logger.info(f"[DeckLink] Playing from t={start_time:.3f}s")
+        return {"ok": True, "playing": True, "time": start_time}
+
+
+@router.post("/update_grade")
+async def decklink_update_grade(request: Request):
+    """
+    Live Grade Sync: update CDL/LUT dan restart FFmpeg dengan filter baru.
+    Engine tetap hidup — tidak ada gap pada SDI output (max ~200ms blip saat restart).
+    """
+    body = await request.json()
+
+    with state.lock:
+        if not state.is_streaming or not state.engine_proc:
+            return {"ok": False, "error": "Not streaming"}
+        if not state.video_path:
+            return {"ok": False, "error": "Not in FFmpeg native mode"}
+
+        # Update CDL/LUT state dari payload frontend
+        if "cdl_slope" in body:   state.cdl_slope  = body["cdl_slope"]
+        if "cdl_offset" in body:  state.cdl_offset = body["cdl_offset"]
+        if "cdl_power" in body:   state.cdl_power  = body["cdl_power"]
+        if "lut_path" in body:    state.lut_path   = body["lut_path"]
+        if "lut_mix" in body:     state.lut_mix    = float(body["lut_mix"])
+        if "time" in body:        state.last_known_time = float(body["time"])
+
+        # Jika sedang paused, jangan restart FFmpeg — hanya update state
+        if state.is_paused:
+            logger.info("[DeckLink] Grade updated (paused — FFmpeg will use new grade on next play)")
+            return {"ok": True, "applied": False, "reason": "paused"}
+
+        # Restart FFmpeg dari posisi terakhir dengan grade baru
+        _restart_ffmpeg_only(state.last_known_time)
+        logger.info(f"[DeckLink] Grade hot-reloaded (FFmpeg restarted from t={state.last_known_time:.3f}s)")
+        return {"ok": True, "applied": True}
 
 @router.websocket("/ws")
 async def decklink_websocket_stream(websocket: WebSocket):
