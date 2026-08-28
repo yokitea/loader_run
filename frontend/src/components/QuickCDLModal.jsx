@@ -1396,6 +1396,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const pboFlipRef = useRef(false);
   const pboReadyRef = useRef(false);
   const deckLinkInFlightRef = useRef(0); // Track un-ACKed frames
+  const lastDeckLinkPushTimeRef = useRef(0); // Cadence throttle for 24/25/60 fps playback
 
   // Maintain persistent low-latency WebSocket connection for DeckLink SDI stream
   useEffect(() => {
