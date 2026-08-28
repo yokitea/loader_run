@@ -1390,15 +1390,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const lastDeckLinkPushTimeRef = useRef(0);
   const isDeckLinkPushingRef = useRef(false);
   const deckLinkWsRef = useRef(null);
-  const deckLinkBuffer0Ref = useRef(null);
-  const deckLinkBuffer1Ref = useRef(null);
-  const rawPboBufferRef = useRef(null);
+  const deckLinkBufferRef = useRef(null);
   const deckLinkInFlightRef = useRef(0); // Track un-ACKed frames
-  // WebGL2 PBO refs for async GPU→CPU readback (non-blocking)
-  const pbo0Ref = useRef(null);
-  const pbo1Ref = useRef(null);
-  const pboFlipRef = useRef(false);   // which PBO to read vs write
-  const pboReadyRef = useRef(false);  // skip send on first frame (PBO not yet populated)
 
   // Maintain persistent low-latency WebSocket connection for DeckLink SDI stream
   useEffect(() => {
