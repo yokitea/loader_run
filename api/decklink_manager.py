@@ -473,10 +473,14 @@ def _stop_ffmpeg_only():
                 pass
         state.ffmpeg_proc = None
 
-    t = state._pipe_thread
-    if t and t.is_alive():
-        t.join(timeout=0.3)
+    t_writer = state._pipe_thread
+    if t_writer and t_writer.is_alive():
+        t_writer.join(timeout=0.3)
     state._pipe_thread = None
+
+    t_reader = state._reader_thread
+    if t_reader and t_reader.is_alive():
+        t_reader.join(timeout=0.3)
     state._reader_thread = None
 
     state._pipe_stop_event.clear()

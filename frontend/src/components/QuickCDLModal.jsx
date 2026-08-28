@@ -1851,6 +1851,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         })
         .catch(() => {});
     }
+
+    return () => {
+      // Cleanly release SDI port & stop background streams if modal unmounts
+      fetch(`${API}/api/decklink/stop`, { method: 'POST' }).catch(() => {});
+    };
   }, []);
 
   // ─── Initialize WebGL Context ───
