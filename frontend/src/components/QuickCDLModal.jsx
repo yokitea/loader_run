@@ -1633,8 +1633,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     return getStillPath();
   };
 
+  const isBraw = (clip.ingested_path || clip.name || '').toLowerCase().endsWith('.braw') || logFormat === 'bmd_gen5' || (clip.camera_model && clip.camera_model.toUpperCase().includes('BLACKMAGIC'));
+  const isRawOrLog = isBraw || Boolean(logFormat) || (clip.camera_model && !['REC709', 'STANDARD'].includes((clip.color_space || '').toUpperCase()));
+  const activeStillPath = (isRawOrLog ? (getLogStillPath() || getStillPath()) : getStillPath()) || null;
+
   const getDisplayStillUrl = () => {
-    const isRawOrLog = isBraw || Boolean(logFormat) || (clip.camera_model && !['REC709', 'STANDARD'].includes((clip.color_space || '').toUpperCase()));
     const path = isRawOrLog ? (getLogStillPath() || getStillPath()) : (viewMode === 'log' ? getLogStillPath() : getStillPath());
     if (!path) return null;
     return `${API}/api/file?path=${encodeURIComponent(path)}`;
@@ -2848,8 +2851,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setTimeout(() => setPlaybackToast(null), 4000);
     }
   };
-
-  const isBraw = (clip.ingested_path || clip.name || '').toLowerCase().endsWith('.braw') || logFormat === 'bmd_gen5' || (clip.camera_model && clip.camera_model.toUpperCase().includes('BLACKMAGIC'));
 
   return (
     <div
