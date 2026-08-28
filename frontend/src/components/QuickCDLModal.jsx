@@ -1098,7 +1098,13 @@ function ColorWheel({ label, color, rgb, master, minMaster, maxMaster, stepMaste
   );
 }
 
-function PrimarySlider({ label, value, min, max, step, defaultValue = 0, unit = '', color = 'var(--accent)', onChange, onReset }) {
+function PrimarySlider({ label, value, min, max, step, defaultValue = 0, unit = '', color = 'var(--accent)', trackGradient = null, displayValue = null, onDisplayChange = null, onChange, onReset }) {
+  const currentDisplay = displayValue !== null ? displayValue : value;
+  const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
+  const bgStyle = trackGradient 
+    ? trackGradient
+    : `linear-gradient(to right, ${color} 0%, ${color} ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
+
   return (
     <div style={{ marginBottom: '8px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', color: '#94a3b8', marginBottom: '3px' }}>
@@ -1117,16 +1123,22 @@ function PrimarySlider({ label, value, min, max, step, defaultValue = 0, unit = 
         <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
           <input
             type="number"
-            min={min}
-            max={max}
-            step={step}
-            value={value}
+            min={displayValue !== null ? undefined : min}
+            max={displayValue !== null ? undefined : max}
+            step={displayValue !== null ? (unit === 'K' ? 50 : 1) : step}
+            value={currentDisplay}
             onChange={e => {
               const v = parseFloat(e.target.value);
-              if (!isNaN(v)) onChange(v);
+              if (!isNaN(v)) {
+                if (onDisplayChange) {
+                  onDisplayChange(v);
+                } else {
+                  onChange(v);
+                }
+              }
             }}
             style={{
-              width: '56px',
+              width: unit === 'K' ? '64px' : '56px',
               padding: '1px 4px',
               fontSize: '11px',
               fontFamily: 'monospace',
@@ -1138,7 +1150,7 @@ function PrimarySlider({ label, value, min, max, step, defaultValue = 0, unit = 
               outline: 'none'
             }}
           />
-          {unit && <span style={{ fontSize: '10px', color: '#64748b' }}>{unit}</span>}
+          {unit && <span style={{ fontSize: '10px', color: '#94a3b8', fontWeight: 600 }}>{unit}</span>}
         </div>
       </div>
       <input
@@ -1152,7 +1164,7 @@ function PrimarySlider({ label, value, min, max, step, defaultValue = 0, unit = 
           width: '100%',
           height: '5px',
           appearance: 'none',
-          background: `linear-gradient(to right, ${color} 0%, ${color} ${Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100))}%, #2b3342 ${Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100))}%, #2b3342 100%)`,
+          background: bgStyle,
           borderRadius: '3px',
           cursor: 'pointer',
           outline: 'none',
@@ -3566,25 +3578,39 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             />
 
             <PrimarySlider
-              label="🌡️ Temperature (Warm / Cool)"
+              label="🌡️ Temperature"
               value={temperature}
               min={-1.0}
               max={1.0}
               step={0.01}
               defaultValue={0.0}
-              color="#f97316"
+              unit="K"
+              displayValue={Math.round(5600 + temperature * 3000)}
+              onDisplayChange={k => {
+                const newT = Math.max(-1.0, Math.min(1.0, (k - 5600) / 3000));
+                setTemperature(newT);
+                markDirty();
+              }}
+              trackGradient="linear-gradient(to right, #38bdf8 0%, #cbd5e1 50%, #f97316 100%)"
               onChange={v => { setTemperature(v); markDirty(); }}
               onReset={() => { setTemperature(0.0); markDirty(); }}
             />
 
             <PrimarySlider
-              label="🎨 Tint (Magenta / Green)"
+              label="🎨 Tint"
               value={tint}
               min={-1.0}
               max={1.0}
               step={0.01}
               defaultValue={0.0}
-              color="#ec4899"
+              unit="CC"
+              displayValue={Math.round(tint * 100)}
+              onDisplayChange={cc => {
+                const newTint = Math.max(-1.0, Math.min(1.0, cc / 100));
+                setTint(newTint);
+                markDirty();
+              }}
+              trackGradient="linear-gradient(to right, #22c55e 0%, #cbd5e1 50%, #ec4899 100%)"
               onChange={v => { setTint(v); markDirty(); }}
               onReset={() => { setTint(0.0); markDirty(); }}
             />
