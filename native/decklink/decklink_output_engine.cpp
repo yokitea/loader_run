@@ -154,7 +154,7 @@ static void GenerateColorBars(uint8_t* buffer, int width, int height) {
     }
 }
 
-static int RunStream(int targetDeviceIndex, const std::string& modeStr) {
+static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noFlip = false) {
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
 
@@ -247,15 +247,25 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr) {
                 const uint8_t* src = localBuf.data();
                 uint8_t* dst = (uint8_t*)frameBytes;
 
-                // Ultra-fast C++ SIMD-optimized vertical flip + RGBA to BGRA color swap
-                for (int y = 0; y < height; ++y) {
-                    const uint8_t* srcRow = src + (height - 1 - y) * rowBytes;
-                    uint8_t* dstRow = dst + y * rowBytes;
-                    for (size_t x = 0; x < rowBytes; x += 4) {
-                        dstRow[x + 0] = srcRow[x + 2]; // B
-                        dstRow[x + 1] = srcRow[x + 1]; // G
-                        dstRow[x + 2] = srcRow[x + 0]; // R
-                        dstRow[x + 3] = srcRow[x + 3]; // A
+                if (noFlip) {
+                    // FFmpeg native mode: frames are top-to-bottom, only RGBA -> BGRA swap
+                    for (size_t i = 0; i < frameSize; i += 4) {
+                        dst[i + 0] = src[i + 2]; // B
+                        dst[i + 1] = src[i + 1]; // G
+                        dst[i + 2] = src[i + 0]; // R
+                        dst[i + 3] = src[i + 3]; // A
+                    }
+                } else {
+                    // WebSocket push mode: WebGL readPixels is bottom-to-top, flip vertically
+                    for (int y = 0; y < height; ++y) {
+                        const uint8_t* srcRow = src + (height - 1 - y) * rowBytes;
+                        uint8_t* dstRow = dst + y * rowBytes;
+                        for (size_t x = 0; x < rowBytes; x += 4) {
+                            dstRow[x + 0] = srcRow[x + 2]; // B
+                            dstRow[x + 1] = srcRow[x + 1]; // G
+                            dstRow[x + 2] = srcRow[x + 0]; // R
+                            dstRow[x + 3] = srcRow[x + 3]; // A
+                        }
                     }
                 }
                 deckLinkOutput->DisplayVideoFrameSync(videoFrame);
@@ -318,7 +328,12 @@ int main(int argc, char** argv) {
     } else if (arg1 == "--stream") {
         int devIdx = (argc > 2) ? std::stoi(argv[2]) : 0;
         std::string mode = (argc > 3) ? argv[3] : "1080p25";
-        return RunStream(devIdx, mode);
+        // --noflip flag: set when FFmpeg native mode (frames already top-to-bottom)
+        bool noFlip = false;
+        for (int i = 4; i < argc; ++i) {
+            if (std::string(argv[i]) == "--noflip") noFlip = true;
+        }
+        return RunStream(devIdx, mode, noFlip);
     } else if (arg1 == "--test") {
         int devIdx = (argc > 2) ? std::stoi(argv[2]) : 0;
         std::string mode = (argc > 3) ? argv[3] : "1080p25";

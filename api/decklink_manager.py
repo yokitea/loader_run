@@ -124,24 +124,19 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     fps = _display_mode_to_fps(display_mode)
     ffmpeg = _get_ffmpeg()
 
-    cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning"]
-
-    # Mulai dari start_time jika ada
-    if req.start_time and req.start_time > 0:
-        cmd += ["-ss", str(req.start_time)]
-
-    cmd += ["-i", video_path]
-
-    # Loop jika diminta
+    # Base command with -re for native framerate throttle
     if req.loop:
+        # stream_loop -1 with -re after loop flag for native rate
         cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning",
-               "-stream_loop", "-1",
-               "-i", video_path]
+               "-stream_loop", "-1"]
         if req.start_time and req.start_time > 0:
-            cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning",
-                   "-stream_loop", "-1",
-                   "-ss", str(req.start_time),
-                   "-i", video_path]
+            cmd += ["-ss", str(req.start_time)]
+        cmd += ["-re", "-i", video_path]
+    else:
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning"]
+        if req.start_time and req.start_time > 0:
+            cmd += ["-ss", str(req.start_time)]
+        cmd += ["-re", "-i", video_path]
 
     # Build filtergraph
     filters = []
@@ -293,7 +288,12 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
         time.sleep(0.1)
 
         # Jalankan engine
+        # --noflip: FFmpeg native mode output frames top-to-bottom (no WebGL flip needed)
+        # Default (WebSocket push): WebGL readPixels is bottom-to-top, flip required
+        use_noflip = bool(req.video_path and os.path.exists(req.video_path))
         cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode]
+        if use_noflip:
+            cmd_engine.append("--noflip")
         logger.info(f"[DeckLink] Starting engine: {' '.join(cmd_engine)}")
 
         try:
