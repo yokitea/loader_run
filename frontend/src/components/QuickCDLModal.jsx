@@ -285,8 +285,8 @@ void main() {
             cdl = clamp(luma + u_saturation * (cdl - luma), 0.0, 1.0);
         }
 
-        // 8. Custom 3D LUT (.cube) Interpolation Layer
-        if (u_lutEnabled == 1 && u_lutSize > 1.0) {
+        // 8. Custom 3D LUT (.cube) Interpolation Layer (Only in Look / Zebra / Blue / Mono, NOT in False Color or LOG)
+        if (u_lutEnabled == 1 && u_lutSize > 1.0 && u_viewMode != 1 && u_viewMode != 2) {
             vec3 lutCol = sample3DLUT(u_lutTexture, cdl, u_lutSize);
             cdl = mix(cdl, lutCol, u_lutMix);
             cdl = clamp(cdl, 0.0, 1.0);
