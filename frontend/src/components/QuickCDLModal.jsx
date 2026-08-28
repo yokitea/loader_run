@@ -1879,15 +1879,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     return true;
   }, []);
 
-  // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor (Zero-Overhead Binary Stream) ───
+  // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor ───
+  // WebSocket push: baca piksel dari WebGL canvas (sudah ter-CDL/LUT) → kirim ke engine
   const pushFrameToDeckLink = useCallback(() => {
     if (!deckLinkActive) return;
     const gl = glContextRef.current;
     if (!gl) return;
 
+    // Throttle ke framerate DeckLink yang dipilih
+    const modeFrameMs = selectedDeckLinkMode.includes('24') ? 41.7
+      : selectedDeckLinkMode.includes('30') ? 33.3
+      : selectedDeckLinkMode.includes('60') ? 16.7
+      : 40.0; // default 25fps
+
     const now = performance.now();
-    // Smooth lock at max 60 fps (16ms)
-    if (now - lastDeckLinkPushTimeRef.current < 16) return;
+    if (now - lastDeckLinkPushTimeRef.current < modeFrameMs) return;
     lastDeckLinkPushTimeRef.current = now;
 
     try {
@@ -1901,10 +1907,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
       const ws = deckLinkWsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
-        // Blazing Fast: Binary ArrayBuffer stream over persistent WebSocket
         ws.send(pixelBuffer.buffer);
       } else if (!isDeckLinkPushingRef.current) {
-        // Fallback HTTP POST if WebSocket handshake is pending
         isDeckLinkPushingRef.current = true;
         fetch(`${API}/api/decklink/push_frame`, {
           method: 'POST',
@@ -1917,7 +1921,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     } catch (err) {
       console.error('DeckLink frame push error:', err);
     }
-  }, [deckLinkActive]);
+  }, [deckLinkActive, selectedDeckLinkMode]);
 
   const handleToggleDeckLink = async () => {
     if (deckLinkLoading) return;
@@ -1936,36 +1940,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
     } else {
       try {
-        const video = videoRef.current;
-        const currentVideoPath = getVideoPath();
-
-        // Build payload — kirim video_path agar FFmpeg native decode langsung dari disk
+        // ⚠️ JANGAN kirim video_path — gunakan pure WebSocket push mode.
+        // WebGL canvas sudah render frame dengan CDL/LUT applied secara real-time.
+        // FFmpeg native mode = 2 writer ke engine.stdin secara bersamaan = corrupt.
         const payload = {
           device_index: selectedDeckLinkIndex,
           display_mode: selectedDeckLinkMode,
-          loop: true,
-          start_time: video ? video.currentTime : 0.0,
+          // Tidak ada video_path = engine start dalam mode stdin (siap terima WS push)
         };
-
-        // FFmpeg native mode: ada proxy/video path
-        if (currentVideoPath) {
-          payload.video_path = currentVideoPath;
-
-          // Kirim CDL parameters ke FFmpeg filter chain
-          if (slope && (slope[0] !== 1 || slope[1] !== 1 || slope[2] !== 1)) {
-            payload.cdl_slope = slope;
-          }
-          if (offset && (offset[0] !== 0 || offset[1] !== 0 || offset[2] !== 0)) {
-            payload.cdl_offset = offset;
-          }
-          if (power && (power[0] !== 1 || power[1] !== 1 || power[2] !== 1)) {
-            payload.cdl_power = power;
-          }
-          if (customLutEnabled && customLutSize > 1) {
-            // Ambil LUT path dari state
-            payload.lut_mix = customLutMix;
-          }
-        }
 
         const res = await fetch(`${API}/api/decklink/start`, {
           method: 'POST',
@@ -1976,15 +1958,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         if (data.ok) {
           setDeckLinkActive(true);
           const dev = deckLinkDevices.find(d => d.index === selectedDeckLinkIndex);
-          const modeLabel = data.mode === 'ffmpeg_native' ? '🎬 FFmpeg Native' : '🔌 WebSocket Push';
-          setPlaybackToast(`📺 DeckLink SDI LIVE: ${dev?.name || 'Port ' + selectedDeckLinkIndex} • ${selectedDeckLinkMode} • ${modeLabel}`);
-
-          // Jika WebSocket Push mode (tidak ada video_path), kirim still frame sekali untuk preview
-          if (data.mode !== 'ffmpeg_native') {
-            setTimeout(() => {
-              pushFrameToDeckLink();
-            }, 100);
-          }
+          setPlaybackToast(`📺 DeckLink SDI LIVE: ${dev?.name || 'Port ' + selectedDeckLinkIndex} • ${selectedDeckLinkMode} • 🎨 Live Grade Sync`);
+          // Kirim still frame awal agar monitor tidak blank
+          setTimeout(() => pushFrameToDeckLink(), 200);
         } else {
           setPlaybackToast(`❌ Failed to start SDI: ${data.detail || data.error}`);
         }
@@ -2104,17 +2080,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
-    // Push CDL preview ke DeckLink HANYA jika mode WebSocket Push (tidak ada FFmpeg native)
-    // Pada FFmpeg native mode, frame sudah dikontrol langsung oleh FFmpeg di backend
+    // DeckLink WebSocket push: kirim frame SETIAP kali WebGL render (playing MAUPUN paused)
+    // CDL/LUT sudah ter-apply di canvas — tidak perlu restart FFmpeg sama sekali
     if (deckLinkActive) {
-      const ws = deckLinkWsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        // Hanya kirim jika video paused atau tidak ada video (still/CDL preview)
-        const video = videoRef.current;
-        if (!video || video.paused) {
-          pushFrameToDeckLink();
-        }
-      }
+      pushFrameToDeckLink();
     }
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, deckLinkActive, pushFrameToDeckLink]);
 
@@ -2216,6 +2185,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
         renderWebGL();
 
+        // DeckLink push: setiap frame video yang playing → push ke broadcast monitor
+        // CDL/LUT sudah ter-apply di WebGL, tidak ada FFmpeg, tidak ada race condition
+        if (deckLinkActive) {
+          pushFrameToDeckLink();
+        }
+
         const now = performance.now();
         // Update playback timecode at 10Hz to prevent React thrashing
         if (now - lastTimeUpdate > 100) {
@@ -2237,35 +2212,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       active = false;
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
-  }, [renderWebGL]);
+  }, [renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
   useEffect(() => {
     renderWebGL();
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, renderWebGL]);
 
-  // ─── DeckLink CDL/LUT Live Grade Watcher ───────────────────────────────────
-  // Setiap kali grade berubah dan DeckLink aktif → restart FFmpeg dengan filter baru
-  useEffect(() => {
-    if (!deckLinkActive) return;
+  // ─── DeckLink CDL/LUT Watcher — TIDAK DIPERLUKAN dalam mode WebSocket Push ─────
+  // Karena: pushFrameToDeckLink membaca langsung dari WebGL canvas yang sudah ter-CDL.
+  // Setiap kali renderWebGL() jalan (dipicu oleh perubahan CDL/LUT), frame baru otomatis
+  // ter-push ke engine. Tidak ada FFmpeg restart, tidak ada race condition.
 
-    // Hitung CDL yang sudah di-composite (slope/offset/power dari wheels)
-    const gradePayload = {
-      cdl_slope: slope,
-      cdl_offset: offset,
-      cdl_power: power,
-      lut_mix: customLutEnabled ? customLutMix : 0.0,
-    };
-
-    // Hanya kirim lut_path jika LUT aktif dan path ada
-    if (customLutEnabled && customLutPath) {
-      gradePayload.lut_path = customLutPath;
-    } else {
-      gradePayload.lut_path = null;
-    }
-
-    deckLinkUpdateGrade(gradePayload);
-  }, [slope, offset, power, customLutEnabled, customLutMix, customLutPath, deckLinkActive, deckLinkUpdateGrade]);
-
+  // ─── Transport Controls & Shortcuts ───
   const togglePlayPause = () => {
     const video = videoRef.current;
     if (!hasVideo || !video) {
@@ -2274,10 +2232,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       return;
     }
     if (video.paused) {
-      video.play().then(() => {
-        setIsPlaying(true);
-        deckLinkPlay(video.currentTime);   // 🔴 Sync play ke DeckLink
-      }).catch((e) => {
+      video.play().then(() => setIsPlaying(true)).catch((e) => {
         setPlaybackToast(`⚠️ Video play error: ${e.message}`);
         setTimeout(() => setPlaybackToast(null), 3000);
       });
@@ -2285,9 +2240,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       video.pause();
       setIsPlaying(false);
       setScopeTrigger(prev => prev + 1);
-      deckLinkPause(video.currentTime);   // 🔴 Sync pause ke DeckLink
+      // DeckLink: push current frame satu kali saat pause agar monitor tidak freeze di frame lama
+      if (deckLinkActive) setTimeout(() => { renderWebGL(); pushFrameToDeckLink(); }, 50);
     }
   };
+
 
   const stepFrame = (frames) => {
     const video = videoRef.current;

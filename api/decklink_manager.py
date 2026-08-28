@@ -60,15 +60,17 @@ class DeckLinkState:
         self.video_path: Optional[str] = None
         self.loop: bool = True
         self._pipe_thread: Optional[threading.Thread] = None
-        # CDL/LUT state — disimpan agar bisa di-replay saat restart FFmpeg
+        # Stop event untuk setiap pipe thread — mencegah race condition
+        self._pipe_stop_event: threading.Event = threading.Event()
+        # Write lock — pastikan hanya 1 thread yang tulis ke engine.stdin
+        self._engine_write_lock: threading.Lock = threading.Lock()
+        # CDL/LUT state
         self.cdl_slope: Optional[list] = None
         self.cdl_offset: Optional[list] = None
         self.cdl_power: Optional[list] = None
-        self.cdl_saturation: float = 1.0
-        self.cdl_exposure: float = 0.0
         self.lut_path: Optional[str] = None
         self.lut_mix: float = 1.0
-        self.last_known_time: float = 0.0  # posisi video terakhir dari frontend
+        self.last_known_time: float = 0.0
 
 state = DeckLinkState()
 
@@ -192,30 +194,119 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     return cmd
 
 def _stop_ffmpeg_only():
-    """Hentikan HANYA FFmpeg — engine tetap hidup, last frame di-hold di broadcast monitor."""
+    """
+    Hentikan FFmpeg + sinyal stop ke pipe thread.
+    Tunggu pipe thread benar-benar berhenti sebelum return.
+    Engine tetap hidup — hold last frame.
+    """
+    # 1. Kirim stop signal ke pipe thread yang sedang berjalan
+    state._pipe_stop_event.set()
+
+    # 2. Kill FFmpeg process
     proc = state.ffmpeg_proc
     if proc:
         try:
+            proc.stdout.close()  # unblock .read() di pipe thread
+        except Exception:
+            pass
+        try:
             proc.terminate()
-            proc.wait(timeout=1)
+            proc.wait(timeout=2)
         except Exception:
             try: proc.kill()
             except: pass
         state.ffmpeg_proc = None
-        logger.info("[DeckLink] FFmpeg stopped (engine still running)")
+
+    # 3. Tunggu pipe thread selesai (max 2 detik)
+    t = state._pipe_thread
+    if t and t.is_alive():
+        t.join(timeout=2.0)
+    state._pipe_thread = None
+
+    logger.info("[DeckLink] FFmpeg stopped, pipe thread joined")
+
+def _start_pipe_thread(ffmpeg_proc):
+    """
+    Buat dan jalankan pipe thread baru.
+    WAJIB dipanggil setelah _stop_ffmpeg_only() untuk memastikan thread lama sudah mati.
+    """
+    # Reset stop event untuk thread baru
+    state._pipe_stop_event.clear()
+
+    # Frame size: 1920x1080 RGBA = 8,294,400 bytes
+    FRAME_W, FRAME_H = 1920, 1080
+    FRAME_SIZE = FRAME_W * FRAME_H * 4
+
+    def _read_exact(pipe, n):
+        """Baca tepat n bytes dari pipe. Return None jika EOF atau stop."""
+        buf = bytearray(n)
+        pos = 0
+        while pos < n:
+            if state._pipe_stop_event.is_set():
+                return None
+            try:
+                chunk = pipe.read(n - pos)
+            except Exception:
+                return None
+            if not chunk:
+                return None
+            buf[pos:pos + len(chunk)] = chunk
+            pos += len(chunk)
+        return bytes(buf)
+
+    def _pipe_worker():
+        stop = state._pipe_stop_event
+        logger.info("[DeckLink] Pipe thread started (frame-aligned mode)")
+        while not stop.is_set():
+            # Snapshot proses — jika sudah berganti berarti thread ini sudah obsolete
+            current_ffmpeg = state.ffmpeg_proc
+            engine = state.engine_proc
+
+            if current_ffmpeg is not ffmpeg_proc or not engine:
+                # Proses sudah diganti — thread ini harus berhenti
+                break
+
+            # Baca 1 frame penuh (FRAME-ALIGNED — tidak pernah tulis partial frame)
+            frame_data = _read_exact(ffmpeg_proc.stdout, FRAME_SIZE)
+            if frame_data is None:
+                if not stop.is_set():
+                    time.sleep(0.01)  # Hold (loop mode: FFmpeg akan restart sendiri)
+                continue
+
+            if stop.is_set():
+                break
+
+            # Tulis 1 frame penuh ke engine stdin dengan write lock
+            # Tidak ada thread lain yang bisa interleave di tengah frame
+            with state._engine_write_lock:
+                if stop.is_set():
+                    break
+                try:
+                    engine.stdin.write(frame_data)
+                    engine.stdin.flush()
+                except (BrokenPipeError, OSError):
+                    break
+
+        logger.info("[DeckLink] Pipe thread exited cleanly")
+
+    t = threading.Thread(target=_pipe_worker, daemon=True, name="decklink-pipe")
+    t.start()
+    state._pipe_thread = t
+    return t
 
 def _restart_ffmpeg_only(seek_time: float = 0.0):
     """
-    Restart FFmpeg saja (tidak menyentuh engine).
-    Digunakan untuk: seek, update_grade, play setelah pause.
-    CDL/LUT diambil dari state.cdl_* yang sudah tersimpan.
+    Restart HANYA FFmpeg — engine tetap hidup.
+    Digunakan untuk: seek, update_grade, play.
+    CDL/LUT diambil dari state yang tersimpan.
     """
     if not state.video_path or not state.engine_proc:
         return
 
+    # KRITIS: Stop thread lama dulu, tunggu hingga benar-benar mati
     _stop_ffmpeg_only()
 
-    # Rebuild request dari state tersimpan
+    # Rebuild FFmpeg command dengan CDL/LUT terkini dari state
     req = StartDeckLinkRequest(
         device_index=state.active_device_index or 0,
         display_mode=state.active_mode or "1080p25",
@@ -230,7 +321,7 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
     )
 
     ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req)
-    logger.info(f"[DeckLink] Restarting FFmpeg: {' '.join(ffmpeg_cmd)}")
+    logger.info(f"[DeckLink] FFmpeg restart t={seek_time:.3f}s")
 
     ffmpeg_proc = subprocess.Popen(
         ffmpeg_cmd,
@@ -241,47 +332,7 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
     state.ffmpeg_proc = ffmpeg_proc
     state.is_paused = False
 
-    pipe_thread = threading.Thread(
-        target=_pipe_ffmpeg_to_engine_thread,
-        daemon=True,
-        name="decklink-pipe"
-    )
-    pipe_thread.start()
-    state._pipe_thread = pipe_thread
-
-def _pipe_ffmpeg_to_engine_thread():
-    """
-    Thread: pipe output FFmpeg (rawvideo RGBA) ke stdin engine.
-    Jalan terus sampai state.is_streaming = False.
-    """
-    chunk_size = 1024 * 64  # 64KB per read
-
-    while state.is_streaming:
-        ffmpeg = state.ffmpeg_proc
-        engine = state.engine_proc
-        if not ffmpeg or not engine:
-            time.sleep(0.05)
-            continue
-
-        try:
-            chunk = ffmpeg.stdout.read(chunk_size)
-            if not chunk:
-                # FFmpeg habis (video selesai, tidak loop)
-                logger.info("[DeckLink] FFmpeg stream ended")
-                # Tampilkan frame terakhir terus (hold) — jangan matikan engine
-                time.sleep(0.04)
-                continue
-
-            engine.stdin.write(chunk)
-            engine.stdin.flush()
-        except (BrokenPipeError, OSError) as e:
-            logger.warning(f"[DeckLink] Pipe error: {e}")
-            break
-        except Exception as e:
-            logger.error(f"[DeckLink] Pipe thread error: {e}")
-            break
-
-    logger.info("[DeckLink] Pipe thread exited")
+    _start_pipe_thread(ffmpeg_proc)
 
 def _stop_all_procs():
     """Hentikan engine + ffmpeg secara paksa."""
