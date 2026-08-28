@@ -1995,6 +1995,37 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     pboReadyRef.current = true;
   }, [deckLinkActive]);
 
+  // ─── Real-Time Live Grade Parameter Dispatcher (Resolume / LiveGrade Architecture) ───
+  // Mengirim parameter ringan (~32 bytes JSON) ke Native GPU Fragment Shader di DeckLink Engine
+  const sendGradeToDeckLink = useCallback(() => {
+    if (!deckLinkActive) return;
+    const ws = deckLinkWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+    try {
+      ws.send(JSON.stringify({
+        type: 'grade',
+        slope: slope,
+        offset: offset,
+        power: power,
+        saturation: saturation,
+        exposure: exposure,
+        contrast: contrast,
+        pivot: pivot,
+        temperature: temperature,
+        tint: tint,
+        highlights: highlights,
+        shadows: shadows,
+        bypass: bypass,
+        lut_enabled: customLutEnabled && customLutSize > 1,
+        lut_size: customLutSize,
+        lut_mix: customLutMix
+      }));
+    } catch (e) {
+      // ignore
+    }
+  }, [deckLinkActive, slope, offset, power, saturation, exposure, contrast, pivot, temperature, tint, highlights, shadows, bypass, customLutEnabled, customLutSize, customLutMix]);
+
   // ─── Render WebGL Frame (Instant 60fps GPU Shader) ───
   const renderWebGL = useCallback(() => {
     const gl = glContextRef.current;
@@ -2256,37 +2287,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
   }, [renderWebGL, deckLinkActive, selectedDeckLinkMode, pushFrameToDeckLink]);
-
-  // ─── Real-Time Live Grade Parameter Dispatcher (Resolume / LiveGrade Architecture) ───
-  // Mengirim parameter ringan (~32 bytes JSON) ke Native GPU Fragment Shader di DeckLink Engine
-  const sendGradeToDeckLink = useCallback(() => {
-    if (!deckLinkActive) return;
-    const ws = deckLinkWsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-
-    try {
-      ws.send(JSON.stringify({
-        type: 'grade',
-        slope: slope,
-        offset: offset,
-        power: power,
-        saturation: saturation,
-        exposure: exposure,
-        contrast: contrast,
-        pivot: pivot,
-        temperature: temperature,
-        tint: tint,
-        highlights: highlights,
-        shadows: shadows,
-        bypass: bypass,
-        lut_enabled: customLutEnabled && customLutSize > 1,
-        lut_size: customLutSize,
-        lut_mix: customLutMix
-      }));
-    } catch (e) {
-      // ignore
-    }
-  }, [deckLinkActive, slope, offset, power, saturation, exposure, contrast, pivot, temperature, tint, highlights, shadows, bypass, customLutEnabled, customLutSize, customLutMix]);
 
   useEffect(() => {
     renderWebGL();
