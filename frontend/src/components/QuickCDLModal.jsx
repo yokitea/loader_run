@@ -1818,6 +1818,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const canvas = canvasRef.current;
     if (!canvas) return false;
 
+    canvas.width = 1920;
+    canvas.height = 1080;
+
     // Upgrade ke WebGL2 untuk Pixel Buffer Object (PBO) async readback
     // PBO mencegah gl.readPixels() memblock RAF loop — critical untuk smooth DeckLink push
     let gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true });
@@ -2176,8 +2179,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
       const canvas = canvasRef.current;
       if (canvas) {
-        canvas.width = img.naturalWidth || 1920;
-        canvas.height = img.naturalHeight || 1080;
+        canvas.width = 1920;
+        canvas.height = 1080;
       }
 
       if (!glContextRef.current) {
@@ -2216,8 +2219,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               freshImg.onload = () => {
                 setLoadedImageElement(freshImg);
                 if (canvas) {
-                  canvas.width = freshImg.naturalWidth || 1920;
-                  canvas.height = freshImg.naturalHeight || 1080;
+                  canvas.width = 1920;
+                  canvas.height = 1080;
                 }
                 if (gl && glTextureRef.current) {
                   gl.activeTexture(gl.TEXTURE0);
@@ -2250,9 +2253,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
       if (video && !video.paused && !video.ended && gl && glTextureRef.current) {
         const canvas = canvasRef.current;
-        if (canvas && video.videoWidth && canvas.width !== video.videoWidth) {
-          canvas.width = video.videoWidth;
-          canvas.height = video.videoHeight;
+        if (canvas && (canvas.width !== 1920 || canvas.height !== 1080)) {
+          canvas.width = 1920;
+          canvas.height = 1080;
         }
 
         gl.activeTexture(gl.TEXTURE0);
@@ -3225,6 +3228,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           }}>
             <canvas
               ref={canvasRef}
+              width={1920}
+              height={1080}
               style={{
                 width: '100%',
                 height: '100%',

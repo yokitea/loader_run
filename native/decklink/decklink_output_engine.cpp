@@ -234,12 +234,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         GenerateColorBars(frameDataPtrs[i], width, height);
     }
 
-    // Initial Test Pattern on SDI
-    deckLinkOutput->DisplayVideoFrameSync(videoFrames[0]);
-
+    // Print READY immediately to unblock Python and frontend
+    std::cout << "READY" << std::endl << std::flush;
+    fflush(stdout);
     std::cerr << "[DeckLink Engine] SDI Output ACTIVE on Device " << targetDeviceIndex
               << " (" << modeStr << " 1920x1080 BGRA Low-Latency Sync)" << std::endl;
-    std::cout << "READY" << std::endl;
 
     const size_t frameSize = width * height * 4;
 
@@ -252,6 +251,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     // ─── Display Thread: locked to hardware VSYNC ───
     std::thread displayThread([&]() {
         int currentDisplayIndex = 0;
+        // Display initial test pattern once
+        deckLinkOutput->DisplayVideoFrameSync(videoFrames[currentDisplayIndex]);
+
         while (threadRunning.load(std::memory_order_relaxed) && g_running) {
             int targetIndex = -1;
             {
@@ -324,6 +326,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 // ─── main ─────────────────────────────────────────────────────────────────
 
 int main(int argc, char** argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stdin, NULL, _IONBF, 0);
+
     if (argc < 2) {
         std::cerr << "Usage: decklink_output_engine --list\n"
                   << "       decklink_output_engine --stream <device_index> <mode_name> [--noflip]\n"
