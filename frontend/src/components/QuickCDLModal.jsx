@@ -1989,27 +1989,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     ws.send(deckLinkBufferRef.current.buffer);
   }, [deckLinkActive]);
 
-  // ─── DeckLink Push Interval: dedicated 25fps loop, independent dari RAF ───
-  // Dipisah dari RAF agar video playback tidak terpengaruh oleh DeckLink push timing
+  // Reset PBO state saat DeckLink nonaktif
   useEffect(() => {
     if (!deckLinkActive) {
-      // Reset PBO state saat DeckLink nonaktif
       pboReadyRef.current = false;
       pboFlipRef.current = false;
-      return;
     }
-
-    const modeFrameMs = selectedDeckLinkMode.includes('24') ? 41.7
-      : selectedDeckLinkMode.includes('30') ? 33.3
-      : selectedDeckLinkMode.includes('60') ? 16.7
-      : 40.0; // default 25fps
-
-    const interval = setInterval(() => {
-      pushFrameToDeckLink();
-    }, modeFrameMs);
-
-    return () => clearInterval(interval);
-  }, [deckLinkActive, selectedDeckLinkMode, pushFrameToDeckLink]);
+  }, [deckLinkActive]);
 
 
   const handleToggleDeckLink = async () => {
@@ -2273,8 +2259,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
         renderWebGL();
-        // Note: DeckLink push ditangani oleh dedicated setInterval, tidak di sini
-        // Ini mencegah blocking readPixels menghambat RAF dan membuat video choppy
+
+        // ─── DeckLink SDI Live Push: sinkron dengan RAF draw, throttled ke target FPS ───
+        if (deckLinkActive) {
+          const modeFrameMs = selectedDeckLinkMode.includes('24') ? 41.7
+            : selectedDeckLinkMode.includes('30') ? 33.3
+            : selectedDeckLinkMode.includes('60') ? 16.7
+            : 40.0; // default 25fps
+
+          const now = performance.now();
+          if (now - lastDeckLinkPushTimeRef.current >= modeFrameMs * 0.85) {
+            lastDeckLinkPushTimeRef.current = now;
+            pushFrameToDeckLink();
+          }
+        }
 
         const now = performance.now();
         // Update playback timecode at 10Hz to prevent React thrashing
@@ -2297,11 +2295,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       active = false;
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
-  }, [renderWebGL]);
+  }, [renderWebGL, deckLinkActive, selectedDeckLinkMode, pushFrameToDeckLink]);
 
   useEffect(() => {
     renderWebGL();
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, renderWebGL]);
+    // Jika sedang pause (still frame), langsung push frame ter-update ke DeckLink saat grade berubah
+    if (deckLinkActive && (!videoRef.current || videoRef.current.paused)) {
+      pushFrameToDeckLink();
+    }
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
   // ─── DeckLink CDL/LUT Watcher — TIDAK DIPERLUKAN dalam mode WebSocket Push ─────
   // Karena: pushFrameToDeckLink membaca langsung dari WebGL canvas yang sudah ter-CDL.
