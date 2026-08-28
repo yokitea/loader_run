@@ -3,13 +3,17 @@
  * ================================================
  * Ultra-Low-Latency, High-Performance SDI Output Engine.
  *
- * ARSITEKTUR:
- *   - Quad-buffered hardware frame presentation (NUM_BUFFERS = 4)
- *   - Dedicated STDIN Reader thread with bitwise SIMD-friendly RGBA->BGRA + vertical flip (<0.3ms)
- *   - Dedicated Display thread calling DisplayVideoFrameSync() locked to SDI hardware VSYNC
- *   - Lock-free atomic buffer swap: STDIN reader never blocked by VSYNC
- *   - 100% Pixel-Perfect Color Reproduction matching UI Canvas exactly (zero double-grading)
- *   - Zero CPU usage when idle / paused
+ * ARSITEKTUR (v2 — Scheduled Output):
+ *   - Scheduled Output via StartScheduledPlayback() + ScheduledFrameCompleted() callback
+ *   - Callback dipanggil oleh DeckLink hardware real-time thread di setiap VSYNC boundary
+ *   - Tidak bergantung pada OS thread scheduling → ZERO jitter
+ *   - STDIN Reader (main thread): baca frame, copy ke slot, publish atomic
+ *   - ScheduledFrameCompleted callback: ambil slot terbaru, ScheduleVideoFrame untuk VSYNC berikutnya
+ *   - Ini cara yang sama dengan DaVinci Resolve, Premiere, dll.
+ *
+ * CATATAN DisplayVideoFrameSync (DEPRECATED untuk video):
+ *   DisplayVideoFrameSync hanya untuk still frame per DeckLink SDK documentation.
+ *   Untuk continuous video, WAJIB menggunakan StartScheduledPlayback.
  */
 
 #include <iostream>
@@ -21,6 +25,7 @@
 #include <thread>
 #include <mutex>
 #include <atomic>
+#include <chrono>
 #include <CoreFoundation/CoreFoundation.h>
 #include "DeckLinkAPI.h"
 #include "DeckLinkAPIVideoOutput_v14_2_1.h"
@@ -175,7 +180,12 @@ static inline void CopyOrConvertToBGRA(const uint8_t* __restrict src, uint8_t* _
     }
 }
 
-// ─── RunStream ───────────────────────────────────────────────────────────
+// ─── RunStream (Scheduled Output) ────────────────────────────────────────
+//
+// WAJIB menggunakan Scheduled Output untuk continuous video playback.
+// DisplayVideoFrameSync adalah untuk still frame SAJA (per DeckLink SDK docs).
+// Scheduled Output: DeckLink hardware memanggil callback dari real-time thread
+// di setiap VSYNC boundary — ZERO OS thread scheduling jitter.
 
 static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noFlip = false, bool bgraInput = false) {
     signal(SIGINT, signal_handler);
@@ -222,11 +232,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         return 1;
     }
 
-    // ─── Pre-allocate 4 DeckLink video frames (Quad-Buffer) ───
+    // ─── Pre-allocate frame pool (Quad-Buffer) ─────────────────────────────
     constexpr int NUM_BUFFERS = 4;
     IDeckLinkMutableVideoFrame_v14_2_1* videoFrames[NUM_BUFFERS] = {nullptr, nullptr, nullptr, nullptr};
     uint8_t* frameDataPtrs[NUM_BUFFERS] = {nullptr, nullptr, nullptr, nullptr};
-
     const size_t frameSize = width * height * 4;
 
     for (int i = 0; i < NUM_BUFFERS; ++i) {
@@ -241,41 +250,96 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         void* fb = nullptr;
         videoFrames[i]->GetBytes(&fb);
         frameDataPtrs[i] = static_cast<uint8_t*>(fb);
-        // Start in solid black (0, 0, 0, 255) for clean broadcast startup
         std::memset(frameDataPtrs[i], 0, frameSize);
         for (size_t px = 0; px < frameSize; px += 4) {
-            frameDataPtrs[i][px + 3] = 255; // Alpha = 255
+            frameDataPtrs[i][px + 3] = 255; // Alpha = 255, black frame
         }
     }
 
-    // Print READY immediately to unblock Python and frontend
-    std::cout << "READY" << std::endl << std::flush;
-    fflush(stdout);
-    std::cerr << "[DeckLink Engine] SDI Output ACTIVE on Device " << targetDeviceIndex
-              << " (" << modeStr << " 1920x1080 BGRA Low-Latency Sync)" << std::endl;
+    // ─── Scheduled Output Callback ─────────────────────────────────────────
+    // Dipanggil DeckLink hardware dari real-time thread di setiap VSYNC.
+    // Tidak ada OS thread scheduling jitter — ini yang membuat DaVinci mulus.
+    std::atomic<int>  readyFrameIndex{-1};
+    std::atomic<int>  displayedIndex{0};
+    std::atomic<bool> callbackActive{true};
+    std::atomic<int64_t> nextScheduleTime{0};
 
-    // Synchronization state
-    std::atomic<int> readyFrameIndex{-1};
-    std::atomic<int> displayedIndex{-1};
-    std::atomic<bool> threadRunning{true};
+    struct ScheduledCallback : IDeckLinkVideoOutputCallback_v14_2_1 {
+        IDeckLinkOutput_v14_2_1*             output       = nullptr;
+        IDeckLinkMutableVideoFrame_v14_2_1** frames       = nullptr;
+        std::atomic<int>*                    readyIdx     = nullptr;
+        std::atomic<int>*                    displayedIdx = nullptr;
+        std::atomic<bool>*                   active       = nullptr;
+        std::atomic<int64_t>*                nextTime     = nullptr;
+        BMDTimeValue                         fd           = 0;
+        BMDTimeScale                         ts           = 0;
+        int                                  numBufs      = 0;
 
-    // ─── Display Thread: continuous lock to hardware VSYNC (Zero Flicker) ───
-    std::thread displayThread([&]() {
-        int currentDisplayIndex = 0;
-        displayedIndex.store(currentDisplayIndex, std::memory_order_release);
+        // Dipanggil oleh DeckLink hardware real-time thread setiap frame selesai ditampilkan.
+        // Kita schedule frame berikutnya dari sini — HARDWARE TIMED, ZERO JITTER.
+        HRESULT ScheduledFrameCompleted(IDeckLinkVideoFrame_v14_2_1*,
+                                         BMDOutputFrameCompletionResult) override {
+            if (!active->load(std::memory_order_relaxed)) return S_OK;
 
-        while (threadRunning.load(std::memory_order_relaxed) && g_running) {
-            int targetIndex = readyFrameIndex.exchange(-1, std::memory_order_acq_rel);
-            if (targetIndex >= 0 && targetIndex < NUM_BUFFERS) {
-                currentDisplayIndex = targetIndex;
-                displayedIndex.store(currentDisplayIndex, std::memory_order_release);
-            }
-            // DisplayVideoFrameSync blocks for exactly 1 hardware VSYNC interval (40.0ms at 25p)
-            deckLinkOutput->DisplayVideoFrameSync(videoFrames[currentDisplayIndex]);
+            // Ambil slot terbaru (atau pertahankan slot saat ini jika belum ada frame baru)
+            int slot = readyIdx->exchange(-1, std::memory_order_acq_rel);
+            if (slot < 0 || slot >= numBufs)
+                slot = displayedIdx->load(std::memory_order_acquire);
+            displayedIdx->store(slot, std::memory_order_release);
+
+            // Schedule frame untuk VSYNC berikutnya
+            int64_t t = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
+            output->ScheduleVideoFrame(frames[slot], (BMDTimeValue)t, fd, ts);
+            return S_OK;
         }
-    });
 
-    // ─── STDIN Reader Thread (Main Thread) ───
+        HRESULT ScheduledPlaybackHasStopped() override { return S_OK; }
+        HRESULT QueryInterface(REFIID, LPVOID*) override { return E_NOINTERFACE; }
+        ULONG   AddRef()  override { return 1; }
+        ULONG   Release() override { return 1; }
+    } callback;
+
+    callback.output      = deckLinkOutput;
+    callback.frames      = videoFrames;
+    callback.readyIdx    = &readyFrameIndex;
+    callback.displayedIdx= &displayedIndex;
+    callback.active      = &callbackActive;
+    callback.nextTime    = &nextScheduleTime;
+    callback.fd          = frameDuration;
+    callback.ts          = timeScale;
+    callback.numBufs     = NUM_BUFFERS;
+
+    deckLinkOutput->SetScheduledFrameCompletionCallback(&callback);
+
+    // ─── Pre-roll: antrian frame sebelum StartScheduledPlayback ────────────
+    // DeckLink butuh minimal 1 frame dalam antrian sebelum bisa di-start.
+    // Kita antri NUM_BUFFERS frame hitam untuk startup bersih.
+    int64_t t = 0;
+    for (int i = 0; i < NUM_BUFFERS; ++i, t += frameDuration) {
+        deckLinkOutput->ScheduleVideoFrame(videoFrames[0], (BMDTimeValue)t, frameDuration, timeScale);
+    }
+    nextScheduleTime.store(t, std::memory_order_relaxed);
+
+    // ─── Start hardware-scheduled playback ─────────────────────────────────
+    if (deckLinkOutput->StartScheduledPlayback(0, timeScale, 1.0) != S_OK) {
+        std::cerr << "[DeckLink Engine] Error: Failed to start scheduled playback." << std::endl;
+        for (int i = 0; i < NUM_BUFFERS; ++i) if (videoFrames[i]) videoFrames[i]->Release();
+        deckLinkOutput->DisableVideoOutput();
+        deckLinkOutput->Release();
+        targetDevice->Release();
+        return 1;
+    }
+
+    // Signal Python: siap menerima frame dari stdin
+    std::cout << "READY" << std::endl;
+    fflush(stdout);
+    std::cerr << "[DeckLink Engine] Scheduled SDI Output ACTIVE — Device " << targetDeviceIndex
+              << " (" << modeStr << " " << width << "x" << height
+              << " | fd=" << frameDuration << " ts=" << timeScale << ")" << std::endl;
+
+    // ─── STDIN Reader (Main Thread) ─────────────────────────────────────────
+    // Baca frame dari Python pipe, copy ke slot, publish atomic.
+    // Callback DeckLink hardware yang mengambil frame ini di setiap VSYNC.
     std::vector<uint8_t> rawReadBuf(frameSize);
     int currentWriteSlot = 0;
 
@@ -293,31 +357,31 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
 
         if (bytesRead == frameSize && g_running) {
-            // Find next slot that is NOT currently displayed on hardware SDI
+            // Cari slot yang TIDAK sedang di-display oleh callback
             int currentlyDisplayed = displayedIndex.load(std::memory_order_acquire);
             int nextSlot = (currentWriteSlot + 1) % NUM_BUFFERS;
             if (nextSlot == currentlyDisplayed) {
                 nextSlot = (nextSlot + 1) % NUM_BUFFERS;
             }
 
-            // Copy/Convert → BGRA directly into destination frame
-            // bgraInput=true: just memcpy rows (FFmpeg native bgra pix_fmt) — ~10x faster
-            // bgraInput=false: classic RGBA→BGRA 32-bit swap
+            // Copy/Convert → BGRA ke frame slot
+            // bgraInput=true: memcpy rows saja (FFmpeg pix_fmt=bgra, ~10x faster)
+            // bgraInput=false: RGBA→BGRA swap per pixel
             CopyOrConvertToBGRA(rawReadBuf.data(), frameDataPtrs[nextSlot], width, height, noFlip, bgraInput);
 
-            // Publish frame to display thread (lock-free)
+            // Publish frame (lock-free atomic): callback DeckLink akan mengambilnya
             readyFrameIndex.store(nextSlot, std::memory_order_release);
             currentWriteSlot = nextSlot;
         }
     }
 
-    // Stop display thread
-    threadRunning.store(false, std::memory_order_relaxed);
-    if (displayThread.joinable()) {
-        displayThread.join();
-    }
+    // ─── Cleanup ────────────────────────────────────────────────────────────
+    callbackActive.store(false, std::memory_order_release);
+    deckLinkOutput->StopScheduledPlayback(0, nullptr, timeScale);
+    // Tunggu max 200ms agar callback yang sedang berjalan selesai
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
-    std::cerr << "[DeckLink Engine] Stopping SDI Output..." << std::endl;
+    std::cerr << "[DeckLink Engine] Stopping Scheduled SDI Output..." << std::endl;
     for (int i = 0; i < NUM_BUFFERS; ++i) {
         if (videoFrames[i]) videoFrames[i]->Release();
     }
@@ -328,6 +392,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
     return 0;
 }
+
 
 // ─── main ─────────────────────────────────────────────────────────────────
 
