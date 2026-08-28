@@ -187,10 +187,10 @@ def _get_or_create_false_color_lut(log_format: str) -> str:
     fmt_clean = (log_format or "sony_slog3").lower().replace("-", "_")
     fmt_idx = LOG_FORMAT_INDEX.get(fmt_clean, 3)
     lut_file = os.path.join(tmp_dir, f"decklink_false_color_{fmt_idx}.cube")
-    if os.path.exists(lut_file) and os.path.getsize(lut_file) > 10000:
+    if os.path.exists(lut_file) and os.path.getsize(lut_file) > 100000:
         return lut_file
     
-    size = 33
+    size = 65
     lines = [f'TITLE "DeckLink_FalseColor_{fmt_clean}"', f'LUT_3D_SIZE {size}']
     for b_idx in range(size):
         b = b_idx / (size - 1)
@@ -200,7 +200,7 @@ def _get_or_create_false_color_lut(log_format: str) -> str:
                 r = r_idx / (size - 1)
                 lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
                 lin = _decode_log(lum, fmt_idx)
-                ev = math.log2(max(0.000001, lin / 0.18))
+                ev = (lin <= 0.00001 and -12.0) or math.log2(max(0.000001, lin / 0.18))
                 cr, cg, cb = _get_false_color(ev)
                 lines.append(f"{cr:.6f} {cg:.6f} {cb:.6f}")
     with open(lut_file, "w") as f:
@@ -398,12 +398,12 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
 
         # ── Output Modes & Assists Layering ──
         if view_mode == 'false_color':
-            # 15-Zone Stop False Color Assist mapped over graded/exposed signal
+            # 15-Zone Stop False Color Assist mapped over graded/exposed signal (nearest-neighbor discrete bands)
             log_fmt = getattr(req, 'log_format', 'sony_slog3') or 'sony_slog3'
             fc_lut = _get_or_create_false_color_lut(log_fmt)
             if os.path.exists(fc_lut):
                 fc_escaped = fc_lut.replace("\\", "/").replace(":", "\\:")
-                filters.append(f"lut3d='{fc_escaped}'")
+                filters.append(f"lut3d='{fc_escaped}':interp=nearest")
         elif view_mode == 'zebra':
             # Real 45-Degree Black & White Zebra Stripes Overlay (matching GUI)
             z_mode = getattr(req, 'zebra_mode', 'highlights') or 'highlights'
