@@ -436,10 +436,25 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
         _stop_all_procs()
         time.sleep(0.1)
 
-        # Jalankan engine dengan --noflip --bgra (FFmpeg native mode = top-down + bgra pix_fmt)
-        # WebSocket Push mode masih butuh flip (WebGL bottom-up) — tapi FFmpeg native tidak.
-        cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode, "--noflip", "--bgra"]
-        logger.info(f"[DeckLink] Starting engine: {' '.join(cmd_engine)}")
+        # ── Tentukan mode dulu sebelum engine start ─────────────────────────────
+        # Engine flags TIDAK bisa diubah setelah process berjalan, jadi harus benar
+        # dari awal.
+        #
+        #   FFmpeg Native (video_path ada):
+        #     --noflip  → video file sudah top-down (bukan WebGL bottom-up)
+        #     --bgra    → FFmpeg output pix_fmt=bgra → engine cukup memcpy, skip R/B swap
+        #
+        #   WebSocket Push (tanpa video_path):
+        #     default   → engine flip karena WebGL readPixels menghasilkan bottom-up RGBA
+        #     (tidak ada --noflip, tidak ada --bgra)
+        is_ffmpeg_native = bool(req.video_path and os.path.exists(req.video_path))
+
+        cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode]
+        if is_ffmpeg_native:
+            cmd_engine += ["--noflip", "--bgra"]   # top-down BGRA dari FFmpeg
+            logger.info(f"[DeckLink] Engine mode: FFmpeg native (--noflip --bgra): {' '.join(cmd_engine)}")
+        else:
+            logger.info(f"[DeckLink] Engine mode: WebSocket Push (flip+rgba default): {' '.join(cmd_engine)}")
 
         try:
             engine_proc = subprocess.Popen(
@@ -471,7 +486,7 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
             state.is_streaming = True
 
             # Mode FFmpeg Native — jalankan FFmpeg dan pipe ke engine
-            if req.video_path and os.path.exists(req.video_path):
+            if is_ffmpeg_native:
                 state.video_path = req.video_path
                 state.loop = req.loop
                 state.bgra_native = req.bgra_native
@@ -500,6 +515,7 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
             else:
                 # Mode WebSocket Push — engine siap, browser kirim frame via /ws
                 state.video_path = None
+                state.bgra_native = False  # WebSocket Push = RGBA dari browser
                 return {
                     "ok": True,
                     "status": "active",
