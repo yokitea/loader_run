@@ -173,8 +173,8 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     # Build filtergraph
     filters = []
 
-    # Scale ke 1920×1080 dengan BT.709 Color Matrix Standard & Full Range + vflip agar match WebGL still orientation
-    filters.append("scale=1920:1080:force_original_aspect_ratio=decrease:out_color_matrix=bt709:out_range=full,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,vflip")
+    # Scale ke 1920×1080 dengan standard BT.709 aspect ratio + vflip agar match WebGL still orientation
+    filters.append("scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,vflip")
 
     # Framerate target
     filters.append(f"fps={fps}")

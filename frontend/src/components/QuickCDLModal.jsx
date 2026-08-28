@@ -2219,9 +2219,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
           renderWebGL();
           setCurrentTime(video.currentTime);
-          if (deckLinkActive) {
-            pushFrameToDeckLink(false);
-          }
         }
       }
 
@@ -2248,16 +2245,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [renderWebGL, deckLinkActive, pushFrameToDeckLink]);
+  }, [renderWebGL]);
 
   useEffect(() => {
     renderWebGL();
-    if (deckLinkActive) {
+    if (deckLinkActive && (!videoRef.current || videoRef.current.paused)) {
       pushFrameToDeckLink(true);
     }
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, customLutPath, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
-  // ─── Transport Controls & Shortcuts (WebGL2 Async PBO Realtime Pipeline) ───
+  // ─── Transport Controls & Shortcuts (Resolume / DaVinci Hardware-Clocked Engine) ───
   const togglePlayPause = () => {
     const video = videoRef.current;
     if (!hasVideo || !video) {
@@ -2266,8 +2263,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       return;
     }
     if (video.paused) {
+      const activeVideoPath = videoPath;
       video.play().then(() => {
         setIsPlaying(true);
+        if (deckLinkActive && activeVideoPath) {
+          fetch(`${API}/api/decklink/play`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              video_path: activeVideoPath,
+              time: video.currentTime,
+              loop: isLooping,
+              cdl_slope: slope,
+              cdl_offset: offset,
+              cdl_power: power,
+              lut_path: (customLutEnabled && customLutPath) ? resolveAbsPath(customLutPath) : '',
+              lut_mix: customLutMix
+            })
+          }).catch(() => {});
+        }
       }).catch((e) => {
         setPlaybackToast(`⚠️ Video play error: ${e.message}`);
         setTimeout(() => setPlaybackToast(null), 3000);
@@ -2277,6 +2291,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setIsPlaying(false);
       setScopeTrigger(prev => prev + 1);
       if (deckLinkActive) {
+        fetch(`${API}/api/decklink/pause`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ time: video.currentTime })
+        }).catch(() => {});
         setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
       }
     }
