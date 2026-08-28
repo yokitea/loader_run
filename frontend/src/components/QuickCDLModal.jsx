@@ -2230,6 +2230,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     let rvfcId = null;
     let animId = null;
     let lastRenderedTime = -1;
+    let lastScopeTriggerTime = 0;  // throttle scope updates saat playing
 
     const updateFrame = () => {
       if (!active) return;
@@ -2251,6 +2252,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           // jadi push dari browser akan menyebabkan patah-patah.
           if (deckLinkActive && deckLinkMode !== 'ffmpeg_native') {
             pushFrameToDeckLink(false);
+          }
+          // Update scope saat playing — throttle ke ~4fps (setiap 250ms)
+          // agar main thread tidak terbebani. Tanpa ini scope freeze saat playing.
+          const now = performance.now();
+          if (now - lastScopeTriggerTime > 250) {
+            lastScopeTriggerTime = now;
+            setScopeTrigger(prev => prev + 1);
           }
         }
       }
