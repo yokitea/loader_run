@@ -2297,30 +2297,31 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   useEffect(() => {
     if (!deckLinkActive || deckLinkModeRef.current !== 'ffmpeg_native') return;
     const timer = setTimeout(async () => {
+      // Gunakan /update_grade (bukan /start) — engine tetap hidup,
+      // hanya FFmpeg yang restart dari posisi saat ini. Tidak ada blank screen.
+      const video = videoRef.current;
+      const currentTime = video ? video.currentTime : 0;
       try {
-        const payload = {
-          device_index: selectedDeckLinkIndex,
-          display_mode: selectedDeckLinkMode,
-          video_path: videoPath || null,
-          loop: true,
-          cdl_slope: slope,
-          cdl_offset: offset,
-          cdl_power: power,
-          lut_path: (customLutEnabled && customLutPath) ? customLutPath : null,
-          lut_mix: customLutMix,
-          bgra_native: true,
-        };
-        await fetch(`${API}/api/decklink/start`, {
+        await fetch(`${API}/api/decklink/update_grade`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+          body: JSON.stringify({
+            cdl_slope: slope,
+            cdl_offset: offset,
+            cdl_power: power,
+            cdl_saturation: saturation,
+            lut_path: (customLutEnabled && customLutPath) ? customLutPath : null,
+            lut_mix: customLutMix,
+            time: currentTime,
+          })
         });
       } catch (e) {
-        console.warn('[DeckLink] Grade restart failed:', e);
+        console.warn('[DeckLink] Grade update failed:', e);
       }
     }, 500);  // debounce 500ms — jangan restart di setiap pixel geser slider
     return () => clearTimeout(timer);
   }, [slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix]);
+
 
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
@@ -2334,6 +2335,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     if (video.paused) {
       video.play().then(() => {
         setIsPlaying(true);
+        // Sync DeckLink: resume FFmpeg dari posisi saat ini
+        if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+          fetch(`${API}/api/decklink/play`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              time: video.currentTime,
+              video_path: videoPath,
+              loop: true,
+              cdl_slope: slope,
+              cdl_offset: offset,
+              cdl_power: power,
+              cdl_saturation: saturation,
+              lut_path: (customLutEnabled && customLutPath) ? customLutPath : null,
+              lut_mix: customLutMix,
+            })
+          }).catch(() => {});
+        }
       }).catch((e) => {
         setPlaybackToast(`⚠️ Video play error: ${e.message}`);
         setTimeout(() => setPlaybackToast(null), 3000);
@@ -2342,7 +2361,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       video.pause();
       setIsPlaying(false);
       setScopeTrigger(prev => prev + 1);
-      if (deckLinkActive) {
+      // Sync DeckLink: pause FFmpeg, engine hold last frame
+      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+        fetch(`${API}/api/decklink/pause`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ time: video.currentTime })
+        }).catch(() => {});
+      } else if (deckLinkActive) {
         setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
       }
     }

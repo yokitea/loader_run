@@ -45,9 +45,10 @@ class StartDeckLinkRequest(BaseModel):
     # FFmpeg-native mode: langsung baca file ini dari disk
     video_path: Optional[str] = None
     # CDL parameters untuk live grade (optional — bila None, pass-through)
-    cdl_slope: Optional[list] = None   # [r, g, b]
-    cdl_offset: Optional[list] = None  # [r, g, b]
-    cdl_power: Optional[list] = None   # [r, g, b]
+    cdl_slope: Optional[list] = None      # [r, g, b]
+    cdl_offset: Optional[list] = None     # [r, g, b]
+    cdl_power: Optional[list] = None      # [r, g, b]
+    cdl_saturation: Optional[float] = None  # scalar
     lut_path: Optional[str] = None
     lut_mix: float = 1.0
     loop: bool = True
@@ -75,6 +76,7 @@ class DeckLinkState:
         self.cdl_slope: Optional[list] = None
         self.cdl_offset: Optional[list] = None
         self.cdl_power: Optional[list] = None
+        self.cdl_saturation: Optional[float] = None
         self.lut_path: Optional[str] = None
         self.lut_mix: float = 1.0
         self.last_known_time: float = 0.0
@@ -171,9 +173,12 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     if req.start_time and req.start_time > 0:
         cmd += ["-ss", f"{req.start_time:.3f}", "-accurate_seek"]
 
-    # TIDAK ada -re — biarkan FFmpeg decode ahead ke ring buffer.
-    # DisplayVideoFrameSync() di engine sudah lock ke hardware VSYNC —
-    # itulah jam yang mengatur laju output, bukan software clock.
+    # -re: rate-limit FFmpeg output ke real-time (kunci fps)
+    # WAJIB untuk playback DeckLink — tanpa ini FFmpeg decode 10x lebih cepat
+    # dari real-time dan video jalan ngebut di DeckLink.
+    # Dengan Scheduled Output (hardware callback) + ring buffer (8 frame jitter absorber),
+    # software-clock jitter dari -re sudah tidak menjadi masalah.
+    cmd += ["-re"]
 
     # Force CFR output — WAJIB untuk VFR source (proxy dari kamera yang
     # di-encode dengan variable frame rate). Tanpa ini, pipe mengirim
@@ -199,17 +204,32 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     # Framerate target — letakkan setelah scale untuk efisiensi
     filters.append(f"fps={fps}")
 
-    # CDL slope (gain) jika berbeda dari 1.0
+    # CDL: Slope (gain per channel)
     if req.cdl_slope:
         rs, gs, bs = req.cdl_slope
         if abs(rs - 1.0) > 0.001 or abs(gs - 1.0) > 0.001 or abs(bs - 1.0) > 0.001:
             filters.append(f"colorchannelmixer=rr={rs:.4f}:gg={gs:.4f}:bb={bs:.4f}")
 
-    # CDL offset (lift) jika berbeda dari 0.0
+    # CDL: Offset (lift per channel) via lutrgb
     if req.cdl_offset:
         ro, go, bo = req.cdl_offset
         if abs(ro) > 0.001 or abs(go) > 0.001 or abs(bo) > 0.001:
             filters.append(f"lutrgb=r='clip(val+({ro:.4f}*255),0,255)':g='clip(val+({go:.4f}*255),0,255)':b='clip(val+({bo:.4f}*255),0,255)'")
+
+    # CDL: Power (gamma per channel) via lut filter
+    if req.cdl_power:
+        pr, pg, pb = req.cdl_power
+        if abs(pr - 1.0) > 0.001 or abs(pg - 1.0) > 0.001 or abs(pb - 1.0) > 0.001:
+            filters.append(
+                f"lut=r='clip(pow(val/255.0,{pr:.4f})*255,0,255)'"
+                f":g='clip(pow(val/255.0,{pg:.4f})*255,0,255)'"
+                f":b='clip(pow(val/255.0,{pb:.4f})*255,0,255)'"
+            )
+
+    # CDL: Saturation via hue filter
+    cdl_sat = getattr(req, 'cdl_saturation', 1.0) or 1.0
+    if abs(cdl_sat - 1.0) > 0.001:
+        filters.append(f"hue=s={cdl_sat:.4f}")
 
     # LUT jika ada
     if req.lut_path and os.path.exists(req.lut_path):
@@ -433,6 +453,7 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
         cdl_slope=state.cdl_slope,
         cdl_offset=state.cdl_offset,
         cdl_power=state.cdl_power,
+        cdl_saturation=state.cdl_saturation,
         lut_path=state.lut_path,
         lut_mix=state.lut_mix,
         bgra_native=state.bgra_native,
@@ -580,6 +601,13 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
                 state.video_path = req.video_path
                 state.loop = req.loop
                 state.bgra_native = req.bgra_native
+                # Simpan CDL/LUT ke state agar _restart_ffmpeg_only bisa rebuild
+                state.cdl_slope      = req.cdl_slope
+                state.cdl_offset     = req.cdl_offset
+                state.cdl_power      = req.cdl_power
+                state.cdl_saturation = req.cdl_saturation
+                state.lut_path       = req.lut_path
+                state.lut_mix        = req.lut_mix
 
                 ffmpeg_cmd = _build_ffmpeg_cmd(req.video_path, req.display_mode, req)
                 logger.info(f"[DeckLink] FFmpeg native (bgra={req.bgra_native}): {' '.join(ffmpeg_cmd)}")
@@ -706,12 +734,13 @@ async def decklink_update_grade(request: Request):
             return {"ok": False, "error": "Not in FFmpeg native mode"}
 
         # Update CDL/LUT state dari payload frontend
-        if "cdl_slope" in body:   state.cdl_slope  = body["cdl_slope"]
-        if "cdl_offset" in body:  state.cdl_offset = body["cdl_offset"]
-        if "cdl_power" in body:   state.cdl_power  = body["cdl_power"]
-        if "lut_path" in body:    state.lut_path   = body["lut_path"]
-        if "lut_mix" in body:     state.lut_mix    = float(body["lut_mix"])
-        if "time" in body:        state.last_known_time = float(body["time"])
+        if "cdl_slope" in body:      state.cdl_slope      = body["cdl_slope"]
+        if "cdl_offset" in body:     state.cdl_offset     = body["cdl_offset"]
+        if "cdl_power" in body:      state.cdl_power      = body["cdl_power"]
+        if "cdl_saturation" in body: state.cdl_saturation = body["cdl_saturation"]
+        if "lut_path" in body:       state.lut_path       = body["lut_path"]
+        if "lut_mix" in body:        state.lut_mix        = float(body["lut_mix"])
+        if "time" in body:           state.last_known_time = float(body["time"])
 
         # Jika sedang paused, jangan restart FFmpeg — hanya update state
         if state.is_paused:
