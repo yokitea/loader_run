@@ -1,6 +1,6 @@
 CXX ?= clang++
 CXXFLAGS = -std=c++14 -O3 -Wall -Wextra -Iinclude
-LDFLAGS = -framework CoreFoundation
+LDFLAGS = -framework CoreFoundation -framework OpenGL
 
 SRC = decklink_output_engine.cpp include/DeckLinkAPIDispatch.cpp
 TARGET = decklink_output_engine
