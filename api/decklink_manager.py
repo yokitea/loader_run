@@ -1,17 +1,20 @@
 """
 DeckLink Manager — LoaderFlow Studio
 =====================================
-Pipeline yang BENAR untuk broadcast monitor output:
+Pipeline WebSocket Push (mode aktif untuk Live Grade):
 
-  [Proxy .mov / .mp4]
+  [Browser WebGL Canvas] → gl.readPixels() → ArrayBuffer (RGBA 1920x1080)
+        │
+        ▼ WebSocket Binary
+  [Python /ws handler] → engine.stdin (RGBA frame)
         │
         ▼
-  [FFmpeg] ─→ rawvideo pipe (RGBA 1920×1080) ─→ [decklink_output_engine] ─→ [SDI out]
+  [decklink_output_engine] → flip vertikal (WebGL bottom-to-top) → SDI out
 
-Mengapa pendekatan sebelumnya salah:
-  - gl.readPixels() = GPU→CPU = 30-80ms per frame (terlalu lambat untuk 25fps)
-  - Mengirim 8.3MB via WebSocket + Python → STDIN menambah 3 hop latency
-  - Arsitektur ini BYPASS browser sepenuhnya — FFmpeg langsung baca file media
+Catatan:
+  - WebGL readPixels menghasilkan frame bottom-to-top (OpenGL convention)
+  - DeckLink engine pakai --flip (default) untuk koreksi orientasi
+  - Tidak ada FFmpeg dalam Live Grade mode — CDL/LUT sudah ter-apply di WebGL
 """
 
 import os
@@ -409,8 +412,8 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
         time.sleep(0.1)
 
         # Jalankan engine
-        # --noflip: FFmpeg native mode output frames top-to-bottom (no WebGL flip needed)
-        # Default (WebSocket push): WebGL readPixels is bottom-to-top, flip required
+        # WebSocket push mode (Live Grade): WebGL readPixels bottom-to-top, engine PERLU flip
+        # FFmpeg native mode: FFmpeg output top-to-bottom, engine pakai --noflip
         use_noflip = bool(req.video_path and os.path.exists(req.video_path))
         cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode]
         if use_noflip:
@@ -461,15 +464,7 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
                     bufsize=0
                 )
                 state.ffmpeg_proc = ffmpeg_proc
-
-                # Mulai thread pipe
-                pipe_thread = threading.Thread(
-                    target=_pipe_ffmpeg_to_engine_thread,
-                    daemon=True,
-                    name="decklink-pipe"
-                )
-                pipe_thread.start()
-                state._pipe_thread = pipe_thread
+                _start_pipe_thread(ffmpeg_proc)
 
                 return {
                     "ok": True,
@@ -482,6 +477,7 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
                 }
             else:
                 # Mode WebSocket Push — engine siap, browser kirim frame via /ws
+                state.video_path = None
                 return {
                     "ok": True,
                     "status": "active",
@@ -588,18 +584,40 @@ async def decklink_update_grade(request: Request):
 @router.websocket("/ws")
 async def decklink_websocket_stream(websocket: WebSocket):
     """
-    WebSocket fallback: terima raw RGBA frame dari browser (still/CDL preview mode).
-    Digunakan saat mode WebSocket Push (tidak ada video_path).
+    WebSocket handler: terima raw RGBA frame dari browser (WebGL canvas push mode).
+    Frame rate dibatasi sesuai active_mode engine agar tidak flood stdin.
     """
     await websocket.accept()
     expected_size = 1920 * 1080 * 4
+    last_write_time = 0.0
+
     try:
         while True:
             data = await websocket.receive_bytes()
             engine = state.engine_proc
-            if len(data) == expected_size and state.is_streaming and engine and engine.stdin:
+            if not (len(data) == expected_size and state.is_streaming and engine and engine.stdin):
+                continue
+
+            # Flow control: batasi write ke engine sesuai framerate target
+            # Mencegah engine stdin buffer penuh yang menyebabkan lag akumulatif
+            mode = state.active_mode or "1080p25"
+            target_fps = float(_display_mode_to_fps(mode).split('/')[0]) / (
+                float(_display_mode_to_fps(mode).split('/')[1]) if '/' in _display_mode_to_fps(mode) else 1.0
+            )
+            frame_interval = 1.0 / max(target_fps, 1.0)
+
+            now = time.monotonic()
+            elapsed = now - last_write_time
+            if elapsed < frame_interval * 0.85:  # allow 15% tolerance
+                # Frame datang terlalu cepat — drop untuk prevent lag buildup
+                continue
+            last_write_time = now
+
+            try:
                 engine.stdin.write(data)
                 engine.stdin.flush()
+            except (BrokenPipeError, OSError):
+                break
     except (WebSocketDisconnect, Exception):
         pass
 
