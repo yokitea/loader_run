@@ -589,6 +589,8 @@ async def decklink_websocket_stream(websocket: WebSocket):
     Frame rate dibatasi sesuai active_mode engine agar tidak flood stdin.
     """
     await websocket.accept()
+    expected_size = 1920 * 1080 * 4
+
     def _write_to_engine(engine, frame_data):
         try:
             engine.stdin.write(frame_data)
