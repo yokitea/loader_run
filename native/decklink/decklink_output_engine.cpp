@@ -214,10 +214,12 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         return 1;
     }
 
-    // ─── Pre-allocate 3 DeckLink video frames (Triple-Buffer) ───
-    constexpr int NUM_BUFFERS = 3;
-    IDeckLinkMutableVideoFrame_v14_2_1* videoFrames[NUM_BUFFERS] = {nullptr, nullptr, nullptr};
-    uint8_t* frameDataPtrs[NUM_BUFFERS] = {nullptr, nullptr, nullptr};
+    // ─── Pre-allocate 4 DeckLink video frames (Quad-Buffer) ───
+    constexpr int NUM_BUFFERS = 4;
+    IDeckLinkMutableVideoFrame_v14_2_1* videoFrames[NUM_BUFFERS] = {nullptr, nullptr, nullptr, nullptr};
+    uint8_t* frameDataPtrs[NUM_BUFFERS] = {nullptr, nullptr, nullptr, nullptr};
+
+    const size_t frameSize = width * height * 4;
 
     for (int i = 0; i < NUM_BUFFERS; ++i) {
         if (deckLinkOutput->CreateVideoFrame(width, height, width * 4,
@@ -231,7 +233,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         void* fb = nullptr;
         videoFrames[i]->GetBytes(&fb);
         frameDataPtrs[i] = static_cast<uint8_t*>(fb);
-        GenerateColorBars(frameDataPtrs[i], width, height);
+        // Start in solid black (0, 0, 0, 255) for clean broadcast startup
+        std::memset(frameDataPtrs[i], 0, frameSize);
+        for (size_t px = 0; px < frameSize; px += 4) {
+            frameDataPtrs[i][px + 3] = 255; // Alpha = 255
+        }
     }
 
     // Print READY immediately to unblock Python and frontend
@@ -240,18 +246,18 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::cerr << "[DeckLink Engine] SDI Output ACTIVE on Device " << targetDeviceIndex
               << " (" << modeStr << " 1920x1080 BGRA Low-Latency Sync)" << std::endl;
 
-    const size_t frameSize = width * height * 4;
-
     // Synchronization state
     std::mutex queueMutex;
     std::condition_variable queueCV;
     std::atomic<int> readyFrameIndex{-1};
+    std::atomic<int> displayedIndex{-1};
     std::atomic<bool> threadRunning{true};
 
     // ─── Display Thread: locked to hardware VSYNC ───
     std::thread displayThread([&]() {
         int currentDisplayIndex = 0;
-        // Display initial test pattern once
+        displayedIndex.store(currentDisplayIndex, std::memory_order_release);
+        // Display clean black frame initially
         deckLinkOutput->DisplayVideoFrameSync(videoFrames[currentDisplayIndex]);
 
         while (threadRunning.load(std::memory_order_relaxed) && g_running) {
@@ -267,6 +273,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
             if (targetIndex >= 0 && targetIndex < NUM_BUFFERS) {
                 currentDisplayIndex = targetIndex;
+                displayedIndex.store(currentDisplayIndex, std::memory_order_release);
                 deckLinkOutput->DisplayVideoFrameSync(videoFrames[currentDisplayIndex]);
             }
         }
@@ -290,8 +297,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
 
         if (bytesRead == frameSize && g_running) {
-            // Convert RGBA -> BGRA + Flip in < 0.6ms directly into destination frame
+            // Find next slot that is NOT currently displayed on hardware SDI
+            int currentlyDisplayed = displayedIndex.load(std::memory_order_acquire);
             int nextSlot = (currentWriteSlot + 1) % NUM_BUFFERS;
+            if (nextSlot == currentlyDisplayed) {
+                nextSlot = (nextSlot + 1) % NUM_BUFFERS;
+            }
+
+            // Convert RGBA -> BGRA + Flip in < 0.6ms directly into destination frame
             ConvertRGBAToBGRA(rawReadBuf.data(), frameDataPtrs[nextSlot], width, height, noFlip);
 
             // Publish frame to display thread

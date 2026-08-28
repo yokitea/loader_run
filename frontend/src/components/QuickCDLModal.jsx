@@ -1389,7 +1389,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const lastDeckLinkPushTimeRef = useRef(0);
   const isDeckLinkPushingRef = useRef(false);
   const deckLinkWsRef = useRef(null);
-  const deckLinkBufferRef = useRef(null);
+  const deckLinkBuffer0Ref = useRef(null);
+  const deckLinkBuffer1Ref = useRef(null);
   const deckLinkInFlightRef = useRef(0); // Track un-ACKed frames
   // WebGL2 PBO refs for async GPU→CPU readback (non-blocking)
   const pbo0Ref = useRef(null);
@@ -1957,13 +1958,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         gl.bufferData(gl.PIXEL_PACK_BUFFER, FRAME_BYTES, gl.STREAM_READ);
 
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-        if (!deckLinkBufferRef.current) {
-          deckLinkBufferRef.current = new Uint8Array(FRAME_BYTES);
+        if (!deckLinkBuffer0Ref.current) {
+          deckLinkBuffer0Ref.current = new Uint8Array(FRAME_BYTES);
+          deckLinkBuffer1Ref.current = new Uint8Array(FRAME_BYTES);
         }
       }
 
       const WRITE_PBO = pboFlipRef.current ? pbo1Ref.current : pbo0Ref.current;
       const READ_PBO  = pboFlipRef.current ? pbo0Ref.current : pbo1Ref.current;
+      const TARGET_BUF = pboFlipRef.current ? deckLinkBuffer0Ref.current : deckLinkBuffer1Ref.current;
       pboFlipRef.current = !pboFlipRef.current;
 
       // Inisiasi async readback frame SEKARANG ke WRITE_PBO (tidak blocking!)
@@ -1972,24 +1975,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
 
       // Baca frame SEBELUMNYA dari READ_PBO (sudah siap — 1 frame latency)
-      if (pboReadyRef.current) {
+      if (pboReadyRef.current && TARGET_BUF) {
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, READ_PBO);
-        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, deckLinkBufferRef.current);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, TARGET_BUF);
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
         deckLinkInFlightRef.current++;
-        ws.send(deckLinkBufferRef.current.buffer);
+        ws.send(TARGET_BUF.buffer);
       }
       pboReadyRef.current = true;
       return;
     }
 
-    // ─── WebGL1 fallback: synchronous readPixels (tapi minimal ada throttle) ───
-    if (!deckLinkBufferRef.current) {
-      deckLinkBufferRef.current = new Uint8Array(FRAME_BYTES);
+    // ─── WebGL1 fallback: synchronous readPixels ───
+    if (!deckLinkBuffer0Ref.current) {
+      deckLinkBuffer0Ref.current = new Uint8Array(FRAME_BYTES);
     }
-    gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, deckLinkBufferRef.current);
+    gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, deckLinkBuffer0Ref.current);
     deckLinkInFlightRef.current++;
-    ws.send(deckLinkBufferRef.current.buffer);
+    ws.send(deckLinkBuffer0Ref.current.buffer);
   }, [deckLinkActive]);
 
   // Reset PBO state saat DeckLink nonaktif

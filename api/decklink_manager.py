@@ -591,14 +591,6 @@ async def decklink_websocket_stream(websocket: WebSocket):
     await websocket.accept()
     expected_size = 1920 * 1080 * 4
 
-    def _write_to_engine(engine, frame_data):
-        try:
-            engine.stdin.write(frame_data)
-            engine.stdin.flush()
-            return True
-        except (BrokenPipeError, OSError):
-            return False
-
     try:
         while True:
             data = await websocket.receive_bytes()
@@ -606,15 +598,14 @@ async def decklink_websocket_stream(websocket: WebSocket):
             if not (len(data) == expected_size and state.is_streaming and engine and engine.stdin):
                 continue
 
-            # Jalankan write di thread terpisah agar TIDAK memblokir asyncio event loop (Python GIL/Thread)
-            # engine.stdin.write() memblokir jika C++ engine belum membaca data dari pipe (pipe penuh)
-            success = await asyncio.to_thread(_write_to_engine, engine, data)
-            if not success:
+            # Direct synchronous pipe write (C++ engine consumes in <0.3ms without thread pool overhead)
+            try:
+                engine.stdin.write(data)
+                engine.stdin.flush()
+            except (BrokenPipeError, OSError):
                 break
-            
-            # Kirim sinyal ACK (Acknowledgement) ke browser.
-            # Ini adalah inti dari Flow Control: Browser TIDAK akan mengirim frame berikutnya
-            # sampai menerima ACK ini. Backpressure akan merambat dari C++ -> Python -> Browser.
+
+            # Instant ACK to browser
             try:
                 await websocket.send_text("ACK")
             except Exception:
