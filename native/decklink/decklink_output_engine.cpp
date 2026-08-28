@@ -247,35 +247,23 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
               << " (" << modeStr << " 1920x1080 BGRA Low-Latency Sync)" << std::endl;
 
     // Synchronization state
-    std::mutex queueMutex;
-    std::condition_variable queueCV;
     std::atomic<int> readyFrameIndex{-1};
     std::atomic<int> displayedIndex{-1};
     std::atomic<bool> threadRunning{true};
 
-    // ─── Display Thread: locked to hardware VSYNC ───
+    // ─── Display Thread: continuous lock to hardware VSYNC (Zero Flicker) ───
     std::thread displayThread([&]() {
         int currentDisplayIndex = 0;
         displayedIndex.store(currentDisplayIndex, std::memory_order_release);
-        // Display clean black frame initially
-        deckLinkOutput->DisplayVideoFrameSync(videoFrames[currentDisplayIndex]);
 
         while (threadRunning.load(std::memory_order_relaxed) && g_running) {
-            int targetIndex = -1;
-            {
-                std::unique_lock<std::mutex> lock(queueMutex);
-                queueCV.wait(lock, [&]() {
-                    return readyFrameIndex.load(std::memory_order_relaxed) != -1 ||
-                           !threadRunning.load(std::memory_order_relaxed) || !g_running;
-                });
-                targetIndex = readyFrameIndex.exchange(-1, std::memory_order_acq_rel);
-            }
-
+            int targetIndex = readyFrameIndex.exchange(-1, std::memory_order_acq_rel);
             if (targetIndex >= 0 && targetIndex < NUM_BUFFERS) {
                 currentDisplayIndex = targetIndex;
                 displayedIndex.store(currentDisplayIndex, std::memory_order_release);
-                deckLinkOutput->DisplayVideoFrameSync(videoFrames[currentDisplayIndex]);
             }
+            // DisplayVideoFrameSync blocks for exactly 1 hardware VSYNC interval (40.0ms at 25p)
+            deckLinkOutput->DisplayVideoFrameSync(videoFrames[currentDisplayIndex]);
         }
     });
 
@@ -304,22 +292,17 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 nextSlot = (nextSlot + 1) % NUM_BUFFERS;
             }
 
-            // Convert RGBA -> BGRA + Flip in < 0.6ms directly into destination frame
+            // Convert RGBA -> BGRA in < 0.6ms directly into destination frame
             ConvertRGBAToBGRA(rawReadBuf.data(), frameDataPtrs[nextSlot], width, height, noFlip);
 
-            // Publish frame to display thread
-            {
-                std::lock_guard<std::mutex> lock(queueMutex);
-                readyFrameIndex.store(nextSlot, std::memory_order_release);
-            }
-            queueCV.notify_one();
+            // Publish frame to display thread (lock-free)
+            readyFrameIndex.store(nextSlot, std::memory_order_release);
             currentWriteSlot = nextSlot;
         }
     }
 
     // Stop display thread
     threadRunning.store(false, std::memory_order_relaxed);
-    queueCV.notify_all();
     if (displayThread.joinable()) {
         displayThread.join();
     }

@@ -164,7 +164,7 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     if req.loop:
         cmd += ["-stream_loop", "-1"]
 
-    cmd += ["-re", "-i", video_path]
+    cmd += ["-i", video_path]
 
     # Build filtergraph
     filters = []
@@ -244,62 +244,54 @@ def _stop_ffmpeg_only():
 
 def _start_pipe_thread(ffmpeg_proc):
     """
-    Buat dan jalankan pipe thread baru.
-    WAJIB dipanggil setelah _stop_ffmpeg_only() untuk memastikan thread lama sudah mati.
+    Buat dan jalankan pipe thread baru dengan zero-heap allocation.
     """
-    # Reset stop event untuk thread baru
     state._pipe_stop_event.clear()
 
-    # Frame size: 1920x1080 RGBA = 8,294,400 bytes
     FRAME_W, FRAME_H = 1920, 1080
     FRAME_SIZE = FRAME_W * FRAME_H * 4
 
+    frame_buf = bytearray(FRAME_SIZE)
+    frame_view = memoryview(frame_buf)
+
     def _read_exact(pipe, n):
-        """Baca tepat n bytes dari pipe. Return None jika EOF atau stop."""
-        buf = bytearray(n)
+        """Baca tepat n bytes ke memoryview tanpa garbage collection overhead."""
         pos = 0
         while pos < n:
             if state._pipe_stop_event.is_set():
-                return None
+                return False
             try:
-                chunk = pipe.read(n - pos)
+                r = pipe.readinto(frame_view[pos:])
             except Exception:
-                return None
-            if not chunk:
-                return None
-            buf[pos:pos + len(chunk)] = chunk
-            pos += len(chunk)
-        return bytes(buf)
+                return False
+            if not r:
+                return False
+            pos += r
+        return True
 
     def _pipe_worker():
         stop = state._pipe_stop_event
-        logger.info("[DeckLink] Pipe thread started (frame-aligned mode)")
+        logger.info("[DeckLink] Pipe thread started (zero-alloc hardware clocked)")
         while not stop.is_set():
-            # Snapshot proses — jika sudah berganti berarti thread ini sudah obsolete
             current_ffmpeg = state.ffmpeg_proc
             engine = state.engine_proc
 
             if current_ffmpeg is not ffmpeg_proc or not engine:
-                # Proses sudah diganti — thread ini harus berhenti
                 break
 
-            # Baca 1 frame penuh (FRAME-ALIGNED — tidak pernah tulis partial frame)
-            frame_data = _read_exact(ffmpeg_proc.stdout, FRAME_SIZE)
-            if frame_data is None:
+            if not _read_exact(ffmpeg_proc.stdout, FRAME_SIZE):
                 if not stop.is_set():
-                    time.sleep(0.01)  # Hold (loop mode: FFmpeg akan restart sendiri)
+                    time.sleep(0.01)
                 continue
 
             if stop.is_set():
                 break
 
-            # Tulis 1 frame penuh ke engine stdin dengan write lock
-            # Tidak ada thread lain yang bisa interleave di tengah frame
             with state._engine_write_lock:
                 if stop.is_set():
                     break
                 try:
-                    engine.stdin.write(frame_data)
+                    engine.stdin.write(frame_view)
                     engine.stdin.flush()
                 except (BrokenPipeError, OSError):
                     break
