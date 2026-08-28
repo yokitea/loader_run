@@ -1291,15 +1291,23 @@ function PrimarySlider({ label, value, min, max, step, defaultValue = 0, unit = 
 
 export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
-  // ─── Close handler: stop DeckLink engine sebelum tutup modal ───
+  // ─── Close handler: stop DeckLink + close scope monitor sebelum tutup modal ───
   const handleClose = useCallback(async () => {
-    // Jika DeckLink sedang aktif, stop engine dulu agar broadcast monitor tidak freeze
+    // 1. Stop DeckLink engine agar broadcast monitor tidak freeze/linger
     try {
       const status = await fetch(`${API}/api/decklink/status`).then(r => r.json()).catch(() => null);
       if (status?.is_streaming) {
         await fetch(`${API}/api/decklink/stop`, { method: 'POST' }).catch(() => {});
       }
     } catch (e) { /* silent */ }
+
+    // 2. Close external scope monitor window (2nd monitor)
+    try {
+      if (window.pywebview?.api?.close_scopes_external) {
+        window.pywebview.api.close_scopes_external();
+      }
+    } catch (e) { /* silent */ }
+
     onClose();
   }, [onClose]);
 
