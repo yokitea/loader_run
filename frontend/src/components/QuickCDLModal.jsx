@@ -3546,10 +3546,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             </button>
           </div>
 
-          {/* ─── SECTION 1: PRIMARY EXPOSURE & CONTRAST (Always accessible) ─── */}
-          <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-            <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#fbbf24', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '8px' }}>
-              EXPOSURE &amp; CONTRAST
+          {/* ─── SECTION 1: PRIMARY EXPOSURE & WHITE BALANCE (Always accessible) ─── */}
+          <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#fbbf24', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '2px' }}>
+              EXPOSURE &amp; WHITE BALANCE
             </div>
 
             <PrimarySlider
@@ -3566,28 +3566,54 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             />
 
             <PrimarySlider
-              label="🌓 Contrast"
-              value={contrast}
-              min={0.0}
-              max={2.0}
+              label="🌡️ Temperature (Warm / Cool)"
+              value={temperature}
+              min={-1.0}
+              max={1.0}
               step={0.01}
-              defaultValue={1.0}
-              color="#38bdf8"
-              onChange={v => { setContrast(v); markDirty(); }}
-              onReset={() => { setContrast(1.0); markDirty(); }}
+              defaultValue={0.0}
+              color="#f97316"
+              onChange={v => { setTemperature(v); markDirty(); }}
+              onReset={() => { setTemperature(0.0); markDirty(); }}
             />
 
             <PrimarySlider
-              label="⚖️ Pivot"
-              value={pivot}
-              min={0.0}
+              label="🎨 Tint (Magenta / Green)"
+              value={tint}
+              min={-1.0}
               max={1.0}
               step={0.01}
-              defaultValue={0.18}
-              color="#94a3b8"
-              onChange={v => { setPivot(v); markDirty(); }}
-              onReset={() => { setPivot(0.18); markDirty(); }}
+              defaultValue={0.0}
+              color="#ec4899"
+              onChange={v => { setTint(v); markDirty(); }}
+              onReset={() => { setTint(0.0); markDirty(); }}
             />
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginTop: '2px' }}>
+              <PrimarySlider
+                label="🌓 Contrast"
+                value={contrast}
+                min={0.0}
+                max={2.0}
+                step={0.01}
+                defaultValue={1.0}
+                color="#38bdf8"
+                onChange={v => { setContrast(v); markDirty(); }}
+                onReset={() => { setContrast(1.0); markDirty(); }}
+              />
+
+              <PrimarySlider
+                label="⚖️ Pivot"
+                value={pivot}
+                min={0.0}
+                max={1.0}
+                step={0.01}
+                defaultValue={0.18}
+                color="#94a3b8"
+                onChange={v => { setPivot(v); markDirty(); }}
+                onReset={() => { setPivot(0.18); markDirty(); }}
+              />
+            </div>
           </div>
 
           {/* ─── TAB 1: 3-WAY COLOR WHEELS (Lift / Gamma / Gain) ─── */}
@@ -3625,7 +3651,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   onRGBChange={newRGB => { setPower(newRGB); markDirty(); }}
                   onMasterChange={newM => {
                     const diff = newM - ((power[0] + power[1] + power[2]) / 3.0);
-                    setPower([Math.max(0.1, power[0] + diff), Math.max(0.1, power[1] + diff), Math.max(0.1, power[2] + diff)]);
+                    setPower([Math.max(0.01, power[0] + diff), Math.max(0.01, power[1] + diff), Math.max(0.01, power[2] + diff)]);
                     markDirty();
                   }}
                   onReset={() => { setPower([1.0, 1.0, 1.0]); markDirty(); }}
@@ -3633,7 +3659,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
                 <ColorWheel
                   label="🌕 Gain"
-                  color="#f87171"
+                  color="#facc15"
                   rgb={slope}
                   master={(slope[0] + slope[1] + slope[2]) / 3.0}
                   minMaster={0.0}
@@ -3651,36 +3677,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             </div>
           )}
 
-          {/* ─── TAB 2: PRIMARY COLOR CORRECTION SLIDERS ─── */}
+          {/* ─── TAB 2: PRIMARY TONAL RANGES SLIDERS ─── */}
           {gradeTab === 'primaries' && (
             <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '4px' }}>
-                WHITE BALANCE &amp; TONE
+                TONAL RANGES &amp; FINE TUNING
               </div>
-
-              <PrimarySlider
-                label="🌡️ Temperature (Warm / Cool)"
-                value={temperature}
-                min={-1.0}
-                max={1.0}
-                step={0.01}
-                defaultValue={0.0}
-                color="#f97316"
-                onChange={v => { setTemperature(v); markDirty(); }}
-                onReset={() => { setTemperature(0.0); markDirty(); }}
-              />
-
-              <PrimarySlider
-                label="🎨 Tint (Magenta / Green)"
-                value={tint}
-                min={-1.0}
-                max={1.0}
-                step={0.01}
-                defaultValue={0.0}
-                color="#ec4899"
-                onChange={v => { setTint(v); markDirty(); }}
-                onReset={() => { setTint(0.0); markDirty(); }}
-              />
 
               <PrimarySlider
                 label="💡 Highlights Rolloff"
