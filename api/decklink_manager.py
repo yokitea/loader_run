@@ -157,6 +157,9 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     if req.start_time and req.start_time > 0:
         cmd += ["-ss", f"{req.start_time:.3f}", "-accurate_seek"]
 
+    # Rate-lock to native frame rate of the clip (Realtime cadence sync with GUI)
+    cmd += ["-re"]
+
     # Hardware acceleration di macOS (VideoToolbox)
     if sys.platform == "darwin":
         cmd += ["-hwaccel", "videotoolbox"]
