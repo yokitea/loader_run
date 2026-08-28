@@ -1205,7 +1205,7 @@ function App() {
         setReingestHud({
           status: 'done',
           title: 'STILLS SYNC COMPLETED!',
-          detail: `Recovered ${data.fixed_stills_count || 0} thumbnails and cleaned duplicates`,
+          detail: `Recovered ${data?.fixed_stills_count || 0} thumbnails and cleaned duplicates`,
           cardName: 'All Cards'
         });
         setTimeout(() => setReingestHud(null), 3500);
@@ -1215,7 +1215,7 @@ function App() {
         setReingestHud({
           status: 'error',
           title: 'SYNC STILLS FAILED',
-          detail: data.detail || 'Unknown error',
+          detail: data?.detail || 'Unknown error',
           cardName: 'All Cards'
         });
         setTimeout(() => setReingestHud(null), 5000);

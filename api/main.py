@@ -6705,6 +6705,7 @@ def regenerate_stills(req: FolderManageRequest):
     meta_data["clips"] = cleaned_clips
     with open(meta_file, "w", encoding="utf-8") as f:
         json.dump(meta_data, f, indent=2)
+    return {"ok": True, "fixed_stills_count": fixed_stills_count}
         
 @app.post("/api/project/repair_structure")
 def api_repair_project_structure(req: FolderManageRequest):
