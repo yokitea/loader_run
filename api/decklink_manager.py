@@ -152,17 +152,14 @@ def _display_mode_to_fps(mode: str) -> str:
     }
     return mapping.get(mode, "25")
 
-def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequest) -> list:
+def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequest, single_frame: bool = False) -> list:
     """
     Bangun command FFmpeg yang menghasilkan raw BGRA 1920×1080 ke stdout.
 
-    KEY CHANGES vs versi lama:
-      - Hapus -re: FFmpeg decode secepat mungkin, bukan rate-lock software.
-        Quad-buffer (4 frame) di engine + DisplayVideoFrameSync hardware VSYNC
-        sudah menjadi natural throttle — jauh lebih smooth dari software clock.
-      - Hapus vflip: Di FFmpeg native mode tidak ada WebGL (sudah top-down).
-        Engine dipanggil dengan --noflip sehingga tidak ada double-flip.
-      - pix_fmt bgra: Engine tinggal memcpy baris tanpa R/B swap — ~10x lebih cepat.
+    KEY CHANGES:
+      - single_frame=True: Digunakan saat PAUSED untuk render 1 frame instan tanpa -re / -stream_loop.
+      - single_frame=False: Playback continuous real-time dengan -re dan -stream_loop.
+      - pix_fmt bgra: Engine memcpy baris tanpa R/B swap.
     """
     fps = _display_mode_to_fps(display_mode)
     ffmpeg = _get_ffmpeg()
@@ -173,27 +170,24 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     if req.start_time and req.start_time > 0:
         cmd += ["-ss", f"{req.start_time:.3f}", "-accurate_seek"]
 
-    # -re: rate-limit FFmpeg output ke real-time (kunci fps)
-    # WAJIB untuk playback DeckLink — tanpa ini FFmpeg decode 10x lebih cepat
-    # dari real-time dan video jalan ngebut di DeckLink.
-    # Dengan Scheduled Output (hardware callback) + ring buffer (8 frame jitter absorber),
-    # software-clock jitter dari -re sudah tidak menjadi masalah.
-    cmd += ["-re"]
+    if not single_frame:
+        # -re: rate-limit FFmpeg output ke real-time (kunci fps)
+        cmd += ["-re"]
 
-    # Force CFR output — WAJIB untuk VFR source (proxy dari kamera yang
-    # di-encode dengan variable frame rate). Tanpa ini, pipe mengirim
-    # frame dengan interval tidak konsisten → display thread starved.
-    # -vsync cfr memastikan setiap frame durasinya tepat 1/fps.
-    cmd += ["-vsync", "cfr"]
+        # Force CFR output — WAJIB untuk VFR source
+        cmd += ["-vsync", "cfr"]
+
+        if req.loop:
+            cmd += ["-stream_loop", "-1"]
 
     # Hardware acceleration di macOS (VideoToolbox)
     if sys.platform == "darwin":
         cmd += ["-hwaccel", "videotoolbox"]
 
-    if req.loop:
-        cmd += ["-stream_loop", "-1"]
-
     cmd += ["-i", video_path]
+
+    if single_frame:
+        cmd += ["-frames:v", "1"]
 
     # Build filtergraph
     filters = []
@@ -430,11 +424,51 @@ def _start_pipe_thread(ffmpeg_proc):
     state._reader_thread = t_reader
     return t_writer
 
+def _send_single_frame_to_engine(seek_time: float):
+    """
+    Kirim tepat 1 frame ke engine saat PAUSED (misal: saat seek atau CDL slider di-geser).
+    Engine akan langsung me-refresh display dan me-lock/hold frame tersebut di VSYNC hardware.
+    Tidak ada proses FFmpeg yang tertinggal berjalan di background.
+    """
+    if not state.video_path or not state.engine_proc:
+        return
+
+    _stop_ffmpeg_only()
+
+    req = StartDeckLinkRequest(
+        device_index=state.active_device_index or 0,
+        display_mode=state.active_mode or "1080p25",
+        video_path=state.video_path,
+        loop=False,
+        start_time=seek_time,
+        cdl_slope=state.cdl_slope,
+        cdl_offset=state.cdl_offset,
+        cdl_power=state.cdl_power,
+        cdl_saturation=state.cdl_saturation,
+        lut_path=state.lut_path,
+        lut_mix=state.lut_mix,
+        bgra_native=state.bgra_native,
+    )
+
+    ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req, single_frame=True)
+    try:
+        proc = subprocess.run(ffmpeg_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2.0)
+        expected_size = 1920 * 1080 * 4
+        if len(proc.stdout) >= expected_size:
+            raw_frame = proc.stdout[:expected_size]
+            with state._engine_write_lock:
+                if state.engine_proc and state.engine_proc.stdin:
+                    state.engine_proc.stdin.write(raw_frame)
+                    state.engine_proc.stdin.flush()
+            logger.info(f"[DeckLink] Single frame rendered at t={seek_time:.3f}s (paused hold)")
+    except Exception as e:
+        logger.error(f"[DeckLink] Failed to render single frame: {e}")
+
 
 def _restart_ffmpeg_only(seek_time: float = 0.0):
     """
     Restart HANYA FFmpeg — engine tetap hidup.
-    Digunakan untuk: seek, update_grade, play.
+    Digunakan untuk: seek saat playing, update_grade saat playing, play.
     CDL/LUT diambil dari state yang tersimpan.
     """
     if not state.video_path or not state.engine_proc:
@@ -459,7 +493,7 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
         bgra_native=state.bgra_native,
     )
 
-    ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req)
+    ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req, single_frame=False)
     logger.info(f"[DeckLink] FFmpeg restart t={seek_time:.3f}s")
 
     ffmpeg_proc = subprocess.Popen(
@@ -484,7 +518,7 @@ def _stop_all_procs():
                 pass
             try:
                 proc.terminate()
-                proc.wait(timeout=2)
+                proc.wait(timeout=0.3)
             except Exception:
                 try:
                     proc.kill()
@@ -493,71 +527,62 @@ def _stop_all_procs():
             setattr(state, attr, None)
             logger.info(f"[DeckLink] {name} stopped")
 
+    _stop_ffmpeg_only()
     state.is_streaming = False
     state.is_paused = False
     state.video_path = None
     state.last_known_time = 0.0
 
+
+# ─── REST / WebSocket API ───────────────────────────────────────────────────
+
 @router.get("/devices")
-async def get_decklink_devices():
-    """Enumerate all connected Blackmagic DeckLink devices."""
-    bin_path = get_engine_binary()
-    if not os.path.exists(bin_path):
-        return {"ok": False, "error": "DeckLink engine binary not compiled.", "devices": []}
+def list_decklink_devices():
+    """Deteksi semua card Blackmagic DeckLink / UltraStudio."""
+    raw_devices = _probe_decklink_devices()
+    result = []
+    for d in raw_devices:
+        sub_modes = []
+        for sm in d.get("supported_modes", []):
+            label = DISPLAY_MODES.get(sm, sm)
+            sub_modes.append({"mode_id": sm, "label": label})
 
-    try:
-        res = subprocess.run([bin_path, "--list"], capture_output=True, text=True, timeout=5)
-        if res.returncode != 0:
-            return {"ok": False, "error": res.stderr.strip() or "Failed to list devices", "devices": []}
-
-        devices = json.loads(res.stdout)
-        return {
-            "ok": True,
-            "devices": devices,
-            "active_session": {
-                "is_streaming": state.is_streaming,
-                "device_index": state.active_device_index,
+        active_session = None
+        if state.is_streaming and state.active_device_index == d["index"]:
+            active_session = {
                 "display_mode": state.active_mode,
+                "display_mode_label": DISPLAY_MODES.get(state.active_mode, state.active_mode),
+                "is_paused": state.is_paused,
                 "video_path": state.video_path,
-            } if state.is_streaming else None
-        }
-    except Exception as e:
-        logger.exception("Error listing DeckLink devices")
-        return {"ok": False, "error": str(e), "devices": []}
+                "fps": _display_mode_to_fps(state.active_mode) if state.active_mode else "25",
+                "bgra_native": state.bgra_native
+            }
+
+        result.append({
+            "index": d["index"],
+            "name": d["name"],
+            "model_name": d.get("model_name", d["name"]),
+            "supported_modes": sub_modes,
+            "active_session": active_session
+        })
+
+    return {"devices": result, "count": len(result)}
+
 
 @router.post("/start")
-async def start_decklink_stream(req: StartDeckLinkRequest):
+async def start_decklink_output(req: StartDeckLinkRequest):
     """
-    Start DeckLink SDI output stream.
-
-    Mode 1 — FFmpeg Native (Recommended, FAST):
-      Kirim video_path → FFmpeg langsung decode & pipe ke engine
-      Zero browser overhead, penuh framerate hardware.
-
-    Mode 2 — WebSocket Push (Legacy fallback):
-      Frame dikirim dari browser WebGL readPixels via /api/decklink/ws
-      Lebih lambat tapi tetap tersedia untuk still frame / CDL preview.
+    Start DeckLink SDI output.
     """
-    bin_path = get_engine_binary()
-    if not os.path.exists(bin_path):
-        raise HTTPException(status_code=500, detail="DeckLink engine binary missing.")
-
     with state.lock:
-        # Stop sesi lama jika ada
-        _stop_all_procs()
-        time.sleep(0.1)
+        if state.is_streaming:
+            _stop_all_procs()
+            time.sleep(0.15)
 
-        # ── Tentukan mode dulu sebelum engine start ─────────────────────────────
-        # Engine flags TIDAK bisa diubah setelah process berjalan, jadi harus benar
-        # dari awal.
-        #
-        #   FFmpeg Native (video_path ada):
-        #     --noflip  → video file sudah top-down (bukan WebGL bottom-up)
-        #     --bgra    → FFmpeg output pix_fmt=bgra → engine cukup memcpy, skip R/B swap
-        #
-        #   WebSocket Push (tanpa video_path):
-        #     default   → engine flip karena WebGL readPixels menghasilkan bottom-up RGBA
-        #     (tidak ada --noflip, tidak ada --bgra)
+        bin_path = get_engine_binary()
+        if not os.path.exists(bin_path):
+            raise HTTPException(status_code=500, detail=f"DeckLink output engine binary not found: {bin_path}")
+
         is_ffmpeg_native = bool(req.video_path and os.path.exists(req.video_path))
 
         cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode]
@@ -609,7 +634,7 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
                 state.lut_path       = req.lut_path
                 state.lut_mix        = req.lut_mix
 
-                ffmpeg_cmd = _build_ffmpeg_cmd(req.video_path, req.display_mode, req)
+                ffmpeg_cmd = _build_ffmpeg_cmd(req.video_path, req.display_mode, req, single_frame=False)
                 logger.info(f"[DeckLink] FFmpeg native (bgra={req.bgra_native}): {' '.join(ffmpeg_cmd)}")
 
                 ffmpeg_proc = subprocess.Popen(
@@ -650,7 +675,9 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
 @router.post("/seek")
 async def decklink_seek(request: Request):
     """
-    Seek ke posisi baru. FFmpeg di-restart dari timestamp baru, CDL/LUT dipertahankan.
+    Seek ke posisi baru.
+    Jika sedang paused: render 1 frame instan dan hold di hardware.
+    Jika sedang playing: restart stream continuous dari timestamp baru.
     """
     body = await request.json()
     seek_time = float(body.get("time", 0))
@@ -662,14 +689,17 @@ async def decklink_seek(request: Request):
             return {"ok": False, "error": "Not in FFmpeg native mode"}
 
         state.last_known_time = seek_time
-        _restart_ffmpeg_only(seek_time)
-        return {"ok": True, "seek_time": seek_time}
+        if state.is_paused:
+            _send_single_frame_to_engine(seek_time)
+        else:
+            _restart_ffmpeg_only(seek_time)
+        return {"ok": True, "seek_time": seek_time, "is_paused": state.is_paused}
 
 
 @router.post("/pause")
 async def decklink_pause(request: Request):
     """
-    Pause: matikan FFmpeg. Engine tetap hidup dan hold last frame.
+    Pause: matikan FFmpeg. Engine tetap hidup dan hold last frame pada VSYNC hardware.
     """
     body = await request.json()
     current_time = float(body.get("time", state.last_known_time))
@@ -703,11 +733,12 @@ async def decklink_play(request: Request):
 
         state.loop = bool(body.get("loop", False))
 
-        if "cdl_slope" in body and body["cdl_slope"]:   state.cdl_slope  = body["cdl_slope"]
-        if "cdl_offset" in body and body["cdl_offset"]:  state.cdl_offset = body["cdl_offset"]
-        if "cdl_power" in body and body["cdl_power"]:   state.cdl_power  = body["cdl_power"]
-        if "lut_path" in body:                           state.lut_path   = body["lut_path"]
-        if "lut_mix" in body and body["lut_mix"] is not None: state.lut_mix = float(body["lut_mix"])
+        if "cdl_slope" in body and body["cdl_slope"]:           state.cdl_slope      = body["cdl_slope"]
+        if "cdl_offset" in body and body["cdl_offset"]:         state.cdl_offset     = body["cdl_offset"]
+        if "cdl_power" in body and body["cdl_power"]:           state.cdl_power      = body["cdl_power"]
+        if "cdl_saturation" in body and body["cdl_saturation"]: state.cdl_saturation = float(body["cdl_saturation"])
+        if "lut_path" in body:                                  state.lut_path       = body["lut_path"]
+        if "lut_mix" in body and body["lut_mix"] is not None:  state.lut_mix        = float(body["lut_mix"])
 
         if not state.video_path:
             return {"ok": False, "error": "No video file available for playback"}
@@ -722,8 +753,9 @@ async def decklink_play(request: Request):
 @router.post("/update_grade")
 async def decklink_update_grade(request: Request):
     """
-    Live Grade Sync: update CDL/LUT dan restart FFmpeg dengan filter baru.
-    Engine tetap hidup — tidak ada gap pada SDI output (max ~200ms blip saat restart).
+    Live Grade Sync: update CDL/LUT.
+    Jika sedang paused: render 1 frame instan dengan grade baru dan hold.
+    Jika sedang playing: hot-reload FFmpeg continuous stream.
     """
     body = await request.json()
 
@@ -742,21 +774,21 @@ async def decklink_update_grade(request: Request):
         if "lut_mix" in body:        state.lut_mix        = float(body["lut_mix"])
         if "time" in body:           state.last_known_time = float(body["time"])
 
-        # Jika sedang paused, jangan restart FFmpeg — hanya update state
         if state.is_paused:
-            logger.info("[DeckLink] Grade updated (paused — FFmpeg will use new grade on next play)")
-            return {"ok": True, "applied": False, "reason": "paused"}
-
-        # Restart FFmpeg dari posisi terakhir dengan grade baru
-        _restart_ffmpeg_only(state.last_known_time)
-        logger.info(f"[DeckLink] Grade hot-reloaded (FFmpeg restarted from t={state.last_known_time:.3f}s)")
-        return {"ok": True, "applied": True}
+            _send_single_frame_to_engine(state.last_known_time)
+            logger.info(f"[DeckLink] Grade updated for paused frame at t={state.last_known_time:.3f}s")
+            return {"ok": True, "applied": True, "mode": "paused_single_frame"}
+        else:
+            # Restart FFmpeg dari posisi terakhir dengan grade baru
+            _restart_ffmpeg_only(state.last_known_time)
+            logger.info(f"[DeckLink] Grade hot-reloaded (FFmpeg restarted from t={state.last_known_time:.3f}s)")
+            return {"ok": True, "applied": True, "mode": "playing_continuous"}
 
 @router.websocket("/ws")
 async def decklink_websocket_stream(websocket: WebSocket):
     """
-    Ultra-High-Throughput WebSocket handler: terima raw RGBA frame dari browser.
-    Menggunakan dedicated queue writer thread agar asyncio loop tidak pernah ter-block oleh pipe write OS.
+    Ultra-High-Throughput WebSocket handler: terima raw RGBA frame dari browser (WebSocket fallback mode).
+    Jika mode ffmpeg_native aktif, frame WebSocket diabaikan untuk mencegah pipe collision & upside down.
     """
     await websocket.accept()
     expected_size = 1920 * 1080 * 4
@@ -765,9 +797,9 @@ async def decklink_websocket_stream(websocket: WebSocket):
 
     # ── FPS Diagnostics ─────────────────────────────────────────────────────
     import time as _time
-    _diag_received  = 0   # frames received from browser
-    _diag_dropped   = 0   # frames dropped (queue full)
-    _diag_written   = 0   # frames written to engine stdin
+    _diag_received  = 0
+    _diag_dropped   = 0
+    _diag_written   = 0
     _diag_start     = _time.monotonic()
     _diag_last_log  = _diag_start
 
@@ -789,7 +821,6 @@ async def decklink_websocket_stream(websocket: WebSocket):
                     write_ms = (_time.monotonic() - t0) * 1000
                     _diag_written += 1
 
-                    # Log setiap 2 detik
                     now = _time.monotonic()
                     if now - _diag_last_log >= 2.0:
                         elapsed = now - _diag_start
@@ -811,6 +842,11 @@ async def decklink_websocket_stream(websocket: WebSocket):
         while True:
             data = await websocket.receive_bytes()
             _diag_received += 1
+            # Di mode ffmpeg_native, engine memakai --noflip --bgra.
+            # Jangan biarkan frame WebGL (bottom-up RGBA) masuk mengotori output atau membuat gambar terbalik.
+            if state.video_path:
+                continue
+
             if len(data) == expected_size and state.is_streaming and state.engine_proc:
                 if frame_q.full():
                     try:

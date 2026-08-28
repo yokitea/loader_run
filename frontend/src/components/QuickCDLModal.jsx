@@ -1939,6 +1939,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   // - Live Video Playback (forceSync=false): WebGL2 PBO Async DMA for 60fps/25fps silky smooth non-blocking playback
   const pushFrameToDeckLink = useCallback((forceSync = false) => {
     if (!deckLinkActive) return;
+    // IN FFMPEG NATIVE MODE: do NOT send raw WebGL frames over WebSocket!
+    // The C++ engine is running with --noflip --bgra for FFmpeg. WebGL produces bottom-up RGBA,
+    // which would appear upside down and corrupt the pipeline.
+    if (deckLinkModeRef.current === 'ffmpeg_native') return;
+
     const gl = glContextRef.current;
     if (!gl) return;
 
@@ -2395,8 +2400,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     video.currentTime = newTime;
     setCurrentTime(newTime);
 
-    if (deckLinkActive) {
-      fetch(`${API}/api/decklink/pause`, {
+    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+      fetch(`${API}/api/decklink/seek`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ time: newTime })
@@ -2410,7 +2415,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
-      if (deckLinkActive) pushFrameToDeckLink(true);
+      if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') pushFrameToDeckLink(true);
     }
   };
 
@@ -2429,14 +2434,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
       if (deckLinkActive) {
-        if (!video.paused) {
+        if (deckLinkModeRef.current === 'ffmpeg_native') {
           fetch(`${API}/api/decklink/seek`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ time: safeTime })
           }).catch(() => {});
         } else {
-          pushFrameToDeckLink(true);
+          if (!video.paused) {
+            fetch(`${API}/api/decklink/seek`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ time: safeTime })
+            }).catch(() => {});
+          } else {
+            pushFrameToDeckLink(true);
+          }
         }
       }
     }
@@ -2798,7 +2811,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           crossOrigin="anonymous"
           playsInline
           muted
-          loop={isLooping}
+          loop={false}
           onLoadedData={() => {
             setScopeTrigger(prev => prev + 1);
           }}
@@ -2821,15 +2834,37 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             setScopeTrigger(prev => prev + 1);
           }}
           onEnded={() => {
-            if (!isLooping) {
+            if (isLooping) {
+              const v = videoRef.current;
+              if (v) {
+                v.currentTime = 0;
+                v.play().catch(() => {});
+              }
+              if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+                fetch(`${API}/api/decklink/play`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    time: 0,
+                    video_path: videoPath,
+                    loop: isLooping,
+                    cdl_slope: slope,
+                    cdl_offset: offset,
+                    cdl_power: power,
+                    cdl_saturation: saturation,
+                    lut_path: (customLutEnabled && customLutPath) ? customLutPath : null,
+                    lut_mix: customLutMix,
+                  })
+                }).catch(() => {});
+              }
+            } else {
               setIsPlaying(false);
-              if (deckLinkActive) {
+              if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
                 fetch(`${API}/api/decklink/pause`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ time: 0 })
+                  body: JSON.stringify({ time: duration || 0 })
                 }).catch(() => {});
-                setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
               }
             }
           }}
