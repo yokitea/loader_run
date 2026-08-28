@@ -1,43 +1,73 @@
+"""
+DeckLink Manager — LoaderFlow Studio
+=====================================
+Pipeline yang BENAR untuk broadcast monitor output:
+
+  [Proxy .mov / .mp4]
+        │
+        ▼
+  [FFmpeg] ─→ rawvideo pipe (RGBA 1920×1080) ─→ [decklink_output_engine] ─→ [SDI out]
+
+Mengapa pendekatan sebelumnya salah:
+  - gl.readPixels() = GPU→CPU = 30-80ms per frame (terlalu lambat untuk 25fps)
+  - Mengirim 8.3MB via WebSocket + Python → STDIN menambah 3 hop latency
+  - Arsitektur ini BYPASS browser sepenuhnya — FFmpeg langsung baca file media
+"""
+
 import os
 import sys
 import json
+import shutil
 import subprocess
 import threading
+import time
 import logging
-import base64
-from typing import Optional, Dict, Any, List
-from fastapi import APIRouter, HTTPException, Body, Request, WebSocket, WebSocketDisconnect
+from typing import Optional
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
 logger = logging.getLogger("decklink")
 router = APIRouter(prefix="/api/decklink", tags=["decklink"])
 
-# Path to the compiled native binary
-ENGINE_BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "decklink", "decklink_output_engine")
+ENGINE_BIN = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "native", "decklink", "decklink_output_engine"
+)
 
 class StartDeckLinkRequest(BaseModel):
     device_index: int = 0
     display_mode: str = "1080p25"
+    # FFmpeg-native mode: langsung baca file ini dari disk
+    video_path: Optional[str] = None
+    # CDL parameters untuk live grade (optional — bila None, pass-through)
+    cdl_slope: Optional[list] = None   # [r, g, b]
+    cdl_offset: Optional[list] = None  # [r, g, b]
+    cdl_power: Optional[list] = None   # [r, g, b]
+    lut_path: Optional[str] = None
+    lut_mix: float = 1.0
+    loop: bool = True
+    start_time: float = 0.0
 
 class DeckLinkState:
     def __init__(self):
-        self.process: Optional[subprocess.Popen] = None
+        self.engine_proc: Optional[subprocess.Popen] = None
+        self.ffmpeg_proc: Optional[subprocess.Popen] = None
         self.active_device_index: Optional[int] = None
         self.active_mode: Optional[str] = None
         self.is_streaming: bool = False
         self.lock = threading.Lock()
-        self.last_frame_time: float = 0
+        self.video_path: Optional[str] = None
+        self.loop: bool = False
+        self._pipe_thread: Optional[threading.Thread] = None
 
 state = DeckLinkState()
 
 def get_engine_binary() -> str:
-    # 1. Check PyInstaller extracted directory (_MEIPASS)
     if hasattr(sys, '_MEIPASS'):
         cand = os.path.join(sys._MEIPASS, "native", "decklink", "decklink_output_engine")
         if os.path.exists(cand):
             return cand
-            
-    # 2. Check MacOS app bundle Resources/Frameworks/MacOS relative to sys.executable
+
     exe_dir = os.path.dirname(sys.executable)
     for sub in [
         os.path.join(exe_dir, "native", "decklink", "decklink_output_engine"),
@@ -46,14 +76,12 @@ def get_engine_binary() -> str:
     ]:
         if os.path.exists(sub):
             return os.path.abspath(sub)
-            
-    # 3. Check development repo directory
+
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     cand_dev = os.path.join(base_dir, "native", "decklink", "decklink_output_engine")
     if os.path.exists(cand_dev):
         return cand_dev
-        
-    # 4. Fallback compile on the fly in development if source exists
+
     native_dir = os.path.join(base_dir, "native", "decklink")
     if os.path.exists(native_dir) and os.path.exists(os.path.join(native_dir, "Makefile")):
         try:
@@ -62,8 +90,158 @@ def get_engine_binary() -> str:
                 return cand_dev
         except Exception as e:
             logger.error(f"Failed to auto-compile decklink engine: {e}")
-            
+
     return ENGINE_BIN
+
+def _get_ffmpeg() -> str:
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        return ffmpeg
+    for cand in ["/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/bin/ffmpeg"]:
+        if os.path.exists(cand):
+            return cand
+    return "ffmpeg"
+
+def _display_mode_to_fps(mode: str) -> str:
+    """Map display mode string ke ffmpeg framerate."""
+    mapping = {
+        "1080p2398": "24000/1001",
+        "1080p24": "24",
+        "1080p25": "25",
+        "1080p2997": "30000/1001",
+        "1080p30": "30",
+        "1080p50": "50",
+        "1080p5994": "60000/1001",
+        "1080p60": "60",
+    }
+    return mapping.get(mode, "25")
+
+def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequest) -> list:
+    """
+    Bangun command FFmpeg yang menghasilkan raw RGBA 1920×1080 ke stdout.
+    FFmpeg mengurus: decode → scale → fps → CDL grade → LUT → rawvideo output.
+    """
+    fps = _display_mode_to_fps(display_mode)
+    ffmpeg = _get_ffmpeg()
+
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning"]
+
+    # Mulai dari start_time jika ada
+    if req.start_time and req.start_time > 0:
+        cmd += ["-ss", str(req.start_time)]
+
+    cmd += ["-i", video_path]
+
+    # Loop jika diminta
+    if req.loop:
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning",
+               "-stream_loop", "-1",
+               "-i", video_path]
+        if req.start_time and req.start_time > 0:
+            cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning",
+                   "-stream_loop", "-1",
+                   "-ss", str(req.start_time),
+                   "-i", video_path]
+
+    # Build filtergraph
+    filters = []
+
+    # Scale ke 1920×1080, pad letterbox kalau perlu
+    filters.append("scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2")
+
+    # Framerate target
+    filters.append(f"fps={fps}")
+
+    # CDL grade jika ada (slope/offset/power)
+    if req.cdl_slope and req.cdl_offset and req.cdl_power:
+        rs, gs, bs = req.cdl_slope
+        ro, go, bo = req.cdl_offset
+        rp, gp, bp = req.cdl_power
+        filters.append(
+            f"colorchannelmixer={rs}:0:0:0:{ro}:"
+            f"0:{gs}:0:0:{go}:"
+            f"0:0:{bs}:0:{bo}"
+        )
+
+    # LUT jika ada
+    if req.lut_path and os.path.exists(req.lut_path):
+        lut_escaped = req.lut_path.replace("\\", "/").replace(":", "\\:")
+        if req.lut_mix and req.lut_mix < 1.0:
+            filters.append(f"split[orig][lutinput]")
+            filters.append(f"[lutinput]lut3d='{lut_escaped}'[graded]")
+            filters.append(f"[orig][graded]blend=all_expr='A*{1.0 - req.lut_mix}+B*{req.lut_mix}'")
+        else:
+            filters.append(f"lut3d='{lut_escaped}'")
+
+    filter_str = ",".join(filters)
+    cmd += ["-vf", filter_str]
+
+    # Output: raw RGBA ke stdout
+    cmd += [
+        "-f", "rawvideo",
+        "-pix_fmt", "rgba",
+        "-an",           # no audio
+        "pipe:1"
+    ]
+
+    return cmd
+
+def _stop_all_procs():
+    """Hentikan engine + ffmpeg secara paksa."""
+    for attr, name in [("engine_proc", "engine"), ("ffmpeg_proc", "ffmpeg")]:
+        proc = getattr(state, attr)
+        if proc:
+            try:
+                proc.stdin.close() if hasattr(proc, 'stdin') and proc.stdin else None
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            setattr(state, attr, None)
+            logger.info(f"[DeckLink] {name} stopped")
+
+    state.is_streaming = False
+    state.video_path = None
+
+def _pipe_ffmpeg_to_engine_thread():
+    """
+    Thread: pipe output FFmpeg (rawvideo RGBA) ke stdin engine.
+    Jalan terus sampai state.is_streaming = False.
+    """
+    chunk_size = 1024 * 64  # 64KB per read
+
+    while state.is_streaming:
+        ffmpeg = state.ffmpeg_proc
+        engine = state.engine_proc
+        if not ffmpeg or not engine:
+            time.sleep(0.05)
+            continue
+
+        try:
+            chunk = ffmpeg.stdout.read(chunk_size)
+            if not chunk:
+                # FFmpeg habis (video selesai, tidak loop)
+                logger.info("[DeckLink] FFmpeg stream ended")
+                # Tampilkan frame terakhir terus (hold) — jangan matikan engine
+                time.sleep(0.04)
+                continue
+
+            engine.stdin.write(chunk)
+            engine.stdin.flush()
+        except (BrokenPipeError, OSError) as e:
+            logger.warning(f"[DeckLink] Pipe error: {e}")
+            break
+        except Exception as e:
+            logger.error(f"[DeckLink] Pipe thread error: {e}")
+            break
+
+    logger.info("[DeckLink] Pipe thread exited")
 
 @router.get("/devices")
 async def get_decklink_devices():
@@ -76,7 +254,7 @@ async def get_decklink_devices():
         res = subprocess.run([bin_path, "--list"], capture_output=True, text=True, timeout=5)
         if res.returncode != 0:
             return {"ok": False, "error": res.stderr.strip() or "Failed to list devices", "devices": []}
-        
+
         devices = json.loads(res.stdout)
         return {
             "ok": True,
@@ -84,7 +262,8 @@ async def get_decklink_devices():
             "active_session": {
                 "is_streaming": state.is_streaming,
                 "device_index": state.active_device_index,
-                "display_mode": state.active_mode
+                "display_mode": state.active_mode,
+                "video_path": state.video_path,
             } if state.is_streaming else None
         }
     except Exception as e:
@@ -93,102 +272,194 @@ async def get_decklink_devices():
 
 @router.post("/start")
 async def start_decklink_stream(req: StartDeckLinkRequest):
-    """Start real-time SDI output stream on selected DeckLink card."""
+    """
+    Start DeckLink SDI output stream.
+
+    Mode 1 — FFmpeg Native (Recommended, FAST):
+      Kirim video_path → FFmpeg langsung decode & pipe ke engine
+      Zero browser overhead, penuh framerate hardware.
+
+    Mode 2 — WebSocket Push (Legacy fallback):
+      Frame dikirim dari browser WebGL readPixels via /api/decklink/ws
+      Lebih lambat tapi tetap tersedia untuk still frame / CDL preview.
+    """
     bin_path = get_engine_binary()
     if not os.path.exists(bin_path):
         raise HTTPException(status_code=500, detail="DeckLink engine binary missing.")
 
     with state.lock:
-        if state.is_streaming and state.process:
-            # Stop existing session first
-            try:
-                state.process.stdin.close()
-                state.process.terminate()
-                state.process.wait(timeout=2)
-            except Exception:
-                state.process.kill()
-            state.process = None
-            state.is_streaming = False
+        # Stop sesi lama jika ada
+        _stop_all_procs()
+        time.sleep(0.1)
 
-        cmd = [bin_path, "--stream", str(req.device_index), req.display_mode]
-        logger.info(f"Starting DeckLink engine: {' '.join(cmd)}")
+        # Jalankan engine
+        cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode]
+        logger.info(f"[DeckLink] Starting engine: {' '.join(cmd_engine)}")
 
         try:
-            proc = subprocess.Popen(
-                cmd,
+            engine_proc = subprocess.Popen(
+                cmd_engine,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 bufsize=0
             )
 
-            # Wait for READY signal
+            # Tunggu READY signal
             ready = False
             for _ in range(30):
-                line = proc.stdout.readline().decode('utf-8', errors='ignore').strip()
+                line = engine_proc.stdout.readline().decode('utf-8', errors='ignore').strip()
                 if "READY" in line:
                     ready = True
                     break
-                if proc.poll() is not None:
-                    err = proc.stderr.read().decode('utf-8', errors='ignore')
+                if engine_proc.poll() is not None:
+                    err = engine_proc.stderr.read().decode('utf-8', errors='ignore')
                     raise RuntimeError(f"DeckLink engine exited prematurely: {err}")
 
             if not ready:
-                proc.kill()
+                engine_proc.kill()
                 raise RuntimeError("DeckLink engine timed out waiting for READY.")
 
-            state.process = proc
+            state.engine_proc = engine_proc
             state.active_device_index = req.device_index
             state.active_mode = req.display_mode
             state.is_streaming = True
 
-            return {
-                "ok": True,
-                "status": "active",
-                "device_index": req.device_index,
-                "display_mode": req.display_mode
-            }
+            # Mode FFmpeg Native — jalankan FFmpeg dan pipe ke engine
+            if req.video_path and os.path.exists(req.video_path):
+                state.video_path = req.video_path
+                state.loop = req.loop
+
+                ffmpeg_cmd = _build_ffmpeg_cmd(req.video_path, req.display_mode, req)
+                logger.info(f"[DeckLink] FFmpeg native: {' '.join(ffmpeg_cmd)}")
+
+                ffmpeg_proc = subprocess.Popen(
+                    ffmpeg_cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    bufsize=0
+                )
+                state.ffmpeg_proc = ffmpeg_proc
+
+                # Mulai thread pipe
+                pipe_thread = threading.Thread(
+                    target=_pipe_ffmpeg_to_engine_thread,
+                    daemon=True,
+                    name="decklink-pipe"
+                )
+                pipe_thread.start()
+                state._pipe_thread = pipe_thread
+
+                return {
+                    "ok": True,
+                    "status": "active",
+                    "mode": "ffmpeg_native",
+                    "device_index": req.device_index,
+                    "display_mode": req.display_mode,
+                    "video_path": req.video_path,
+                    "fps": _display_mode_to_fps(req.display_mode)
+                }
+            else:
+                # Mode WebSocket Push — engine siap, browser kirim frame via /ws
+                return {
+                    "ok": True,
+                    "status": "active",
+                    "mode": "websocket_push",
+                    "device_index": req.device_index,
+                    "display_mode": req.display_mode
+                }
+
         except Exception as e:
             logger.exception("Failed to start DeckLink output")
+            _stop_all_procs()
             raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/seek")
+async def decklink_seek(request: Request):
+    """
+    Seek ke posisi baru: restart FFmpeg dari waktu tertentu.
+    Hanya berfungsi pada mode FFmpeg native.
+    """
+    body = await request.json()
+    seek_time = float(body.get("time", 0))
+
+    with state.lock:
+        if not state.is_streaming or not state.engine_proc:
+            return {"ok": False, "error": "Not streaming"}
+        if not state.video_path:
+            return {"ok": False, "error": "Not in FFmpeg native mode"}
+
+        # Hentikan FFmpeg lama
+        if state.ffmpeg_proc:
+            try:
+                state.ffmpeg_proc.terminate()
+                state.ffmpeg_proc.wait(timeout=1)
+            except Exception:
+                try: state.ffmpeg_proc.kill()
+                except: pass
+            state.ffmpeg_proc = None
+
+        # Buat StartDeckLinkRequest minimal untuk rebuild command
+        req = StartDeckLinkRequest(
+            device_index=state.active_device_index or 0,
+            display_mode=state.active_mode or "1080p25",
+            video_path=state.video_path,
+            loop=state.loop,
+            start_time=seek_time
+        )
+        ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req)
+
+        ffmpeg_proc = subprocess.Popen(
+            ffmpeg_cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0
+        )
+        state.ffmpeg_proc = ffmpeg_proc
+
+        # Restart pipe thread
+        pipe_thread = threading.Thread(
+            target=_pipe_ffmpeg_to_engine_thread,
+            daemon=True,
+            name="decklink-pipe"
+        )
+        pipe_thread.start()
+        state._pipe_thread = pipe_thread
+
+        return {"ok": True, "seek_time": seek_time}
 
 @router.websocket("/ws")
 async def decklink_websocket_stream(websocket: WebSocket):
-    """Zero-overhead WebSocket binary stream for 60/25/24 FPS smooth DeckLink SDI playback."""
+    """
+    WebSocket fallback: terima raw RGBA frame dari browser (still/CDL preview mode).
+    Digunakan saat mode WebSocket Push (tidak ada video_path).
+    """
     await websocket.accept()
     expected_size = 1920 * 1080 * 4
     try:
         while True:
             data = await websocket.receive_bytes()
-            if len(data) == expected_size and state.is_streaming and state.process and state.process.stdin:
-                state.process.stdin.write(data)
-                state.process.stdin.flush()
+            engine = state.engine_proc
+            if len(data) == expected_size and state.is_streaming and engine and engine.stdin:
+                engine.stdin.write(data)
+                engine.stdin.flush()
     except (WebSocketDisconnect, Exception):
         pass
 
 @router.post("/push_frame")
 async def push_decklink_frame(request: Request):
-    """Push raw 1920x1080 RGBA binary pixel buffer to active DeckLink SDI output."""
-    if not state.is_streaming or not state.process or not state.process.stdin:
+    """HTTP POST fallback untuk still frame push (CDL grade preview)."""
+    engine = state.engine_proc
+    if not state.is_streaming or not engine or not engine.stdin:
         return {"ok": False, "error": "DeckLink SDI output is not running"}
 
     try:
         body = await request.body()
-        expected_size = 1920 * 1080 * 4  # 8,294,400 bytes for 1080p RGBA
-        
-        if len(body) != expected_size:
-            # Maybe sent as JSON base64
-            if body.startswith(b'{'):
-                data = json.loads(body.decode('utf-8'))
-                if "data" in data:
-                    raw_b64 = data["data"]
-                    if "," in raw_b64:
-                        raw_b64 = raw_b64.split(",", 1)[1]
-                    body = base64.b64decode(raw_b64)
+        expected_size = 1920 * 1080 * 4
 
         if len(body) == expected_size:
-            state.process.stdin.write(body)
-            state.process.stdin.flush()
+            engine.stdin.write(body)
+            engine.stdin.flush()
             return {"ok": True}
         else:
             return {"ok": False, "error": f"Invalid frame size: {len(body)} (expected {expected_size})"}
@@ -200,22 +471,9 @@ async def push_decklink_frame(request: Request):
 async def stop_decklink_stream():
     """Stop active DeckLink SDI output session and release hardware port."""
     with state.lock:
-        if state.process:
-            try:
-                state.process.stdin.close()
-                state.process.terminate()
-                state.process.wait(timeout=2)
-            except Exception:
-                try:
-                    state.process.kill()
-                except:
-                    pass
-            state.process = None
-
-        state.is_streaming = False
+        _stop_all_procs()
         state.active_device_index = None
         state.active_mode = None
-
         return {"ok": True, "status": "stopped"}
 
 @router.get("/status")
@@ -225,5 +483,7 @@ async def get_decklink_status():
         "ok": True,
         "is_streaming": state.is_streaming,
         "device_index": state.active_device_index,
-        "display_mode": state.active_mode
+        "display_mode": state.active_mode,
+        "video_path": state.video_path,
+        "mode": "ffmpeg_native" if state.ffmpeg_proc else ("websocket_push" if state.is_streaming else "idle")
     }

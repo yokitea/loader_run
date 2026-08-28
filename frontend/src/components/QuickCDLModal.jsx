@@ -1936,22 +1936,55 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
     } else {
       try {
+        const video = videoRef.current;
+        const currentVideoPath = getVideoPath();
+
+        // Build payload — kirim video_path agar FFmpeg native decode langsung dari disk
+        const payload = {
+          device_index: selectedDeckLinkIndex,
+          display_mode: selectedDeckLinkMode,
+          loop: true,
+          start_time: video ? video.currentTime : 0.0,
+        };
+
+        // FFmpeg native mode: ada proxy/video path
+        if (currentVideoPath) {
+          payload.video_path = currentVideoPath;
+
+          // Kirim CDL parameters ke FFmpeg filter chain
+          if (slope && (slope[0] !== 1 || slope[1] !== 1 || slope[2] !== 1)) {
+            payload.cdl_slope = slope;
+          }
+          if (offset && (offset[0] !== 0 || offset[1] !== 0 || offset[2] !== 0)) {
+            payload.cdl_offset = offset;
+          }
+          if (power && (power[0] !== 1 || power[1] !== 1 || power[2] !== 1)) {
+            payload.cdl_power = power;
+          }
+          if (customLutEnabled && customLutSize > 1) {
+            // Ambil LUT path dari state
+            payload.lut_mix = customLutMix;
+          }
+        }
+
         const res = await fetch(`${API}/api/decklink/start`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            device_index: selectedDeckLinkIndex,
-            display_mode: selectedDeckLinkMode
-          })
+          body: JSON.stringify(payload)
         });
         const data = await res.json();
         if (data.ok) {
           setDeckLinkActive(true);
           const dev = deckLinkDevices.find(d => d.index === selectedDeckLinkIndex);
-          setPlaybackToast(`📺 DeckLink SDI LIVE: ${dev?.name || 'Port ' + selectedDeckLinkIndex} • ${selectedDeckLinkMode}`);
-          setTimeout(() => {
-            pushFrameToDeckLink();
-          }, 100);
+          const modeLabel = data.mode === 'ffmpeg_native' ? '🎬 FFmpeg Native' : '🔌 WebSocket Push';
+          setPlaybackToast(`📺 DeckLink SDI LIVE: ${dev?.name || 'Port ' + selectedDeckLinkIndex} • ${selectedDeckLinkMode} • ${modeLabel}`);
+
+          // Jika WebSocket Push mode (tidak ada video_path), kirim still frame sekali untuk preview
+          if (data.mode !== 'ffmpeg_native') {
+            setTimeout(() => {
+              pushFrameToDeckLink();
+            }, 100);
+          }
         } else {
           setPlaybackToast(`❌ Failed to start SDI: ${data.detail || data.error}`);
         }
@@ -1959,8 +1992,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         setPlaybackToast(`❌ DeckLink start error: ${e.message}`);
       } finally {
         setDeckLinkLoading(false);
-        setTimeout(() => setPlaybackToast(null), 3000);
+        setTimeout(() => setPlaybackToast(null), 4000);
       }
+    }
+  };
+
+  // Saat video play/pause/seek di browser, sync posisi ke DeckLink FFmpeg backend
+  const syncDeckLinkPosition = async (time) => {
+    if (!deckLinkActive) return;
+    try {
+      await fetch(`${API}/api/decklink/seek`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ time })
+      });
+    } catch (e) {
+      // silent
     }
   };
 
@@ -2021,9 +2068,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
-    // Push to DeckLink SDI output if active
+    // Push CDL preview ke DeckLink HANYA jika mode WebSocket Push (tidak ada FFmpeg native)
+    // Pada FFmpeg native mode, frame sudah dikontrol langsung oleh FFmpeg di backend
     if (deckLinkActive) {
-      pushFrameToDeckLink();
+      const ws = deckLinkWsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        // Hanya kirim jika video paused atau tidak ada video (still/CDL preview)
+        const video = videoRef.current;
+        if (!video || video.paused) {
+          pushFrameToDeckLink();
+        }
+      }
     }
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, deckLinkActive, pushFrameToDeckLink]);
 
