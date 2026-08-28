@@ -1290,6 +1290,19 @@ function PrimarySlider({ label, value, min, max, step, defaultValue = 0, unit = 
 }
 
 export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
+
+  // ─── Close handler: stop DeckLink engine sebelum tutup modal ───
+  const handleClose = useCallback(async () => {
+    // Jika DeckLink sedang aktif, stop engine dulu agar broadcast monitor tidak freeze
+    try {
+      const status = await fetch(`${API}/api/decklink/status`).then(r => r.json()).catch(() => null);
+      if (status?.is_streaming) {
+        await fetch(`${API}/api/decklink/stop`, { method: 'POST' }).catch(() => {});
+      }
+    } catch (e) { /* silent */ }
+    onClose();
+  }, [onClose]);
+
   // ─── View mode: 'lut1' | 'log' | 'false_color' | 'zebra' | 'blue_only' | 'mono' ───
   const [viewMode, setViewMode] = useState('lut1');
   const [bypass, setBypass] = useState(false);
@@ -1899,16 +1912,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     try {
       const width = 1920;
       const height = 1080;
+      const FRAME_BYTES = width * height * 4;
+
       if (!deckLinkBufferRef.current) {
-        deckLinkBufferRef.current = new Uint8Array(width * height * 4);
+        deckLinkBufferRef.current = new Uint8Array(FRAME_BYTES);
       }
       const pixelBuffer = deckLinkBufferRef.current;
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixelBuffer);
 
       const ws = deckLinkWsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
+        // DROP frame jika WebSocket buffer sudah penuh — cegah lag queue buildup
+        // Max 2 frame worth of data in flight (2 x 8.3MB = 16.6MB)
+        if (ws.bufferedAmount > FRAME_BYTES * 2) {
+          return; // skip frame ini, jangan tambah ke antrian
+        }
         ws.send(pixelBuffer.buffer);
       } else if (!isDeckLinkPushingRef.current) {
+        // Fallback HTTP POST jika WebSocket belum tersambung
         isDeckLinkPushingRef.current = true;
         fetch(`${API}/api/decklink/push_frame`, {
           method: 'POST',
@@ -2295,7 +2316,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         return;
       }
       if (e.key === 'Escape') {
-        onClose();
+        handleClose();
       } else if (e.key === ' ' || e.code === 'Space') {
         e.preventDefault();
         togglePlayPause();
@@ -3093,7 +3114,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             {bypass ? '👁️ UN-BYPASS' : '🚫 BYPASS [B]'}
           </button>
           <button
-            onClick={onClose}
+            onClick={handleClose}
             style={{
               padding: '0.4rem 0.8rem',
               fontSize: '0.9rem',
