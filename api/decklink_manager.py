@@ -52,6 +52,8 @@ class StartDeckLinkRequest(BaseModel):
     lut_mix: float = 1.0
     loop: bool = True
     start_time: float = 0.0
+    # FFmpeg native mode — output BGRA langsung (skip R/B swap di engine, ~10x lebih cepat)
+    bgra_native: bool = True
 
 class DeckLinkState:
     def __init__(self):
@@ -76,6 +78,8 @@ class DeckLinkState:
         self.lut_path: Optional[str] = None
         self.lut_mix: float = 1.0
         self.last_known_time: float = 0.0
+        # Mode flag — True = FFmpeg output bgra pix_fmt (engine pakai memcpy, lebih cepat)
+        self.bgra_native: bool = True
 
 state = DeckLinkState()
 
@@ -146,8 +150,15 @@ def _display_mode_to_fps(mode: str) -> str:
 
 def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequest) -> list:
     """
-    Bangun command FFmpeg yang menghasilkan raw RGBA 1920×1080 ke stdout.
-    FFmpeg mengurus: decode → scale → fps → CDL grade → LUT → rawvideo output.
+    Bangun command FFmpeg yang menghasilkan raw BGRA 1920×1080 ke stdout.
+
+    KEY CHANGES vs versi lama:
+      - Hapus -re: FFmpeg decode secepat mungkin, bukan rate-lock software.
+        Quad-buffer (4 frame) di engine + DisplayVideoFrameSync hardware VSYNC
+        sudah menjadi natural throttle — jauh lebih smooth dari software clock.
+      - Hapus vflip: Di FFmpeg native mode tidak ada WebGL (sudah top-down).
+        Engine dipanggil dengan --noflip sehingga tidak ada double-flip.
+      - pix_fmt bgra: Engine tinggal memcpy baris tanpa R/B swap — ~10x lebih cepat.
     """
     fps = _display_mode_to_fps(display_mode)
     ffmpeg = _get_ffmpeg()
@@ -158,8 +169,9 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     if req.start_time and req.start_time > 0:
         cmd += ["-ss", f"{req.start_time:.3f}", "-accurate_seek"]
 
-    # Rate-lock to native frame rate of the clip (Realtime cadence sync with GUI)
-    cmd += ["-re"]
+    # TIDAK ada -re — biarkan FFmpeg decode ahead ke quad-buffer.
+    # DisplayVideoFrameSync() di engine sudah lock ke hardware VSYNC —
+    # itulah jam yang mengatur laju output, bukan software clock.
 
     # Hardware acceleration di macOS (VideoToolbox)
     if sys.platform == "darwin":
@@ -173,10 +185,10 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     # Build filtergraph
     filters = []
 
-    # Scale ke 1920×1080 dengan standard BT.709 aspect ratio + vflip agar match WebGL still orientation
-    filters.append("scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,vflip")
+    # Scale ke 1920×1080 (NO vflip — video source sudah top-down, engine pakai --noflip)
+    filters.append("scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black")
 
-    # Framerate target
+    # Framerate target — letakkan setelah scale untuk efisiensi
     filters.append(f"fps={fps}")
 
     # CDL slope (gain) jika berbeda dari 1.0
@@ -204,10 +216,12 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     filter_str = ",".join(filters)
     cmd += ["-vf", filter_str]
 
-    # Output: raw RGBA ke stdout
+    # Output: BGRA raw ke stdout — engine skip R/B swap, langsung memcpy ke DeckLink frame
+    bgra = getattr(req, 'bgra_native', True)
+    pix_fmt = "bgra" if bgra else "rgba"
     cmd += [
         "-f", "rawvideo",
-        "-pix_fmt", "rgba",
+        "-pix_fmt", pix_fmt,
         "-an",           # no audio
         "pipe:1"
     ]
@@ -331,6 +345,7 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
         cdl_power=state.cdl_power,
         lut_path=state.lut_path,
         lut_mix=state.lut_mix,
+        bgra_native=state.bgra_native,
     )
 
     ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req)
@@ -340,7 +355,7 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
         ffmpeg_cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        bufsize=0
+        bufsize=8*1024*1024  # 8 MB pipe buffer
     )
     state.ffmpeg_proc = ffmpeg_proc
     state.is_paused = False
@@ -421,8 +436,9 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
         _stop_all_procs()
         time.sleep(0.1)
 
-        # Jalankan engine dengan default flip (bottom-up WebGL -> top-down broadcast scanlines)
-        cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode]
+        # Jalankan engine dengan --noflip --bgra (FFmpeg native mode = top-down + bgra pix_fmt)
+        # WebSocket Push mode masih butuh flip (WebGL bottom-up) — tapi FFmpeg native tidak.
+        cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode, "--noflip", "--bgra"]
         logger.info(f"[DeckLink] Starting engine: {' '.join(cmd_engine)}")
 
         try:
@@ -458,15 +474,16 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
             if req.video_path and os.path.exists(req.video_path):
                 state.video_path = req.video_path
                 state.loop = req.loop
+                state.bgra_native = req.bgra_native
 
                 ffmpeg_cmd = _build_ffmpeg_cmd(req.video_path, req.display_mode, req)
-                logger.info(f"[DeckLink] FFmpeg native: {' '.join(ffmpeg_cmd)}")
+                logger.info(f"[DeckLink] FFmpeg native (bgra={req.bgra_native}): {' '.join(ffmpeg_cmd)}")
 
                 ffmpeg_proc = subprocess.Popen(
                     ffmpeg_cmd,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    bufsize=0
+                    bufsize=8*1024*1024  # 8 MB pipe buffer
                 )
                 state.ffmpeg_proc = ffmpeg_proc
                 _start_pipe_thread(ffmpeg_proc)
