@@ -26,6 +26,7 @@ import threading
 import time
 import logging
 import asyncio
+import queue
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
@@ -602,27 +603,52 @@ async def decklink_update_grade(request: Request):
 @router.websocket("/ws")
 async def decklink_websocket_stream(websocket: WebSocket):
     """
-    WebSocket handler: terima raw RGBA frame dari browser (WebGL canvas push mode).
-    Frame rate dibatasi sesuai active_mode engine agar tidak flood stdin.
+    Ultra-High-Throughput WebSocket handler: terima raw RGBA frame dari browser.
+    Menggunakan dedicated queue writer thread agar asyncio loop tidak pernah ter-block oleh pipe write OS.
     """
     await websocket.accept()
     expected_size = 1920 * 1080 * 4
+    frame_q = queue.Queue(maxsize=3)
+    stop_event = threading.Event()
+
+    def _writer_thread():
+        while not stop_event.is_set():
+            try:
+                data = frame_q.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if data is None:
+                break
+            engine = state.engine_proc
+            if engine and engine.stdin:
+                try:
+                    engine.stdin.write(data)
+                    engine.stdin.flush()
+                except (BrokenPipeError, OSError):
+                    break
+
+    t = threading.Thread(target=_writer_thread, daemon=True, name="decklink-ws-writer")
+    t.start()
 
     try:
         while True:
             data = await websocket.receive_bytes()
-            engine = state.engine_proc
-            if not (len(data) == expected_size and state.is_streaming and engine and engine.stdin):
-                continue
-
-            # Direct synchronous pipe write (C++ engine consumes in <0.3ms without thread pool overhead)
-            try:
-                engine.stdin.write(data)
-                engine.stdin.flush()
-            except (BrokenPipeError, OSError):
-                break
+            if len(data) == expected_size and state.is_streaming and state.engine_proc:
+                if frame_q.full():
+                    try:
+                        frame_q.get_nowait()
+                    except queue.Empty:
+                        pass
+                frame_q.put_nowait(data)
     except (WebSocketDisconnect, Exception):
         pass
+    finally:
+        stop_event.set()
+        try:
+            frame_q.put_nowait(None)
+        except Exception:
+            pass
+        t.join(timeout=0.5)
 
 @router.post("/push_frame")
 async def push_decklink_frame(request: Request):

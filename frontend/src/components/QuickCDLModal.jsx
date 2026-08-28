@@ -3383,10 +3383,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               )}
             </div>
 
-            {/* Top-Right: Video Canvas FPS Indicator */}
+            {/* Bottom-Right: Video Canvas FPS Indicator (non-overlapping) */}
             <div style={{
               position: 'absolute',
-              top: '1.25rem',
+              bottom: '1.25rem',
               right: '1.25rem',
               background: 'rgba(18, 21, 27, 0.85)',
               border: '1px solid rgba(255,255,255,0.1)',
