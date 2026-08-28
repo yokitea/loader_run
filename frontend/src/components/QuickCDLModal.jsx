@@ -1941,6 +1941,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const ws = deckLinkWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
+    // Strict flow control during playback: max 2 frames in flight to prevent lag accumulation
+    if (!forceSync && deckLinkInFlightRef.current >= 2) return;
+
     const FRAME_BYTES = 1920 * 1080 * 4;
 
     // Mode 1: Still frame / Force Sync (for instant still on modal open & slider changes)
@@ -1950,6 +1953,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
       const pixelBuffer = deckLinkBufferRef.current;
       gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, pixelBuffer);
+      deckLinkInFlightRef.current++;
       ws.send(pixelBuffer.buffer);
       return;
     }
@@ -1985,6 +1989,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, TARGET_BUF);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
 
+      deckLinkInFlightRef.current++;
       ws.send(TARGET_BUF.buffer);
     }
     pboReadyRef.current = true;
@@ -2697,7 +2702,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             setScopeTrigger(prev => prev + 1);
           }}
           onEnded={() => { if (!isLooping) setIsPlaying(false); }}
-          style={{ display: 'none' }}
+          style={{
+            position: 'fixed',
+            top: '-9999px',
+            left: '-9999px',
+            width: '320px',
+            height: '180px',
+            opacity: 0.001,
+            pointerEvents: 'none',
+            zIndex: -9999
+          }}
         />
       )}
 
