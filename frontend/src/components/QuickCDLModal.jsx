@@ -1391,6 +1391,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const deckLinkWsRef = useRef(null);
   const deckLinkBuffer0Ref = useRef(null);
   const deckLinkBuffer1Ref = useRef(null);
+  const rawPboBufferRef = useRef(null);
   const deckLinkInFlightRef = useRef(0); // Track un-ACKed frames
   // WebGL2 PBO refs for async GPU→CPU readback (non-blocking)
   const pbo0Ref = useRef(null);
@@ -1977,8 +1978,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       // Baca frame SEBELUMNYA dari READ_PBO (sudah siap — 1 frame latency)
       if (pboReadyRef.current && TARGET_BUF) {
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, READ_PBO);
-        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, TARGET_BUF);
+        if (!rawPboBufferRef.current) {
+          rawPboBufferRef.current = new Uint8Array(FRAME_BYTES);
+        }
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, rawPboBufferRef.current);
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+
+        // Flip vertically (bottom-up WebGL -> top-down broadcast)
+        const rowBytes = 1920 * 4;
+        const src = rawPboBufferRef.current;
+        const dst = TARGET_BUF;
+        for (let y = 0; y < 1080; y++) {
+          dst.set(src.subarray((1079 - y) * rowBytes, (1080 - y) * rowBytes), y * rowBytes);
+        }
+
         deckLinkInFlightRef.current++;
         ws.send(TARGET_BUF.buffer);
       }
@@ -1987,10 +2000,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
 
     // ─── WebGL1 fallback: synchronous readPixels ───
-    if (!deckLinkBuffer0Ref.current) {
-      deckLinkBuffer0Ref.current = new Uint8Array(FRAME_BYTES);
+    if (!rawPboBufferRef.current) rawPboBufferRef.current = new Uint8Array(FRAME_BYTES);
+    if (!deckLinkBuffer0Ref.current) deckLinkBuffer0Ref.current = new Uint8Array(FRAME_BYTES);
+    gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, rawPboBufferRef.current);
+    const rowBytes = 1920 * 4;
+    const src = rawPboBufferRef.current;
+    const dst = deckLinkBuffer0Ref.current;
+    for (let y = 0; y < 1080; y++) {
+      dst.set(src.subarray((1079 - y) * rowBytes, (1080 - y) * rowBytes), y * rowBytes);
     }
-    gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, deckLinkBuffer0Ref.current);
     deckLinkInFlightRef.current++;
     ws.send(deckLinkBuffer0Ref.current.buffer);
   }, [deckLinkActive]);

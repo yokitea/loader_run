@@ -175,15 +175,17 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     # Framerate target
     filters.append(f"fps={fps}")
 
-    # CDL grade jika ada (slope/offset/power)
-    if req.cdl_slope and req.cdl_offset and req.cdl_power:
+    # CDL slope (gain) jika berbeda dari 1.0
+    if req.cdl_slope:
         rs, gs, bs = req.cdl_slope
+        if abs(rs - 1.0) > 0.001 or abs(gs - 1.0) > 0.001 or abs(bs - 1.0) > 0.001:
+            filters.append(f"colorchannelmixer=rr={rs:.4f}:gg={gs:.4f}:bb={bs:.4f}")
+
+    # CDL offset (lift) jika berbeda dari 0.0
+    if req.cdl_offset:
         ro, go, bo = req.cdl_offset
-        filters.append(
-            f"colorchannelmixer={rs}:0:0:0:{ro}:"
-            f"0:{gs}:0:0:{go}:"
-            f"0:0:{bs}:0:{bo}"
-        )
+        if abs(ro) > 0.001 or abs(go) > 0.001 or abs(bo) > 0.001:
+            filters.append(f"lutrgb=r='clip(val+({ro:.4f}*255),0,255)':g='clip(val+({go:.4f}*255),0,255)':b='clip(val+({bo:.4f}*255),0,255)'")
 
     # LUT jika ada
     if req.lut_path and os.path.exists(req.lut_path):
@@ -423,13 +425,8 @@ async def start_decklink_stream(req: StartDeckLinkRequest):
         _stop_all_procs()
         time.sleep(0.1)
 
-        # Jalankan engine
-        # WebSocket push mode (Live Grade): WebGL readPixels bottom-to-top, engine PERLU flip
-        # FFmpeg native mode: FFmpeg output top-to-bottom, engine pakai --noflip
-        use_noflip = bool(req.video_path and os.path.exists(req.video_path))
-        cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode]
-        if use_noflip:
-            cmd_engine.append("--noflip")
+        # Jalankan engine dengan --noflip (standard top-to-bottom video scan lines)
+        cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode, "--noflip"]
         logger.info(f"[DeckLink] Starting engine: {' '.join(cmd_engine)}")
 
         try:
