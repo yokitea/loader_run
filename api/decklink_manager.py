@@ -537,36 +537,37 @@ def _stop_all_procs():
 # ─── REST / WebSocket API ───────────────────────────────────────────────────
 
 @router.get("/devices")
-def list_decklink_devices():
-    """Deteksi semua card Blackmagic DeckLink / UltraStudio."""
-    raw_devices = _probe_decklink_devices()
-    result = []
-    for d in raw_devices:
-        sub_modes = []
-        for sm in d.get("supported_modes", []):
-            label = DISPLAY_MODES.get(sm, sm)
-            sub_modes.append({"mode_id": sm, "label": label})
+async def get_decklink_devices():
+    """Enumerate all connected Blackmagic DeckLink devices."""
+    bin_path = get_engine_binary()
+    if not os.path.exists(bin_path):
+        return {"ok": False, "error": "DeckLink engine binary not compiled.", "devices": []}
 
+    try:
+        res = subprocess.run([bin_path, "--list"], capture_output=True, text=True, timeout=5)
+        if res.returncode != 0:
+            return {"ok": False, "error": res.stderr.strip() or "Failed to list devices", "devices": []}
+
+        devices = json.loads(res.stdout)
         active_session = None
-        if state.is_streaming and state.active_device_index == d["index"]:
+        if state.is_streaming and state.active_device_index is not None:
             active_session = {
+                "is_streaming": state.is_streaming,
+                "device_index": state.active_device_index,
                 "display_mode": state.active_mode,
-                "display_mode_label": DISPLAY_MODES.get(state.active_mode, state.active_mode),
-                "is_paused": state.is_paused,
                 "video_path": state.video_path,
+                "is_paused": state.is_paused,
                 "fps": _display_mode_to_fps(state.active_mode) if state.active_mode else "25",
                 "bgra_native": state.bgra_native
             }
-
-        result.append({
-            "index": d["index"],
-            "name": d["name"],
-            "model_name": d.get("model_name", d["name"]),
-            "supported_modes": sub_modes,
+        return {
+            "ok": True,
+            "devices": devices,
             "active_session": active_session
-        })
-
-    return {"devices": result, "count": len(result)}
+        }
+    except Exception as e:
+        logger.exception("Error listing DeckLink devices")
+        return {"ok": False, "error": str(e), "devices": []}
 
 
 @router.post("/start")
