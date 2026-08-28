@@ -3351,12 +3351,12 @@ function App() {
         <div className="sidebar" style={{ width: `${sidebarWidth}px`, minWidth: `${sidebarWidth}px`, maxWidth: `${sidebarWidth}px`, flexShrink: 0 }}>
         <div 
           className="sidebar-header" 
-          onClick={cycleTheme}
-          title="Click to cycle Console Theme (Pro Slate Grey / Cinema Dark / OLED / Tactical)"
-          style={{ padding: '1.75rem 1.5rem 1.25rem', borderBottom: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', cursor: 'pointer' }}
+          onClick={systemEdition?.is_studio ? cycleTheme : undefined}
+          title={systemEdition?.is_studio ? 'Click to cycle Console Theme (Pro Slate Grey / Cinema Dark / OLED / Tactical)' : 'LoaderFlow Pro'}
+          style={{ padding: '1.75rem 1.5rem 1.25rem', borderBottom: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', cursor: systemEdition?.is_studio ? 'pointer' : 'default' }}
         >
-          <img src="/logo_full.png" alt="LoaderFlow Studio Suite" style={{ width: '78px', height: 'auto', pointerEvents: 'none' }} />
-          <div className={systemEdition?.is_studio ? 'badge-studio' : 'badge-pro'} title="Click to cycle theme">
+          <img src="/logo_full.png" alt="LoaderFlow" style={{ width: '78px', height: 'auto', pointerEvents: 'none' }} />
+          <div className={systemEdition?.is_studio ? 'badge-studio' : 'badge-pro'} title={systemEdition?.is_studio ? 'Click to cycle theme' : 'PRO EDITION'}>
             <span className="badge-studio-pulse"></span>
             {systemEdition?.is_studio ? 'STUDIO EDITION' : 'PRO EDITION'}
           </div>
@@ -5573,9 +5573,9 @@ function App() {
                           </div>
                         ) : getClipThumbnailUrl(clip) ? (
                           <div 
-                            style={{ position: 'relative', cursor: 'pointer', overflow: 'hidden', borderRadius: '4px' }}
-                            onClick={() => setColorInspectorClip(clip)}
-                            title="Click thumbnail to open Exposure, Scopes & CDL Inspector"
+                            style={{ position: 'relative', cursor: systemEdition?.is_studio ? 'pointer' : 'default', overflow: 'hidden', borderRadius: '4px' }}
+                            onClick={systemEdition?.is_studio ? () => setColorInspectorClip(clip) : undefined}
+                            title={systemEdition?.is_studio ? 'Click thumbnail to open Exposure, Scopes & CDL Inspector' : 'Live Grade Inspector — Studio Edition only'}
                           >
                             <img 
                               src={getClipThumbnailUrl(clip)} 
@@ -6296,9 +6296,9 @@ function App() {
                       </div>
                     ) : getClipThumbnailUrl(clip) ? (
                       <div 
-                        style={{ position: 'relative', cursor: 'pointer', overflow: 'hidden', borderRadius: '4px' }}
-                        onClick={() => setColorInspectorClip(clip)}
-                        title="Click thumbnail to open Exposure, Scopes & CDL Inspector"
+                        style={{ position: 'relative', cursor: systemEdition?.is_studio ? 'pointer' : 'default', overflow: 'hidden', borderRadius: '4px' }}
+                        onClick={systemEdition?.is_studio ? () => setColorInspectorClip(clip) : undefined}
+                        title={systemEdition?.is_studio ? 'Click thumbnail to open Exposure, Scopes & CDL Inspector' : 'Live Grade Inspector — Studio Edition only'}
                       >
                         <img 
                           src={getClipThumbnailUrl(clip)} 
@@ -7144,10 +7144,10 @@ function App() {
           </div>
         </div>
       )}
-      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} lang={lang} toggleLanguage={toggleLanguage} destDir={destDir} currentTheme={currentTheme} setCurrentTheme={setCurrentTheme} themesList={themesList} />}
+      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} lang={lang} toggleLanguage={toggleLanguage} destDir={destDir} currentTheme={currentTheme} setCurrentTheme={setCurrentTheme} themesList={themesList} isStudio={systemEdition?.is_studio} />}
 
-      {/* ─── Quick CDL & Stop False Color Modal ─── */}
-      {colorInspectorClip && destDir && (
+      {/* ─── Quick CDL & Stop False Color Modal (Studio Edition only) ─── */}
+      {colorInspectorClip && destDir && systemEdition?.is_studio && (
         <QuickCDLModal
           clip={colorInspectorClip}
           destDir={destDir}

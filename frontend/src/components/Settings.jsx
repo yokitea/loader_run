@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 
-export default function Settings({ onClose, lang, toggleLanguage, destDir, currentTheme, setCurrentTheme, themesList }) {
+export default function Settings({ onClose, lang, toggleLanguage, destDir, currentTheme, setCurrentTheme, themesList, isStudio }) {
   const [engines, setEngines] = useState(null);
   const [installing, setInstalling] = useState(null);
   const [error, setError] = useState(null);
@@ -358,55 +358,60 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
             </div>
           </div>
 
-          <h3 style={{marginTop: '28px', color: '#f3f4f6'}}>Console Theme &amp; Appearance</h3>
-          <p style={styles.desc}>
-            Pilih tema tampilan console untuk kenyamanan mata di ruang editing gelap maupun di bawah sinar matahari lapangan. (Atau klik Logo di sidebar untuk rotasi instan).
-          </p>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '12px' }}>
-            {themesList?.map((t) => (
-              <div 
-                key={t.id}
-                onClick={() => setCurrentTheme && setCurrentTheme(t.id)}
-                style={{
-                  background: t.id === currentTheme ? 'rgba(245, 158, 11, 0.15)' : '#181d26',
-                  border: t.id === currentTheme ? '2px solid #f59e0b' : '1px solid #2b3342',
-                  borderRadius: '8px',
-                  padding: '12px',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '10px'
-                }}
-              >
-                <div style={{
-                  width: '28px',
-                  height: '28px',
-                  borderRadius: '6px',
-                  background: t.color,
-                  border: `2px solid ${t.accent}`,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontSize: '14px',
-                  flexShrink: 0
-                }}>
-                  {t.icon}
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: '12px', fontWeight: 'bold', color: t.id === currentTheme ? '#fbbf24' : '#fff' }}>
-                    {t.name}
+          {/* Console Theme & Appearance — Studio Edition only */}
+          {isStudio && (
+            <>
+              <h3 style={{marginTop: '28px', color: '#f3f4f6'}}>Console Theme &amp; Appearance</h3>
+              <p style={styles.desc}>
+                Pilih tema tampilan console untuk kenyamanan mata di ruang editing gelap maupun di bawah sinar matahari lapangan. (Atau klik Logo di sidebar untuk rotasi instan).
+              </p>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '12px' }}>
+                {themesList?.map((t) => (
+                  <div 
+                    key={t.id}
+                    onClick={() => setCurrentTheme && setCurrentTheme(t.id)}
+                    style={{
+                      background: t.id === currentTheme ? 'rgba(245, 158, 11, 0.15)' : '#181d26',
+                      border: t.id === currentTheme ? '2px solid #f59e0b' : '1px solid #2b3342',
+                      borderRadius: '8px',
+                      padding: '12px',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px'
+                    }}
+                  >
+                    <div style={{
+                      width: '28px',
+                      height: '28px',
+                      borderRadius: '6px',
+                      background: t.color,
+                      border: `2px solid ${t.accent}`,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: '14px',
+                      flexShrink: 0
+                    }}>
+                      {t.icon}
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: '12px', fontWeight: 'bold', color: t.id === currentTheme ? '#fbbf24' : '#fff' }}>
+                        {t.name}
+                      </div>
+                      <div style={{ fontSize: '10px', color: '#9ba7b6', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {t.desc}
+                      </div>
+                    </div>
+                    {t.id === currentTheme && (
+                      <span style={{ color: '#f59e0b', fontSize: '14px', fontWeight: 'bold' }}>✓</span>
+                    )}
                   </div>
-                  <div style={{ fontSize: '10px', color: '#9ba7b6', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {t.desc}
-                  </div>
-                </div>
-                {t.id === currentTheme && (
-                  <span style={{ color: '#f59e0b', fontSize: '14px', fontWeight: 'bold' }}>✓</span>
-                )}
+                ))}
               </div>
-            ))}
-          </div>
+            </>
+          )}
 
           <div style={{...styles.engineCard, marginTop: '16px'}}>
             <div style={styles.engineInfo}>
