@@ -1,18 +1,28 @@
 #!/bin/bash
-# postinstall script for LoaderFlow
+# postinstall script for LoaderFlow Studio
 # This script runs after the .app is copied to /Applications
 
-# 1. Fix permissions (crucial if the app was packaged from an ExFAT drive where permissions are lost)
-chmod -R 755 /Applications/LoaderFlow*.app 2>/dev/null || true
+# ── 1. Remove conflicting old versions (Pro & legacy names) ──────────────────
+for OLD_APP in \
+    "/Applications/LoaderFlow Pro.app" \
+    "/Applications/LoaderFlow v1.1.app" \
+    "/Applications/LoaderFlow.app"; do
+    if [ -d "$OLD_APP" ]; then
+        echo "Removing old conflicting app: $OLD_APP"
+        rm -rf "$OLD_APP" 2>/dev/null || true
+    fi
+done
 
-# 2. Remove the quarantine attribute to bypass Gatekeeper's "App is damaged" message
-xattr -cr /Applications/LoaderFlow*.app 2>/dev/null || true
+# ── 2. Fix permissions ────────────────────────────────────────────────────────
+chmod -R 755 "/Applications/LoaderFlow Studio.app" 2>/dev/null || true
 
-# 3. Force re-sign locally (bypasses "damaged" / "unidentified developer" issues on macOS Sequoia for ad-hoc apps)
-codesign --force --deep --sign - /Applications/LoaderFlow*.app 2>/dev/null || true
+# ── 3. Remove Gatekeeper quarantine flag ─────────────────────────────────────
+xattr -cr "/Applications/LoaderFlow Studio.app" 2>/dev/null || true
 
-# 4. Explicitly allow in Gatekeeper assessment
-spctl --add /Applications/LoaderFlow*.app 2>/dev/null || true
+# ── 4. Force re-sign locally (Sequoia fix) ───────────────────────────────────
+codesign --force --deep --sign - "/Applications/LoaderFlow Studio.app" 2>/dev/null || true
 
-# Exit with success
+# ── 5. Explicitly allow in Gatekeeper assessment ─────────────────────────────
+spctl --add "/Applications/LoaderFlow Studio.app" 2>/dev/null || true
+
 exit 0
