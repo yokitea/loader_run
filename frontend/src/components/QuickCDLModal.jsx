@@ -38,7 +38,7 @@ function formatTimecode(seconds, startTc = '00:00:00:00', fps = 24) {
       baseFrames = parts[0] * 3600 * safeFps + parts[1] * 60 * safeFps + parts[2] * safeFps + parts[3];
     }
   }
-  const currentFrames = Math.floor(seconds * (fps || safeFps));
+  const currentFrames = Math.floor(seconds * safeFps);
   const totalFrames = baseFrames + currentFrames;
 
   const ff = totalFrames % safeFps;
@@ -1620,8 +1620,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const glContextRef = useRef(null);
   const glProgramRef = useRef(null);
   const glTextureRef = useRef(null);
-  const posBufferRef = useRef(null);
-  const texBufferRef = useRef(null);
   const [loadedImageElement, setLoadedImageElement] = useState(null);
   const isImageLoadedRef = useRef(false);
 
@@ -1650,28 +1648,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const videoUrl = hasVideo ? `${API}/api/file?path=${encodeURIComponent(videoPath)}` : null;
 
   const getStillPath = () => {
-    if (clip.proxy_still_path) return resolveAbsPath(clip.proxy_still_path);
-    if (clip.still_path) return resolveAbsPath(clip.still_path);
     if (clip.lut1_still) return resolveAbsPath(clip.lut1_still);
-    if (clip.still_paths && (clip.still_paths.lut1 || clip.still_paths.log || clip.still_paths.lut2)) {
-      return resolveAbsPath(clip.still_paths.lut1 || clip.still_paths.log || clip.still_paths.lut2);
-    }
-    if (clip.preview_still_paths && (clip.preview_still_paths.lut1 || clip.preview_still_paths.log || clip.preview_still_paths.lut2)) {
-      return resolveAbsPath(clip.preview_still_paths.lut1 || clip.preview_still_paths.log || clip.preview_still_paths.lut2);
-    }
-    if (clip.stills && (clip.stills.lut1 || clip.stills.log || clip.stills.lut2)) {
-      return resolveAbsPath(clip.stills.lut1 || clip.stills.log || clip.stills.lut2);
-    }
-    if (clip.preview_still_path) return resolveAbsPath(clip.preview_still_path);
+    if (clip.stills && clip.stills.lut1) return resolveAbsPath(clip.stills.lut1);
     if (clip.ingest_still_path) return resolveAbsPath(clip.ingest_still_path);
     return null;
   };
 
   const getLogStillPath = () => {
     if (clip.log_still) return resolveAbsPath(clip.log_still);
-    if (clip.still_paths && clip.still_paths.log) return resolveAbsPath(clip.still_paths.log);
     if (clip.stills && clip.stills.log) return resolveAbsPath(clip.stills.log);
-    if (clip.preview_still_paths && clip.preview_still_paths.log) return resolveAbsPath(clip.preview_still_paths.log);
     return getStillPath();
   };
 
@@ -1682,34 +1667,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const getDisplayStillUrl = () => {
     const path = isRawOrLog ? (getLogStillPath() || getStillPath()) : (viewMode === 'log' ? getLogStillPath() : getStillPath());
     if (!path) return null;
-    const resolved = resolveAbsPath(path) || path;
-    const destParam = destDir ? `&dest_dir=${encodeURIComponent(destDir)}` : '';
-    return `${API}/api/file?path=${encodeURIComponent(resolved)}${destParam}`;
+    return `${API}/api/file?path=${encodeURIComponent(path)}`;
   };
 
   const clipId = clip.id || clip.name;
-  
-  // ─── Robust Clip Framerate Resolution (Fractional & Integer Cinema Standard) ───
-  const clipFps = useMemo(() => {
-    if (!clip) return 24;
-    const raw = clip.fps || clip.framerate || clip.fps_str || 24;
-    if (typeof raw === 'string' && raw.includes('/')) {
-      const parts = raw.split('/');
-      const num = parseFloat(parts[0]);
-      const den = parseFloat(parts[1]);
-      if (num && den && den !== 0) return num / den;
-    }
-    const parsed = parseFloat(raw);
-    return (!isNaN(parsed) && parsed > 0) ? parsed : 24;
-  }, [clip]);
-
-  const displayFps = useMemo(() => {
-    if (Math.abs(clipFps - 23.976) < 0.05 || Math.abs(clipFps - 23.98) < 0.05) return '23.98 fps';
-    if (Math.abs(clipFps - 29.97) < 0.05) return '29.97 fps';
-    if (Math.abs(clipFps - 59.94) < 0.05) return '59.94 fps';
-    if (Number.isInteger(clipFps)) return `${clipFps} fps`;
-    return `${clipFps.toFixed(2)} fps`;
-  }, [clipFps]);
+  const clipFps = parseFloat(clip.fps_str || clip.fps) || 24;
 
   // ─── Upload 3D LUT Texture Buffer into WebGL Pipeline ───
   const uploadLutTexture = (gl, lutData) => {
@@ -1986,7 +1948,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
        1.0, -1.0,
        1.0,  1.0,
     ]), gl.STATIC_DRAW);
-    posBufferRef.current = positionBuffer;
 
     const aPos = gl.getAttribLocation(program, 'a_position');
     gl.enableVertexAttribArray(aPos);
@@ -2002,7 +1963,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       1.0, 0.0,
       1.0, 1.0,
     ]), gl.STATIC_DRAW);
-    texBufferRef.current = texCoordBuffer;
 
     const aTex = gl.getAttribLocation(program, 'a_texCoord');
     gl.enableVertexAttribArray(aTex);
@@ -2016,7 +1976,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([10, 12, 16, 255]));
     glTextureRef.current = texture;
 
     // Texture Unit 1: 3D LUT Atlas Texture
@@ -2125,19 +2084,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
     gl.useProgram(program);
-
-    if (posBufferRef.current) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, posBufferRef.current);
-      const aPos = gl.getAttribLocation(program, 'a_position');
-      gl.enableVertexAttribArray(aPos);
-      gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
-    }
-    if (texBufferRef.current) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, texBufferRef.current);
-      const aTex = gl.getAttribLocation(program, 'a_texCoord');
-      gl.enableVertexAttribArray(aTex);
-      gl.vertexAttribPointer(aTex, 2, gl.FLOAT, false, 0, 0);
-    }
 
     gl.uniform1i(gl.getUniformLocation(program, 'u_image'), 0);
     gl.uniform1i(gl.getUniformLocation(program, 'u_lutTexture'), 1);
@@ -2289,19 +2235,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     initWebGL();
   }, [initWebGL]);
 
-  // ─── Initial Baseline Preview (Loads instantly on modal open so canvas is NEVER blank) ───
-  const hasLoadedInitialPreviewRef = useRef(false);
+  // ─── Initial Still Image Load (ONLY for clips without video proxy, e.g. audio-only) ───
   useEffect(() => {
-    hasLoadedInitialPreviewRef.current = false;
+    if (hasVideo) {
+      setLoadedImageElement(null); // Video proxy handles 100% of rendering from frame 0
+      return;
+    }
     const stillUrl = getDisplayStillUrl();
     if (!stillUrl) return;
 
+    isImageLoadedRef.current = false;
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      // Only set if not already playing or replaced by video
-      if (hasLoadedInitialPreviewRef.current) return;
-      hasLoadedInitialPreviewRef.current = true;
+      if (hasVideo) return;
       setLoadedImageElement(img);
       isImageLoadedRef.current = true;
 
@@ -2326,15 +2273,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setScopeTrigger(prev => prev + 1);
     };
     img.src = stillUrl;
-  }, [clip, destDir, initWebGL, renderWebGL]);
-
-  // Kickstart video buffer on mount
-  useEffect(() => {
-    const v = videoRef.current;
-    if (v && videoUrl) {
-      try { v.load(); } catch (e) {}
-    }
-  }, [videoUrl]);
+  }, [clip, hasVideo, initWebGL, renderWebGL]);
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
   const initialVideoFramePaintedRef = useRef(false);
@@ -2357,8 +2296,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
       if (video && video.readyState >= 2 && gl && glTextureRef.current) {
         // Upload to GPU texture if video has progressed to a new frame or first video frame ready
-        const frameThreshold = Math.max(0.005, 0.4 / (clipFps || 24));
-        if (Math.abs(video.currentTime - lastRenderedTime) > frameThreshold || !initialVideoFramePaintedRef.current) {
+        if (Math.abs(video.currentTime - lastRenderedTime) > 0.005 || !initialVideoFramePaintedRef.current) {
           initialVideoFramePaintedRef.current = true;
           lastRenderedTime = video.currentTime;
           try {
@@ -2941,15 +2879,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           playsInline
           muted
           loop={false}
-          style={{
-            position: 'absolute',
-            width: '1px',
-            height: '1px',
-            opacity: 0,
-            pointerEvents: 'none',
-            top: 0,
-            left: 0
-          }}
           onLoadedData={() => {
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
               const gl = glContextRef.current;
@@ -2971,11 +2900,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             setScopeTrigger(prev => prev + 1);
           }}
           onLoadedMetadata={e => {
-            const v = e.target;
-            setDuration(v.duration || 0);
-            if (v.currentTime === 0) {
-              try { v.currentTime = 0.001; } catch (err) {}
-            }
+            setDuration(e.target.duration || 0);
             setScopeTrigger(prev => prev + 1);
           }}
           onSeeked={() => {
@@ -3118,9 +3043,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 {clip.resolution}
               </span>
             )}
-            <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
-              {displayFps}
-            </span>
+            {clip.fps_str && (
+              <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
+                {clip.fps_str} fps
+              </span>
+            )}
             {clip.card && (
               <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(56, 189, 248, 0.15)', border: '1px solid rgba(56, 189, 248, 0.4)', color: '#38bdf8', fontWeight: 700 }}>
                 {clip.card}
@@ -4607,8 +4534,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
-            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : loadedImageElement}
-            fallbackSource={loadedImageElement}
+            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (hasVideo ? null : loadedImageElement)}
+            fallbackSource={hasVideo ? null : loadedImageElement}
             exposure={exposure}
             contrast={contrast}
             pivot={pivot}
