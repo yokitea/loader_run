@@ -2503,142 +2503,76 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     return () => clearTimeout(timer);
   }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix]);
 
-  // ─── Mark 3-Point Functions (In / Out & Thumbnail Poster) ───
-  const persistMarks = useCallback(async (newIn, newOut) => {
-    try {
-      setIsUpdatingMarks(true);
-      const inTc = (newIn !== null && newIn !== undefined) ? formatTimecode(newIn, clip.start_tc, clipFps) : null;
-      const outTc = (newOut !== null && newOut !== undefined) ? formatTimecode(newOut, clip.start_tc, clipFps) : null;
-      await fetch(`${API}/api/clip/update_marks`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          dest_dir: destDir,
-          clip_id: clipId,
-          mark_in: newIn,
-          mark_out: newOut,
-          mark_in_tc: inTc,
-          mark_out_tc: outTc,
-        })
-      });
-      if (clip) {
-        clip.mark_in = newIn;
-        clip.mark_out = newOut;
-        clip.mark_in_tc = inTc;
-        clip.mark_out_tc = outTc;
-      }
-    } catch (err) {
-      console.warn('[QuickCDL] Failed persisting marks:', err);
-    } finally {
-      setIsUpdatingMarks(false);
-    }
-  }, [destDir, clipId, clip, clipFps]);
-
-  const handleSetMarkIn = useCallback(() => {
-    const time = videoRef.current ? videoRef.current.currentTime : currentTime;
-    const safeIn = Math.max(0, Math.min(duration || 100, time));
-    let newOut = markOut;
-    if (newOut !== null && safeIn >= newOut) {
-      newOut = null;
-    }
-    setMarkIn(safeIn);
-    if (newOut !== markOut) setMarkOut(newOut);
-    persistMarks(safeIn, newOut);
-    setPlaybackToast(`[ IN Point: ${formatTimecode(safeIn, clip.start_tc, clipFps)}`);
-    setTimeout(() => setPlaybackToast(null), 2500);
-  }, [currentTime, duration, markOut, persistMarks, clip.start_tc, clipFps]);
-
-  const handleSetMarkOut = useCallback(() => {
-    const time = videoRef.current ? videoRef.current.currentTime : currentTime;
-    const safeOut = Math.max(0, Math.min(duration || 100, time));
-    let newIn = markIn;
-    if (newIn !== null && safeOut <= newIn) {
-      newIn = null;
-    }
-    setMarkOut(safeOut);
-    if (newIn !== markIn) setMarkIn(newIn);
-    persistMarks(newIn, safeOut);
-    setPlaybackToast(`OUT ] Point: ${formatTimecode(safeOut, clip.start_tc, clipFps)}`);
-    setTimeout(() => setPlaybackToast(null), 2500);
-  }, [currentTime, duration, markIn, persistMarks, clip.start_tc, clipFps]);
-
-  const handleClearMarks = useCallback(() => {
-    setMarkIn(null);
-    setMarkOut(null);
-    persistMarks(null, null);
-    setPlaybackToast('⌧ Cleared In/Out Points');
-    setTimeout(() => setPlaybackToast(null), 2500);
-  }, [persistMarks]);
-
-  const handleJumpToMarkIn = useCallback(() => {
-    const activeMarkIn = markInRef.current;
-    if (activeMarkIn !== null) {
-      seekTo(activeMarkIn);
-      setPlaybackToast(`Go to [ IN (${formatTimecode(activeMarkIn, clip.start_tc, clipFps)})`);
-      setTimeout(() => setPlaybackToast(null), 2000);
-    } else {
-      seekTo(0);
-    }
-  }, [seekTo, clip.start_tc, clipFps]);
-
-  const handleJumpToMarkOut = useCallback(() => {
-    const activeMarkOut = markOutRef.current;
-    if (activeMarkOut !== null) {
-      seekTo(activeMarkOut);
-      setPlaybackToast(`Go to OUT ] (${formatTimecode(activeMarkOut, clip.start_tc, clipFps)})`);
-      setTimeout(() => setPlaybackToast(null), 2000);
-    } else {
-      seekTo(duration || 0);
-    }
-  }, [duration, seekTo, clip.start_tc, clipFps]);
-
-  const handleSetThumbnailPoster = useCallback(async () => {
-    if (isSettingThumb) return;
-    setIsSettingThumb(true);
-    const time = videoRef.current ? videoRef.current.currentTime : currentTime;
-    const timeTc = formatTimecode(time, clip.start_tc, clipFps);
-    
-    let imageBase64 = null;
-    const canvas = canvasRef.current;
-    if (canvas) {
-      try {
-        imageBase64 = canvas.toDataURL('image/jpeg', 0.95);
-      } catch (err) {
-        console.warn('[QuickCDL] Failed capturing canvas image:', err);
-      }
-    }
-
-    try {
-      const res = await fetch(`${API}/api/clip/set_thumbnail_frame`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          dest_dir: destDir,
-          clip_id: clipId,
-          time_pos: time,
-          image_base64: imageBase64,
-        })
-      });
-      const data = await res.json();
-      if (data.ok) {
-        setPlaybackToast(`📌 Thumbnail updated to frame ${timeTc}!`);
-        if (clip) {
-          clip.thumbnail_time = time;
-          clip.thumbnail_updated_at = new Date().toISOString();
-        }
-      } else {
-        setPlaybackToast(`❌ Failed updating thumbnail: ${data.detail || 'Error'}`);
-      }
-    } catch (err) {
-      setPlaybackToast(`❌ Error updating thumbnail: ${err.message}`);
-    } finally {
-      setIsSettingThumb(false);
-      setTimeout(() => setPlaybackToast(null), 3000);
-    }
-  }, [isSettingThumb, currentTime, clip.start_tc, clipFps, destDir, clipId, clip]);
-
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
-  const togglePlayPause = () => {
+  const seekTo = useCallback((seconds) => {
+    const video = videoRef.current;
+    if (!hasVideo || !video) return;
+    const safeTime = Math.max(0, Math.min(video.duration || 100, seconds));
+    video.currentTime = safeTime;
+    setCurrentTime(safeTime);
+
+    const gl = glContextRef.current;
+    if (gl && glTextureRef.current) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      renderWebGL();
+      setScopeTrigger(prev => prev + 1);
+      if (deckLinkActive) {
+        if (deckLinkModeRef.current === 'ffmpeg_native') {
+          fetch(`${API}/api/decklink/seek`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ time: safeTime })
+          }).catch(() => {});
+        } else {
+          if (!video.paused) {
+            fetch(`${API}/api/decklink/seek`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ time: safeTime })
+            }).catch(() => {});
+          } else {
+            pushFrameToDeckLink(true);
+          }
+        }
+      }
+    }
+  }, [hasVideo, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
+
+  const stepFrame = useCallback((frames) => {
+    const video = videoRef.current;
+    if (!hasVideo || !video) {
+      setPlaybackToast('ℹ️ Frame stepping requires a playable video file.');
+      setTimeout(() => setPlaybackToast(null), 3000);
+      return;
+    }
+    video.pause();
+    setIsPlaying(false);
+    const newTime = Math.max(0, Math.min(video.duration || 100, video.currentTime + (frames / (clipFps || 24))));
+    video.currentTime = newTime;
+    setCurrentTime(newTime);
+
+    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+      fetch(`${API}/api/decklink/seek`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ time: newTime })
+      }).catch(() => {});
+    }
+
+    const gl = glContextRef.current;
+    if (gl && glTextureRef.current) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      renderWebGL();
+      setScopeTrigger(prev => prev + 1);
+      if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') pushFrameToDeckLink(true);
+    }
+  }, [hasVideo, clipFps, deckLinkActive, renderWebGL, pushFrameToDeckLink]);
+
+  const togglePlayPause = useCallback(() => {
     const video = videoRef.current;
     if (!hasVideo || !video) {
       setPlaybackToast('ℹ️ Live Playback requires a proxy. Click "⚡ Generate Proxy" to enable live playback for RAW media.');
@@ -2705,75 +2639,141 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
       }
     }
-  };
+  }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, isLooping, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, slope, offset, power, saturation, customLutMix, renderWebGL, pushFrameToDeckLink]);
 
-  const stepFrame = (frames) => {
-    const video = videoRef.current;
-    if (!hasVideo || !video) {
-      setPlaybackToast('ℹ️ Frame stepping requires a playable video file.');
-      setTimeout(() => setPlaybackToast(null), 3000);
-      return;
-    }
-    video.pause();
-    setIsPlaying(false);
-    const newTime = Math.max(0, Math.min(video.duration || 100, video.currentTime + (frames / clipFps)));
-    video.currentTime = newTime;
-    setCurrentTime(newTime);
-
-    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      fetch(`${API}/api/decklink/seek`, {
+  // ─── Mark 3-Point Functions (In / Out & Thumbnail Poster) ───
+  const persistMarks = useCallback(async (newIn, newOut) => {
+    try {
+      setIsUpdatingMarks(true);
+      const inTc = (newIn !== null && newIn !== undefined) ? formatTimecode(newIn, clip?.start_tc, clipFps) : null;
+      const outTc = (newOut !== null && newOut !== undefined) ? formatTimecode(newOut, clip?.start_tc, clipFps) : null;
+      await fetch(`${API}/api/clip/update_marks`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ time: newTime })
-      }).catch(() => {});
+        body: JSON.stringify({
+          dest_dir: destDir,
+          clip_id: clipId,
+          mark_in: newIn,
+          mark_out: newOut,
+          mark_in_tc: inTc,
+          mark_out_tc: outTc,
+        })
+      });
+      if (clip) {
+        clip.mark_in = newIn;
+        clip.mark_out = newOut;
+        clip.mark_in_tc = inTc;
+        clip.mark_out_tc = outTc;
+      }
+    } catch (err) {
+      console.warn('[QuickCDL] Failed persisting marks:', err);
+    } finally {
+      setIsUpdatingMarks(false);
     }
+  }, [destDir, clipId, clip, clipFps]);
 
-    const gl = glContextRef.current;
-    if (gl && glTextureRef.current) {
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-      renderWebGL();
-      setScopeTrigger(prev => prev + 1);
-      if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') pushFrameToDeckLink(true);
+  const handleSetMarkIn = useCallback(() => {
+    const time = videoRef.current ? videoRef.current.currentTime : currentTime;
+    const safeIn = Math.max(0, Math.min(duration || 100, time));
+    let newOut = markOut;
+    if (newOut !== null && safeIn >= newOut) {
+      newOut = null;
     }
-  };
+    setMarkIn(safeIn);
+    if (newOut !== markOut) setMarkOut(newOut);
+    persistMarks(safeIn, newOut);
+    setPlaybackToast(`[ IN Point: ${formatTimecode(safeIn, clip?.start_tc, clipFps)}`);
+    setTimeout(() => setPlaybackToast(null), 2500);
+  }, [currentTime, duration, markOut, persistMarks, clip?.start_tc, clipFps]);
 
-  const seekTo = (seconds) => {
-    const video = videoRef.current;
-    if (!hasVideo || !video) return;
-    const safeTime = Math.max(0, Math.min(video.duration || 100, seconds));
-    video.currentTime = safeTime;
-    setCurrentTime(safeTime);
+  const handleSetMarkOut = useCallback(() => {
+    const time = videoRef.current ? videoRef.current.currentTime : currentTime;
+    const safeOut = Math.max(0, Math.min(duration || 100, time));
+    let newIn = markIn;
+    if (newIn !== null && safeOut <= newIn) {
+      newIn = null;
+    }
+    setMarkOut(safeOut);
+    if (newIn !== markIn) setMarkIn(newIn);
+    persistMarks(newIn, safeOut);
+    setPlaybackToast(`OUT ] Point: ${formatTimecode(safeOut, clip?.start_tc, clipFps)}`);
+    setTimeout(() => setPlaybackToast(null), 2500);
+  }, [currentTime, duration, markIn, persistMarks, clip?.start_tc, clipFps]);
 
-    const gl = glContextRef.current;
-    if (gl && glTextureRef.current) {
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-      renderWebGL();
-      setScopeTrigger(prev => prev + 1);
-      if (deckLinkActive) {
-        if (deckLinkModeRef.current === 'ffmpeg_native') {
-          fetch(`${API}/api/decklink/seek`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ time: safeTime })
-          }).catch(() => {});
-        } else {
-          if (!video.paused) {
-            fetch(`${API}/api/decklink/seek`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ time: safeTime })
-            }).catch(() => {});
-          } else {
-            pushFrameToDeckLink(true);
-          }
-        }
+  const handleClearMarks = useCallback(() => {
+    setMarkIn(null);
+    setMarkOut(null);
+    persistMarks(null, null);
+    setPlaybackToast('⌧ Cleared In/Out Points');
+    setTimeout(() => setPlaybackToast(null), 2500);
+  }, [persistMarks]);
+
+  const handleJumpToMarkIn = useCallback(() => {
+    const activeMarkIn = markInRef.current;
+    if (activeMarkIn !== null) {
+      seekTo(activeMarkIn);
+      setPlaybackToast(`Go to [ IN (${formatTimecode(activeMarkIn, clip?.start_tc, clipFps)})`);
+      setTimeout(() => setPlaybackToast(null), 2000);
+    } else {
+      seekTo(0);
+    }
+  }, [seekTo, clip?.start_tc, clipFps]);
+
+  const handleJumpToMarkOut = useCallback(() => {
+    const activeMarkOut = markOutRef.current;
+    if (activeMarkOut !== null) {
+      seekTo(activeMarkOut);
+      setPlaybackToast(`Go to OUT ] (${formatTimecode(activeMarkOut, clip?.start_tc, clipFps)})`);
+      setTimeout(() => setPlaybackToast(null), 2000);
+    } else {
+      seekTo(duration || 0);
+    }
+  }, [duration, seekTo, clip?.start_tc, clipFps]);
+
+  const handleSetThumbnailPoster = useCallback(async () => {
+    if (isSettingThumb) return;
+    setIsSettingThumb(true);
+    const time = videoRef.current ? videoRef.current.currentTime : currentTime;
+    const timeTc = formatTimecode(time, clip?.start_tc, clipFps);
+    
+    let imageBase64 = null;
+    const canvas = canvasRef.current;
+    if (canvas) {
+      try {
+        imageBase64 = canvas.toDataURL('image/jpeg', 0.95);
+      } catch (err) {
+        console.warn('[QuickCDL] Failed capturing canvas image:', err);
       }
     }
-  };
+
+    try {
+      const res = await fetch(`${API}/api/clip/set_thumbnail_frame`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dest_dir: destDir,
+          clip_id: clipId,
+          time_pos: time,
+          image_base64: imageBase64,
+        })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setPlaybackToast(`📌 Thumbnail updated to frame ${timeTc}!`);
+        if (clip) {
+          clip.thumbnail_time = time;
+          clip.thumbnail_updated_at = new Date().toISOString();
+        }
+      } else {
+        setPlaybackToast(`❌ Failed updating thumbnail: ${data.detail || 'Error'}`);
+      }
+    } catch (err) {
+      setPlaybackToast(`❌ Error updating thumbnail: ${err.message}`);
+    } finally {
+      setIsSettingThumb(false);
+      setTimeout(() => setPlaybackToast(null), 3000);
+    }
+  }, [isSettingThumb, currentTime, clip?.start_tc, clipFps, destDir, clipId, clip]);
 
   // ─── Keyboard Navigation ───
   useEffect(() => {
@@ -4290,7 +4290,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 {/* Timecode & In/Out Readout */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontFamily: 'monospace', fontSize: '11px' }}>
                   <span style={{ color: '#38bdf8', fontWeight: 800, background: '#12151b', padding: '3px 8px', borderRadius: '4px', border: '1px solid #334155' }}>
-                    {formatTimecode(currentTime, clip.start_tc, clipFps)}
+                    {formatTimecode(currentTime, clip?.start_tc, clipFps)}
                   </span>
                   <span style={{ color: '#64748b' }}>/</span>
                   <span style={{ color: '#94a3b8' }}>
