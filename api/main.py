@@ -2507,9 +2507,27 @@ def delete_clip(req: DeleteClipRequest):
             if c.get("proxy_path"):
                 pp = c["proxy_path"]
                 paths_to_quarantine.append(pp if os.path.isabs(pp) else os.path.join(req.dest_dir, pp))
-            if c.get("still_path"):
-                sp = c["still_path"]
-                paths_to_quarantine.append(sp if os.path.isabs(sp) else os.path.join(req.dest_dir, sp))
+
+        # --- Explicit sweep: ALL still fields from metadata (catches orphan stills not found by triad scan) ---
+        _still_scalar_fields = [
+            "still_path", "proxy_still_path", "ingest_still_path",
+            "preview_still_path", "log_still", "lut1_still", "lut2_still"
+        ]
+        _still_dict_fields = ["still_paths", "preview_still_paths", "stills"]
+        for _sf in _still_scalar_fields:
+            _sp = c.get(_sf)
+            if _sp:
+                _sp = _sp if os.path.isabs(_sp) else os.path.join(req.dest_dir, _sp)
+                if _sp not in paths_to_quarantine:
+                    paths_to_quarantine.append(_sp)
+        for _sdf in _still_dict_fields:
+            _sd = c.get(_sdf)
+            if isinstance(_sd, dict):
+                for _sdv in _sd.values():
+                    if _sdv:
+                        _sdv = _sdv if os.path.isabs(_sdv) else os.path.join(req.dest_dir, _sdv)
+                        if _sdv not in paths_to_quarantine:
+                            paths_to_quarantine.append(_sdv)
                 
         card_name = c.get("card") or c.get("card_name") or "Card_01"
         
@@ -2531,6 +2549,8 @@ def delete_clip(req: DeleteClipRequest):
         prune_empty_directories(os.path.join(req.dest_dir, "proxies"))
         prune_empty_directories(os.path.join(req.dest_dir, "stills"))
         prune_empty_directories(os.path.join(req.dest_dir, "ingested_audio"))
+        prune_empty_directories(req.dest_dir, protected_names={"ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project", "export_xml"})
+        cleanup_empty_quarantine(req.dest_dir)
     except Exception:
         pass
         
@@ -2722,11 +2742,18 @@ def move_clips(req: MoveClipRequest):
     except Exception:
         pass
 
-    # Generate MHL manifest for moved clips in target project
+    # Generate MHL manifest per card inside ingested_raw/[CARD]/ (canonical location)
     try:
-        valid_mhl_clips = [c for c in clips_to_move if c.get("checksum")]
-        if valid_mhl_clips:
-            generate_mhl(req.target_dir, "xxhash64", valid_mhl_clips)
+        from collections import defaultdict
+        cards_clips_map = defaultdict(list)
+        for cc in clips_to_move:
+            if cc.get("checksum"):
+                _card = cc.get("card") or "CAM_A"
+                cards_clips_map[_card].append(cc)
+        for _card_name, _card_clips in cards_clips_map.items():
+            _card_dir = os.path.join(req.target_dir, "ingested_raw", _card_name)
+            os.makedirs(_card_dir, exist_ok=True)
+            generate_mhl(_card_dir, "xxhash64", _card_clips)
     except Exception as me:
         print(f"Notice: MHL generation on move: {me}")
 

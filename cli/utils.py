@@ -74,12 +74,14 @@ def set_finder_file_icon(target_file, image_path):
 def prune_empty_directories(base_dir: str, protected_names: set = None):
     """
     Recursively removes empty directories bottom-up.
-    Ignores and safely deletes stray .DS_Store files before checking emptiness.
+    Ignores and safely deletes stray .DS_Store, AppleDouble (._*), Thumbs.db files before checking emptiness.
     Never removes base_dir itself or any name in protected_names.
     """
     if not base_dir or not os.path.exists(base_dir):
         return
     protected = protected_names or set()
+    JUNK_NAMES = {'.DS_Store', 'Thumbs.db', 'desktop.ini'}
+    
     for root, dirs, _ in os.walk(base_dir, topdown=False):
         for d in dirs:
             d_path = os.path.join(root, d)
@@ -87,12 +89,19 @@ def prune_empty_directories(base_dir: str, protected_names: set = None):
                 continue
             try:
                 if os.path.isdir(d_path):
-                    entries = [e for e in os.listdir(d_path) if e != '.DS_Store']
-                    if not entries:
-                        ds_store = os.path.join(d_path, '.DS_Store')
-                        if os.path.exists(ds_store):
+                    entries = os.listdir(d_path)
+                    # Filter out stray junk (macOS AppleDouble resource forks, hidden indexing files)
+                    real_entries = [
+                        e for e in entries 
+                        if e not in JUNK_NAMES and not e.startswith('._')
+                    ]
+                    if not real_entries:
+                        # Directory has only junk/hidden files or is empty — clean up junk files first
+                        for e in entries:
+                            junk_path = os.path.join(d_path, e)
                             try:
-                                os.remove(ds_store)
+                                if os.path.isfile(junk_path) or os.path.islink(junk_path):
+                                    os.remove(junk_path)
                             except Exception:
                                 pass
                         os.rmdir(d_path)

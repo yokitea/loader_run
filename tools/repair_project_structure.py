@@ -133,37 +133,133 @@ def repair_project_structure(project_dir: str) -> dict:
                     except Exception:
                         pass
 
-    # 4. Consolidate un-prefixed Scene folders (e.g., Scene_4 -> BM_Scene_4)
+    # 4. Consolidate un-prefixed Episode folders (e.g., Episode_01 -> COBA_Episode_01)
+    #    and Scene folders (e.g., Scene_4 -> COBA_Scene_4)
     if prefix:
-        for tree_name in ["stills", "proxies"]:
+        for tree_name in ["stills", "proxies", "ingested_raw", "ingested_audio"]:
             tree_dir = os.path.join(project_dir, tree_name)
-            if os.path.exists(tree_dir):
-                for card_name in os.listdir(tree_dir):
-                    card_path = os.path.join(tree_dir, card_name)
-                    if os.path.isdir(card_path) and not card_name.startswith("."):
-                        for item in list(os.listdir(card_path)):
-                            if item.startswith("Scene_"):
-                                sc_num = item[6:]
-                                target_sc = f"{prefix}_Scene_{sc_num}"
-                                src_dir = os.path.join(card_path, item)
-                                dst_dir = os.path.join(card_path, target_sc)
-                                if os.path.isdir(src_dir):
-                                    os.makedirs(dst_dir, exist_ok=True)
-                                    for sf in os.listdir(src_dir):
-                                        src_f = os.path.join(src_dir, sf)
-                                        dst_f = os.path.join(dst_dir, sf)
-                                        if not os.path.exists(dst_f):
-                                            print(f"📁 Consolidating {src_f} -> {dst_f}")
-                                            shutil.move(src_f, dst_f)
-                                            stills_moved += 1
-                                        else:
-                                            try: os.remove(src_f)
-                                            except Exception: pass
-                                    try:
-                                        os.rmdir(src_dir)
-                                        print(f"✨ Removed un-prefixed folder {src_dir}")
-                                    except Exception:
-                                        pass
+            if not os.path.exists(tree_dir):
+                continue
+            for card_name in os.listdir(tree_dir):
+                card_path = os.path.join(tree_dir, card_name)
+                if not os.path.isdir(card_path) or card_name.startswith("."):
+                    continue
+                # Traverse child directories in card_path (could be Episode_* or Scene_*)
+                for root, dirs, files in list(os.walk(card_path, topdown=False)):
+                    dname = os.path.basename(root)
+                    parent_d = os.path.dirname(root)
+                    
+                    target_dname = None
+                    if dname.startswith("Episode_") and not dname.startswith(f"{prefix}_"):
+                        target_dname = f"{prefix}_{dname}"
+                    elif dname.startswith("Scene_") and not dname.startswith(f"{prefix}_"):
+                        target_dname = f"{prefix}_{dname}"
+                    
+                    if target_dname and target_dname != dname:
+                        dst_dir = os.path.join(parent_d, target_dname)
+                        os.makedirs(dst_dir, exist_ok=True)
+                        for sf in os.listdir(root):
+                            if sf in {'.DS_Store', 'Thumbs.db'} or sf.startswith('._'):
+                                try: os.remove(os.path.join(root, sf))
+                                except Exception: pass
+                                continue
+                            src_f = os.path.join(root, sf)
+                            dst_f = os.path.join(dst_dir, sf)
+                            if not os.path.exists(dst_f):
+                                print(f"📁 Consolidating {src_f} -> {dst_f}")
+                                shutil.move(src_f, dst_f)
+                                stills_moved += 1
+                            else:
+                                try: os.remove(src_f)
+                                except Exception: pass
+                        try:
+                            # Remove junk files so rmdir succeeds
+                            for jf in os.listdir(root):
+                                try: os.remove(os.path.join(root, jf))
+                                except Exception: pass
+                            os.rmdir(root)
+                            print(f"✨ Cleaned up un-prefixed folder: {root}")
+                        except Exception:
+                            pass
+
+    # 4b. Relocate loose MHL files from project root to respective card folders
+    mhl_relocated = 0
+    import xml.etree.ElementTree as ET
+    for fname in os.listdir(project_dir):
+        if fname.lower().endswith(".mhl") and not fname.startswith("."):
+            mhl_fpath = os.path.join(project_dir, fname)
+            if not os.path.isfile(mhl_fpath):
+                continue
+            try:
+                tree = ET.parse(mhl_fpath)
+                root = tree.getroot()
+                # Find first file entry to determine target card
+                target_card = None
+                for h in root.findall("hash"):
+                    f_elem = h.find("file")
+                    if f_elem is not None and f_elem.text:
+                        p_parts = f_elem.text.replace("\\", "/").split("/")
+                        # Pattern e.g. ingested_raw/COBA_RED01/A007.R3D or COBA_RED01/A007.R3D
+                        for part in p_parts:
+                            if any(part.startswith(c.get("card", "___")) for c in clips if c.get("card")):
+                                target_card = part
+                                break
+                            if prefix and part.startswith(f"{prefix}_"):
+                                target_card = part
+                                break
+                        if target_card:
+                            break
+                if target_card:
+                    # Look for card in ingested_raw or ingested_audio
+                    card_dest = os.path.join(project_dir, "ingested_raw", target_card)
+                    if not os.path.exists(card_dest):
+                        card_dest = os.path.join(project_dir, "ingested_audio", target_card)
+                    if os.path.exists(card_dest):
+                        target_mhl_name = fname
+                        if not target_mhl_name.startswith(f"{target_card}_"):
+                            target_mhl_name = f"{target_card}_{fname}"
+                        dest_mhl_path = os.path.join(card_dest, target_mhl_name)
+                        shutil.move(mhl_fpath, dest_mhl_path)
+                        print(f"📜 Relocated MHL: {fname} -> {dest_mhl_path}")
+                        mhl_relocated += 1
+                        continue
+                # If no matching card or empty MHL, move to _quarantine or delete if 0 hashes
+                hashes = root.findall("hash")
+                if not hashes:
+                    os.remove(mhl_fpath)
+                    print(f"🗑️ Removed empty 0-hash MHL: {fname}")
+            except Exception as mhl_err:
+                print(f"Warning parsing MHL {fname}: {mhl_err}")
+
+    # 4c. Clean up orphan still files on disk that do not belong to any active clip in metadata
+    valid_still_filenames = set()
+    for c in clips:
+        for sf in ["still_path", "proxy_still_path", "ingest_still_path", "preview_still_path", "log_still", "lut1_still", "lut2_still"]:
+            p = c.get(sf)
+            if p: valid_still_filenames.add(os.path.basename(p))
+        for sdf in ["still_paths", "preview_still_paths", "stills"]:
+            d = c.get(sdf)
+            if isinstance(d, dict):
+                for v in d.values():
+                    if v: valid_still_filenames.add(os.path.basename(v))
+
+    orphan_stills_cleaned = 0
+    project_stills = os.path.join(project_dir, "stills")
+    if os.path.exists(project_stills):
+        for root, dirs, files in os.walk(project_stills):
+            for f in files:
+                if f.lower().endswith(('.jpg', '.jpeg', '.png')) and not f.startswith('.'):
+                    if f not in valid_still_filenames:
+                        orphan_fpath = os.path.join(root, f)
+                        try:
+                            # Move to _quarantine/stills/ preserving subpath
+                            quar_stills = os.path.join(project_dir, "_quarantine", "stills")
+                            os.makedirs(quar_stills, exist_ok=True)
+                            shutil.move(orphan_fpath, os.path.join(quar_stills, f))
+                            orphan_stills_cleaned += 1
+                            print(f"🧹 Quarantined orphan still: {f}")
+                        except Exception:
+                            pass
 
     # 5. Synchronize still paths & dictionary paths in metadata
     project_stills = os.path.join(project_dir, "stills")
@@ -238,11 +334,22 @@ def repair_project_structure(project_dir: str) -> dict:
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(meta_data, f, indent=2)
 
+    # 7. Prune any remaining empty directories in all trees
+    try:
+        from cli.utils import prune_empty_directories
+        for tree in ["ingested_raw", "ingested_audio", "proxies", "stills"]:
+            prune_empty_directories(os.path.join(project_dir, tree))
+        prune_empty_directories(project_dir, protected_names={"ingested_raw", "ingested_audio", "proxies", "stills", "reports", "davinci_project", "export_xml"})
+    except Exception:
+        pass
+
     return {
         "status": "success",
         "media_files_moved": moved_count,
         "stills_moved": stills_moved,
-        "message": f"Successfully restored {moved_count} media file(s) and consolidated {stills_moved} still(s)."
+        "mhl_relocated": mhl_relocated,
+        "orphan_stills_cleaned": orphan_stills_cleaned,
+        "message": f"Successfully restored {moved_count} media file(s), consolidated {stills_moved} still(s), relocated {mhl_relocated} MHL(s), and cleaned {orphan_stills_cleaned} orphan still(s)."
     }
 
 if __name__ == "__main__":
