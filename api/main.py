@@ -5285,6 +5285,14 @@ class GenerateReportRequest(BaseModel):
     report_type: str  # 'global', 'editor', 'daily'
     report_date: Optional[str] = None
     episode_filter: Optional[str] = None
+    include_cover: Optional[bool] = False
+    cover_still_path: Optional[str] = None
+
+class SetReportCoverRequest(BaseModel):
+    dest_dir: str
+    cover_still_path: Optional[str] = None
+    include_cover: Optional[bool] = True
+    report_type: Optional[str] = "global"
 
 def _get_filtered_report_data(req: GenerateReportRequest):
     metadata_path = os.path.join(req.dest_dir, "metadata.json")
@@ -5393,6 +5401,22 @@ def generate_report_html_endpoint(req: GenerateReportRequest):
     return {"status": "success", "file": rel_file}
 
 
+@app.post("/api/reports/set_cover")
+def set_report_cover(req: SetReportCoverRequest):
+    meta = load_metadata_safe(req.dest_dir, "metadata.json")
+    if not meta.get("project_metadata"):
+        meta["project_metadata"] = {}
+    pm = meta["project_metadata"]
+    pm["cover_still_path"] = req.cover_still_path
+    pm["include_cover"] = req.include_cover
+    if "report_covers" not in pm:
+        pm["report_covers"] = {}
+    if req.report_type:
+        pm["report_covers"][req.report_type] = req.cover_still_path
+    save_metadata_atomic(req.dest_dir, meta, "metadata.json")
+    return {"status": "success", "cover_still_path": req.cover_still_path, "include_cover": req.include_cover}
+
+
 @app.post("/api/reports/generate_pdf")
 def generate_report_pdf_endpoint(req: GenerateReportRequest):
     clips, project_metadata, target_date, tanggal_str = _get_filtered_report_data(req)
@@ -5402,23 +5426,27 @@ def generate_report_pdf_endpoint(req: GenerateReportRequest):
     
     ep_suffix = f"_Eps{req.episode_filter}" if req.episode_filter else ""
     
+    # Resolve cover settings
+    eff_include_cover = req.include_cover if req.include_cover is not None else project_metadata.get("include_cover", False)
+    eff_cover_still = req.cover_still_path or (project_metadata.get("report_covers", {}).get(req.report_type) if project_metadata.get("report_covers") else None) or project_metadata.get("cover_still_path")
+    
     from cli.exporters import export_pdf_report, export_pdf_editor_report, export_pdf_daily_report
     
     if req.report_type == 'global':
         filename = f"DIT_Report{ep_suffix}.pdf"
         output_path = os.path.join(pdf_dir, filename)
-        export_pdf_report(clips, output_path, project_metadata)
+        export_pdf_report(clips, output_path, project_metadata, include_cover=eff_include_cover, cover_still_path=eff_cover_still)
         
     elif req.report_type == 'editor':
         filename = f"Editor_Scene_Report{ep_suffix}.pdf"
         output_path = os.path.join(pdf_dir, filename)
-        export_pdf_editor_report(clips, output_path, project_metadata)
+        export_pdf_editor_report(clips, output_path, project_metadata, include_cover=eff_include_cover, cover_still_path=eff_cover_still)
         
     elif req.report_type == 'daily':
         safe_date = target_date.strftime("%Y-%m-%d")
         filename = f"DIT_Daily_Report_{safe_date}{ep_suffix}.pdf"
         output_path = os.path.join(pdf_dir, filename)
-        export_pdf_daily_report(clips, output_path, project_metadata, target_date)
+        export_pdf_daily_report(clips, output_path, project_metadata, target_date, include_cover=eff_include_cover, cover_still_path=eff_cover_still)
     else:
         raise HTTPException(status_code=400, detail="Unknown report type")
         

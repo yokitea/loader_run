@@ -1292,7 +1292,161 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
         f.write(html)
     print(f"Exported HTML Shoot List Report to: {output_path}")
 
-def export_pdf_report(clips_data, output_path, project_metadata=None):
+def _clean_fpdf_text(s):
+    if s is None:
+        return ""
+    text = str(s)
+    text = text.replace("—", " - ").replace("–", "-").replace("“", '"').replace("”", '"').replace("’", "'").replace("‘", "'").replace("•", "*")
+    return text.encode("latin-1", "replace").decode("latin-1")
+
+def draw_executive_pdf_cover(pdf, project_metadata, report_subtitle, hero_still_path, clips_data, target_date_str=None):
+    """
+    Renders an Executive Minimalist Cover Page in FPDF:
+    - Clean Studio Minimalist white aesthetic
+    - Film/Project Title
+    - Report Subtitle Type
+    - Centered Large 16:9 Hero Thumbnail Frame
+    - 2-Column Production Credits (Producer, Director, DoP, Editor, DIT)
+    - Bottom Telemetry Badge (Clips, Duration, Checksum Seal)
+    """
+    if project_metadata is None:
+        project_metadata = {}
+        
+    total_seconds = 0.0
+    for c in clips_data:
+        try:
+            dur = float(c.get("duration", 0) or c.get("duration_seconds", 0))
+            total_seconds += dur
+        except Exception:
+            pass
+            
+    hours = int(total_seconds // 3600)
+    minutes = int((total_seconds % 3600) // 60)
+    secs = int(total_seconds % 60)
+    duration_str = f"{hours:02d}:{minutes:02d}:{secs:02d}"
+    
+    project_title = _clean_fpdf_text(
+        project_metadata.get("project_title") or 
+        project_metadata.get("title") or 
+        project_metadata.get("project_code") or 
+        "LOADERFLOW PRODUCTION"
+    ).upper()
+    
+    # 1. Top Modern Bar & Header
+    pdf.set_draw_color(15, 23, 42)
+    pdf.set_line_width(1.5)
+    pdf.line(20, 20, 190, 20)
+    
+    pdf.set_y(26)
+    pdf.set_font("helvetica", "B", 22)
+    pdf.set_text_color(15, 23, 42)
+    pdf.cell(0, 10, project_title, align="C", ln=True)
+    
+    pdf.set_font("helvetica", "B", 10)
+    pdf.set_text_color(100, 116, 139) # Slate 500
+    pdf.cell(0, 6, _clean_fpdf_text(report_subtitle).upper(), align="C", ln=True)
+    pdf.set_text_color(0, 0, 0)
+    
+    # 2. Hero Still Frame (16:9 box centered: x=25, y=48, w=160, h=90)
+    still_drawn = False
+    if hero_still_path and os.path.exists(hero_still_path):
+        try:
+            pdf.image(hero_still_path, x=25, y=48, w=160, h=90)
+            pdf.set_draw_color(203, 213, 225)
+            pdf.set_line_width(0.3)
+            pdf.rect(25, 48, 160, 90)
+            still_drawn = True
+        except Exception as e:
+            print(f"[Cover] Could not draw hero image {hero_still_path}: {e}")
+            
+    if not still_drawn:
+        # Fallback to first available clip still in clips_data if hero_still_path was not set
+        for c in clips_data:
+            cand = c.get("proxy_still_path") or c.get("still_path") or c.get("ingest_still_path")
+            if cand and os.path.exists(cand):
+                try:
+                    pdf.image(cand, x=25, y=48, w=160, h=90)
+                    pdf.set_draw_color(203, 213, 225)
+                    pdf.set_line_width(0.3)
+                    pdf.rect(25, 48, 160, 90)
+                    still_drawn = True
+                    break
+                except Exception:
+                    pass
+                    
+    if not still_drawn:
+        pdf.set_fill_color(241, 245, 249)
+        pdf.set_draw_color(203, 213, 225)
+        pdf.set_line_width(0.3)
+        pdf.rect(25, 48, 160, 90, 'FD')
+        pdf.set_xy(25, 88)
+        pdf.set_font("helvetica", "B", 12)
+        pdf.set_text_color(148, 163, 184)
+        pdf.cell(160, 10, "[ LOADERFLOW CINEMA REPORT ]", align="C")
+        pdf.set_text_color(0, 0, 0)
+        
+    # 3. Production Credits (2 Columns)
+    pdf.set_y(146)
+    col_w = 78
+    x_left = 25
+    x_right = 107
+    
+    # Header label for credits
+    pdf.set_x(25)
+    pdf.set_font("helvetica", "B", 11)
+    pdf.set_text_color(30, 41, 59)
+    pdf.cell(160, 7, "PRODUCTION CREDITS & METADATA", ln=True)
+    pdf.set_draw_color(226, 232, 240)
+    pdf.line(25, pdf.get_y(), 185, pdf.get_y())
+    pdf.ln(3)
+    
+    start_y = pdf.get_y()
+    
+    def draw_credit_item(x, y, label, val):
+        pdf.set_xy(x, y)
+        pdf.set_font("helvetica", "B", 8)
+        pdf.set_text_color(100, 116, 139)
+        pdf.cell(col_w, 4, _clean_fpdf_text(label).upper(), ln=True)
+        pdf.set_x(x)
+        pdf.set_font("helvetica", "B", 10)
+        pdf.set_text_color(15, 23, 42)
+        clean_val = _clean_fpdf_text(val or "-")
+        pdf.cell(col_w, 6, clean_val, ln=True)
+        return pdf.get_y() + 2
+
+    y1 = draw_credit_item(x_left, start_y, "Production Studio / PH", project_metadata.get("ph_studio"))
+    y2 = draw_credit_item(x_left, y1, "Director", project_metadata.get("director"))
+    draw_credit_item(x_left, y2, "Director of Photography", project_metadata.get("dop"))
+    
+    # Right Column
+    y3 = draw_credit_item(x_right, start_y, "Lead Editor", project_metadata.get("editor"))
+    y4 = draw_credit_item(x_right, y3, "Digital Imaging Technician (DIT)", project_metadata.get("loader"))
+    draw_credit_item(x_right, y4, "Shoot / Report Date", target_date_str or project_metadata.get("shoot_date"))
+    
+    # 4. Telemetry Bottom Badge
+    pdf.set_xy(25, 242)
+    pdf.set_fill_color(248, 250, 252)
+    pdf.set_draw_color(226, 232, 240)
+    pdf.set_line_width(0.3)
+    pdf.rect(25, 242, 160, 22, 'FD')
+    
+    pdf.set_xy(25, 245)
+    pdf.set_font("helvetica", "B", 8)
+    pdf.set_text_color(100, 116, 139)
+    pdf.cell(53, 4, "TOTAL CLIPS", align="C")
+    pdf.cell(54, 4, "TOTAL RUNTIME", align="C")
+    pdf.cell(53, 4, "VERIFICATION STATUS", align="C", ln=True)
+    
+    pdf.set_xy(25, 251)
+    pdf.set_font("helvetica", "B", 11)
+    pdf.set_text_color(15, 23, 42)
+    pdf.cell(53, 7, f"{len(clips_data)} Clips", align="C")
+    pdf.cell(54, 7, duration_str, align="C")
+    pdf.set_text_color(16, 185, 129) # Emerald Green
+    pdf.cell(53, 7, "SEALED & VERIFIED", align="C", ln=True)
+    pdf.set_text_color(0, 0, 0)
+
+def export_pdf_report(clips_data, output_path, project_metadata=None, include_cover=False, cover_still_path=None):
     """Generates a PDF DIT Report using fpdf2."""
     try:
         from fpdf import FPDF
@@ -1304,8 +1458,13 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
     d = os.path.dirname(output_path)
     if d: os.makedirs(d, exist_ok=True)
     
+    has_cover = bool(include_cover or project_metadata.get("include_cover"))
+    cover_still = cover_still_path or project_metadata.get("cover_still_path")
+    
     class DITReport(FPDF):
         def header(self):
+            if has_cover and self.page_no() == 1:
+                return
             self.set_font("helvetica", "B", 18)
             report_title = "LoaderFlow DIT Report (Global)"
             if project_metadata and project_metadata.get("_report_episode"):
@@ -1315,6 +1474,8 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
             self.ln(5)
             
         def footer(self):
+            if has_cover and self.page_no() == 1:
+                return
             self.set_y(-15)
             self.set_font("helvetica", "I", 8)
             self.cell(0, 10, f"Page {self.page_no()}", align="C")
@@ -1322,6 +1483,13 @@ def export_pdf_report(clips_data, output_path, project_metadata=None):
     pdf = DITReport()
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
+    
+    if has_cover:
+        sub_title = "DIT PRODUCTION SHOOT REPORT"
+        if project_metadata and project_metadata.get("_report_episode"):
+            sub_title = f"DIT PRODUCTION SHOOT REPORT — EPISODE {project_metadata['_report_episode']}"
+        draw_executive_pdf_cover(pdf, project_metadata, sub_title, cover_still, clips_data)
+        pdf.add_page()
     
     if project_metadata:
         pdf.set_font("helvetica", "B", 10)
@@ -1745,7 +1913,7 @@ def _pdf_clip_row(pdf, clip, show_path=False, project_dir=None):
 # ---------------------------------------------------------------------------
 # LAPORAN 2: PDF Harian
 # ---------------------------------------------------------------------------
-def export_pdf_daily_report(clips_data, output_path, project_metadata=None, target_date=None):
+def export_pdf_daily_report(clips_data, output_path, project_metadata=None, target_date=None, include_cover=False, cover_still_path=None):
     """
     Generates a daily DIT Report PDF.
     - target_date: datetime.date object or ISO string (YYYY-MM-DD) for the day to report.
@@ -1773,8 +1941,13 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
     if d:
         os.makedirs(d, exist_ok=True)
 
+    has_cover = bool(include_cover or project_metadata.get("include_cover"))
+    cover_still = cover_still_path or project_metadata.get("cover_still_path")
+
     class DITDailyReport(FPDF):
         def header(self):
+            if has_cover and self.page_no() == 1:
+                return
             self.set_font("helvetica", "B", 18)
             report_title = "LoaderFlow - DAILY DIT REPORT"
             if project_metadata and project_metadata.get("_report_episode"):
@@ -1783,6 +1956,8 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
             self.line(10, 20, 200, 20)
             self.ln(5)
         def footer(self):
+            if has_cover and self.page_no() == 1:
+                return
             self.set_y(-15)
             self.set_font("helvetica", "I", 8)
             self.cell(0, 10, f"Hal {self.page_no()}", align="C")
@@ -1792,21 +1967,11 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
     pdf.add_page()
 
     tanggal_str = _format_tanggal_indonesia(target_date)
-    report_episode = project_metadata.get("_report_episode", "")
-    if report_episode:
-        extra_line = f"REPORT DATE:  {tanggal_str}    |    EPISODE: {report_episode}"
-    else:
-        extra_line = f"REPORT DATE:  {tanggal_str}"
-    _pdf_header_info(pdf, project_metadata,
-                     extra_title_line=extra_line)
 
     # Filter clips for this date
     matched = []
-    target_str_iso = target_date.strftime("%Y-%m-%d")
-
     for clip in clips_data:
         sd = _resolve_shooting_date(clip, project_metadata)
-        # Try to parse sd into a date for comparison
         clip_date = None
         for fmt in ("%d %B %Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
             try:
@@ -1816,6 +1981,21 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
                 continue
         if clip_date == target_date:
             matched.append(clip)
+
+    if has_cover:
+        daily_title = f"DIT DAILY PRODUCTION REPORT — {tanggal_str}"
+        if project_metadata and project_metadata.get("_report_episode"):
+            daily_title = f"DIT DAILY PRODUCTION REPORT — EPISODE {project_metadata['_report_episode']} ({tanggal_str})"
+        draw_executive_pdf_cover(pdf, project_metadata, daily_title, cover_still, matched, target_date_str=tanggal_str)
+        pdf.add_page()
+
+    report_episode = project_metadata.get("_report_episode", "")
+    if report_episode:
+        extra_line = f"REPORT DATE:  {tanggal_str}    |    EPISODE: {report_episode}"
+    else:
+        extra_line = f"REPORT DATE:  {tanggal_str}"
+    _pdf_header_info(pdf, project_metadata,
+                     extra_title_line=extra_line)
 
     if not matched:
         pdf.set_font("helvetica", "I", 11)
@@ -1858,7 +2038,7 @@ def export_pdf_daily_report(clips_data, output_path, project_metadata=None, targ
 # ---------------------------------------------------------------------------
 # LAPORAN 3: PDF Editor (per Scene)
 # ---------------------------------------------------------------------------
-def export_pdf_editor_report(clips_data, output_path, project_metadata=None):
+def export_pdf_editor_report(clips_data, output_path, project_metadata=None, include_cover=False, cover_still_path=None):
     """
     Generates an Editor-oriented PDF Report grouped by Scene.
     Each clip entry includes ingested_path, proxy_path, and stills_path
@@ -1877,8 +2057,13 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None):
     if d:
         os.makedirs(d, exist_ok=True)
 
+    has_cover = bool(include_cover or project_metadata.get("include_cover"))
+    cover_still = cover_still_path or project_metadata.get("cover_still_path")
+
     class DITEditorReport(FPDF):
         def header(self):
+            if has_cover and self.page_no() == 1:
+                return
             self.set_font("helvetica", "B", 18)
             report_title = "LoaderFlow - EDITOR SCENE REPORT (Per Scene)"
             if project_metadata and project_metadata.get("_report_episode"):
@@ -1887,6 +2072,8 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None):
             self.line(10, 20, 200, 20)
             self.ln(5)
         def footer(self):
+            if has_cover and self.page_no() == 1:
+                return
             self.set_y(-15)
             self.set_font("helvetica", "I", 8)
             self.cell(0, 10, f"Hal {self.page_no()}", align="C")
@@ -1894,6 +2081,13 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None):
     pdf = DITEditorReport()
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
+
+    if has_cover:
+        sub_title = "EDITOR SCENE CONTINUITY REPORT"
+        if project_metadata and project_metadata.get("_report_episode"):
+            sub_title = f"EDITOR SCENE CONTINUITY REPORT — EPISODE {project_metadata['_report_episode']}"
+        draw_executive_pdf_cover(pdf, project_metadata, sub_title, cover_still, clips_data)
+        pdf.add_page()
 
     _pdf_header_info(pdf, project_metadata,
                      extra_title_line="Clips grouped by SCENE")

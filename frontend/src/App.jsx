@@ -6,6 +6,7 @@ import { useAppModal } from './components/AppModal'
 import { translations } from './i18n'
 import QuickCDLModal from './components/QuickCDLModal'
 import ProjectMergeModal from './components/ProjectMergeModal'
+import PDFCoverModal from './components/PDFCoverModal'
 
 // ─── macOS-style Floating Preview Window ───
 function FloatingPreview({ clip, onClose }) {
@@ -834,6 +835,10 @@ function App() {
   const [dailyReportLoading, setDailyReportLoading] = useState(false)
   const [reportIframeLoaded, setReportIframeLoaded] = useState(false)
   const [galleryIframeLoaded, setGalleryIframeLoaded] = useState(false)
+  const [showPDFCoverModal, setShowPDFCoverModal] = useState(false)
+  const [includeCoverPdf, setIncludeCoverPdf] = useState(true)
+  const [selectedCoverStill, setSelectedCoverStill] = useState('')
+  const [projectCoverMap, setProjectCoverMap] = useState({})
 
   const [currentPreviewFile, setCurrentPreviewFile] = useState('shoot_list_report.html')
 
@@ -2386,6 +2391,7 @@ function App() {
     if (!destDir) return;
     setDailyReportLoading(true);
     try {
+      const activeCoverStill = projectCoverMap[reportPreviewType] || selectedCoverStill || null;
       const res = await fetch('http://127.0.0.1:8000/api/reports/generate_pdf', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2393,7 +2399,9 @@ function App() {
           dest_dir: destDir,
           report_type: reportPreviewType,
           report_date: reportPreviewType === 'daily' ? dailyReportDate : null,
-          episode_filter: (projectType === 'series' && dailyReportEpisode) ? dailyReportEpisode : null
+          episode_filter: (projectType === 'series' && dailyReportEpisode) ? dailyReportEpisode : null,
+          include_cover: includeCoverPdf,
+          cover_still_path: activeCoverStill
         })
       });
       const data = await res.json();
@@ -2487,6 +2495,16 @@ function App() {
             setLastModifiedDate('')
           }
           setLocation(data.project_metadata.location || '')
+          
+          if (data.project_metadata.include_cover !== undefined) {
+            setIncludeCoverPdf(Boolean(data.project_metadata.include_cover))
+          }
+          if (data.project_metadata.cover_still_path) {
+            setSelectedCoverStill(data.project_metadata.cover_still_path)
+          }
+          if (data.project_metadata.report_covers) {
+            setProjectCoverMap(data.project_metadata.report_covers)
+          }
           
           if (data.project_metadata.project_title) {
             addToRecentProjects(dir, data.project_metadata.project_title)
@@ -6126,6 +6144,65 @@ function App() {
                     </select>
                   )}
 
+                  {/* Cover Checkbox & Cover Page Modal Trigger */}
+                  <label style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    cursor: 'pointer',
+                    background: '#1c1c1e',
+                    border: `1px solid ${includeCoverPdf ? 'rgba(56, 189, 248, 0.4)' : 'var(--border-color)'}`,
+                    borderRadius: '4px',
+                    padding: '0.38rem 0.65rem',
+                    userSelect: 'none'
+                  }} title="Toggle Executive Cover Page inclusion for PDF export">
+                    <input
+                      type="checkbox"
+                      checked={includeCoverPdf}
+                      onChange={(e) => {
+                        const val = e.target.checked;
+                        setIncludeCoverPdf(val);
+                        if (destDir) {
+                          fetch('http://127.0.0.1:8000/api/reports/set_cover', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              dest_dir: destDir,
+                              include_cover: val,
+                              report_type: reportPreviewType,
+                              cover_still_path: projectCoverMap[reportPreviewType] || selectedCoverStill || null
+                            })
+                          }).catch(() => {});
+                        }
+                      }}
+                      style={{ width: '14px', height: '14px', accentColor: '#38bdf8', cursor: 'pointer' }}
+                    />
+                    <span style={{ fontSize: '12px', fontWeight: 700, color: includeCoverPdf ? '#38bdf8' : 'var(--text-muted)' }}>
+                      Cover
+                    </span>
+                  </label>
+
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => setShowPDFCoverModal(true)}
+                    disabled={!destDir}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.4rem',
+                      fontSize: '12px',
+                      padding: '0.38rem 0.75rem',
+                      background: '#1c1c1e',
+                      border: '1px solid var(--border-color)',
+                      color: '#f0f6fc',
+                      whiteSpace: 'nowrap'
+                    }}
+                    title="Customize Executive Cover Page & Select Hero Still"
+                  >
+                    <Image size={14} style={{ color: '#38bdf8' }} />
+                    <span>Cover Page...</span>
+                  </button>
+
                   <button 
                     className="btn btn-primary"
                     onClick={handleGenerateReportPDF}
@@ -7346,6 +7423,46 @@ function App() {
               loadMetadata(destDir);
               fetchStorageTelemetry();
             }
+          }}
+        />
+      )}
+
+      {/* ─── Executive PDF Cover Settings Modal ─── */}
+      {showPDFCoverModal && destDir && (
+        <PDFCoverModal
+          isOpen={showPDFCoverModal}
+          onClose={() => setShowPDFCoverModal(false)}
+          destDir={destDir}
+          clips={clips}
+          projectMetadata={{
+            project_title: projectTitle,
+            title: projectTitle,
+            project_prefix: projectPrefix,
+            project_code: projectPrefix,
+            project_type: projectType,
+            episode: episode,
+            director: director,
+            dop: dop,
+            ph_studio: phStudio,
+            editor: editor,
+            loader: loader,
+            shoot_date: shootDate,
+            location: location,
+            include_cover: includeCoverPdf,
+            cover_still_path: selectedCoverStill,
+            report_covers: projectCoverMap
+          }}
+          reportType={reportPreviewType}
+          dailyReportDate={dailyReportDate}
+          dailyReportEpisode={dailyReportEpisode}
+          projectType={projectType}
+          includeCover={includeCoverPdf}
+          setIncludeCover={setIncludeCoverPdf}
+          onCoverSaved={(stillPath, isInc) => {
+            setSelectedCoverStill(stillPath);
+            setIncludeCoverPdf(isInc);
+            setProjectCoverMap(prev => ({ ...prev, [reportPreviewType]: stillPath }));
+            loadMetadata(destDir);
           }}
         />
       )}
