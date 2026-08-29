@@ -384,11 +384,21 @@ def test_frontend_scope_integrity():
         if hook in ["useAppModal"]: continue  # custom hook imported from elsewhere
         assert hook in imported_hooks, f"Unimported React hook: '{hook}' used in App.jsx but not imported from 'react'!"
 
+    # --- Test 6F: QuickCDLModal Zero-Blank Instant Preview Architecture ---
+    q_modal_path = BASE_DIR / "frontend" / "src" / "components" / "QuickCDLModal.jsx"
+    if q_modal_path.exists():
+        with open(q_modal_path, "r", encoding="utf-8") as f:
+            q_content = f.read()
+        assert "proxy_still_path" in q_content, "QuickCDLModal must check proxy_still_path for instant still preview!"
+        assert "if (hasVideo) return;" not in q_content, "Regression detected: QuickCDLModal must NOT skip still loading when hasVideo is true (causes blank paused canvas in WebKit)!"
+        assert "getDisplayStillUrl" in q_content, "QuickCDLModal must define getDisplayStillUrl helper!"
+
     print(f"{PASS_ICON} Test 6A: Zero Out-of-Scope Variable Leaks in Global Hooks: PASS")
     print(f"{PASS_ICON} Test 6B: Keyboard Shortcut Event Listener Cleanups: PASS")
     print(f"{PASS_ICON} Test 6C: Floating Cinema Master Guard HUD State Normalization: PASS")
     print(f"{PASS_ICON} Test 6D: Splash Screen State Machine Integrity: PASS")
     print(f"{PASS_ICON} Test 6E: React Hook Import & AST Completeness: PASS")
+    print(f"{PASS_ICON} Test 6F: QuickCDLModal Zero-Blank Instant Still Architecture: PASS")
 
 # ==============================================================================
 # MAIN TEST RUNNER
