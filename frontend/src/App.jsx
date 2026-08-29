@@ -2800,7 +2800,6 @@ function App() {
                   if (state.overall_status === 'completed' || state.status === 'completed' || state.status === 'success') {
                     // Transcode done, load metadata and auto-open Live Grade
                     const freshMetadata = await loadMetadata(destDir);
-                    refreshHtmlReport();
                     clearTrackedTimeout(pollKey);
                     
                     // Find the updated clip in freshMetadata

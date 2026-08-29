@@ -216,7 +216,7 @@ def show_expired_message():
         print("BETA EXPIRED: Masa berlaku 30 hari habis.")
 
 def run_server():
-    uvicorn.run("api.main:app", host="127.0.0.1", port=8000, reload=False)
+    uvicorn.run("api.main:app", host="127.0.0.1", port=8000, reload=False, access_log=False)
 
 def detect_edition_at_launch() -> str:
     """
