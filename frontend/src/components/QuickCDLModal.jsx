@@ -2378,7 +2378,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
     if (video.paused) {
       const currentPos = video.currentTime;
-      // Pre-Roll DeckLink: Prime FFmpeg stream first before triggering browser video playback
+      // Start local HTML5 video playback and DeckLink SDI stream simultaneously in 0ms lockstep
+      video.play().then(() => {
+        setIsPlaying(true);
+      }).catch((e) => {
+        setPlaybackToast(`⚠️ Video play error: ${e.message}`);
+        setTimeout(() => setPlaybackToast(null), 3000);
+      });
+
       if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
         fetch(`${API}/api/decklink/play`, {
           method: 'POST',
@@ -2404,23 +2411,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             lut_path: absLut,
             lut_mix: customLutMix,
           })
-        })
-        .then(() => {
-          // DeckLink is running — start local HTML5 video playback in frame-accurate sync
-          video.play().then(() => {
-            setIsPlaying(true);
-          }).catch(e => console.warn('Play error:', e));
-        })
-        .catch(() => {
-          video.play().then(() => setIsPlaying(true)).catch(() => {});
-        });
-      } else {
-        video.play().then(() => {
-          setIsPlaying(true);
-        }).catch((e) => {
-          setPlaybackToast(`⚠️ Video play error: ${e.message}`);
-          setTimeout(() => setPlaybackToast(null), 3000);
-        });
+        }).catch(() => {});
       }
     } else {
       video.pause();
