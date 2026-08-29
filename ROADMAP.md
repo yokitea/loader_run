@@ -64,11 +64,12 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [x] **External Monitor Preview Routing**: Fitur preview antarmuka ke *secondary monitor* untuk kemudahan pengecekan visual di lapangan.
 - [ ] **SpeedFlow (SF) Integration**: Integrasi *seamless* dengan ekosistem SpeedFlow (hanya tersedia di versi **Studio**).
   - **3 Frame Grab Still**: Mengekstrak 3 frame penting (Clapper, *In point*, *Out point*) secara otomatis **setelah** proses *transcode*. Tiga frame penanda ini akan dikirim ke SpeedFlow sehingga langsung menjadi *rough cut offline* yang akurat.
-- [ ] **Broadcast Monitor Output (DeckLink / Blackmagic Desktop Video API)**: Memungkinkan video *playback* diarahkan secara native ke DeckLink Card/SDI monitor untuk referensi akurasi warna bertaraf profesional.
-- [ ] **Live Multi-Camera SDI/HDMI Ingest & Auto-Sync (DeckLink / Blackmagic SDK)**:
-  - Merekam stream live langsung dari kamera via SDI (DeckLink Quad 2 / UltraStudio) menjadi instant proxy edit (ProRes / H.264).
-  - Membaca sinyal VANC / SMPTE RP188 Timecode, Reel ID, dan Camera REC Trigger flag (ARRI/Sony/RED/BMD) secara otomatis.
-  - **Auto-Pairing ke Master Card**: Saat kartu kamera di-offload nanti, LoaderFlow otomatis mencocokkan rentang Timecode & Camera Tag untuk menautkan file RAW master ke metadata & rating live yang sudah dibuat saat syuting.
+- [x] **Broadcast Monitor Output (DeckLink / Blackmagic Desktop Video API)**: Memungkinkan video *playback* diarahkan secara native ke DeckLink Card/SDI monitor untuk referensi akurasi warna bertaraf profesional (Dual Engine WebGL + Multithreaded C++ DeckLink Playout 60fps).
+- [ ] **Live Input Grade & On-Set Look Bridge (V2 Studio Milestone)**:
+  - **Dedicated Sub-Tab**: Tab `[ 🔴 Live Feed / Live Grade ]` sebelum tab Ingest dengan tampilan kontrol yang identik dan konsisten dengan QuickCDL Inspector saat ini.
+  - **Hardware Flow (SDI In ➔ In-Memory Color Engine ➔ SDI Out)**: Menerima sinyal Log dari kamera via SDI In (DeckLink Quad 2 / UltraStudio), memproses CDL / 3D LUT / False Color secara real-time dengan ultra-low latency (< 1 frame), lalu mem-broadcast sinyal graded ke monitor DOP / Sutradara (SDI Out).
+  - **Zero-Storage Look & Still Staging**: Tidak merekam file video RAW berukuran ratusan GB dari live stream (kamera tetap merekam RAW internal resolusi penuh di kartu memori), melainkan menyimpan aset intelijen warna: file `.cdl`, `.cube`, snapshot frame JPG still referensi, dan tag metadata (Scene, Shot, Take, Cam Label, Timecode).
+  - **The Ingest Metadata Bridge**: Saat kartu kamera selesai di-offload di tab Ingest, LoaderFlow otomatis menyinkronkan (*Auto-Match* atau *1-Click Session Bank*) look yang dibuat saat syuting langsung ke klip RAW master dan proxy transcode.
 - [ ] **DaVinci Resolve API 2.0 Automation**: Otomatisasi pembuatan *Timeline* dan me-link proxy secara otomatis di DaVinci Resolve Studio.
 
 ---
