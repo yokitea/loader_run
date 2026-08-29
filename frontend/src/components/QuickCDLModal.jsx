@@ -2205,6 +2205,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
   };
 
+  // ─── Initialize WebGL Context on Component Mount ───
+  useEffect(() => {
+    initWebGL();
+  }, [initWebGL]);
+
   // ─── Initial Still Image Load (ONLY for clips without video proxy, e.g. audio-only) ───
   useEffect(() => {
     if (hasVideo) {
@@ -2243,13 +2248,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setScopeTrigger(prev => prev + 1);
     };
     img.src = stillUrl;
-  }, [clip, hasVideo]);
+  }, [clip, hasVideo, initWebGL, renderWebGL]);
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
   const initialVideoFramePaintedRef = useRef(false);
   useEffect(() => {
     let active = true;
-    let rvfcId = null;
     let animId = null;
     let lastRenderedTime = -1;
     let lastScopeTriggerTime = 0;  // throttle scope updates saat playing
@@ -2258,9 +2262,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const updateFrame = () => {
       if (!active) return;
       const video = videoRef.current;
-      const gl = glContextRef.current;
+      let gl = glContextRef.current;
 
-      if (video && video.readyState >= 2 && !video.ended && gl && glTextureRef.current) {
+      if (!gl) {
+        initWebGL();
+        gl = glContextRef.current;
+      }
+
+      if (video && video.readyState >= 2 && gl && glTextureRef.current) {
         // Upload to GPU texture if video has progressed to a new frame or first video frame ready
         if (Math.abs(video.currentTime - lastRenderedTime) > 0.005 || !initialVideoFramePaintedRef.current) {
           initialVideoFramePaintedRef.current = true;
@@ -2293,30 +2302,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         }
       }
 
-      const currentVid = videoRef.current;
-      if (currentVid && typeof currentVid.requestVideoFrameCallback === 'function') {
-        rvfcId = currentVid.requestVideoFrameCallback(updateFrame);
-      } else {
-        animId = requestAnimationFrame(updateFrame);
-      }
+      animId = requestAnimationFrame(updateFrame);
     };
 
-    const currentVid = videoRef.current;
-    if (currentVid && typeof currentVid.requestVideoFrameCallback === 'function') {
-      rvfcId = currentVid.requestVideoFrameCallback(updateFrame);
-    } else {
-      animId = requestAnimationFrame(updateFrame);
-    }
+    animId = requestAnimationFrame(updateFrame);
 
     return () => {
       active = false;
-      const vid = videoRef.current;
-      if (rvfcId && vid && typeof vid.cancelVideoFrameCallback === 'function') {
-        vid.cancelVideoFrameCallback(rvfcId);
-      }
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [renderWebGL, deckLinkActive, pushFrameToDeckLink]);
+  }, [initWebGL, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
   useEffect(() => {
     renderWebGL();
