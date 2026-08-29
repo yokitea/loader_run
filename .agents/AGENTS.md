@@ -129,6 +129,7 @@
   3. **Zero-Scrollbar on Default Window**: Layout tab Project mutlak dirancang padat, rapi, dan modular (maksimal ~480px vertical height) agar tidak memicu scrollbar saat pertama kali aplikasi dibuka.
   4. **Executive Report Cover Template**: Desain cover laporan (PDF & HTML) wajib berlatar putih bersih (clean studio minimalist), menampilkan: Judul Film, Hero Thumbnail Frame, Jenis Laporan, dan Kredit Lengkap (Producer, Director, DOP, Editor, DIT).
   5. **Closing Summary Page (Halaman Terakhir PDF)**: Seluruh metriks Project Overview (Cards, Duration, RAW/Proxy Size, Proxy Completion %, Checksum MHL Sign-off) otomatis disertakan di halaman penutup PDF secara seamless tanpa mengubah workflow/tombol export yang sudah ada.
+  6. **Universal Edition Feature (Pro & Studio)**: Fitur Executive PDF Report Cover (Cover Modal, Hero Still Picker, dan On/Off Checkbox) adalah fitur inti pelaporan DIT yang **MUTLAK TERSEDIA** di kedua edisi: **LoaderFlow Pro (LFP)** dan **LoaderFlow Studio (LFS)** tanpa pembatasan lisensi/gating.
 
 ### Direct Quarantine on Clip Delete & 2-Choice Quarantine Triage (LoaderFlow Rule)
 - **Core Value**: Menjaga integritas data tanpa alur berbelit-belit. Saat klip dihapus dari Shoot List, klip beserta seluruh aset terkait langsung otomatis masuk ke folder `_quarantine/`.
