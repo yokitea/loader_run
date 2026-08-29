@@ -19,4 +19,10 @@ chmod -R 755 "/Applications/LoaderFlow Pro.app" 2>/dev/null || true
 # ── 3. Remove Gatekeeper quarantine flag ─────────────────────────────────────
 xattr -cr "/Applications/LoaderFlow Pro.app" 2>/dev/null || true
 
+# ── 4. Force re-sign locally (Sequoia fix) ───────────────────────────────────
+codesign --force --deep --sign - "/Applications/LoaderFlow Pro.app" 2>/dev/null || true
+
+# ── 5. Explicitly allow in Gatekeeper assessment ─────────────────────────────
+spctl --add "/Applications/LoaderFlow Pro.app" 2>/dev/null || true
+
 exit 0

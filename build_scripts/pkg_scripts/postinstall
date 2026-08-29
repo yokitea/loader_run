@@ -2,11 +2,17 @@
 # postinstall script for LoaderFlow
 # This script runs after the .app is copied to /Applications
 
-# Fix permissions (crucial if the app was packaged from an ExFAT drive where permissions are lost)
+# 1. Fix permissions (crucial if the app was packaged from an ExFAT drive where permissions are lost)
 chmod -R 755 /Applications/LoaderFlow*.app 2>/dev/null || true
 
-# Remove the quarantine attribute to bypass Gatekeeper's "App is damaged" message
+# 2. Remove the quarantine attribute to bypass Gatekeeper's "App is damaged" message
 xattr -cr /Applications/LoaderFlow*.app 2>/dev/null || true
+
+# 3. Force re-sign locally (bypasses "damaged" / "unidentified developer" issues on macOS Sequoia for ad-hoc apps)
+codesign --force --deep --sign - /Applications/LoaderFlow*.app 2>/dev/null || true
+
+# 4. Explicitly allow in Gatekeeper assessment
+spctl --add /Applications/LoaderFlow*.app 2>/dev/null || true
 
 # Exit with success
 exit 0
