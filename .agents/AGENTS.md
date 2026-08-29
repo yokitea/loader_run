@@ -157,10 +157,11 @@
   - Gate di `frontend/src/components/Settings.jsx`: prop `isStudio` mengontrol visibilitas section Console Theme.
   - Theme lock di `App.jsx`: `useEffect` yang watch `systemEdition` → force `setCurrentTheme('theme-cinema')` jika `!is_studio`.
 - **Build Identity**:
-  - App bundle: `LoaderFlow Pro.app` (bukan `LoaderFlow.app` atau `LoaderFlow v1.1.app`)
-  - PKG scripts: `build_scripts/pkg_scripts_pro/postinstall` — otomatis hapus `LoaderFlow Studio.app`, `LoaderFlow v1.1.app`, `LoaderFlow.app` lama sebelum install.
-  - Window title pywebview: `"LoaderFlow Pro"` (namespace WebKit terpisah dari Studio).
-  - Edition detection: `detect_edition_at_launch()` di `start_app.py` → frozen exe name `LoaderFlow` (tanpa "Studio") → return `PRO`.
+  - App bundle Pro: `LoaderFlow Pro.app`
+  - App bundle Studio: `LoaderFlow Studio.app`
+  - PKG scripts (`postinstall`): Otomatis hapus `LoaderFlow v1.1.app` dan `LoaderFlow.app` lama, tetapi **MEMPERBOLEHKAN** `LoaderFlow Pro.app` dan `LoaderFlow Studio.app` hidup berdampingan (*coexist side-by-side*) di `/Applications`.
+  - Window title pywebview: `"LoaderFlow Pro"` vs `"LoaderFlow Studio"` (namespace WebKit terpisah).
+  - Edition detection: `detect_edition_at_launch()` di `start_app.py` → frozen exe name `LoaderFlow` (tanpa "Studio") → return `PRO`, exe name `LoaderFlow Studio` → return `STUDIO`.
 - **Actionable**: Setiap kali menambah atau memodifikasi fitur apapun di QuickCDLModal, tema/appearance, atau fitur Studio-eksklusif lainnya, **WAJIB LANGSUNG CEK** apakah gate `systemEdition?.is_studio` sudah terpasang di semua entry point. Jangan berasumsi fitur baru otomatis ter-gate hanya karena modal-nya Studio.
 
 ### Live Grade Proxy Prerequisite (Learn Rule)

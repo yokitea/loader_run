@@ -2,9 +2,8 @@
 # postinstall script for LoaderFlow Pro
 # This script runs after the .app is copied to /Applications
 
-# ── 1. Remove conflicting old versions (Studio & legacy v1.1 name) ──────────
+# ── 1. Remove legacy generic app names (leave Studio alone) ──────────────────
 for OLD_APP in \
-    "/Applications/LoaderFlow Studio.app" \
     "/Applications/LoaderFlow v1.1.app" \
     "/Applications/LoaderFlow.app"; do
     if [ -d "$OLD_APP" ]; then

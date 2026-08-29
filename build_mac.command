@@ -33,7 +33,7 @@ if [ -d "/tmp/loaderflow_dist/LoaderFlow.app" ]; then
     chmod -R 755 "/tmp/loaderflow_staging/root/LoaderFlow Pro.app"
 
     echo "Running pkgbuild in /tmp for LoaderFlow Pro (Non-Relocatable Fixed Destination)..."
-    pkgbuild --root "/tmp/loaderflow_staging/root" --identifier "com.cbus.loaderflow.v11.pkg" --version "1.1.0" --install-location "/Applications" --scripts build_scripts/pkg_scripts_pro "/tmp/loaderflow_staging/LoaderFlow_component.pkg"
+    pkgbuild --root "/tmp/loaderflow_staging/root" --identifier "com.cbus.loaderflow.pro.pkg" --version "1.1.0" --install-location "/Applications" --scripts build_scripts/pkg_scripts_pro "/tmp/loaderflow_staging/LoaderFlow_component.pkg"
     
     echo "Adding Custom Background to Installer..."
     productbuild --synthesize --package "/tmp/loaderflow_staging/LoaderFlow_component.pkg" "/tmp/loaderflow_staging/Distribution.xml"
