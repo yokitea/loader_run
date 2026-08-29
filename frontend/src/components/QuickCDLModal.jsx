@@ -2433,7 +2433,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ time: video.currentTime, video_path: videoPath, still_path: null })
         }).catch(() => {});
-      }
       } else if (deckLinkActive) {
         setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
       }
