@@ -1922,6 +1922,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setLogFormat('sony_slog3');
     }
 
+    // Auto-detect DeckLink SDI Hardware Clock / Framerate from clip metadata
+    const rawFps = clip.fps || clip.framerate || clip.frame_rate;
+    if (rawFps) {
+      let numFps = typeof rawFps === 'number' ? rawFps : parseFloat(rawFps);
+      if (typeof rawFps === 'string' && rawFps.includes('/')) {
+        const parts = rawFps.split('/');
+        if (parts.length === 2 && parseFloat(parts[1]) !== 0) {
+          numFps = parseFloat(parts[0]) / parseFloat(parts[1]);
+        }
+      }
+      if (!isNaN(numFps)) {
+        if (Math.abs(numFps - 23.976) < 0.08 || Math.abs(numFps - 23.98) < 0.08) setSelectedDeckLinkMode('1080p2398');
+        else if (Math.abs(numFps - 24.0) < 0.08) setSelectedDeckLinkMode('1080p24');
+        else if (Math.abs(numFps - 25.0) < 0.08) setSelectedDeckLinkMode('1080p25');
+        else if (Math.abs(numFps - 29.97) < 0.08) setSelectedDeckLinkMode('1080p2997');
+        else if (Math.abs(numFps - 30.0) < 0.08) setSelectedDeckLinkMode('1080p30');
+        else if (Math.abs(numFps - 50.0) < 0.08) setSelectedDeckLinkMode('1080p50');
+        else if (Math.abs(numFps - 59.94) < 0.08) setSelectedDeckLinkMode('1080p5994');
+        else if (Math.abs(numFps - 60.0) < 0.08) setSelectedDeckLinkMode('1080p60');
+      }
+    }
+
     if (destDir) {
       fetch(`${API}/api/color/looks?dest_dir=${encodeURIComponent(destDir)}`)
         .then(r => r.json())
