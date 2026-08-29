@@ -1679,7 +1679,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const hasVideo = Boolean(videoPath);
   const videoUrl = hasVideo ? `${API}/api/file?path=${encodeURIComponent(videoPath)}` : null;
 
-  const getStillPath = () => {
+  const stillPath = useMemo(() => {
     const p = clip.proxy_still_path ||
       clip.still_path ||
       (clip.still_paths && (clip.still_paths.lut1 || clip.still_paths.lut2 || clip.still_paths.log)) ||
@@ -1689,25 +1689,32 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       (clip.stills && clip.stills.lut1) ||
       clip.ingest_still_path;
     return p ? resolveAbsPath(p) : null;
-  };
+  }, [clip, destDir]);
 
-  const getLogStillPath = () => {
+  const logStillPath = useMemo(() => {
     const p = (clip.still_paths && clip.still_paths.log) ||
       (clip.preview_still_paths && clip.preview_still_paths.log) ||
       clip.log_still ||
       (clip.stills && clip.stills.log);
-    return p ? resolveAbsPath(p) : getStillPath();
-  };
+    return p ? resolveAbsPath(p) : stillPath;
+  }, [clip, destDir, stillPath]);
 
   const isBraw = (clip.ingested_path || clip.name || '').toLowerCase().endsWith('.braw') || logFormat === 'bmd_gen5' || (clip.camera_model && clip.camera_model.toUpperCase().includes('BLACKMAGIC'));
   const isRawOrLog = isBraw || Boolean(logFormat) || (clip.camera_model && !['REC709', 'STANDARD'].includes((clip.color_space || '').toUpperCase()));
-  const activeStillPath = (isRawOrLog ? (getLogStillPath() || getStillPath()) : getStillPath()) || null;
+  const activeStillPath = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
 
   const getDisplayStillUrl = () => {
-    const path = (viewMode === 'log') ? getLogStillPath() : (isRawOrLog ? (getLogStillPath() || getStillPath()) : getStillPath());
+    const path = (viewMode === 'log') ? logStillPath : (isRawOrLog ? (logStillPath || stillPath) : stillPath);
     if (!path) return null;
     return `${API}/api/file?path=${encodeURIComponent(path)}&dest_dir=${encodeURIComponent(destDir || '')}`;
   };
+
+  // Stable memoized URL used directly as useEffect dependency
+  const displayStillUrl = useMemo(() => {
+    const path = (viewMode === 'log') ? logStillPath : (isRawOrLog ? (logStillPath || stillPath) : stillPath);
+    if (!path) return null;
+    return `${API}/api/file?path=${encodeURIComponent(path)}&dest_dir=${encodeURIComponent(destDir || '')}`;
+  }, [clip, destDir, viewMode, stillPath, logStillPath, isRawOrLog]);
 
   const clipId = clip.id || clip.name;
   const clipFps = useMemo(() => parseClipFps(clip), [clip]);
@@ -2293,8 +2300,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   // ─── Initial Still Image Load (Instant 0ms baseline preview on modal open) ───
   useEffect(() => {
-    const stillUrl = getDisplayStillUrl();
-    if (!stillUrl) return;
+    if (!displayStillUrl) return;
 
     isImageLoadedRef.current = false;
     const img = new Image();
@@ -2323,8 +2329,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
     };
-    img.src = stillUrl;
-  }, [clip, destDir, viewMode, initWebGL, renderWebGL]);
+    img.onerror = (e) => {
+      console.warn('[QuickCDL] Still image load failed:', displayStillUrl, e);
+    };
+    img.src = displayStillUrl;
+  }, [displayStillUrl, initWebGL, renderWebGL]);
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
   const initialVideoFramePaintedRef = useRef(false);
