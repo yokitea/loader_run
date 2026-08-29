@@ -59,6 +59,35 @@ function formatDuration(seconds) {
   return `${pad(mm)}:${pad(ss)}`;
 }
 
+function parseClipFps(c) {
+  if (!c) return 24;
+  const raw = c.fps ?? c.fps_str ?? c.framerate ?? 24;
+  if (typeof raw === 'number' && !isNaN(raw) && raw > 0) return raw;
+  if (typeof raw === 'string') {
+    if (raw.includes('/')) {
+      const parts = raw.split('/');
+      const num = parseFloat(parts[0]);
+      const den = parseFloat(parts[1]);
+      if (num && den && den !== 0) return num / den;
+    }
+    const parsed = parseFloat(raw);
+    if (!isNaN(parsed) && parsed > 0) return parsed;
+  }
+  return 24;
+}
+
+function formatDisplayFps(fps) {
+  if (Math.abs(fps - 23.976) < 0.05 || Math.abs(fps - 23.98) < 0.05) return '23.98 fps';
+  if (Math.abs(fps - 24.0) < 0.05) return '24 fps';
+  if (Math.abs(fps - 25.0) < 0.05) return '25 fps';
+  if (Math.abs(fps - 29.97) < 0.05) return '29.97 fps';
+  if (Math.abs(fps - 30.0) < 0.05) return '30 fps';
+  if (Math.abs(fps - 50.0) < 0.05) return '50 fps';
+  if (Math.abs(fps - 59.94) < 0.05) return '59.94 fps';
+  if (Math.abs(fps - 60.0) < 0.05) return '60 fps';
+  return `${fps.toFixed(2)} fps`;
+}
+
 // ─── 3D LUT (.cube) Parser & Texture Atlas Generator ───
 function parseCubeFile(text) {
   const lines = text.split(/\r?\n/);
@@ -1425,8 +1454,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   // ─── Auto-Match DeckLink Output Framerate to Active Clip FPS ───
   useEffect(() => {
-    if (!clip) return;
-    const fps = parseFloat(clip.fps || clip.framerate || 0);
+    const fps = parseClipFps(clip);
     if (!fps) return;
 
     if (Math.abs(fps - 23.976) < 0.05 || Math.abs(fps - 23.98) < 0.05) {
@@ -1520,7 +1548,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         if (d.active_session && d.active_session.is_streaming) {
           setDeckLinkActive(true);
           setSelectedDeckLinkIndex(d.active_session.device_index ?? 0);
-          setSelectedDeckLinkMode(d.active_session.display_mode ?? '1080p25');
+          if (d.active_session.display_mode) {
+            setSelectedDeckLinkMode(d.active_session.display_mode);
+          }
         }
       }
     } catch (e) {
@@ -1671,7 +1701,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   };
 
   const clipId = clip.id || clip.name;
-  const clipFps = parseFloat(clip.fps_str || clip.fps) || 24;
+  const clipFps = useMemo(() => parseClipFps(clip), [clip]);
+  const displayFps = useMemo(() => formatDisplayFps(clipFps), [clipFps]);
 
   // ─── Upload 3D LUT Texture Buffer into WebGL Pipeline ───
   const uploadLutTexture = (gl, lutData) => {
@@ -3043,11 +3074,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 {clip.resolution}
               </span>
             )}
-            {clip.fps_str && (
-              <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
-                {clip.fps_str} fps
-              </span>
-            )}
+            <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
+              {displayFps}
+            </span>
             {clip.card && (
               <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(56, 189, 248, 0.15)', border: '1px solid rgba(56, 189, 248, 0.4)', color: '#38bdf8', fontWeight: 700 }}>
                 {clip.card}
@@ -3661,7 +3690,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 background: isPlaying ? '#22c55e' : '#64748b',
                 boxShadow: isPlaying ? '0 0 8px #22c55e' : 'none'
               }} />
-              <span>{clipFps.toFixed(2)} FPS</span>
+              <span>{displayFps.toUpperCase()}</span>
               {isPlaying && (
                 <span style={{ fontSize: '0.65rem', background: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', padding: '1px 5px', borderRadius: '3px', fontWeight: 900 }}>
                   LIVE
