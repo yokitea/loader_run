@@ -679,7 +679,7 @@ def main():
     try:
         # On macOS, pywebview must run in the main thread
         # Set window icon dynamically for Windows/Linux only, and only if it exists
-        start_kwargs = {'debug': True, 'private_mode': False}
+        start_kwargs = {'debug': False, 'private_mode': False}
         if sys.platform.startswith("darwin"):
             start_kwargs['menu'] = menu_items
         else:
