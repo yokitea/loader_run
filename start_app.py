@@ -264,6 +264,12 @@ def detect_edition_at_launch() -> str:
     if os.path.exists(sentinel):
         return 'STUDIO'
 
+    # 3b) Dev mode auto-detect: if native/decklink engine folder exists → Studio dev
+    decklink_native = os.path.join(base, 'native', 'decklink')
+    if os.path.isdir(decklink_native):
+        print(f"[Edition] Auto-detected Studio dev mode via native/decklink engine at: {decklink_native}")
+        return 'STUDIO'
+
     # 4) Default dev mode = PRO (Studio dev: pass --studio or set LOADERFLOW_EDITION=STUDIO)
     return 'PRO'
 
@@ -673,7 +679,7 @@ def main():
     try:
         # On macOS, pywebview must run in the main thread
         # Set window icon dynamically for Windows/Linux only, and only if it exists
-        start_kwargs = {'debug': False, 'private_mode': False}
+        start_kwargs = {'debug': True, 'private_mode': False}
         if sys.platform.startswith("darwin"):
             start_kwargs['menu'] = menu_items
         else:
