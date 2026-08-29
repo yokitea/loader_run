@@ -150,37 +150,45 @@ def repair_project_structure(project_dir: str) -> dict:
                     parent_d = os.path.dirname(root)
                     
                     target_dname = None
-                    if dname.startswith("Episode_") and not dname.startswith(f"{prefix}_"):
-                        target_dname = f"{prefix}_{dname}"
+                    if prefix and dname.startswith(f"{prefix}_Episode_"):
+                        # Canonical Episode folder name is Episode_X (strip project prefix)
+                        target_dname = dname[len(prefix) + 1:]
                     elif dname.startswith("Scene_") and not dname.startswith(f"{prefix}_"):
+                        target_dname = f"{prefix}_{dname}"
+                    elif dname.startswith("Shot_") and not dname.startswith(f"{prefix}_"):
                         target_dname = f"{prefix}_{dname}"
                     
                     if target_dname and target_dname != dname:
                         dst_dir = os.path.join(parent_d, target_dname)
-                        os.makedirs(dst_dir, exist_ok=True)
-                        for sf in os.listdir(root):
-                            if sf in {'.DS_Store', 'Thumbs.db'} or sf.startswith('._'):
-                                try: os.remove(os.path.join(root, sf))
-                                except Exception: pass
-                                continue
-                            src_f = os.path.join(root, sf)
-                            dst_f = os.path.join(dst_dir, sf)
-                            if not os.path.exists(dst_f):
-                                print(f"📁 Consolidating {src_f} -> {dst_f}")
-                                shutil.move(src_f, dst_f)
-                                stills_moved += 1
-                            else:
-                                try: os.remove(src_f)
-                                except Exception: pass
-                        try:
-                            # Remove junk files so rmdir succeeds
-                            for jf in os.listdir(root):
-                                try: os.remove(os.path.join(root, jf))
-                                except Exception: pass
-                            os.rmdir(root)
-                            print(f"✨ Cleaned up un-prefixed folder: {root}")
-                        except Exception:
-                            pass
+                        def merge_and_prune(s_dir, d_dir):
+                            os.makedirs(d_dir, exist_ok=True)
+                            for sf in os.listdir(s_dir):
+                                if sf in {'.DS_Store', 'Thumbs.db'} or sf.startswith('._'):
+                                    try: os.remove(os.path.join(s_dir, sf))
+                                    except Exception: pass
+                                    continue
+                                src_f = os.path.join(s_dir, sf)
+                                dst_f = os.path.join(d_dir, sf)
+                                if os.path.isdir(src_f):
+                                    merge_and_prune(src_f, dst_f)
+                                else:
+                                    if not os.path.exists(dst_f):
+                                        print(f"📁 Consolidating {src_f} -> {dst_f}")
+                                        shutil.move(src_f, dst_f)
+                                    else:
+                                        # Duplicate file in src: safe remove
+                                        try: os.remove(src_f)
+                                        except Exception: pass
+                            try:
+                                for jf in os.listdir(s_dir):
+                                    try: os.remove(os.path.join(s_dir, jf))
+                                    except Exception: pass
+                                os.rmdir(s_dir)
+                                print(f"✨ Cleaned up redundant folder: {s_dir}")
+                            except Exception:
+                                pass
+
+                        merge_and_prune(root, dst_dir)
 
     # 4b. Relocate loose MHL files from project root to respective card folders
     mhl_relocated = 0

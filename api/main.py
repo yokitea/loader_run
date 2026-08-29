@@ -3321,7 +3321,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         ep_num = ep_str[4:]
                     else:
                         ep_num = ep_str
-                    ep_clean = f"{clip_prefix}_Episode_{ep_num}" if clip_prefix else f"Episode_{ep_num}"
+                    ep_clean = f"Episode_{ep_num}"
                 
                 proxy_base_parts = [dest_dir, "proxies"]
                 stills_base_parts = [dest_dir, "stills"]
@@ -3783,7 +3783,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         ep_num = ep_str[4:]
                     else:
                         ep_num = ep_str
-                    ep_clean = f"{clip_prefix}_Episode_{ep_num}" if clip_prefix else f"Episode_{ep_num}"
+                    ep_clean = f"Episode_{ep_num}"
                 
                 proxy_base_parts = [dest_dir, "proxies"]
                 stills_base_parts = [dest_dir, "stills"]
