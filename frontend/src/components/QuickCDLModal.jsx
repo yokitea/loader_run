@@ -1648,15 +1648,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const videoUrl = hasVideo ? `${API}/api/file?path=${encodeURIComponent(videoPath)}` : null;
 
   const getStillPath = () => {
+    if (clip.proxy_still_path) return resolveAbsPath(clip.proxy_still_path);
+    if (clip.still_path) return resolveAbsPath(clip.still_path);
     if (clip.lut1_still) return resolveAbsPath(clip.lut1_still);
-    if (clip.stills && clip.stills.lut1) return resolveAbsPath(clip.stills.lut1);
+    if (clip.still_paths && (clip.still_paths.lut1 || clip.still_paths.log || clip.still_paths.lut2)) {
+      return resolveAbsPath(clip.still_paths.lut1 || clip.still_paths.log || clip.still_paths.lut2);
+    }
+    if (clip.preview_still_paths && (clip.preview_still_paths.lut1 || clip.preview_still_paths.log || clip.preview_still_paths.lut2)) {
+      return resolveAbsPath(clip.preview_still_paths.lut1 || clip.preview_still_paths.log || clip.preview_still_paths.lut2);
+    }
+    if (clip.stills && (clip.stills.lut1 || clip.stills.log || clip.stills.lut2)) {
+      return resolveAbsPath(clip.stills.lut1 || clip.stills.log || clip.stills.lut2);
+    }
+    if (clip.preview_still_path) return resolveAbsPath(clip.preview_still_path);
     if (clip.ingest_still_path) return resolveAbsPath(clip.ingest_still_path);
     return null;
   };
 
   const getLogStillPath = () => {
     if (clip.log_still) return resolveAbsPath(clip.log_still);
+    if (clip.still_paths && clip.still_paths.log) return resolveAbsPath(clip.still_paths.log);
     if (clip.stills && clip.stills.log) return resolveAbsPath(clip.stills.log);
+    if (clip.preview_still_paths && clip.preview_still_paths.log) return resolveAbsPath(clip.preview_still_paths.log);
     return getStillPath();
   };
 
@@ -2251,25 +2264,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
   };
 
-  // ─── Initialize WebGL Context on Component Mount ───
+  // ─── Initial Baseline Preview (Loads instantly on modal open so canvas is NEVER blank) ───
+  const hasLoadedInitialPreviewRef = useRef(false);
   useEffect(() => {
-    initWebGL();
-  }, [initWebGL]);
-
-  // ─── Initial Still Image Load (ONLY for clips without video proxy, e.g. audio-only) ───
-  useEffect(() => {
-    if (hasVideo) {
-      setLoadedImageElement(null); // Video proxy handles 100% of rendering from frame 0
-      return;
-    }
+    hasLoadedInitialPreviewRef.current = false;
     const stillUrl = getDisplayStillUrl();
     if (!stillUrl) return;
 
-    isImageLoadedRef.current = false;
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      if (hasVideo) return;
+      // Only set if not already playing or replaced by video
+      if (hasLoadedInitialPreviewRef.current) return;
+      hasLoadedInitialPreviewRef.current = true;
       setLoadedImageElement(img);
       isImageLoadedRef.current = true;
 
@@ -2294,7 +2301,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setScopeTrigger(prev => prev + 1);
     };
     img.src = stillUrl;
-  }, [clip, hasVideo, initWebGL, renderWebGL]);
+  }, [clip, initWebGL, renderWebGL]);
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
   const initialVideoFramePaintedRef = useRef(false);
@@ -2901,6 +2908,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           playsInline
           muted
           loop={false}
+          style={{
+            position: 'absolute',
+            width: '1px',
+            height: '1px',
+            opacity: 0,
+            pointerEvents: 'none',
+            top: 0,
+            left: 0
+          }}
           onLoadedData={() => {
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
               const gl = glContextRef.current;
