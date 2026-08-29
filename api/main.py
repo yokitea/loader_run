@@ -5602,31 +5602,40 @@ def stream_prores_on_the_fly(path: str):
     return StreamingResponse(stream_generator(), media_type="video/webm")
 
 @app.get("/api/file")
-def get_file(path: str):
+def get_file(path: str, dest_dir: Optional[str] = None):
     from fastapi.responses import FileResponse
     from cli.exporters import resolve_still
     
-    if not os.path.exists(path):
-        # Automatic fallback for still images
-        if path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp')):
-            path_fwd = path.replace("\\", "/")
-            project_dir = None
+    # 1. Direct path check
+    if os.path.exists(path):
+        if not sys.platform.startswith("darwin") and path.lower().endswith(('.mov', '.mxf')):
+            return stream_prores_on_the_fly(path)
+        return FileResponse(path)
+        
+    # 2. Check if dest_dir is provided or can resolve relative to dest_dir
+    if dest_dir and os.path.exists(os.path.join(dest_dir, path)):
+        resolved_path = os.path.join(dest_dir, path)
+        if not sys.platform.startswith("darwin") and resolved_path.lower().endswith(('.mov', '.mxf')):
+            return stream_prores_on_the_fly(resolved_path)
+        return FileResponse(resolved_path)
+
+    # 3. Automatic fallback for still images (relative or migrated)
+    if path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp')):
+        path_fwd = path.replace("\\", "/")
+        project_dir = dest_dir
+        if not project_dir:
             if "/stills/" in path_fwd:
                 project_dir = path_fwd.split("/stills/")[0]
             elif "/ingested_raw/" in path_fwd:
                 project_dir = path_fwd.split("/ingested_raw/")[0]
             elif "/proxies/" in path_fwd:
                 project_dir = path_fwd.split("/proxies/")[0]
-                
-            resolved = resolve_still(path, project_dir=project_dir)
-            if resolved and os.path.exists(resolved):
-                return FileResponse(resolved)
-        raise HTTPException(status_code=404, detail="File not found")
-        
-    if not sys.platform.startswith("darwin") and path.lower().endswith(('.mov', '.mxf')):
-        return stream_prores_on_the_fly(path)
-        
-    return FileResponse(path)
+            
+        resolved = resolve_still(path, project_dir=project_dir)
+        if resolved and os.path.exists(resolved):
+            return FileResponse(resolved)
+
+    raise HTTPException(status_code=404, detail="File not found")
 
 @app.post("/api/workspace/optimize-stills")
 def optimize_stills(req: OptimizeStillsRequest):

@@ -1680,7 +1680,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const getDisplayStillUrl = () => {
     const path = isRawOrLog ? (getLogStillPath() || getStillPath()) : (viewMode === 'log' ? getLogStillPath() : getStillPath());
     if (!path) return null;
-    return `${API}/api/file?path=${encodeURIComponent(path)}`;
+    const resolved = resolveAbsPath(path) || path;
+    const destParam = destDir ? `&dest_dir=${encodeURIComponent(destDir)}` : '';
+    return `${API}/api/file?path=${encodeURIComponent(resolved)}${destParam}`;
   };
 
   const clipId = clip.id || clip.name;
@@ -2010,6 +2012,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([10, 12, 16, 255]));
     glTextureRef.current = texture;
 
     // Texture Unit 1: 3D LUT Atlas Texture
@@ -2264,6 +2267,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
   };
 
+  // ─── Initialize WebGL Context on Component Mount ───
+  useEffect(() => {
+    initWebGL();
+  }, [initWebGL]);
+
   // ─── Initial Baseline Preview (Loads instantly on modal open so canvas is NEVER blank) ───
   const hasLoadedInitialPreviewRef = useRef(false);
   useEffect(() => {
@@ -2301,7 +2309,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setScopeTrigger(prev => prev + 1);
     };
     img.src = stillUrl;
-  }, [clip, initWebGL, renderWebGL]);
+  }, [clip, destDir, initWebGL, renderWebGL]);
+
+  // Kickstart video buffer on mount
+  useEffect(() => {
+    const v = videoRef.current;
+    if (v && videoUrl) {
+      try { v.load(); } catch (e) {}
+    }
+  }, [videoUrl]);
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
   const initialVideoFramePaintedRef = useRef(false);
