@@ -251,44 +251,22 @@ struct LUTCube {
 // ─── Mathematical Assists & Log Helpers ────────────────────────────────────
 
 static inline float DecodeLogLuma(float v, int fmt_idx) {
-    if (fmt_idx == 0) { // LogC3
-        if (v <= 0.149658f) return std::max(0.0f, (v - 0.0928f) / 5.555556f);
-        return std::max(0.0f, (std::pow(10.0f, (v - 0.385537f) / 0.247190f) - 0.052272f) / 5.555556f);
-    } else if (fmt_idx == 1) { // LogC4
-        float a = (262144.0f - 16.0f) / 117.45f;
-        float b = 928.0f / 1023.0f;
-        float c = 95.0f / 1023.0f;
-        float lin = (std::pow(2.0f, (v - c) / b * 14.0f) - 0.015625f) / (a * 0.015625f);
-        return std::max(0.0f, lin * (0.18f / 0.695612f));
-    } else if (fmt_idx == 2) { // RED Log3G10
-        if (v < 0.0f) return std::max(0.0f, (v / 15.1927f) - 0.01f);
-        return std::max(0.0f, (std::pow(10.0f, v / 0.224282f) - 1.0f) / 155.975327f - 0.01f);
-    } else if (fmt_idx == 3) { // Sony S-Log3
-        if (v >= 0.16736f) return std::max(0.0f, std::pow(10.0f, (v - 0.410557f) / 0.25562f) * 0.18f - 0.01f);
-        return std::max(0.0f, (v - 0.09286f) * 0.01f / (0.16736f - 0.09286f));
-    } else if (fmt_idx == 4) { // BMD Gen5
-        if (v < 0.13388f) return std::max(0.0f, (v - 0.005494f) / 0.086928f);
-        return std::max(0.0f, std::exp((v - 0.6300586f) * 8.2836059f));
-    } else if (fmt_idx == 5 || fmt_idx == 6) { // Canon C-Log2 / C-Log3
-        if (v < 0.09286f) return std::max(0.0f, -(std::pow(10.0f, (0.09286f - v) / 0.24136f)) * 0.135529f + 0.135529f);
-        return std::max(0.0f, (std::pow(10.0f, (v - 0.24136f)) * 0.135529f - 0.135529f));
-    } else if (fmt_idx == 9) { // Panasonic V-Log
-        if (v < 0.181f) return std::max(0.0f, (v - 0.125f) / 5.6f);
-        return std::max(0.0f, std::pow(10.0f, (v - 0.423f) / 0.2415f) - 0.0087f);
-    }
-    return std::pow(std::max(0.0f, v), 2.2f);
+    (void)fmt_idx;
+    v = std::max(0.0f, std::min(1.0f, v));
+    // Standard BT.1886 / Rec.709 Gamma 2.4 decoding curve for accurate EV translation
+    return std::pow(v, 2.4f);
 }
 
 static inline void GetFalseColorRGB(float ev, float& r, float& g, float& b) {
-    if (ev >= 6.0f)       { r = 1.000f; g = 1.000f; b = 1.000f; } // Clip White
-    else if (ev >= 4.0f)  { r = 0.902f; g = 0.000f; b = 0.000f; } // Over Danger Red
-    else if (ev >= 2.0f)  { r = 1.000f; g = 0.647f; b = 0.000f; } // Skin Highlight Orange
-    else if (ev >= 1.0f)  { r = 0.463f; g = 0.843f; b = 0.769f; } // Upper Mid Pinkish Cyan
-    else if (ev >= -0.5f) { r = 0.502f; g = 0.502f; b = 0.502f; } // 18% Middle Gray
-    else if (ev >= -2.0f) { r = 0.204f; g = 0.596f; b = 0.859f; } // Lower Mid Blue
-    else if (ev >= -4.0f) { r = 0.122f; g = 0.306f; b = 0.475f; } // Shadow Dark Blue
-    else if (ev >= -6.0f) { r = 0.424f; g = 0.204f; b = 0.514f; } // Deep Shadow Purple
-    else                  { r = 0.000f; g = 0.000f; b = 0.000f; } // Clip Black
+    if (ev >= 5.0f)       { r = 1.000f; g = 1.000f; b = 1.000f; } // Clip White (+5 EV and above)
+    else if (ev >= 3.0f)  { r = 0.902f; g = 0.000f; b = 0.000f; } // Over Danger Red (+3 to +5 EV)
+    else if (ev >= 1.5f)  { r = 1.000f; g = 0.647f; b = 0.000f; } // Skin Highlight Orange (+1.5 to +3 EV)
+    else if (ev >= 0.5f)  { r = 0.950f; g = 0.550f; b = 0.650f; } // Skin Pink (+0.5 to +1.5 EV)
+    else if (ev >= -0.5f) { r = 0.200f; g = 0.800f; b = 0.200f; } // 18% Middle Gray Green (-0.5 to +0.5 EV)
+    else if (ev >= -1.5f) { r = 0.200f; g = 0.700f; b = 0.900f; } // Lower Mid Light Cyan (-1.5 to -0.5 EV)
+    else if (ev >= -3.0f) { r = 0.100f; g = 0.300f; b = 0.800f; } // Shadow Blue / Aspal (-3.0 to -1.5 EV)
+    else if (ev >= -5.0f) { r = 0.400f; g = 0.100f; b = 0.500f; } // Deep Shadow Purple (-5.0 to -3.0 EV)
+    else                  { r = 0.000f; g = 0.000f; b = 0.000f; } // Clip Black (below -5.0 EV)
 }
 
 static inline uint8_t ClampToByte(float v) {

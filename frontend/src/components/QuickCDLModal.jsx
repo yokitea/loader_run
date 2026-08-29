@@ -203,15 +203,15 @@ float decodeLog(float v, int fmt) {
 }
 
 vec3 getFalseColor(float ev) {
-    if (ev >= 6.0) return vec3(1.0, 1.0, 1.0);       // Clip White (+6 EV and above)
-    if (ev >= 4.0) return vec3(0.902, 0.0, 0.0);       // Over Danger (+4 to +6 EV)
-    if (ev >= 2.0) return vec3(1.0, 0.647, 0.0);       // Skin Highlight (+2 to +4 EV)
-    if (ev >= 1.0) return vec3(0.463, 0.843, 0.769);   // Upper Mid (+1 to +2 EV)
-    if (ev >= -0.5) return vec3(0.502, 0.502, 0.502);  // 18% Middle Gray (-0.5 to +1 EV)
-    if (ev >= -2.0) return vec3(0.204, 0.596, 0.859);  // Lower Mid (-2 to -0.5 EV)
-    if (ev >= -4.0) return vec3(0.122, 0.306, 0.475);  // Shadow (-4 to -2 EV)
-    if (ev >= -6.0) return vec3(0.424, 0.204, 0.514);  // Deep Shadow (-6 to -4 EV)
-    return vec3(0.0, 0.0, 0.0);                        // Clip Black (below -6 EV)
+    if (ev >= 5.0) return vec3(1.0, 1.0, 1.0);       // Clip White (+5 EV and above)
+    if (ev >= 3.0) return vec3(0.902, 0.0, 0.0);       // Over Danger (+3 to +5 EV)
+    if (ev >= 1.5) return vec3(1.0, 0.647, 0.0);       // Skin Highlight (+1.5 to +3 EV)
+    if (ev >= 0.5) return vec3(0.950, 0.550, 0.650);   // Skin Pink (+0.5 to +1.5 EV)
+    if (ev >= -0.5) return vec3(0.200, 0.800, 0.200);  // 18% Middle Gray Green (-0.5 to +0.5 EV)
+    if (ev >= -1.5) return vec3(0.200, 0.700, 0.900);  // Lower Mid Light Cyan (-1.5 to -0.5 EV)
+    if (ev >= -3.0) return vec3(0.100, 0.300, 0.800);  // Shadow Blue / Aspal (-3.0 to -1.5 EV)
+    if (ev >= -5.0) return vec3(0.400, 0.100, 0.500);  // Deep Shadow Purple (-5.0 to -3.0 EV)
+    return vec3(0.0, 0.0, 0.0);                        // Clip Black (below -5.0 EV)
 }
 
 vec3 sample3DLUT(sampler2D lut, vec3 color, float size) {
