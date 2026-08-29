@@ -478,7 +478,7 @@ def _start_pipe_thread(ffmpeg_proc):
             else:
                 free_q.put(idx)
                 break
-        logger.info("[DeckLink] Reader thread exited")
+        logger.debug("[DeckLink] Reader thread exited")
 
     def _writer_worker():
         while not state._pipe_stop_event.is_set():
@@ -504,7 +504,7 @@ def _start_pipe_thread(ffmpeg_proc):
 
             free_q.put(idx)
 
-        logger.info("[DeckLink] Writer thread exited")
+        logger.debug("[DeckLink] Writer thread exited")
 
     t_reader = threading.Thread(target=_reader_worker, daemon=True, name="dl-reader")
     t_writer = threading.Thread(target=_writer_worker, daemon=True, name="dl-writer")
