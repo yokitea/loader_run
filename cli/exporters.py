@@ -614,6 +614,24 @@ def frames_to_fcpxml_time(frames, fps):
         int_fps = int(round(fps)) if fps > 0 else 24
         return f"{f_int}/{int_fps}s"
 
+def sec_to_timeline_time(sec, timeline_fps):
+    """Converts seconds into an exact rational time string on the sequence timeline frame boundary."""
+    if sec == 0 or sec == 0.0:
+        return "0s"
+    if abs(timeline_fps - 23.976) < 0.05 or abs(timeline_fps - 23.98) < 0.05:
+        frames = int(round(sec * 24000.0 / 1001.0))
+        return f"{frames * 1001}/24000s" if frames != 0 else "0s"
+    elif abs(timeline_fps - 29.97) < 0.05:
+        frames = int(round(sec * 30000.0 / 1001.0))
+        return f"{frames * 1001}/30000s" if frames != 0 else "0s"
+    elif abs(timeline_fps - 59.94) < 0.05:
+        frames = int(round(sec * 60000.0 / 1001.0))
+        return f"{frames * 1001}/60000s" if frames != 0 else "0s"
+    else:
+        int_fps = int(round(timeline_fps)) if timeline_fps > 0 else 24
+        frames = int(round(sec * int_fps))
+        return f"{frames}/{int_fps}s" if frames != 0 else "0s"
+
 def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None):
     """Generates an FCPXML v1.9 compliant with Final Cut Pro 10.8+ and DaVinci Resolve."""
     import math
@@ -634,8 +652,10 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
     if target_clips:
         fps_base = float(target_clips[0].get("fps", 24.0))
         
-    format_name, frame_dur_val = get_fcpxml_format_info(fps_base)
-    format_res = ET.SubElement(resources, "format", id="r1", name=format_name, frameDuration=frame_dur_val, width="1920", height="1080")
+    format_map = {}
+    timeline_fmt_name, timeline_frame_dur = get_fcpxml_format_info(fps_base)
+    ET.SubElement(resources, "format", id="r1", name=timeline_fmt_name, frameDuration=timeline_frame_dur, width="1920", height="1080")
+    format_map[round(fps_base, 3)] = "r1"
 
     for idx, clip in enumerate(target_clips):
         asset_id = f"r{idx+2}"
@@ -654,6 +674,14 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
                 file_url = "file://" + file_path
             
         clip_fps = float(clip.get("fps") or fps_base)
+        clip_fps_rounded = round(clip_fps, 3)
+        if clip_fps_rounded not in format_map:
+            fmt_id = f"r_fmt_{len(format_map) + 1}"
+            f_name, f_dur = get_fcpxml_format_info(clip_fps)
+            ET.SubElement(resources, "format", id=fmt_id, name=f_name, frameDuration=f_dur, width="1920", height="1080")
+            format_map[clip_fps_rounded] = fmt_id
+            
+        asset_fmt_id = format_map[clip_fps_rounded]
         clip_fps_b = get_tc_fps(clip_fps)
         start_tc = clip.get("start_tc") or "00:00:00:00"
         asset_start_frames = tc_to_frames(start_tc, clip_fps_b)
@@ -672,7 +700,7 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
             start=asset_start_str,
             duration=dur_str,
             hasVideo="1",
-            format="r1",
+            format=asset_fmt_id,
             hasAudio="1"
         )
         ET.SubElement(asset_node, "media-rep", kind="original-media", src=file_url)
@@ -708,8 +736,7 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
             ET.SubElement(a_asset_node, "media-rep", kind="original-media", src=a_url)
 
     total_seq_sec = sum(float(c.get("duration_seconds") or 0.0) for c in target_clips)
-    total_seq_frames = int(round(total_seq_sec * fps_base))
-    total_seq_dur_str = frames_to_fcpxml_time(total_seq_frames, fps_base)
+    total_seq_dur_str = sec_to_timeline_time(total_seq_sec, fps_base)
 
     library = ET.SubElement(root, "library")
     event = ET.SubElement(library, "event", name="LoaderFlow Ingest")
@@ -741,11 +768,9 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
         clip_start_frames = asset_start_frames + in_frames
         clip_start_str = frames_to_fcpxml_time(clip_start_frames, clip_fps)
         
-        dur_frames = int(round(effective_dur_sec * clip_fps))
-        clip_dur_str = frames_to_fcpxml_time(dur_frames, clip_fps)
-        
-        curr_offset_frames = int(round(cumulative_offset_sec * fps_base))
-        curr_offset_str = frames_to_fcpxml_time(curr_offset_frames, fps_base)
+        # Timeline edit duration and offset must align to sequence fps_base!
+        clip_dur_str = sec_to_timeline_time(effective_dur_sec, fps_base)
+        curr_offset_str = sec_to_timeline_time(cumulative_offset_sec, fps_base)
         
         overlaps = get_overlapping_audio(clip, audio_clips_data, fps_base)
         
@@ -759,11 +784,11 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
                 a_start_tc = a_clip_obj.get("start_tc") or "00:00:00:00"
                 a_start_frames = tc_to_frames(a_start_tc, get_tc_fps(fps_base))
                 
-                a_dur_frames = ov["dur_frames"]
-                a_dur_str = frames_to_fcpxml_time(a_dur_frames, fps_base)
+                a_dur_sec = ov["dur_frames"] / fps_base
+                a_dur_str = sec_to_timeline_time(a_dur_sec, fps_base)
                 
-                off_frames = ov["offset_frames"]
-                off_str = frames_to_fcpxml_time(off_frames, fps_base)
+                off_sec = ov["offset_frames"] / fps_base
+                off_str = sec_to_timeline_time(off_sec, fps_base)
                 
                 a_clip_start_frames = a_start_frames + in_frames
                 a_clip_start_str = frames_to_fcpxml_time(a_clip_start_frames, fps_base)
