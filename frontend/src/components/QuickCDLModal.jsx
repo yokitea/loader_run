@@ -38,7 +38,7 @@ function formatTimecode(seconds, startTc = '00:00:00:00', fps = 24) {
       baseFrames = parts[0] * 3600 * safeFps + parts[1] * 60 * safeFps + parts[2] * safeFps + parts[3];
     }
   }
-  const currentFrames = Math.floor(seconds * safeFps);
+  const currentFrames = Math.floor(seconds * (fps || safeFps));
   const totalFrames = baseFrames + currentFrames;
 
   const ff = totalFrames % safeFps;
@@ -1671,7 +1671,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   };
 
   const clipId = clip.id || clip.name;
-  const clipFps = parseFloat(clip.fps_str || clip.fps) || 24;
+  
+  // ─── Robust Clip Framerate Resolution (Fractional & Integer Cinema Standard) ───
+  const clipFps = useMemo(() => {
+    if (!clip) return 24;
+    const raw = clip.fps || clip.framerate || clip.fps_str || 24;
+    if (typeof raw === 'string' && raw.includes('/')) {
+      const parts = raw.split('/');
+      const num = parseFloat(parts[0]);
+      const den = parseFloat(parts[1]);
+      if (num && den && den !== 0) return num / den;
+    }
+    const parsed = parseFloat(raw);
+    return (!isNaN(parsed) && parsed > 0) ? parsed : 24;
+  }, [clip]);
+
+  const displayFps = useMemo(() => {
+    if (Math.abs(clipFps - 23.976) < 0.05 || Math.abs(clipFps - 23.98) < 0.05) return '23.98 fps';
+    if (Math.abs(clipFps - 29.97) < 0.05) return '29.97 fps';
+    if (Math.abs(clipFps - 59.94) < 0.05) return '59.94 fps';
+    if (Number.isInteger(clipFps)) return `${clipFps} fps`;
+    return `${clipFps.toFixed(2)} fps`;
+  }, [clipFps]);
 
   // ─── Upload 3D LUT Texture Buffer into WebGL Pipeline ───
   const uploadLutTexture = (gl, lutData) => {
@@ -2296,7 +2317,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
       if (video && video.readyState >= 2 && gl && glTextureRef.current) {
         // Upload to GPU texture if video has progressed to a new frame or first video frame ready
-        if (Math.abs(video.currentTime - lastRenderedTime) > 0.005 || !initialVideoFramePaintedRef.current) {
+        const frameThreshold = Math.max(0.005, 0.4 / (clipFps || 24));
+        if (Math.abs(video.currentTime - lastRenderedTime) > frameThreshold || !initialVideoFramePaintedRef.current) {
           initialVideoFramePaintedRef.current = true;
           lastRenderedTime = video.currentTime;
           try {
@@ -3043,11 +3065,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 {clip.resolution}
               </span>
             )}
-            {clip.fps_str && (
-              <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
-                {clip.fps_str} fps
-              </span>
-            )}
+            <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
+              {displayFps}
+            </span>
             {clip.card && (
               <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(56, 189, 248, 0.15)', border: '1px solid rgba(56, 189, 248, 0.4)', color: '#38bdf8', fontWeight: 700 }}>
                 {clip.card}
