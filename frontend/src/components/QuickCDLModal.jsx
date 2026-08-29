@@ -1620,6 +1620,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const glContextRef = useRef(null);
   const glProgramRef = useRef(null);
   const glTextureRef = useRef(null);
+  const posBufferRef = useRef(null);
+  const texBufferRef = useRef(null);
   const [loadedImageElement, setLoadedImageElement] = useState(null);
   const isImageLoadedRef = useRef(false);
 
@@ -1984,6 +1986,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
        1.0, -1.0,
        1.0,  1.0,
     ]), gl.STATIC_DRAW);
+    posBufferRef.current = positionBuffer;
 
     const aPos = gl.getAttribLocation(program, 'a_position');
     gl.enableVertexAttribArray(aPos);
@@ -1999,6 +2002,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       1.0, 0.0,
       1.0, 1.0,
     ]), gl.STATIC_DRAW);
+    texBufferRef.current = texCoordBuffer;
 
     const aTex = gl.getAttribLocation(program, 'a_texCoord');
     gl.enableVertexAttribArray(aTex);
@@ -2121,6 +2125,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
     gl.useProgram(program);
+
+    if (posBufferRef.current) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, posBufferRef.current);
+      const aPos = gl.getAttribLocation(program, 'a_position');
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+    }
+    if (texBufferRef.current) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, texBufferRef.current);
+      const aTex = gl.getAttribLocation(program, 'a_texCoord');
+      gl.enableVertexAttribArray(aTex);
+      gl.vertexAttribPointer(aTex, 2, gl.FLOAT, false, 0, 0);
+    }
 
     gl.uniform1i(gl.getUniformLocation(program, 'u_image'), 0);
     gl.uniform1i(gl.getUniformLocation(program, 'u_lutTexture'), 1);
@@ -2954,7 +2971,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             setScopeTrigger(prev => prev + 1);
           }}
           onLoadedMetadata={e => {
-            setDuration(e.target.duration || 0);
+            const v = e.target;
+            setDuration(v.duration || 0);
+            if (v.currentTime === 0) {
+              try { v.currentTime = 0.001; } catch (err) {}
+            }
             setScopeTrigger(prev => prev + 1);
           }}
           onSeeked={() => {
@@ -4586,8 +4607,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
-            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (hasVideo ? null : loadedImageElement)}
-            fallbackSource={hasVideo ? null : loadedImageElement}
+            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : loadedImageElement}
+            fallbackSource={loadedImageElement}
             exposure={exposure}
             contrast={contrast}
             pivot={pivot}
