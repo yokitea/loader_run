@@ -226,8 +226,57 @@ def verify_license_file(lic_path: str):
         print(f"License parsing error: {e}")
         return None, f"Gagal membaca file lisensi: {str(e)}"
 
+def get_possible_license_paths():
+    """
+    Returns candidate license file paths in priority order:
+    1. Portable next to the running executable / app (Portable SSD / Dongle mode)
+    2. Current working directory / project root
+    3. User Home Registry (~/.loaderflow/loaderflow.lic)
+    """
+    candidates = []
+
+    # 1. Next to the running binary (Portable Dongle mode)
+    if getattr(sys, 'frozen', False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        candidates.append(os.path.join(exe_dir, "loaderflow.lic"))
+        candidates.append(os.path.join(exe_dir, "license.lic"))
+        
+        # On macOS, check parent folder outside .app bundle (e.g. /Applications or SSD root)
+        if sys.platform.startswith("darwin") and ".app" in exe_dir:
+            parent_of_app = exe_dir
+            while parent_of_app and not parent_of_app.endswith(".app") and parent_of_app != "/":
+                parent_of_app = os.path.dirname(parent_of_app)
+            if parent_of_app.endswith(".app"):
+                app_parent_dir = os.path.dirname(parent_of_app)
+                candidates.append(os.path.join(app_parent_dir, "loaderflow.lic"))
+                candidates.append(os.path.join(app_parent_dir, "license.lic"))
+    else:
+        # Dev mode root
+        root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        candidates.append(os.path.join(root_dir, "loaderflow.lic"))
+        candidates.append(os.path.join(root_dir, "license.lic"))
+
+    # 2. Current working directory
+    cwd = os.getcwd()
+    candidates.append(os.path.join(cwd, "loaderflow.lic"))
+    candidates.append(os.path.join(cwd, "license.lic"))
+
+    # 3. Standard User Registry
+    candidates.append(LICENSE_FILE)
+
+    # Deduplicate while preserving priority order
+    seen = set()
+    result = []
+    for c in candidates:
+        norm = os.path.abspath(c)
+        if norm not in seen:
+            seen.add(norm)
+            result.append(norm)
+
+    return result
+
 def get_license_status():
-    """Checks the current license and trial status."""
+    """Checks the current license and trial status across portable paths and registry."""
     status = {
         "is_licensed": False,
         "is_trial": True,
@@ -237,26 +286,29 @@ def get_license_status():
         "name": None,
         "tier": "FREE",
         "os_target": "universal",
-        "current_os": get_current_os_platform()
+        "current_os": get_current_os_platform(),
+        "is_portable_dongle": False
     }
-    
-    # Check if a valid license exists
-    if os.path.exists(LICENSE_FILE):
-        payload, err = verify_license_file(LICENSE_FILE)
-        if payload:
-            status["is_licensed"] = True
-            status["is_trial"] = False
-            status["email"] = payload.get("email")
-            status["name"] = payload.get("name")
-            status["tier"] = payload.get("tier", "PRO")
-            status["os_target"] = normalize_os_name(payload.get("os_target") or payload.get("os") or "universal")
-            return status
-            
-    # If no valid license, check trial
+
+    # Check candidate license locations (prioritizing portable next to exe/app)
+    for lic_candidate in get_possible_license_paths():
+        if os.path.exists(lic_candidate):
+            payload, err = verify_license_file(lic_candidate)
+            if payload:
+                status["is_licensed"] = True
+                status["is_trial"] = False
+                status["email"] = payload.get("email")
+                status["name"] = payload.get("name")
+                status["tier"] = payload.get("tier", "PRO")
+                status["os_target"] = normalize_os_name(payload.get("os_target") or payload.get("os") or "universal")
+                status["is_portable_dongle"] = (os.path.abspath(lic_candidate) != os.path.abspath(LICENSE_FILE))
+                return status
+
+    # If no valid license found in any path, fallback to trial check
     days_left, is_expired = get_trial_info()
     status["days_left"] = days_left
     status["trial_expired"] = is_expired
-    
+
     return status
 
 def install_license(source_lic_path: str):
