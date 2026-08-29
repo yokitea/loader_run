@@ -1650,6 +1650,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const glContextRef = useRef(null);
   const glProgramRef = useRef(null);
   const glTextureRef = useRef(null);
+  const posBufferRef = useRef(null);
+  const texBufferRef = useRef(null);
   const [loadedImageElement, setLoadedImageElement] = useState(null);
   const isImageLoadedRef = useRef(false);
 
@@ -1986,6 +1988,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
        1.0, -1.0,
        1.0,  1.0,
     ]), gl.STATIC_DRAW);
+    posBufferRef.current = positionBuffer;
 
     const aPos = gl.getAttribLocation(program, 'a_position');
     gl.enableVertexAttribArray(aPos);
@@ -2001,6 +2004,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       1.0, 0.0,
       1.0, 1.0,
     ]), gl.STATIC_DRAW);
+    texBufferRef.current = texCoordBuffer;
 
     const aTex = gl.getAttribLocation(program, 'a_texCoord');
     gl.enableVertexAttribArray(aTex);
@@ -2014,6 +2018,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([10, 12, 16, 255]));
     glTextureRef.current = texture;
 
     // Texture Unit 1: 3D LUT Atlas Texture
@@ -2122,6 +2127,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
     gl.useProgram(program);
+
+    if (posBufferRef.current) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, posBufferRef.current);
+      const aPos = gl.getAttribLocation(program, 'a_position');
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+    }
+    if (texBufferRef.current) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, texBufferRef.current);
+      const aTex = gl.getAttribLocation(program, 'a_texCoord');
+      gl.enableVertexAttribArray(aTex);
+      gl.vertexAttribPointer(aTex, 2, gl.FLOAT, false, 0, 0);
+    }
 
     gl.uniform1i(gl.getUniformLocation(program, 'u_image'), 0);
     gl.uniform1i(gl.getUniformLocation(program, 'u_lutTexture'), 1);
@@ -2933,7 +2951,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             setScopeTrigger(prev => prev + 1);
           }}
           onLoadedMetadata={e => {
-            setDuration(e.target.duration || 0);
+            const v = e.target;
+            setDuration(v.duration || 0);
+            if (v.currentTime === 0) {
+              try { v.currentTime = 0.001; } catch (err) {}
+            }
             setScopeTrigger(prev => prev + 1);
           }}
           onSeeked={() => {
