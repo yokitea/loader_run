@@ -1678,16 +1678,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const videoUrl = hasVideo ? `${API}/api/file?path=${encodeURIComponent(videoPath)}` : null;
 
   const getStillPath = () => {
-    if (clip.lut1_still) return resolveAbsPath(clip.lut1_still);
-    if (clip.stills && clip.stills.lut1) return resolveAbsPath(clip.stills.lut1);
-    if (clip.ingest_still_path) return resolveAbsPath(clip.ingest_still_path);
-    return null;
+    const p = clip.proxy_still_path ||
+      clip.still_path ||
+      (clip.still_paths && (clip.still_paths.lut1 || clip.still_paths.lut2 || clip.still_paths.log)) ||
+      (clip.preview_still_paths && (clip.preview_still_paths.lut1 || clip.preview_still_paths.lut2 || clip.preview_still_paths.log)) ||
+      clip.preview_still_path ||
+      clip.lut1_still ||
+      (clip.stills && clip.stills.lut1) ||
+      clip.ingest_still_path;
+    return p ? resolveAbsPath(p) : null;
   };
 
   const getLogStillPath = () => {
-    if (clip.log_still) return resolveAbsPath(clip.log_still);
-    if (clip.stills && clip.stills.log) return resolveAbsPath(clip.stills.log);
-    return getStillPath();
+    const p = (clip.still_paths && clip.still_paths.log) ||
+      (clip.preview_still_paths && clip.preview_still_paths.log) ||
+      clip.log_still ||
+      (clip.stills && clip.stills.log);
+    return p ? resolveAbsPath(p) : getStillPath();
   };
 
   const isBraw = (clip.ingested_path || clip.name || '').toLowerCase().endsWith('.braw') || logFormat === 'bmd_gen5' || (clip.camera_model && clip.camera_model.toUpperCase().includes('BLACKMAGIC'));
@@ -1695,9 +1702,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const activeStillPath = (isRawOrLog ? (getLogStillPath() || getStillPath()) : getStillPath()) || null;
 
   const getDisplayStillUrl = () => {
-    const path = isRawOrLog ? (getLogStillPath() || getStillPath()) : (viewMode === 'log' ? getLogStillPath() : getStillPath());
+    const path = (viewMode === 'log') ? getLogStillPath() : (isRawOrLog ? (getLogStillPath() || getStillPath()) : getStillPath());
     if (!path) return null;
-    return `${API}/api/file?path=${encodeURIComponent(path)}`;
+    return `${API}/api/file?path=${encodeURIComponent(path)}&dest_dir=${encodeURIComponent(destDir || '')}`;
   };
 
   const clipId = clip.id || clip.name;
@@ -2266,12 +2273,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     initWebGL();
   }, [initWebGL]);
 
-  // ─── Initial Still Image Load (ONLY for clips without video proxy, e.g. audio-only) ───
+  // ─── Initial Still Image Load (Instant 0ms baseline preview on modal open) ───
   useEffect(() => {
-    if (hasVideo) {
-      setLoadedImageElement(null); // Video proxy handles 100% of rendering from frame 0
-      return;
-    }
     const stillUrl = getDisplayStillUrl();
     if (!stillUrl) return;
 
@@ -2279,7 +2282,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      if (hasVideo) return;
       setLoadedImageElement(img);
       isImageLoadedRef.current = true;
 
@@ -2304,7 +2306,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setScopeTrigger(prev => prev + 1);
     };
     img.src = stillUrl;
-  }, [clip, hasVideo, initWebGL, renderWebGL]);
+  }, [clip, destDir, viewMode, initWebGL, renderWebGL]);
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
   const initialVideoFramePaintedRef = useRef(false);
@@ -4563,8 +4565,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
-            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (hasVideo ? null : loadedImageElement)}
-            fallbackSource={hasVideo ? null : loadedImageElement}
+            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : loadedImageElement}
+            fallbackSource={loadedImageElement}
             exposure={exposure}
             contrast={contrast}
             pivot={pivot}
