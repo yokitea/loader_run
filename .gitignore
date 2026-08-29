@@ -28,3 +28,4 @@ scratch/
 node_modules/
 venv_pdf/
 EDITION_STUDIO
+oc_temp/
