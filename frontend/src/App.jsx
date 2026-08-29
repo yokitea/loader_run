@@ -141,7 +141,9 @@ const getClipThumbnailUrl = (clip) => {
     (clip.preview_still_paths && (clip.preview_still_paths.lut1 || clip.preview_still_paths.log || clip.preview_still_paths.lut2)) ||
     clip.preview_still_path ||
     clip.ingest_still_path;
-  return p ? `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(p)}` : '';
+  if (!p) return '';
+  const ts = clip.thumbnail_updated_at ? `&_v=${encodeURIComponent(clip.thumbnail_updated_at)}` : '';
+  return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(p)}${ts}`;
 };
 
 // ─── Project Folder Tree Node Component ───
@@ -7328,6 +7330,7 @@ function App() {
               .then(r => r.json())
               .then(d => { if (d.looks) setSessionLooks(d.looks); })
               .catch(() => {});
+            loadMetadata(destDir);
           }}
         />
       )}

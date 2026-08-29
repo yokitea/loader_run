@@ -2764,6 +2764,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           clip.thumbnail_time = time;
           clip.thumbnail_updated_at = new Date().toISOString();
         }
+        if (onLookSaved) {
+          onLookSaved(clipId);
+        }
       } else {
         setPlaybackToast(`❌ Failed updating thumbnail: ${data.detail || 'Error'}`);
       }
@@ -2773,7 +2776,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setIsSettingThumb(false);
       setTimeout(() => setPlaybackToast(null), 3000);
     }
-  }, [isSettingThumb, currentTime, clip?.start_tc, clipFps, destDir, clipId, clip]);
+  }, [isSettingThumb, currentTime, clip?.start_tc, clipFps, destDir, clipId, clip, onLookSaved]);
 
   // ─── Keyboard Navigation ───
   useEffect(() => {
