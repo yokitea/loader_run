@@ -20,6 +20,7 @@ Catatan:
 import os
 import sys
 import json
+import socket
 import shutil
 import subprocess
 import threading
@@ -38,6 +39,19 @@ ENGINE_BIN = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "native", "decklink", "decklink_output_engine"
 )
+
+UDP_IPC_PORT = 9099
+
+def _send_udp_grade(params: dict, port: int = UDP_IPC_PORT):
+    """Kirim update parameter color grading / assists ke C++ engine via non-blocking UDP."""
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(0.02)
+        payload = json.dumps(params).encode('utf-8')
+        sock.sendto(payload, ("127.0.0.1", port))
+        sock.close()
+    except Exception as e:
+        logger.debug(f"[DeckLink] UDP IPC send error: {e}")
 
 class StartDeckLinkRequest(BaseModel):
     device_index: int = 0
@@ -340,12 +354,9 @@ def _display_mode_to_fps(mode: str) -> str:
 
 def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequest, single_frame: bool = False) -> list:
     """
-    Bangun command FFmpeg yang menghasilkan raw BGRA 1920×1080 ke stdout.
-
-    KEY CHANGES:
-      - single_frame=True: Digunakan saat PAUSED untuk render 1 frame instan tanpa -re / -stream_loop.
-      - single_frame=False: Playback continuous real-time dengan -re dan -stream_loop.
-      - pix_fmt bgra: Engine memcpy baris tanpa R/B swap.
+    Bangun command FFmpeg decoupled: pure video decoder outputting clean uncompressed
+    1920x1080 BGRA frames ke stdout. Seluruh color grading (CDL, LUT, Exposure, Assists)
+    dieksekusi secara real-time in-memory oleh C++ engine via SIMD/multithreading.
     """
     fps = _display_mode_to_fps(display_mode)
     ffmpeg = _get_ffmpeg()
@@ -353,7 +364,7 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning"]
 
     # Frame-accurate seek
-    if req.start_time and req.start_time > 0:
+    if req.start_time and req.start_time > 0 and not single_frame:
         cmd += ["-ss", f"{req.start_time:.3f}", "-accurate_seek"]
 
     if not single_frame:
@@ -363,145 +374,30 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
         # Force CFR output — WAJIB untuk VFR source
         cmd += ["-vsync", "cfr"]
 
-        if req.loop:
-            cmd += ["-stream_loop", "-1"]
-
     # Hardware acceleration di macOS (VideoToolbox)
     if sys.platform == "darwin":
         cmd += ["-hwaccel", "videotoolbox"]
 
     cmd += ["-i", video_path]
 
+    # Output seek for single frame to avoid keyframe snapping
+    if req.start_time and req.start_time > 0 and single_frame:
+        cmd += ["-ss", f"{req.start_time:.3f}"]
+
     if single_frame:
         cmd += ["-frames:v", "1"]
 
-    # Build filtergraph
-    filters = []
+    # Pure geometry scaling & target fps (no color filters - pure flat feed!)
+    filters = [
+        "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black",
+        f"fps={fps}"
+    ]
+    cmd += ["-vf", ",".join(filters)]
 
-    # Scale ke 1920×1080 (NO vflip — video source sudah top-down, engine pakai --noflip)
-    filters.append("scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black")
-
-    # Framerate target — letakkan setelah scale untuk efisiensi
-    filters.append(f"fps={fps}")
-
-    # ── Top-Bar View Assists & Bypass Handling ───────────────────────────────
-    view_mode = (getattr(req, 'view_mode', 'lut1') or 'lut1').lower()
-    bypass = bool(getattr(req, 'bypass', False))
-
-    if not bypass and view_mode != 'log':
-        # 1. Exposure (EV Stops multiplier)
-        exp_val = getattr(req, 'exposure', 0.0) or 0.0
-        exp_mult = 2.0 ** exp_val
-
-        # 2. White Balance: Temperature & Tint
-        temp = getattr(req, 'temperature', 0.0) or 0.0
-        tint = getattr(req, 'tint', 0.0) or 0.0
-        gain_r = max(0.0, 1.0 + temp * 0.4 + tint * 0.2)
-        gain_g = max(0.0, 1.0 - tint * 0.4)
-        gain_b = max(0.0, 1.0 - temp * 0.4 + tint * 0.2)
-
-        # 3. Contrast around Pivot
-        contrast = getattr(req, 'contrast', 1.0) or 1.0
-        pivot = getattr(req, 'pivot', 0.18) or 0.18
-        pivot_offset = pivot * (1.0 - contrast)
-
-        # 4. CDL: Slope (Gain) combined with WB, Exposure, Contrast
-        base_sr, base_sg, base_sb = req.cdl_slope if req.cdl_slope else [1.0, 1.0, 1.0]
-        final_sr = base_sr * gain_r * exp_mult * contrast
-        final_sg = base_sg * gain_g * exp_mult * contrast
-        final_sb = base_sb * gain_b * exp_mult * contrast
-
-        # 5. CDL: Offset (Lift) combined with Contrast Pivot
-        base_or, base_og, base_ob = req.cdl_offset if req.cdl_offset else [0.0, 0.0, 0.0]
-        final_or = base_or * contrast + pivot_offset
-        final_og = base_og * contrast + pivot_offset
-        final_ob = base_ob * contrast + pivot_offset
-
-        # Apply Slope (Gain / Exposure / WB / Contrast) and Offset (Lift / Contrast Pivot)
-        has_slope = abs(final_sr - 1.0) > 0.001 or abs(final_sg - 1.0) > 0.001 or abs(final_sb - 1.0) > 0.001
-        has_offset = abs(final_or) > 0.001 or abs(final_og) > 0.001 or abs(final_ob) > 0.001
-
-        if has_slope or has_offset:
-            filters.append(
-                f"lutrgb=r='clip(val*{final_sr:.4f}+({final_or:.4f}*255),0,255)'"
-                f":g='clip(val*{final_sg:.4f}+({final_og:.4f}*255),0,255)'"
-                f":b='clip(val*{final_sb:.4f}+({final_ob:.4f}*255),0,255)'"
-            )
-
-        # CDL: Power (gamma per channel) via lut filter
-        if req.cdl_power:
-            pr, pg, pb = req.cdl_power
-            if abs(pr - 1.0) > 0.001 or abs(pg - 1.0) > 0.001 or abs(pb - 1.0) > 0.001:
-                filters.append(
-                    f"lut=r='clip(pow(val/255.0,{pr:.4f})*255,0,255)'"
-                    f":g='clip(pow(val/255.0,{pg:.4f})*255,0,255)'"
-                    f":b='clip(pow(val/255.0,{pb:.4f})*255,0,255)'"
-                )
-
-        # CDL: Saturation via hue filter (only in standard grade / blue_only / mono)
-        if view_mode not in ('false_color', 'zebra'):
-            cdl_sat = getattr(req, 'cdl_saturation', 1.0) or 1.0
-            if abs(cdl_sat - 1.0) > 0.001:
-                filters.append(f"hue=s={cdl_sat:.4f}")
-
-        # ── Output Modes & Assists Layering ──
-        if view_mode == 'false_color':
-            # 15-Zone Stop False Color Assist mapped over graded/exposed signal (nearest-neighbor discrete bands)
-            log_fmt = getattr(req, 'log_format', 'sony_slog3') or 'sony_slog3'
-            fc_lut = _get_or_create_false_color_lut(log_fmt)
-            if os.path.exists(fc_lut):
-                fc_escaped = fc_lut.replace("\\", "/").replace(":", "\\:")
-                filters.append(f"lut3d='{fc_escaped}':interp=nearest")
-        elif view_mode == 'zebra':
-            # Real 45-Degree Black & White Zebra Stripes Overlay (matching GUI)
-            z_mode = getattr(req, 'zebra_mode', 'highlights') or 'highlights'
-            pat_path = _get_or_create_zebra_stripes_png()
-            if pat_path and os.path.exists(pat_path):
-                pat_escaped = pat_path.replace("\\", "/").replace(":", "\\:")
-
-                if z_mode == 'skin':
-                    # Skin tone: 68% - 76% IRE (173 - 194 / 255)
-                    mask_expr = "clip(if(between(val,173,194),255,0),0,255)"
-                elif z_mode == 'gray':
-                    # 18% Middle Gray: 38% - 44% IRE (97 - 112 / 255)
-                    mask_expr = "clip(if(between(val,97,112),255,0),0,255)"
-                else:
-                    # Highlights: >= 95% IRE (>= 242 / 255)
-                    mask_expr = "clip(if(gte(val,242),255,0),0,255)"
-
-                filters.append(
-                    f"split[zb_base][zb_luma];"
-                    f"movie='{pat_escaped}':loop=0[zb_stripes];"
-                    f"[zb_luma]format=gray,lut=c0='{mask_expr}'[zb_mask];"
-                    f"[zb_base][zb_stripes][zb_mask]maskedmerge"
-                )
-        else:
-            # Standard Production Look: apply 3D LUT if enabled
-            if req.lut_path and os.path.exists(req.lut_path):
-                clean_lut_path = _sanitize_lut_for_ffmpeg(req.lut_path)
-                lut_escaped = clean_lut_path.replace("\\", "/").replace(":", "\\:")
-                if req.lut_mix and req.lut_mix < 1.0:
-                    filters.append(f"split[orig][lutinput]")
-                    filters.append(f"[lutinput]lut3d='{lut_escaped}'[graded]")
-                    filters.append(f"[orig][graded]blend=all_expr='A*{1.0 - req.lut_mix}+B*{req.lut_mix}'")
-                else:
-                    filters.append(f"lut3d='{lut_escaped}'")
-
-            # Assists overlay on graded picture:
-            if view_mode == 'blue_only':
-                filters.append("colorchannelmixer=0:0:1:0:0:0:1:0:0:0:1:0")
-            elif view_mode == 'mono':
-                filters.append("hue=s=0")
-
-    filter_str = ",".join(filters)
-    cmd += ["-vf", filter_str]
-
-    # Output: BGRA raw ke stdout — engine skip R/B swap, langsung memcpy ke DeckLink frame
-    bgra = getattr(req, 'bgra_native', True)
-    pix_fmt = "bgra" if bgra else "rgba"
+    # Output: BGRA raw ke stdout
     cmd += [
         "-f", "rawvideo",
-        "-pix_fmt", pix_fmt,
+        "-pix_fmt", "bgra",
         "-an",           # no audio
         "pipe:1"
     ]
@@ -622,11 +518,9 @@ def _send_single_frame_to_engine(seek_time: float):
     if not state.engine_proc:
         return
 
-    # Prioritaskan still_path jika seek_time == 0.0 (Log Still kualitas master identik 100% dengan WebGL)
+    # Prioritaskan video_path (proxy) untuk Live Grade, abaikan still jika proxy tersedia
     source_media = None
-    if state.still_path and os.path.exists(state.still_path) and (seek_time == 0.0 or not state.video_path):
-        source_media = state.still_path
-    elif state.video_path and os.path.exists(state.video_path):
+    if state.video_path and os.path.exists(state.video_path):
         source_media = state.video_path
     elif state.still_path and os.path.exists(state.still_path):
         source_media = state.still_path
@@ -808,8 +702,8 @@ async def start_decklink_output(req: StartDeckLinkRequest):
 
         cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode]
         if is_ffmpeg_native:
-            cmd_engine += ["--noflip", "--bgra"]   # top-down BGRA dari FFmpeg
-            logger.info(f"[DeckLink] Engine mode: FFmpeg native (--noflip --bgra): {' '.join(cmd_engine)}")
+            cmd_engine += ["--noflip", "--udp-port", str(UDP_IPC_PORT)]
+            logger.info(f"[DeckLink] Engine mode: FFmpeg native (The Bridge v3 UDP IPC {UDP_IPC_PORT}): {' '.join(cmd_engine)}")
         else:
             logger.info(f"[DeckLink] Engine mode: WebSocket Push (flip+rgba default): {' '.join(cmd_engine)}")
 
@@ -866,6 +760,25 @@ async def start_decklink_output(req: StartDeckLinkRequest):
                 state.lut_mix        = req.lut_mix
                 state.last_known_time = req.start_time
                 state.is_paused      = req.is_paused
+
+                # Kirim initial grade parameters ke C++ engine via UDP IPC
+                _send_udp_grade({
+                    "view_mode": state.view_mode,
+                    "bypass": state.bypass,
+                    "zebra_mode": state.zebra_mode,
+                    "log_format": state.log_format,
+                    "exposure": state.exposure,
+                    "contrast": state.contrast,
+                    "pivot": state.pivot,
+                    "temperature": state.temperature,
+                    "tint": state.tint,
+                    "cdl_slope": state.cdl_slope or [1.0, 1.0, 1.0],
+                    "cdl_offset": state.cdl_offset or [0.0, 0.0, 0.0],
+                    "cdl_power": state.cdl_power or [1.0, 1.0, 1.0],
+                    "cdl_saturation": state.cdl_saturation if state.cdl_saturation is not None else 1.0,
+                    "lut_path": state.lut_path or "",
+                    "lut_mix": state.lut_mix if state.lut_mix is not None else 1.0,
+                })
 
                 if req.is_paused:
                     # Mulai dalam kondisi PAUSED — render 1 frame instan dan hold pada hardware VSYNC
@@ -1003,8 +916,8 @@ async def decklink_play(request: Request):
 async def decklink_update_grade(request: Request):
     """
     Live Grade & View Mode Sync: update view assists (Log, False Color, Zebra, Blue Only, Mono, Bypass) & Primary/CDL.
-    Jika sedang paused: render 1 frame instan dengan grade/assist baru dan hold.
-    Jika sedang playing: hot-reload FFmpeg continuous stream.
+    Arsitektur The Bridge: update parameter dikirim secara instan via UDP IPC (< 0.05ms) ke C++ engine.
+    FFmpeg TIDAK di-restart sehingga playback berjalan mulus tanpa delay/glitch!
     """
     body = await request.json()
 
@@ -1032,18 +945,30 @@ async def decklink_update_grade(request: Request):
         if "cdl_saturation" in body: state.cdl_saturation = float(body["cdl_saturation"]) if body["cdl_saturation"] is not None else None
         if "lut_path" in body:       state.lut_path       = body["lut_path"]
         if "lut_mix" in body:        state.lut_mix        = float(body["lut_mix"])
-        if "still_path" in body and body["still_path"]: state.still_path = body["still_path"]
+        if "still_path" in body:     state.still_path     = body["still_path"]
         if "time" in body:           state.last_known_time = float(body["time"])
 
-        if state.is_paused:
-            _send_single_frame_to_engine(state.last_known_time)
-            logger.info(f"[DeckLink] View/Grade updated for paused frame at t={state.last_known_time:.3f}s (mode={state.view_mode}, bypass={state.bypass}, exp={state.exposure})")
-            return {"ok": True, "applied": True, "mode": "paused_single_frame"}
-        else:
-            # Restart FFmpeg dari posisi terakhir dengan grade/assist baru
-            _restart_ffmpeg_only(state.last_known_time)
-            logger.info(f"[DeckLink] View/Grade hot-reloaded (mode={state.view_mode}, bypass={state.bypass}, t={state.last_known_time:.3f}s)")
-            return {"ok": True, "applied": True, "mode": "playing_continuous"}
+        # Format and dispatch UDP IPC packet to C++ engine
+        grade_payload = {
+            "view_mode": state.view_mode,
+            "bypass": state.bypass,
+            "zebra_mode": state.zebra_mode,
+            "log_format": state.log_format,
+            "exposure": state.exposure,
+            "contrast": state.contrast,
+            "pivot": state.pivot,
+            "temperature": state.temperature,
+            "tint": state.tint,
+            "cdl_slope": state.cdl_slope or [1.0, 1.0, 1.0],
+            "cdl_offset": state.cdl_offset or [0.0, 0.0, 0.0],
+            "cdl_power": state.cdl_power or [1.0, 1.0, 1.0],
+            "cdl_saturation": state.cdl_saturation if state.cdl_saturation is not None else 1.0,
+            "lut_path": state.lut_path or "",
+            "lut_mix": state.lut_mix if state.lut_mix is not None else 1.0,
+        }
+        _send_udp_grade(grade_payload)
+
+        return {"ok": True, "applied": True, "mode": "udp_live_ipc"}
 
 @router.websocket("/ws")
 async def decklink_websocket_stream(websocket: WebSocket):

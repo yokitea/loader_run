@@ -2731,6 +2731,98 @@ function App() {
     }
   }
 
+  const handleLiveGradeClick = async (clip) => {
+    if (!systemEdition?.is_studio) return;
+    
+    const hasProxy = Boolean(clip.proxy_path || clip.proxy_path_symlink);
+    const isNativeVideo = clip.ingested_path && ['.mp4', '.mov', '.m4v'].some(ext => clip.ingested_path.toLowerCase().endsWith(ext));
+    
+    if (!hasProxy && !isNativeVideo) {
+      const confirm = await showConfirm(
+        "Proxy Required",
+        "Live Grade requires a video proxy. Do you want to generate a flat proxy (without embedded LUT) for this clip now to continue?",
+        "Generate Proxy"
+      );
+      if (confirm) {
+        // Trigger transcode
+        const srcFile = clip.ingested_path || clip.path;
+        if (!srcFile) {
+          await showAlert("Cannot find source file for this clip.");
+          return;
+        }
+        try {
+          const res = await fetch('http://127.0.0.1:8000/api/transcode_single', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ 
+              src_file: srcFile,
+              dest_dir: destDir, 
+              lut: null, // explicit no embedded LUT
+              engine: engine,
+              quality: transcodeQuality,
+              resolution: transcodeResolution,
+              rename_proxy: renameProxy,
+              rename_template: localStorage.getItem('loaderflow_rename_template') || "{prefix}_{basename}_SC{scene}_SH{shot}",
+              burn_in_metadata: burnInMetadata,
+              embed_sync_audio: embedSyncAudio
+            })
+          });
+          const data = await res.json();
+          if (res.ok) {
+            const jobId = data.job_id;
+            setJobId(jobId);
+            setProgressState({ overall_status: 'running', status: 'running', progress: 0, description: 'Generating flat proxy for Live Grade...' });
+            
+            const pollKey = `livegrade_${jobId}`;
+            const pollStatus = async () => {
+              try {
+                const statusRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`);
+                if (statusRes.ok) {
+                  const state = await statusRes.json();
+                  setProgressState(state);
+                  if (state.overall_status === 'completed' || state.status === 'completed' || state.status === 'success') {
+                    // Transcode done, load metadata and auto-open Live Grade
+                    const freshMetadata = await loadMetadata(destDir);
+                    refreshHtmlReport();
+                    clearTrackedTimeout(pollKey);
+                    
+                    // Find the updated clip in freshMetadata
+                    if (freshMetadata && freshMetadata.clips) {
+                      const updatedClip = freshMetadata.clips.find(c => (c.id === clip.id) || (c.name === clip.name && c.card === clip.card));
+                      if (updatedClip) {
+                        setColorInspectorClip(updatedClip);
+                      } else {
+                        setColorInspectorClip(clip); // fallback
+                      }
+                    } else {
+                      setColorInspectorClip(clip);
+                    }
+                    return;
+                  } else if (state.overall_status === 'error' || state.status === 'error' || state.overall_status === 'cancelled' || state.status === 'cancelled') {
+                    clearTrackedTimeout(pollKey);
+                    await showAlert("Transcode failed or was cancelled.");
+                    return;
+                  }
+                }
+              } catch (e) {
+                console.error('Polling error:', e);
+              }
+              setTrackedTimeout(pollKey, pollStatus, 600);
+            };
+            setTrackedTimeout(pollKey, pollStatus, 500);
+          } else {
+            await showAlert("Transcode Error: " + (data.detail || "Unknown error"));
+          }
+        } catch (e) {
+          await showAlert("Transcode Request Failed! Backend error (500).");
+        }
+      }
+    } else {
+      setColorInspectorClip(clip);
+    }
+  };
+
+
   const handleCancelTranscode = async () => {
     if (!jobIdRef.current) return;
     try {
@@ -5581,7 +5673,7 @@ function App() {
                         ) : getClipThumbnailUrl(clip) ? (
                           <div 
                             style={{ position: 'relative', cursor: systemEdition?.is_studio ? 'pointer' : 'default', overflow: 'hidden', borderRadius: '4px' }}
-                            onClick={systemEdition?.is_studio ? () => setColorInspectorClip(clip) : undefined}
+                            onClick={systemEdition?.is_studio ? () => handleLiveGradeClick(clip) : undefined}
                             title={systemEdition?.is_studio ? 'Click thumbnail to open Exposure, Scopes & CDL Inspector' : 'Live Grade Inspector — Studio Edition only'}
                           >
                             <img 
@@ -6304,7 +6396,7 @@ function App() {
                     ) : getClipThumbnailUrl(clip) ? (
                       <div 
                         style={{ position: 'relative', cursor: systemEdition?.is_studio ? 'pointer' : 'default', overflow: 'hidden', borderRadius: '4px' }}
-                        onClick={systemEdition?.is_studio ? () => setColorInspectorClip(clip) : undefined}
+                        onClick={systemEdition?.is_studio ? () => handleLiveGradeClick(clip) : undefined}
                         title={systemEdition?.is_studio ? 'Click thumbnail to open Exposure, Scopes & CDL Inspector' : 'Live Grade Inspector — Studio Edition only'}
                       >
                         <img 

@@ -162,3 +162,9 @@
   - Edition detection: `detect_edition_at_launch()` di `start_app.py` → frozen exe name `LoaderFlow` (tanpa "Studio") → return `PRO`.
 - **Actionable**: Setiap kali menambah atau memodifikasi fitur apapun di QuickCDLModal, tema/appearance, atau fitur Studio-eksklusif lainnya, **WAJIB LANGSUNG CEK** apakah gate `systemEdition?.is_studio` sudah terpasang di semua entry point. Jangan berasumsi fitur baru otomatis ter-gate hanya karena modal-nya Studio.
 
+### Live Grade Proxy Prerequisite (Learn Rule)
+- **Core Value**: Menghindari eksekusi Live Grade (QuickCDLModal) pada file RAW/Log yang belum memiliki proxy (tanpa LUT). Live Grade sangat bergantung pada metadata dan playback proxy yang responsif.
+- **Hard Boundaries**:
+  1. **Zero Proxy Bypass**: Live Grade TIDAK BOLEH dieksekusi jika klip belum memiliki proxy (kecuali native `.mp4`/`.mov`).
+  2. **Proactive Proxy Prompt**: Jika thumbnail Live Grade diklik pada klip tanpa proxy, sistem WAJIB memunculkan modal konfirmasi (via `showConfirm`) untuk menawarkan pembuatan proxy *flat* (tanpa embedded LUT).
+  3. **Auto-Launch on Completion**: Jika user setuju, sistem memicu `transcode_single` dengan `lut: null`. Setelah transcode selesai, sistem wajib memuat ulang metadata (`loadMetadata`) dan **otomatis membuka** Live Grade (`setColorInspectorClip`) tanpa mengharuskan user mengklik ulang.

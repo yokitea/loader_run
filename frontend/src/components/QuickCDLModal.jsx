@@ -575,29 +575,31 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
       gradedB[i] = b;
     }
 
-    // Broadcast frame data to external monitor scopes window if active
-    const framePayload = {
-      type: 'FRAME_DATA',
-      clipName: clip?.name || '',
-      timecode: clip?.start_tc || '',
-      resolution: clip?.resolution || '',
-      width: w,
-      height: h,
-      r: Array.from(gradedR),
-      g: Array.from(gradedG),
-      b: Array.from(gradedB)
-    };
+    // Broadcast frame data to external monitor scopes window ONLY if external monitor is active
+    if (isExtMonitorOpen) {
+      const framePayload = {
+        type: 'FRAME_DATA',
+        clipName: clip?.name || '',
+        timecode: clip?.start_tc || '',
+        resolution: clip?.resolution || '',
+        width: w,
+        height: h,
+        r: Array.from(gradedR),
+        g: Array.from(gradedG),
+        b: Array.from(gradedB)
+      };
 
-    if (scopesChannelRef.current) {
-      try {
-        scopesChannelRef.current.postMessage(framePayload);
-      } catch (err) {}
-    }
+      if (scopesChannelRef.current) {
+        try {
+          scopesChannelRef.current.postMessage(framePayload);
+        } catch (err) {}
+      }
 
-    if (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN) {
-      try {
-        scopesSocketRef.current.send(JSON.stringify(framePayload));
-      } catch (err) {}
+      if (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN) {
+        try {
+          scopesSocketRef.current.send(JSON.stringify(framePayload));
+        } catch (err) {}
+      }
     }
 
     const canvas = scopeCanvasRef.current;
@@ -2140,7 +2142,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           display_mode: selectedDeckLinkMode,
           // Kirim video_path jika ada proxy — ini memicu FFmpeg native mode
           video_path: videoPath || null,
-          still_path: activeStill,
+          still_path: hasVideo ? null : activeStill,
           loop: isLooping,
           start_time: currentPos,
           is_paused: !isCurrentlyPlaying,
@@ -2194,8 +2196,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
   };
 
-  // ─── Initial Still Image Load & Auto-Upgrade ───
+  // ─── Initial Still Image Load (Only for audio/images or clips without video) ───
   useEffect(() => {
+    if (hasVideo) {
+      setLoadedImageElement(null); // Completely decouple still from Live Grade if video proxy exists
+      return; 
+    }
     const stillUrl = getDisplayStillUrl();
     if (!stillUrl) return;
 
@@ -2203,6 +2209,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      if (hasVideo) return;
       setLoadedImageElement(img);
       isImageLoadedRef.current = true;
 
@@ -2231,55 +2238,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           pushFrameToDeckLink(true);
         }, 50);
       }
-
-      if (img.naturalWidth > 0 && img.naturalWidth < 1200) {
-        const masterPath = resolveAbsPath(clip.ingested_path || clip.path);
-        const targetStill = viewMode === 'log' ? getLogStillPath() : getStillPath();
-        if (masterPath && targetStill) {
-          fetch(`${API}/api/color/refresh_still`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              dest_dir: destDir || '',
-              clip_id: clipId,
-              video_path: masterPath,
-              still_path: targetStill
-            })
-          })
-          .then(r => r.json())
-          .then(d => {
-            if (d.ok) {
-              const freshImg = new Image();
-              freshImg.crossOrigin = 'anonymous';
-              freshImg.onload = () => {
-                setLoadedImageElement(freshImg);
-                if (canvas) {
-                  canvas.width = 1920;
-                  canvas.height = 1080;
-                }
-                if (gl && glTextureRef.current) {
-                  gl.activeTexture(gl.TEXTURE0);
-                  gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-                  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, freshImg);
-                }
-                renderWebGL();
-                setScopeTrigger(prev => prev + 1);
-                if (deckLinkActive) {
-                  setTimeout(() => {
-                    renderWebGL();
-                    pushFrameToDeckLink(true);
-                  }, 50);
-                }
-              };
-              freshImg.src = `${API}/api/file?path=${encodeURIComponent(targetStill)}&t=${Date.now()}`;
-            }
-          })
-          .catch(() => {});
-        }
-      }
     };
     img.src = stillUrl;
-  }, [viewMode, clip, deckLinkActive, pushFrameToDeckLink]);
+  }, [viewMode, clip, deckLinkActive, pushFrameToDeckLink, hasVideo]);
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
   useEffect(() => {
@@ -2288,13 +2249,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     let animId = null;
     let lastRenderedTime = -1;
     let lastScopeTriggerTime = 0;  // throttle scope updates saat playing
+    let lastTimecodeUpdate = 0;    // throttle React virtual DOM re-renders
 
     const updateFrame = () => {
       if (!active) return;
       const video = videoRef.current;
       const gl = glContextRef.current;
 
-      if (video && !video.paused && !video.ended && gl && glTextureRef.current) {
+      if (video && !video.ended && gl && glTextureRef.current) {
         // Only upload to GPU texture if video has progressed to a new frame
         if (Math.abs(video.currentTime - lastRenderedTime) > 0.005) {
           lastRenderedTime = video.currentTime;
@@ -2303,18 +2265,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
             renderWebGL();
-            setCurrentTime(video.currentTime);
+
+            // Throttle React state update to ~12fps (every 80ms) so main thread isn't choked by React virtual DOM re-renders at 60fps
+            const now = performance.now();
+            if (now - lastTimecodeUpdate > 80) {
+              lastTimecodeUpdate = now;
+              setCurrentTime(video.currentTime);
+            }
+
             // Hanya push via WebSocket jika BUKAN ffmpeg_native mode
-            // Di ffmpeg_native mode, FFmpeg yang decode langsung ke DeckLink —
-            // tidak butuh WebSocket push. WKWebView throttle ke 1-2fps saat background,
-            // jadi push dari browser akan menyebabkan patah-patah.
             if (deckLinkActive && deckLinkMode !== 'ffmpeg_native') {
               pushFrameToDeckLink(false);
             }
-            // Update scope saat playing — throttle ke ~4fps (setiap 250ms)
-            // agar main thread tidak terbebani. Tanpa ini scope freeze saat playing.
-            const now = performance.now();
-            if (now - lastScopeTriggerTime > 250) {
+            // Update scope saat playing — throttle ke ~2fps (setiap 500ms) saat playing agar main thread mulus 60fps
+            if (now - lastScopeTriggerTime > 500) {
               lastScopeTriggerTime = now;
               setScopeTrigger(prev => prev + 1);
             }
@@ -2389,14 +2353,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             cdl_saturation: saturation,
             lut_path: absLut,
             lut_mix: customLutMix,
-            still_path: activeStill,
+            still_path: hasVideo ? null : activeStill,
+            video_path: videoPath,
             time: currentTime,
           })
         });
       } catch (e) {
         console.warn('[DeckLink] Grade update failed:', e);
       }
-    }, 150);  // debounce 150ms — responsif & instan di layar DeckLink
+    }, 20);  // ultra-low latency debounce (50fps real-time UDP IPC to C++ engine)
     return () => clearTimeout(timer);
   }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix]);
 
@@ -2411,53 +2376,64 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       return;
     }
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
-    const activeStill = (isRawOrLog ? (getLogStillPath() || getStillPath()) : getStillPath()) || null;
     if (video.paused) {
-      video.play().then(() => {
-        setIsPlaying(true);
-        // Sync DeckLink: resume FFmpeg dari posisi saat ini
-        if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-          fetch(`${API}/api/decklink/play`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              time: video.currentTime,
-              video_path: videoPath,
-              still_path: activeStill,
-              loop: isLooping,
-              view_mode: viewMode,
-              bypass: bypass,
-              zebra_mode: zebraMode,
-              log_format: logFormat,
-              exposure: exposure,
-              contrast: contrast,
-              pivot: pivot,
-              temperature: temperature,
-              tint: tint,
-              cdl_slope: slope,
-              cdl_offset: offset,
-              cdl_power: power,
-              cdl_saturation: saturation,
-              lut_path: absLut,
-              lut_mix: customLutMix,
-            })
-          }).catch(() => {});
-        }
-      }).catch((e) => {
-        setPlaybackToast(`⚠️ Video play error: ${e.message}`);
-        setTimeout(() => setPlaybackToast(null), 3000);
-      });
+      const currentPos = video.currentTime;
+      // Pre-Roll DeckLink: Prime FFmpeg stream first before triggering browser video playback
+      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+        fetch(`${API}/api/decklink/play`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            time: currentPos,
+            video_path: videoPath,
+            still_path: null,
+            loop: isLooping,
+            view_mode: viewMode,
+            bypass: bypass,
+            zebra_mode: zebraMode,
+            log_format: logFormat,
+            exposure: exposure,
+            contrast: contrast,
+            pivot: pivot,
+            temperature: temperature,
+            tint: tint,
+            cdl_slope: slope,
+            cdl_offset: offset,
+            cdl_power: power,
+            cdl_saturation: saturation,
+            lut_path: absLut,
+            lut_mix: customLutMix,
+          })
+        })
+        .then(() => {
+          // DeckLink is running — start local HTML5 video playback in frame-accurate sync
+          video.play().then(() => {
+            setIsPlaying(true);
+          }).catch(e => console.warn('Play error:', e));
+        })
+        .catch(() => {
+          video.play().then(() => setIsPlaying(true)).catch(() => {});
+        });
+      } else {
+        video.play().then(() => {
+          setIsPlaying(true);
+        }).catch((e) => {
+          setPlaybackToast(`⚠️ Video play error: ${e.message}`);
+          setTimeout(() => setPlaybackToast(null), 3000);
+        });
+      }
     } else {
       video.pause();
       setIsPlaying(false);
       setScopeTrigger(prev => prev + 1);
-      // Sync DeckLink: pause FFmpeg, engine hold last frame
+      // Sync DeckLink: pause FFmpeg, engine holds current frame on SDI
       if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
         fetch(`${API}/api/decklink/pause`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ time: video.currentTime, still_path: activeStill })
+          body: JSON.stringify({ time: video.currentTime, video_path: videoPath, still_path: null })
         }).catch(() => {});
+      }
       } else if (deckLinkActive) {
         setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
       }
@@ -2888,6 +2864,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           muted
           loop={false}
           onLoadedData={() => {
+            if (videoRef.current && glContextRef.current && glTextureRef.current) {
+              const gl = glContextRef.current;
+              gl.activeTexture(gl.TEXTURE0);
+              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              renderWebGL();
+            }
             setScopeTrigger(prev => prev + 1);
           }}
           onCanPlay={() => {
@@ -2898,6 +2881,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             setScopeTrigger(prev => prev + 1);
           }}
           onSeeked={() => {
+            if (videoRef.current && glContextRef.current && glTextureRef.current) {
+              const gl = glContextRef.current;
+              gl.activeTexture(gl.TEXTURE0);
+              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              renderWebGL();
+            }
             setScopeTrigger(prev => prev + 1);
           }}
           onTimeUpdate={() => {
@@ -2913,33 +2903,40 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               const v = videoRef.current;
               if (v) {
                 v.currentTime = 0;
-                v.play().catch(() => {});
-              }
-              if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                fetch(`${API}/api/decklink/play`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    time: 0,
-                    video_path: videoPath,
-                    loop: isLooping,
-                    view_mode: viewMode,
-                    bypass: bypass,
-                    zebra_mode: zebraMode,
-                    log_format: logFormat,
-                    exposure: exposure,
-                    contrast: contrast,
-                    pivot: pivot,
-                    temperature: temperature,
-                    tint: tint,
-                    cdl_slope: slope,
-                    cdl_offset: offset,
-                    cdl_power: power,
-                    cdl_saturation: saturation,
-                    lut_path: (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null,
-                    lut_mix: customLutMix,
-                  })
-                }).catch(() => {});
+                const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
+                if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+                  fetch(`${API}/api/decklink/play`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      time: 0,
+                      video_path: videoPath,
+                      still_path: null,
+                      loop: isLooping,
+                      view_mode: viewMode,
+                      bypass: bypass,
+                      zebra_mode: zebraMode,
+                      log_format: logFormat,
+                      exposure: exposure,
+                      contrast: contrast,
+                      pivot: pivot,
+                      temperature: temperature,
+                      tint: tint,
+                      cdl_slope: slope,
+                      cdl_offset: offset,
+                      cdl_power: power,
+                      cdl_saturation: saturation,
+                      lut_path: absLut,
+                      lut_mix: customLutMix,
+                    })
+                  }).then(() => {
+                    v.play().catch(() => {});
+                  }).catch(() => {
+                    v.play().catch(() => {});
+                  });
+                } else {
+                  v.play().catch(() => {});
+                }
               }
             } else {
               setIsPlaying(false);
@@ -4502,8 +4499,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
-            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : loadedImageElement}
-            fallbackSource={loadedImageElement}
+            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (hasVideo ? null : loadedImageElement)}
+            fallbackSource={hasVideo ? null : loadedImageElement}
             exposure={exposure}
             contrast={contrast}
             pivot={pivot}
