@@ -1969,6 +1969,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       uploadLutTexture(gl, cachedLutDataRef.current);
     }
 
+    // Immediately upload first frame of video if video element is already buffered
+    const vid = videoRef.current;
+    if (vid && vid.readyState >= 2) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vid);
+      setTimeout(() => renderWebGL(), 10);
+    }
+
     return true;
   }, []);
 
@@ -2196,8 +2205,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
   };
 
-  // ─── Initial Preview Load (Loads still immediately so canvas is never blank upon modal open) ───
+  // ─── Initial Still Image Load (ONLY for clips without video proxy, e.g. audio-only) ───
   useEffect(() => {
+    if (hasVideo) {
+      setLoadedImageElement(null); // Video proxy handles 100% of rendering from frame 0
+      return;
+    }
     const stillUrl = getDisplayStillUrl();
     if (!stillUrl) return;
 
@@ -2205,6 +2218,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      if (hasVideo) return;
       setLoadedImageElement(img);
       isImageLoadedRef.current = true;
 
@@ -2227,15 +2241,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
-      if (deckLinkActive && deckLinkMode !== 'ffmpeg_native') {
-        setTimeout(() => {
-          renderWebGL();
-          pushFrameToDeckLink(true);
-        }, 50);
-      }
     };
     img.src = stillUrl;
-  }, [clip, deckLinkActive, pushFrameToDeckLink]);
+  }, [clip, hasVideo]);
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
   const initialVideoFramePaintedRef = useRef(false);
