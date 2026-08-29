@@ -105,28 +105,25 @@ function FloatingPreview({ clip, onClose }) {
           controls autoPlay
           onLoadedData={(e) => {
             const video = e.target;
-            let padding = 0;
-            if (clip.start_tc) {
-              const p = clip.start_tc.split(':').map(Number);
-              if (p.length >= 3) padding = p[0] * 3600 + p[1] * 60 + p[2];
-            }
-            if (padding > 0 && video.duration > padding + 1) {
-              if (video.currentTime < padding) {
-                video.currentTime = padding;
-              }
+            if (clip.mark_in !== undefined && clip.mark_in !== null) {
+              video.currentTime = Number(clip.mark_in);
             }
           }}
           onTimeUpdate={(e) => {
             const video = e.target;
-            let padding = 0;
-            if (clip.start_tc) {
-              const p = clip.start_tc.split(':').map(Number);
-              if (p.length >= 3) padding = p[0] * 3600 + p[1] * 60 + p[2];
-            }
-            if (padding > 0 && video.duration > padding + 1) {
-              if (video.currentTime < padding) {
-                video.currentTime = padding;
+            if (clip.mark_out !== undefined && clip.mark_out !== null && video.currentTime >= Number(clip.mark_out)) {
+              if (clip.mark_in !== undefined && clip.mark_in !== null) {
+                video.currentTime = Number(clip.mark_in);
+              } else {
+                video.currentTime = 0;
               }
+              video.pause();
+            }
+          }}
+          onEnded={(e) => {
+            const video = e.target;
+            if (clip.mark_in !== undefined && clip.mark_in !== null) {
+              video.currentTime = Number(clip.mark_in);
             }
           }}
           style={{ width: '100%', flex: 1, background: '#000', display: 'block', objectFit: 'contain' }}
@@ -5662,6 +5659,24 @@ function App() {
                               className="clip-img"
                               controls
                               autoPlay
+                              onLoadedData={(e) => {
+                                const video = e.target;
+                                if (clip.mark_in !== undefined && clip.mark_in !== null) {
+                                  video.currentTime = Number(clip.mark_in);
+                                }
+                              }}
+                              onTimeUpdate={(e) => {
+                                const video = e.target;
+                                if (clip.mark_out !== undefined && clip.mark_out !== null && video.currentTime >= Number(clip.mark_out)) {
+                                  if (clip.mark_in !== undefined && clip.mark_in !== null) {
+                                    video.currentTime = Number(clip.mark_in);
+                                  } else {
+                                    video.currentTime = 0;
+                                  }
+                                  video.pause();
+                                  setPlayingClip(null);
+                                }
+                              }}
                               style={{ width: '100%', display: 'block', maxHeight: '180px', objectFit: 'contain', background: 'var(--panel-bg)' }}
                               onEnded={() => setPlayingClip(null)}
                             />
@@ -5708,6 +5723,25 @@ function App() {
                             }}>
                               <span>🎨 Inspector</span>
                             </div>
+                            {(clip.mark_in !== undefined && clip.mark_in !== null || clip.mark_out !== undefined && clip.mark_out !== null) && (
+                              <div style={{
+                                position: 'absolute',
+                                top: '6px',
+                                left: '6px',
+                                background: 'rgba(56, 189, 248, 0.9)',
+                                color: '#040711',
+                                fontSize: '0.62rem',
+                                fontWeight: 800,
+                                padding: '1px 5px',
+                                borderRadius: '3px',
+                                boxShadow: '0 2px 6px rgba(0,0,0,0.5)',
+                                pointerEvents: 'none'
+                              }}
+                              title={`Marked Range: ${clip.mark_in_tc || 'START'} - ${clip.mark_out_tc || 'END'}`}
+                              >
+                                [IN/OUT]
+                              </div>
+                            )}
                             {sessionLooks[clip.id || clip.name] && (
                               <div style={{
                                 position: 'absolute',
@@ -6385,6 +6419,24 @@ function App() {
                           className="clip-img"
                           controls
                           autoPlay
+                          onLoadedData={(e) => {
+                            const video = e.target;
+                            if (clip.mark_in !== undefined && clip.mark_in !== null) {
+                              video.currentTime = Number(clip.mark_in);
+                            }
+                          }}
+                          onTimeUpdate={(e) => {
+                            const video = e.target;
+                            if (clip.mark_out !== undefined && clip.mark_out !== null && video.currentTime >= Number(clip.mark_out)) {
+                              if (clip.mark_in !== undefined && clip.mark_in !== null) {
+                                video.currentTime = Number(clip.mark_in);
+                              } else {
+                                video.currentTime = 0;
+                              }
+                              video.pause();
+                              setPlayingClip(null);
+                            }
+                          }}
                           style={{ width: '100%', display: 'block', maxHeight: '180px', objectFit: 'contain', background: 'var(--panel-bg)' }}
                           onEnded={() => setPlayingClip(null)}
                         />
@@ -6431,6 +6483,25 @@ function App() {
                         }}>
                           <span>🎨 Inspector</span>
                         </div>
+                        {(clip.mark_in !== undefined && clip.mark_in !== null || clip.mark_out !== undefined && clip.mark_out !== null) && (
+                          <div style={{
+                            position: 'absolute',
+                            top: '6px',
+                            left: '6px',
+                            background: 'rgba(56, 189, 248, 0.9)',
+                            color: '#040711',
+                            fontSize: '0.62rem',
+                            fontWeight: 800,
+                            padding: '1px 5px',
+                            borderRadius: '3px',
+                            boxShadow: '0 2px 6px rgba(0,0,0,0.5)',
+                            pointerEvents: 'none'
+                          }}
+                          title={`Marked Range: ${clip.mark_in_tc || 'START'} - ${clip.mark_out_tc || 'END'}`}
+                          >
+                            [IN/OUT]
+                          </div>
+                        )}
                         {sessionLooks[clip.id || clip.name] && (
                           <div style={{
                             position: 'absolute',
