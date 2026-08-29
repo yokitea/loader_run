@@ -3880,7 +3880,7 @@ function App() {
         onMouseLeave={e => { if (!isResizingSidebar) e.currentTarget.style.background = 'transparent'; }}
       />
 
-      <div className="main-content" style={activeTab === 2 || activeTab === 3 ? { padding: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' } : {}}>
+      <div className="main-content" style={activeTab === 2 || activeTab === 3 || activeTab === 4 ? { padding: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' } : {}}>
         <div style={{ display: activeTab === 1 ? 'block' : 'none' }}>
           <div className="panel">
             <div className="panel-header">
@@ -6369,101 +6369,109 @@ function App() {
             </div>
         </div>
 
-        <div style={{ display: activeTab === 4 ? 'block' : 'none' }}>
-          <div className="panel">
-            <div className="panel-header">
-              <Search size={24} className="panel-header-icon" />
-              <h2>Database Search</h2>
-            </div>
-            <div className="form-group">
-              <label>Project Root Directory (e.g. Master Drive)</label>
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
-                <input type="text" autoComplete="off" spellCheck="false" readOnly value={projectRoot} placeholder="Select project root..." />
-                <button className="btn btn-secondary" onClick={() => { setPickerTarget('root'); setPickerOpen(true); }}>Browse</button>
+        <div style={{ display: activeTab === 4 ? 'flex' : 'none', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
+          {/* ── Fixed/Locked Top Header & Search Controls ── */}
+          <div style={{ padding: '1.25rem 1.5rem 0.5rem 1.5rem', flexShrink: 0, overflowY: 'auto', maxHeight: '45vh' }}>
+            <div className="panel" style={{ margin: 0 }}>
+              <div className="panel-header">
+                <Search size={24} className="panel-header-icon" />
+                <h2>Database Search</h2>
               </div>
+              <div className="form-group">
+                <label>Project Root Directory (e.g. Master Drive)</label>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <input type="text" autoComplete="off" spellCheck="false" readOnly value={projectRoot} placeholder="Select project root..." />
+                  <button className="btn btn-secondary" onClick={() => { setPickerTarget('root'); setPickerOpen(true); }}>Browse</button>
+                </div>
+              </div>
+              <button className="btn btn-primary" onClick={handleScanDatabase} disabled={!projectRoot || scanningDb}>
+                {scanningDb ? "Scanning Database..." : "Scan Database"}
+              </button>
             </div>
-            <button className="btn btn-primary" onClick={handleScanDatabase} disabled={!projectRoot || scanningDb}>
-              {scanningDb ? "Scanning Database..." : "Scan Database"}
-            </button>
+            
+            {dbClips.length > 0 && (
+              <div className="panel" style={{ marginTop: '0.75rem', marginBottom: 0, padding: '0.85rem 1rem' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem' }}>
+                  <select 
+                    value={searchProject} 
+                    onChange={e => setSearchProject(e.target.value)}
+                    style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
+                  >
+                    <option value="">All Projects...</option>
+                    {Array.from(new Set(dbClips.map(c => c.project_title).filter(Boolean))).sort().map(p => (
+                      <option key={p} value={p}>{p}</option>
+                    ))}
+                  </select>
+
+                  <select 
+                    value={searchLocation} 
+                    onChange={e => setSearchLocation(e.target.value)}
+                    style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
+                  >
+                    <option value="">All Locations...</option>
+                    {Array.from(new Set(dbClips.map(c => c.location).filter(Boolean))).sort().map(l => (
+                      <option key={l} value={l}>{l}</option>
+                    ))}
+                  </select>
+
+                  <input autoComplete="off" spellCheck="false" 
+                    type="text" 
+                    placeholder="Scene (Prefix)..." 
+                    value={searchScene}
+                    onChange={e => setSearchScene(e.target.value)}
+                    style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
+                  />
+
+                  <input autoComplete="off" spellCheck="false" 
+                    type="text" 
+                    placeholder="Shot..." 
+                    value={searchShot}
+                    onChange={e => setSearchShot(e.target.value)}
+                    style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
+                  />
+
+                  <input autoComplete="off" spellCheck="false" 
+                    type="text" 
+                    placeholder="Take..." 
+                    value={searchTake}
+                    onChange={e => setSearchTake(e.target.value)}
+                    style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
+                  />
+
+                  <select 
+                    value={searchRating} 
+                    onChange={e => setSearchRating(e.target.value)}
+                    style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
+                  >
+                    <option value="">All Ratings...</option>
+                    <option value="OK">OK</option>
+                    <option value="NG">NG</option>
+                    <option value="ALT">ALT</option>
+                  </select>
+
+                  <input autoComplete="off" spellCheck="false" 
+                    type="text" 
+                    placeholder="Card Name..." 
+                    value={searchCard}
+                    onChange={e => setSearchCard(e.target.value)}
+                    style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
+                  />
+
+                  <input autoComplete="off" spellCheck="false" 
+                    type="text" 
+                    placeholder="Global Search (Any field)..." 
+                    value={dbSearchQuery}
+                    onChange={e => setDbSearchQuery(e.target.value)}
+                    style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
           
+          {/* ── Scrollable Results Grid ── */}
           {dbClips.length > 0 && (
-            <div className="panel" style={{ marginTop: '1rem' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '1rem' }}>
-                <select 
-                  value={searchProject} 
-                  onChange={e => setSearchProject(e.target.value)}
-                  style={{ width: '100%', padding: '0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
-                >
-                  <option value="">All Projects...</option>
-                  {Array.from(new Set(dbClips.map(c => c.project_title).filter(Boolean))).sort().map(p => (
-                    <option key={p} value={p}>{p}</option>
-                  ))}
-                </select>
-
-                <select 
-                  value={searchLocation} 
-                  onChange={e => setSearchLocation(e.target.value)}
-                  style={{ width: '100%', padding: '0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
-                >
-                  <option value="">All Locations...</option>
-                  {Array.from(new Set(dbClips.map(c => c.location).filter(Boolean))).sort().map(l => (
-                    <option key={l} value={l}>{l}</option>
-                  ))}
-                </select>
-
-                <input autoComplete="off" spellCheck="false" 
-                  type="text" 
-                  placeholder="Scene (Prefix)..." 
-                  value={searchScene}
-                  onChange={e => setSearchScene(e.target.value)}
-                  style={{ width: '100%', padding: '0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
-                />
-
-                <input autoComplete="off" spellCheck="false" 
-                  type="text" 
-                  placeholder="Shot..." 
-                  value={searchShot}
-                  onChange={e => setSearchShot(e.target.value)}
-                  style={{ width: '100%', padding: '0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
-                />
-
-                <input autoComplete="off" spellCheck="false" 
-                  type="text" 
-                  placeholder="Take..." 
-                  value={searchTake}
-                  onChange={e => setSearchTake(e.target.value)}
-                  style={{ width: '100%', padding: '0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
-                />
-
-                <select 
-                  value={searchRating} 
-                  onChange={e => setSearchRating(e.target.value)}
-                  style={{ width: '100%', padding: '0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
-                >
-                  <option value="">All Ratings...</option>
-                  <option value="OK">OK</option>
-                  <option value="NG">NG</option>
-                  <option value="ALT">ALT</option>
-                </select>
-
-                <input autoComplete="off" spellCheck="false" 
-                  type="text" 
-                  placeholder="Card Name..." 
-                  value={searchCard}
-                  onChange={e => setSearchCard(e.target.value)}
-                  style={{ width: '100%', padding: '0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
-                />
-
-                <input autoComplete="off" spellCheck="false" 
-                  type="text" 
-                  placeholder="Global Search (Any field)..." 
-                  value={dbSearchQuery}
-                  onChange={e => setDbSearchQuery(e.target.value)}
-                  style={{ width: '100%', padding: '0.75rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--panel-bg)', color: 'var(--text-color)' }}
-                />
-              </div>
-
+            <div style={{ flex: 1, overflowY: 'auto', padding: '0.5rem 1.5rem 1.5rem 1.5rem' }}>
               <div className="clip-grid">
                 {dbClips.filter(c => {
                   const query = dbSearchQuery.toLowerCase();
