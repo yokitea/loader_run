@@ -1602,7 +1602,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setTimeout(() => setPlaybackToast(null), 3000);
       return;
     }
-    const srcStill = getLogStillPath() || getStillPath();
+    const srcStill = logStillPath || stillPath;
     const refRaw = refClip.stills?.lut1 || refClip.lut1_still || refClip.ingest_still_path;
     const refStill = refRaw ? (refRaw.startsWith('/') ? refRaw : `${destDir}/${refRaw}`) : null;
     if (!srcStill || !refStill) {
@@ -2233,7 +2233,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         const isCurrentlyPlaying = videoRef.current && !videoRef.current.paused;
         const currentPos = videoRef.current ? videoRef.current.currentTime : 0;
 
-        const activeStill = (isRawOrLog ? (getLogStillPath() || getStillPath()) : getStillPath()) || null;
+        const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
         const payload = {
           device_index: selectedDeckLinkIndex,
           display_mode: selectedDeckLinkMode,
@@ -2431,7 +2431,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       const video = videoRef.current;
       const currentTime = video ? video.currentTime : 0;
       const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
-      const activeStill = (isRawOrLog ? (getLogStillPath() || getStillPath()) : getStillPath()) || null;
+      const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
       try {
         await fetch(`${API}/api/decklink/update_grade`, {
           method: 'POST',
@@ -2662,9 +2662,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   // ─── Run EV analysis ───
   const runAnalysis = useCallback(async (forcedLogFormat) => {
-    const stillPath = getLogStillPath() || getStillPath();
+    const srcStill = logStillPath || stillPath;
     const targetFormat = forcedLogFormat || logFormat;
-    if (!stillPath || !targetFormat) {
+    if (!srcStill || !targetFormat) {
       setAnalyzeError(!targetFormat ? 'Please select a Camera Log format.' : 'No still image available for analysis.');
       return;
     }
@@ -2674,7 +2674,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       const res = await fetch(`${API}/api/color/analyze_still`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ still_path: stillPath, log_format: targetFormat, sample_step: 4 })
+        body: JSON.stringify({ still_path: srcStill, log_format: targetFormat, sample_step: 4 })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Analysis failed');
