@@ -506,31 +506,38 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
     if (!source) return;
 
     let sampleCanvas = sampleCanvasRef.current;
+    const isPlayingVideo = source && source.tagName === 'VIDEO' && !source.paused;
+    const sW = isPlayingVideo ? 80 : 160;
+    const sH = isPlayingVideo ? 45 : 90;
+
     if (!sampleCanvas) {
       sampleCanvas = document.createElement('canvas');
-      sampleCanvas.width = 160;
-      sampleCanvas.height = 90;
+      sampleCanvas.width = sW;
+      sampleCanvas.height = sH;
       sampleCanvasRef.current = sampleCanvas;
+    } else if (sampleCanvas.width !== sW || sampleCanvas.height !== sH) {
+      sampleCanvas.width = sW;
+      sampleCanvas.height = sH;
     }
 
     const sCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
     let imgData = null;
     try {
-      sCtx.drawImage(source, 0, 0, 160, 90);
-      imgData = sCtx.getImageData(0, 0, 160, 90);
+      sCtx.drawImage(source, 0, 0, sW, sH);
+      imgData = sCtx.getImageData(0, 0, sW, sH);
     } catch (e) {
       if (fallbackSource && fallbackSource !== source) {
         try {
-          sCtx.drawImage(fallbackSource, 0, 0, 160, 90);
-          imgData = sCtx.getImageData(0, 0, 160, 90);
+          sCtx.drawImage(fallbackSource, 0, 0, sW, sH);
+          imgData = sCtx.getImageData(0, 0, sW, sH);
         } catch (err2) {}
       }
     }
     if (!imgData) return;
     const data = imgData.data;
 
-    const w = 160;
-    const h = 90;
+    const w = sW;
+    const h = sH;
     const len = w * h;
     const gradedR = new Float32Array(len);
     const gradedG = new Float32Array(len);
@@ -660,9 +667,11 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
 
       ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
       const plotW = cW - 40;
-      for (let x = 0; x < w; x++) {
+      const xStep = isPlayingVideo ? 2 : 1;
+      const yStep = isPlayingVideo ? 2 : 1;
+      for (let x = 0; x < w; x += xStep) {
         const screenX = 30 + (x / w) * plotW;
-        for (let y = 0; y < h; y++) {
+        for (let y = 0; y < h; y += yStep) {
           const idx = y * w + x;
           const luma = 0.2126 * gradedR[idx] + 0.7152 * gradedG[idx] + 0.0722 * gradedB[idx];
           const screenY = cH - 10 - Math.max(0, Math.min(1, luma)) * (cH - 20);
@@ -671,6 +680,8 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
       }
     } else if (scopeMode === 'parade') {
       const colW = (cW - 30) / 3;
+      const xStep = isPlayingVideo ? 2 : 1;
+      const yStep = isPlayingVideo ? 2 : 1;
 
       ctx.lineWidth = 1;
       ctx.strokeStyle = 'rgba(255,255,255,0.08)';
@@ -698,8 +709,8 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
       ctx.fillStyle = '#60a5fa';
       ctx.fillText('BLUE', 10 + colW * 2.4, 14);
 
-      for (let x = 0; x < w; x++) {
-        for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x += xStep) {
+        for (let y = 0; y < h; y += yStep) {
           const idx = y * w + x;
 
           ctx.fillStyle = 'rgba(248, 113, 113, 0.35)';
@@ -2363,12 +2374,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
   const initialVideoFramePaintedRef = useRef(false);
+  const renderWebGLRef = useRef(renderWebGL);
+  useEffect(() => {
+    renderWebGLRef.current = renderWebGL;
+  }, [renderWebGL]);
+
   useEffect(() => {
     let active = true;
     let animId = null;
+    let rvfcId = null;
     let lastRenderedTime = -1;
-    let lastScopeTriggerTime = 0;  // throttle scope updates saat playing
-    let lastTimecodeUpdate = 0;    // throttle React virtual DOM re-renders
+    let lastTimecodeUpdate = 0;
 
     const updateFrame = () => {
       if (!active) return;
@@ -2382,30 +2398,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
       if (video && video.readyState >= 2 && gl && glTextureRef.current) {
         // Upload to GPU texture if video has progressed to a new frame or first video frame ready
-        if (Math.abs(video.currentTime - lastRenderedTime) > 0.005 || !initialVideoFramePaintedRef.current) {
+        if (Math.abs(video.currentTime - lastRenderedTime) > 0.002 || !initialVideoFramePaintedRef.current) {
           initialVideoFramePaintedRef.current = true;
           lastRenderedTime = video.currentTime;
           try {
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-            renderWebGL();
+            if (renderWebGLRef.current) renderWebGLRef.current();
 
-            // Throttle React state update to ~12fps (every 80ms) so main thread isn't choked by React virtual DOM re-renders at 60fps
+            // Throttle React state update to ~15fps (every 66ms) so main thread isn't choked by React virtual DOM re-renders
             const now = performance.now();
-            if (now - lastTimecodeUpdate > 80) {
+            if (now - lastTimecodeUpdate > 66) {
               lastTimecodeUpdate = now;
               setCurrentTime(video.currentTime);
             }
 
             // Hanya push via WebSocket jika BUKAN ffmpeg_native mode
-            if (deckLinkActive && deckLinkMode !== 'ffmpeg_native') {
+            if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
               pushFrameToDeckLink(false);
-            }
-            // Update scope saat playing — throttle ke ~2fps (setiap 500ms) saat playing agar main thread mulus 60fps
-            if (now - lastScopeTriggerTime > 500) {
-              lastScopeTriggerTime = now;
-              setScopeTrigger(prev => prev + 1);
             }
 
             // ─── Mark In/Out Playback Boundary Check ───
@@ -2440,16 +2451,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         }
       }
 
-      animId = requestAnimationFrame(updateFrame);
+      if (video && typeof video.requestVideoFrameCallback === 'function' && !video.paused) {
+        rvfcId = video.requestVideoFrameCallback(updateFrame);
+      } else {
+        animId = requestAnimationFrame(updateFrame);
+      }
     };
 
-    animId = requestAnimationFrame(updateFrame);
+    const video = videoRef.current;
+    if (video && typeof video.requestVideoFrameCallback === 'function' && !video.paused) {
+      rvfcId = video.requestVideoFrameCallback(updateFrame);
+    } else {
+      animId = requestAnimationFrame(updateFrame);
+    }
 
     return () => {
       active = false;
       if (animId) cancelAnimationFrame(animId);
+      if (video && rvfcId && typeof video.cancelVideoFrameCallback === 'function') {
+        video.cancelVideoFrameCallback(rvfcId);
+      }
     };
-  }, [initWebGL, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
+  }, [initWebGL, deckLinkActive, pushFrameToDeckLink, isPlaying]);
 
   useEffect(() => {
     renderWebGL();
@@ -3210,9 +3233,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               renderWebGL();
             }
             setScopeTrigger(prev => prev + 1);
-          }}
-          onTimeUpdate={() => {
-            if (videoRef.current) setCurrentTime(videoRef.current.currentTime);
           }}
           onPlay={() => setIsPlaying(true)}
           onPause={() => {
