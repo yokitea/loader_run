@@ -1423,6 +1423,31 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const lastDeckLinkPushTimeRef = useRef(0); // Cadence throttle for 24/25/60 fps playback
   const gradeDebounceRef = useRef(null); // Debounce for real-time grade updates during video playback
 
+  // ─── Auto-Match DeckLink Output Framerate to Active Clip FPS ───
+  useEffect(() => {
+    if (!clip) return;
+    const fps = parseFloat(clip.fps || clip.framerate || 0);
+    if (!fps) return;
+
+    if (Math.abs(fps - 23.976) < 0.05 || Math.abs(fps - 23.98) < 0.05) {
+      setSelectedDeckLinkMode('1080p2398');
+    } else if (Math.abs(fps - 24.0) < 0.05) {
+      setSelectedDeckLinkMode('1080p24');
+    } else if (Math.abs(fps - 25.0) < 0.05) {
+      setSelectedDeckLinkMode('1080p25');
+    } else if (Math.abs(fps - 29.97) < 0.05) {
+      setSelectedDeckLinkMode('1080p2997');
+    } else if (Math.abs(fps - 30.0) < 0.05) {
+      setSelectedDeckLinkMode('1080p30');
+    } else if (Math.abs(fps - 50.0) < 0.05) {
+      setSelectedDeckLinkMode('1080p50');
+    } else if (Math.abs(fps - 59.94) < 0.05) {
+      setSelectedDeckLinkMode('1080p5994');
+    } else if (Math.abs(fps - 60.0) < 0.05) {
+      setSelectedDeckLinkMode('1080p60');
+    }
+  }, [clip]);
+
   // Maintain persistent low-latency WebSocket connection for DeckLink SDI stream
   useEffect(() => {
     if (!deckLinkActive) {
@@ -3190,16 +3215,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   borderRadius: '5px',
                   cursor: deckLinkActive ? 'not-allowed' : 'pointer'
                 }}
-                title="Select SDI Broadcast Resolution & Framerate"
+                title="Select SDI Broadcast Resolution & Framerate (Auto-matches Clip FPS)"
               >
-                <option value="1080p2398">1080p 23.98</option>
-                <option value="1080p24">1080p 24</option>
-                <option value="1080p25">1080p 25</option>
-                <option value="1080p2997">1080p 29.97</option>
-                <option value="1080p30">1080p 30</option>
-                <option value="1080p50">1080p 50</option>
-                <option value="1080p5994">1080p 59.94</option>
-                <option value="1080p60">1080p 60</option>
+                <optgroup label="HD 1080p (Progressive)">
+                  <option value="1080p2398">1080p 23.98 fps</option>
+                  <option value="1080p24">1080p 24 fps</option>
+                  <option value="1080p25">1080p 25 fps</option>
+                  <option value="1080p2997">1080p 29.97 fps</option>
+                  <option value="1080p30">1080p 30 fps</option>
+                  <option value="1080p50">1080p 50 fps</option>
+                  <option value="1080p5994">1080p 59.94 fps</option>
+                  <option value="1080p60">1080p 60 fps</option>
+                </optgroup>
+                <optgroup label="HD 1080i (Interlaced)">
+                  <option value="1080i50">1080i 50 Hz</option>
+                  <option value="1080i5994">1080i 59.94 Hz</option>
+                  <option value="1080i60">1080i 60 Hz</option>
+                </optgroup>
+                <optgroup label="HD 720p">
+                  <option value="720p50">720p 50 fps</option>
+                  <option value="720p5994">720p 59.94 fps</option>
+                  <option value="720p60">720p 60 fps</option>
+                </optgroup>
               </select>
 
               <button

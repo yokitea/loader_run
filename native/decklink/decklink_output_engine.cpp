@@ -66,22 +66,42 @@ static BMDDisplayMode GetDisplayModeFromString(const std::string& modeStr, int& 
     outWidth = 1920;
     outHeight = 1080;
 
-    if (modeStr == "1080p24" || modeStr == "24") {
-        outFrameDuration = 1000; outTimeScale = 24000; return bmdModeHD1080p24;
-    } else if (modeStr == "1080p2398" || modeStr == "23.98" || modeStr == "23.976") {
+    // 720p Progressive
+    if (modeStr == "720p50") {
+        outWidth = 1280; outHeight = 720;
+        outFrameDuration = 1000; outTimeScale = 50000; return bmdModeHD720p50;
+    } else if (modeStr == "720p5994" || modeStr == "720p59.94") {
+        outWidth = 1280; outHeight = 720;
+        outFrameDuration = 1001; outTimeScale = 60000; return bmdModeHD720p5994;
+    } else if (modeStr == "720p60") {
+        outWidth = 1280; outHeight = 720;
+        outFrameDuration = 1000; outTimeScale = 60000; return bmdModeHD720p60;
+    }
+    // 1080p Progressive
+    else if (modeStr == "1080p2398" || modeStr == "1080p23.98" || modeStr == "23.98" || modeStr == "23.976") {
         outFrameDuration = 1001; outTimeScale = 24000; return bmdModeHD1080p2398;
+    } else if (modeStr == "1080p24" || modeStr == "24") {
+        outFrameDuration = 1000; outTimeScale = 24000; return bmdModeHD1080p24;
     } else if (modeStr == "1080p25" || modeStr == "25") {
         outFrameDuration = 1000; outTimeScale = 25000; return bmdModeHD1080p25;
-    } else if (modeStr == "1080p2997" || modeStr == "29.97") {
+    } else if (modeStr == "1080p2997" || modeStr == "1080p29.97" || modeStr == "29.97") {
         outFrameDuration = 1001; outTimeScale = 30000; return bmdModeHD1080p2997;
     } else if (modeStr == "1080p30" || modeStr == "30") {
         outFrameDuration = 1000; outTimeScale = 30000; return bmdModeHD1080p30;
     } else if (modeStr == "1080p50" || modeStr == "50") {
         outFrameDuration = 1000; outTimeScale = 50000; return bmdModeHD1080p50;
-    } else if (modeStr == "1080p5994" || modeStr == "59.94") {
+    } else if (modeStr == "1080p5994" || modeStr == "1080p59.94" || modeStr == "59.94") {
         outFrameDuration = 1001; outTimeScale = 60000; return bmdModeHD1080p5994;
     } else if (modeStr == "1080p60" || modeStr == "60") {
         outFrameDuration = 1000; outTimeScale = 60000; return bmdModeHD1080p6000;
+    }
+    // 1080i Interlaced
+    else if (modeStr == "1080i50") {
+        outFrameDuration = 1000; outTimeScale = 25000; return bmdModeHD1080i50;
+    } else if (modeStr == "1080i5994" || modeStr == "1080i59.94") {
+        outFrameDuration = 1001; outTimeScale = 30000; return bmdModeHD1080i5994;
+    } else if (modeStr == "1080i60") {
+        outFrameDuration = 1000; outTimeScale = 30000; return bmdModeHD1080i6000;
     }
 
     outFrameDuration = 1000; outTimeScale = 25000;

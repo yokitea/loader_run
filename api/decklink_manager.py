@@ -341,6 +341,9 @@ def _get_ffmpeg() -> str:
 def _display_mode_to_fps(mode: str) -> str:
     """Map display mode string ke ffmpeg framerate."""
     mapping = {
+        "720p50": "50",
+        "720p5994": "60000/1001",
+        "720p60": "60",
         "1080p2398": "24000/1001",
         "1080p24": "24",
         "1080p25": "25",
@@ -349,6 +352,9 @@ def _display_mode_to_fps(mode: str) -> str:
         "1080p50": "50",
         "1080p5994": "60000/1001",
         "1080p60": "60",
+        "1080i50": "25",
+        "1080i5994": "30000/1001",
+        "1080i60": "30",
     }
     return mapping.get(mode, "25")
 
