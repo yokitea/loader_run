@@ -270,11 +270,52 @@ struct LUTCube {
 
 // ─── Mathematical Assists & Log Helpers ────────────────────────────────────
 
-static inline float DecodeLogLuma(float v, int fmt_idx) {
-    (void)fmt_idx;
+static inline float DecodeLogLuma(float v, int fmt) {
     v = std::max(0.0f, std::min(1.0f, v));
-    // Standard BT.1886 / Rec.709 Gamma 2.4 decoding curve for accurate EV translation
-    return std::pow(v, 2.4f);
+    if (fmt == 0) { // ARRI LogC3
+        if (v < 0.1496582f) return std::max(0.0f, (v - 0.0928f) / 5.555556f);
+        return std::max(0.0f, (std::pow(10.0f, (v - 0.385537f) / 0.247190f) - 0.052272f) / 5.555556f);
+    }
+    if (fmt == 1) { // ARRI LogC4
+        float a = (262144.0f - 16.0f) / 117.45f;
+        float b = 928.0f / 1023.0f;
+        float c = 95.0f / 1023.0f;
+        float lin = (std::pow(2.0f, (v - c) / b * 14.0f) - 0.015625f) / (a * 0.015625f);
+        return std::max(0.0f, lin * (0.18f / 0.695612f));
+    }
+    if (fmt == 2) { // RED Log3G10
+        if (v < 0.0f) return std::max(0.0f, (v / 15.1927f) - 0.01f);
+        return std::max(0.0f, (std::pow(10.0f, v / 0.224282f) - 1.0f) / 155.975327f - 0.01f);
+    }
+    if (fmt == 3) { // Sony S-Log3
+        if (v >= 0.16736f) return std::max(0.0f, std::pow(10.0f, (v - 0.410557f) / 0.25562f) * 0.18f - 0.01f);
+        return std::max(0.0f, (v - 0.09286f) * 0.01f / (0.16736f - 0.09286f));
+    }
+    if (fmt == 4) { // BMD Gen5
+        if (v < 0.13388f) return std::max(0.0f, (v - 0.005494f) / 0.086928f);
+        return std::max(0.0f, std::exp((v - 0.6300586f) * 8.2836059f));
+    }
+    if (fmt == 5 || fmt == 6) { // Canon C-Log2 / C-Log3
+        if (v < 0.09286f) return std::max(0.0f, -(std::pow(10.0f, (0.09286f - v) / 0.24136f)) * 0.135529f + 0.135529f);
+        return std::max(0.0f, (std::pow(10.0f, (v - 0.24136f)) * 0.135529f - 0.135529f));
+    }
+    if (fmt == 7) { // DJI D-Log (Ronin 4D, Inspire 3, Mavic 3 Pro)
+        if (v <= 0.14f) return std::max(0.0f, (v - 0.0929f) / 6.025f);
+        return std::max(0.0f, (std::pow(10.0f, (v - 0.398f) / 0.261f) - 0.0054f) / 0.9946f);
+    }
+    if (fmt == 8) { // DJI D-Log M (Pocket 3, Action 4/5, Air 3)
+        if (v < 0.08f) return std::max(0.0f, v / 1.5f);
+        return std::max(0.0f, std::pow(std::max(0.0f, (v - 0.06f) / 0.94f), 2.4f));
+    }
+    if (fmt == 9) { // Panasonic V-Log
+        if (v < 0.181f) return std::max(0.0f, (v - 0.125f) / 5.6f);
+        return std::max(0.0f, std::pow(10.0f, (v - 0.423f) / 0.2415f) - 0.0087f);
+    }
+    if (fmt == 10) { // Fujifilm F-Log
+        if (v < 0.100583f) return std::max(0.0f, (v - 0.092864f) / 8.799461f);
+        return std::max(0.0f, (std::pow(10.0f, (v - 0.384316f) / 0.245281f) - 0.006497f) / 0.993503f);
+    }
+    return v;
 }
 
 static inline void GetFalseColorRGB(float ev, float& r, float& g, float& b) {
@@ -446,20 +487,23 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                     GetFalseColorRGB(ev, r, g, b);
                 } else if (is_zebra) {
                     float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                    bool is_masked = false;
+                    float zMin = 0.95f, zMax = 1.05f;
                     if (params.zebra_mode == "skin") {
-                        is_masked = (luma >= 0.68f && luma <= 0.76f);
+                        zMin = 0.68f; zMax = 0.76f;
                     } else if (params.zebra_mode == "gray") {
-                        is_masked = (luma >= 0.38f && luma <= 0.44f);
-                    } else { // highlights
-                        is_masked = (luma >= 0.95f);
+                        zMin = 0.38f; zMax = 0.44f;
                     }
+                    bool is_masked = (luma >= zMin && luma <= zMax);
 
                     if (is_masked) {
                         // 45-degree diagonal alternating stripe (8px white, 8px black)
                         int diag = (x + y) & 15;
                         if (diag < 8) { r = 1.0f; g = 1.0f; b = 1.0f; }
                         else         { r = 0.0f; g = 0.0f; b = 0.0f; }
+                    } else {
+                        r *= 0.85f;
+                        g *= 0.85f;
+                        b *= 0.85f;
                     }
                 } else {
                     // Apply 3D LUT if loaded
@@ -551,10 +595,10 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
         }
     };
 
+    if (json.find("\"bypass\"") != std::string::npos) p.bypass = get_bool("bypass", p.bypass);
+    
     std::string vm = get_string("view_mode");
     if (!vm.empty()) p.view_mode = vm;
-
-    if (json.find("\"bypass\"") != std::string::npos) p.bypass = get_bool("bypass", p.bypass);
 
     std::string zm = get_string("zebra_mode");
     if (!zm.empty()) p.zebra_mode = zm;
@@ -567,10 +611,14 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
         if (lfc.find("logc3") != std::string::npos) p.log_format_idx = 0;
         else if (lfc.find("logc4") != std::string::npos) p.log_format_idx = 1;
         else if (lfc.find("log3g10") != std::string::npos || lfc.find("red") != std::string::npos) p.log_format_idx = 2;
-        else if (lfc.find("slog3") != std::string::npos || lfc.find("s_log3") != std::string::npos) p.log_format_idx = 3;
-        else if (lfc.find("gen5") != std::string::npos || lfc.find("bmd") != std::string::npos) p.log_format_idx = 4;
+        else if (lfc.find("slog3") != std::string::npos || lfc.find("s_log3") != std::string::npos || lfc.find("sony") != std::string::npos) p.log_format_idx = 3;
+        else if (lfc.find("gen5") != std::string::npos || lfc.find("bmd") != std::string::npos || lfc.find("blackmagic") != std::string::npos) p.log_format_idx = 4;
         else if (lfc.find("clog2") != std::string::npos || lfc.find("c_log2") != std::string::npos) p.log_format_idx = 5;
-        else if (lfc.find("vlog") != std::string::npos || lfc.find("v_log") != std::string::npos) p.log_format_idx = 9;
+        else if (lfc.find("clog3") != std::string::npos || lfc.find("c_log3") != std::string::npos) p.log_format_idx = 6;
+        else if (lfc.find("dlog_m") != std::string::npos || lfc.find("dlogm") != std::string::npos) p.log_format_idx = 8;
+        else if (lfc.find("dlog") != std::string::npos || lfc.find("d_log") != std::string::npos) p.log_format_idx = 7;
+        else if (lfc.find("vlog") != std::string::npos || lfc.find("v_log") != std::string::npos || lfc.find("panasonic") != std::string::npos) p.log_format_idx = 9;
+        else if (lfc.find("flog") != std::string::npos || lfc.find("f_log") != std::string::npos || lfc.find("fuji") != std::string::npos) p.log_format_idx = 10;
         else p.log_format_idx = 3;
     }
 
