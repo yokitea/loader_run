@@ -2196,12 +2196,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
   };
 
-  // ─── Initial Still Image Load (Only for audio/images or clips without video) ───
+  // ─── Initial Preview Load (Loads still immediately so canvas is never blank upon modal open) ───
   useEffect(() => {
-    if (hasVideo) {
-      setLoadedImageElement(null); // Completely decouple still from Live Grade if video proxy exists
-      return; 
-    }
     const stillUrl = getDisplayStillUrl();
     if (!stillUrl) return;
 
@@ -2209,7 +2205,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      if (hasVideo) return;
       setLoadedImageElement(img);
       isImageLoadedRef.current = true;
 
@@ -2232,7 +2227,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
-      if (deckLinkActive) {
+      if (deckLinkActive && deckLinkMode !== 'ffmpeg_native') {
         setTimeout(() => {
           renderWebGL();
           pushFrameToDeckLink(true);
@@ -2240,9 +2235,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
     };
     img.src = stillUrl;
-  }, [viewMode, clip, deckLinkActive, pushFrameToDeckLink, hasVideo]);
+  }, [clip, deckLinkActive, pushFrameToDeckLink]);
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
+  const initialVideoFramePaintedRef = useRef(false);
   useEffect(() => {
     let active = true;
     let rvfcId = null;
@@ -2256,9 +2252,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       const video = videoRef.current;
       const gl = glContextRef.current;
 
-      if (video && !video.ended && gl && glTextureRef.current) {
-        // Only upload to GPU texture if video has progressed to a new frame
-        if (Math.abs(video.currentTime - lastRenderedTime) > 0.005) {
+      if (video && video.readyState >= 2 && !video.ended && gl && glTextureRef.current) {
+        // Upload to GPU texture if video has progressed to a new frame or first video frame ready
+        if (Math.abs(video.currentTime - lastRenderedTime) > 0.005 || !initialVideoFramePaintedRef.current) {
+          initialVideoFramePaintedRef.current = true;
           lastRenderedTime = video.currentTime;
           try {
             gl.activeTexture(gl.TEXTURE0);
@@ -2858,6 +2855,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         <video
           ref={videoRef}
           src={videoUrl}
+          preload="auto"
           crossOrigin="anonymous"
           playsInline
           muted
@@ -2873,6 +2871,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             setScopeTrigger(prev => prev + 1);
           }}
           onCanPlay={() => {
+            if (videoRef.current && glContextRef.current && glTextureRef.current) {
+              const gl = glContextRef.current;
+              gl.activeTexture(gl.TEXTURE0);
+              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              renderWebGL();
+            }
             setScopeTrigger(prev => prev + 1);
           }}
           onLoadedMetadata={e => {
