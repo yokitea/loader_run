@@ -1434,6 +1434,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const [playbackToast, setPlaybackToast] = useState(null);
   const animFrameRef = useRef(null);
 
+  // ─── Mark 3-Point State (Mark In, Mark Out, Set Thumbnail Poster) ───
+  const [markIn, setMarkIn] = useState(clip?.mark_in !== undefined && clip?.mark_in !== null ? Number(clip.mark_in) : null);
+  const [markOut, setMarkOut] = useState(clip?.mark_out !== undefined && clip?.mark_out !== null ? Number(clip.mark_out) : null);
+  const [isUpdatingMarks, setIsUpdatingMarks] = useState(false);
+  const [isSettingThumb, setIsSettingThumb] = useState(false);
+  const markInRef = useRef(markIn);
+  markInRef.current = markIn;
+  const markOutRef = useRef(markOut);
+  markOutRef.current = markOut;
+  const isLoopingRef = useRef(isLooping);
+  isLoopingRef.current = isLooping;
+
   // ─── Blackmagic DeckLink SDI Broadcast Output State ───
   const [deckLinkDevices, setDeckLinkDevices] = useState([]);
   const [deckLinkActive, setDeckLinkActive] = useState(false);
@@ -2395,6 +2407,33 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               lastScopeTriggerTime = now;
               setScopeTrigger(prev => prev + 1);
             }
+
+            // ─── Mark In/Out Playback Boundary Check ───
+            const activeMarkOut = markOutRef.current;
+            const activeMarkIn = markInRef.current;
+            if (!video.paused && activeMarkOut !== null && video.currentTime >= activeMarkOut) {
+              if (isLoopingRef.current) {
+                const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
+                video.currentTime = targetIn;
+                if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+                  fetch(`${API}/api/decklink/seek`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ time: targetIn })
+                  }).catch(() => {});
+                }
+              } else {
+                video.pause();
+                setIsPlaying(false);
+                if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+                  fetch(`${API}/api/decklink/pause`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ time: activeMarkOut })
+                  }).catch(() => {});
+                }
+              }
+            }
           } catch (err) {
             console.warn('Frame render error:', err);
           }
@@ -2464,7 +2503,139 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     return () => clearTimeout(timer);
   }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix]);
 
+  // ─── Mark 3-Point Functions (In / Out & Thumbnail Poster) ───
+  const persistMarks = useCallback(async (newIn, newOut) => {
+    try {
+      setIsUpdatingMarks(true);
+      const inTc = (newIn !== null && newIn !== undefined) ? formatTimecode(newIn, clip.start_tc, clipFps) : null;
+      const outTc = (newOut !== null && newOut !== undefined) ? formatTimecode(newOut, clip.start_tc, clipFps) : null;
+      await fetch(`${API}/api/clip/update_marks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dest_dir: destDir,
+          clip_id: clipId,
+          mark_in: newIn,
+          mark_out: newOut,
+          mark_in_tc: inTc,
+          mark_out_tc: outTc,
+        })
+      });
+      if (clip) {
+        clip.mark_in = newIn;
+        clip.mark_out = newOut;
+        clip.mark_in_tc = inTc;
+        clip.mark_out_tc = outTc;
+      }
+    } catch (err) {
+      console.warn('[QuickCDL] Failed persisting marks:', err);
+    } finally {
+      setIsUpdatingMarks(false);
+    }
+  }, [destDir, clipId, clip, clipFps]);
 
+  const handleSetMarkIn = useCallback(() => {
+    const time = videoRef.current ? videoRef.current.currentTime : currentTime;
+    const safeIn = Math.max(0, Math.min(duration || 100, time));
+    let newOut = markOut;
+    if (newOut !== null && safeIn >= newOut) {
+      newOut = null;
+    }
+    setMarkIn(safeIn);
+    if (newOut !== markOut) setMarkOut(newOut);
+    persistMarks(safeIn, newOut);
+    setPlaybackToast(`[ IN Point: ${formatTimecode(safeIn, clip.start_tc, clipFps)}`);
+    setTimeout(() => setPlaybackToast(null), 2500);
+  }, [currentTime, duration, markOut, persistMarks, clip.start_tc, clipFps]);
+
+  const handleSetMarkOut = useCallback(() => {
+    const time = videoRef.current ? videoRef.current.currentTime : currentTime;
+    const safeOut = Math.max(0, Math.min(duration || 100, time));
+    let newIn = markIn;
+    if (newIn !== null && safeOut <= newIn) {
+      newIn = null;
+    }
+    setMarkOut(safeOut);
+    if (newIn !== markIn) setMarkIn(newIn);
+    persistMarks(newIn, safeOut);
+    setPlaybackToast(`OUT ] Point: ${formatTimecode(safeOut, clip.start_tc, clipFps)}`);
+    setTimeout(() => setPlaybackToast(null), 2500);
+  }, [currentTime, duration, markIn, persistMarks, clip.start_tc, clipFps]);
+
+  const handleClearMarks = useCallback(() => {
+    setMarkIn(null);
+    setMarkOut(null);
+    persistMarks(null, null);
+    setPlaybackToast('⌧ Cleared In/Out Points');
+    setTimeout(() => setPlaybackToast(null), 2500);
+  }, [persistMarks]);
+
+  const handleJumpToMarkIn = useCallback(() => {
+    const activeMarkIn = markInRef.current;
+    if (activeMarkIn !== null) {
+      seekTo(activeMarkIn);
+      setPlaybackToast(`Go to [ IN (${formatTimecode(activeMarkIn, clip.start_tc, clipFps)})`);
+      setTimeout(() => setPlaybackToast(null), 2000);
+    } else {
+      seekTo(0);
+    }
+  }, [seekTo, clip.start_tc, clipFps]);
+
+  const handleJumpToMarkOut = useCallback(() => {
+    const activeMarkOut = markOutRef.current;
+    if (activeMarkOut !== null) {
+      seekTo(activeMarkOut);
+      setPlaybackToast(`Go to OUT ] (${formatTimecode(activeMarkOut, clip.start_tc, clipFps)})`);
+      setTimeout(() => setPlaybackToast(null), 2000);
+    } else {
+      seekTo(duration || 0);
+    }
+  }, [duration, seekTo, clip.start_tc, clipFps]);
+
+  const handleSetThumbnailPoster = useCallback(async () => {
+    if (isSettingThumb) return;
+    setIsSettingThumb(true);
+    const time = videoRef.current ? videoRef.current.currentTime : currentTime;
+    const timeTc = formatTimecode(time, clip.start_tc, clipFps);
+    
+    let imageBase64 = null;
+    const canvas = canvasRef.current;
+    if (canvas) {
+      try {
+        imageBase64 = canvas.toDataURL('image/jpeg', 0.95);
+      } catch (err) {
+        console.warn('[QuickCDL] Failed capturing canvas image:', err);
+      }
+    }
+
+    try {
+      const res = await fetch(`${API}/api/clip/set_thumbnail_frame`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dest_dir: destDir,
+          clip_id: clipId,
+          time_pos: time,
+          image_base64: imageBase64,
+        })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setPlaybackToast(`📌 Thumbnail updated to frame ${timeTc}!`);
+        if (clip) {
+          clip.thumbnail_time = time;
+          clip.thumbnail_updated_at = new Date().toISOString();
+        }
+      } else {
+        setPlaybackToast(`❌ Failed updating thumbnail: ${data.detail || 'Error'}`);
+      }
+    } catch (err) {
+      setPlaybackToast(`❌ Error updating thumbnail: ${err.message}`);
+    } finally {
+      setIsSettingThumb(false);
+      setTimeout(() => setPlaybackToast(null), 3000);
+    }
+  }, [isSettingThumb, currentTime, clip.start_tc, clipFps, destDir, clipId, clip]);
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
   const togglePlayPause = () => {
@@ -2476,6 +2647,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
     if (video.paused) {
+      const activeMarkIn = markInRef.current;
+      const activeMarkOut = markOutRef.current;
+      if (activeMarkIn !== null && video.currentTime < activeMarkIn) {
+        video.currentTime = activeMarkIn;
+      } else if (activeMarkOut !== null && video.currentTime >= activeMarkOut) {
+        video.currentTime = activeMarkIn !== null ? activeMarkIn : 0;
+      }
       const currentPos = video.currentTime;
       // Start local HTML5 video playback and DeckLink SDI stream simultaneously in 0ms lockstep
       video.play().then(() => {
@@ -2652,13 +2830,52 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         handleSave();
       } else if (e.key === 'm' || e.key === 'M') {
         setSplitScreenMode(prev => !prev);
+      } else if (e.altKey && (e.key === 'x' || e.key === 'X')) {
+        e.preventDefault();
+        handleClearMarks();
+      } else if (e.altKey && (e.key === 'i' || e.key === 'I')) {
+        e.preventDefault();
+        setMarkIn(null);
+        persistMarks(null, markOut);
+        setPlaybackToast('⌧ Cleared [ IN Point');
+        setTimeout(() => setPlaybackToast(null), 2000);
+      } else if (e.altKey && (e.key === 'o' || e.key === 'O')) {
+        e.preventDefault();
+        setMarkOut(null);
+        persistMarks(markIn, null);
+        setPlaybackToast('⌧ Cleared OUT ] Point');
+        setTimeout(() => setPlaybackToast(null), 2000);
+      } else if (e.shiftKey && (e.key === 'i' || e.key === 'I')) {
+        e.preventDefault();
+        handleJumpToMarkIn();
+      } else if (e.shiftKey && (e.key === 'o' || e.key === 'O')) {
+        e.preventDefault();
+        handleJumpToMarkOut();
+      } else if (e.shiftKey && (e.key === 't' || e.key === 'T')) {
+        e.preventDefault();
+        handleSetThumbnailPoster();
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'i' || e.key === 'I')) {
+        e.preventDefault();
+        handleSetMarkIn();
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'o' || e.key === 'O')) {
+        e.preventDefault();
+        handleSetMarkOut();
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'q' || e.key === 'Q')) {
+        e.preventDefault();
+        handleJumpToMarkIn();
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'w' || e.key === 'W')) {
+        e.preventDefault();
+        handleJumpToMarkOut();
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'p' || e.key === 'P')) {
+        e.preventDefault();
+        handleSetThumbnailPoster();
       } else if (e.key === 'x' || e.key === 'X') {
         if (splitScreenMode) handleMatchShot();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo, customLutEnabled, customLutMix, splitScreenMode, handleMatchShot]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo, customLutEnabled, customLutMix, splitScreenMode, handleMatchShot, handleSetMarkIn, handleSetMarkOut, handleClearMarks, handleJumpToMarkIn, handleJumpToMarkOut, handleSetThumbnailPoster, markIn, markOut, persistMarks]);
 
   // ─── Run EV analysis ───
   const runAnalysis = useCallback(async (forcedLogFormat) => {
@@ -3000,17 +3217,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             setScopeTrigger(prev => prev + 1);
           }}
           onEnded={() => {
+            const activeMarkIn = markInRef.current;
+            const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
             if (isLooping) {
               const v = videoRef.current;
               if (v) {
-                v.currentTime = 0;
+                v.currentTime = targetIn;
                 const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
                 if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
                   fetch(`${API}/api/decklink/play`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                      time: 0,
+                      time: targetIn,
                       video_path: videoPath,
                       still_path: null,
                       loop: isLooping,
@@ -3856,7 +4075,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             )}
           </div>
 
-          {/* ─── Silverstack Transport Scrubber Bar (Live 60fps Playback / Proxy Generator) ─── */}
+          {/* ─── Silverstack Transport Scrubber Bar (Live 60fps Playback / Mark 3-Point System) ─── */}
           <div style={{
             background: '#0b0e14',
             borderTop: '1px solid var(--border-color)',
@@ -3867,12 +4086,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           }}>
             {hasVideo ? (
               <>
-                {/* Transport Buttons */}
+                {/* Transport & 3-Point Marking Buttons */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                   <button
-                    onClick={() => seekTo(0)}
+                    onClick={() => seekTo(markIn !== null ? markIn : 0)}
                     style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
-                    title="First Frame [Home]"
+                    title={markIn !== null ? "Jump to [ IN Point [Home / Q]" : "First Frame [Home]"}
                   >
                     ⏮
                   </button>
@@ -3923,10 +4142,127 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   >
                     🔁 LOOP
                   </button>
+
+                  <div style={{ width: '1px', height: '16px', background: '#334155', margin: '0 2px' }} />
+
+                  {/* ─── Mark In Button ─── */}
+                  <button
+                    onClick={handleSetMarkIn}
+                    style={{
+                      background: markIn !== null ? 'rgba(56, 189, 248, 0.25)' : '#181d26',
+                      border: markIn !== null ? '1px solid #38bdf8' : '1px solid #334155',
+                      color: markIn !== null ? '#38bdf8' : '#cbd5e1',
+                      borderRadius: '4px',
+                      padding: '4px 8px',
+                      cursor: 'pointer',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      transition: 'all 0.15s'
+                    }}
+                    title="Mark In-point at Current Frame [I] · Alt+I to Clear · Q to Jump"
+                  >
+                    [ IN
+                  </button>
+
+                  {/* ─── Mark Out Button ─── */}
+                  <button
+                    onClick={handleSetMarkOut}
+                    style={{
+                      background: markOut !== null ? 'rgba(56, 189, 248, 0.25)' : '#181d26',
+                      border: markOut !== null ? '1px solid #38bdf8' : '1px solid #334155',
+                      color: markOut !== null ? '#38bdf8' : '#cbd5e1',
+                      borderRadius: '4px',
+                      padding: '4px 8px',
+                      cursor: 'pointer',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      transition: 'all 0.15s'
+                    }}
+                    title="Mark Out-point at Current Frame [O] · Alt+O to Clear · W to Jump"
+                  >
+                    OUT ]
+                  </button>
+
+                  {/* ─── Clear In/Out Button ─── */}
+                  {(markIn !== null || markOut !== null) && (
+                    <button
+                      onClick={handleClearMarks}
+                      style={{
+                        background: '#181d26',
+                        border: '1px solid #475569',
+                        color: '#94a3b8',
+                        borderRadius: '4px',
+                        padding: '4px 6px',
+                        cursor: 'pointer',
+                        fontSize: '11px',
+                        fontWeight: 700
+                      }}
+                      title="Clear Both In & Out Points [Alt+X]"
+                    >
+                      ⌧
+                    </button>
+                  )}
+
+                  <div style={{ width: '1px', height: '16px', background: '#334155', margin: '0 2px' }} />
+
+                  {/* ─── Set Poster / Thumbnail Button ─── */}
+                  <button
+                    onClick={handleSetThumbnailPoster}
+                    disabled={isSettingThumb}
+                    style={{
+                      background: isSettingThumb ? 'rgba(234, 179, 8, 0.3)' : '#181d26',
+                      border: '1px solid #eab308',
+                      color: '#facc15',
+                      borderRadius: '4px',
+                      padding: '4px 9px',
+                      cursor: isSettingThumb ? 'not-allowed' : 'pointer',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      boxShadow: '0 0 8px rgba(234, 179, 8, 0.25)',
+                      transition: 'all 0.15s'
+                    }}
+                    title="Set Current Frame as Clip Poster / Thumbnail for Shoot List, Gallery & Reports [P / Shift+T]"
+                  >
+                    <span>📌</span>
+                    <span>{isSettingThumb ? 'Updating...' : 'Set Thumb'}</span>
+                  </button>
                 </div>
 
-                {/* Scrubber Progress Track */}
-                <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {/* Scrubber Progress Track with Visual In-to-Out Region */}
+                <div style={{ flex: 1, position: 'relative', display: 'flex', alignItems: 'center' }}>
+                  {/* Visual In-to-Out Highlight Band */}
+                  {duration > 0 && (
+                    <div style={{
+                      position: 'absolute',
+                      left: 0,
+                      right: 0,
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      height: '8px',
+                      borderRadius: '4px',
+                      background: '#1a202c',
+                      overflow: 'hidden',
+                      pointerEvents: 'none'
+                    }}>
+                      {/* Highlighted In-Out Active Range */}
+                      {(markIn !== null || markOut !== null) && (
+                        <div style={{
+                          position: 'absolute',
+                          left: `${markIn !== null ? (markIn / duration) * 100 : 0}%`,
+                          width: `${Math.max(0, ((markOut !== null ? markOut : duration) - (markIn !== null ? markIn : 0)) / duration * 100)}%`,
+                          height: '100%',
+                          background: 'linear-gradient(90deg, rgba(56, 189, 248, 0.4), rgba(59, 130, 246, 0.5))',
+                          borderLeft: markIn !== null ? '2px solid #38bdf8' : 'none',
+                          borderRight: markOut !== null ? '2px solid #38bdf8' : 'none',
+                          boxShadow: '0 0 8px rgba(56, 189, 248, 0.4)'
+                        }} />
+                      )}
+                    </div>
+                  )}
+
                   <input
                     type="range"
                     min={0}
@@ -3935,11 +4271,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                     value={currentTime}
                     onChange={e => seekTo(parseFloat(e.target.value))}
                     style={{
+                      position: 'relative',
+                      zIndex: 2,
                       width: '100%',
-                      height: '6px',
+                      height: '8px',
                       appearance: 'none',
-                      background: `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${(duration > 0 ? (currentTime / duration) * 100 : 0)}%, #2b3342 ${(duration > 0 ? (currentTime / duration) * 100 : 0)}%, #2b3342 100%)`,
-                      borderRadius: '3px',
+                      background: (markIn !== null || markOut !== null) 
+                        ? 'transparent' 
+                        : `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${(duration > 0 ? (currentTime / duration) * 100 : 0)}%, #2b3342 ${(duration > 0 ? (currentTime / duration) * 100 : 0)}%, #2b3342 100%)`,
+                      borderRadius: '4px',
                       cursor: 'pointer',
                       outline: 'none',
                       border: 'none'
@@ -3947,7 +4287,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   />
                 </div>
 
-                {/* Timecode & Frame Readout */}
+                {/* Timecode & In/Out Readout */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontFamily: 'monospace', fontSize: '11px' }}>
                   <span style={{ color: '#38bdf8', fontWeight: 800, background: '#12151b', padding: '3px 8px', borderRadius: '4px', border: '1px solid #334155' }}>
                     {formatTimecode(currentTime, clip.start_tc, clipFps)}
@@ -3956,6 +4296,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   <span style={{ color: '#94a3b8' }}>
                     {formatDuration(duration)}
                   </span>
+
+                  {/* In-to-Out Duration Badge */}
+                  {(markIn !== null || markOut !== null) && (
+                    <span style={{
+                      color: '#34d399',
+                      fontWeight: 700,
+                      background: 'rgba(52, 211, 153, 0.15)',
+                      border: '1px solid rgba(52, 211, 153, 0.4)',
+                      padding: '2px 6px',
+                      borderRadius: '4px',
+                      fontSize: '10px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '4px'
+                    }}>
+                      <span>[IN/OUT]</span>
+                      <span>{formatDuration(Math.max(0, (markOut !== null ? markOut : duration) - (markIn !== null ? markIn : 0)))}</span>
+                    </span>
+                  )}
                 </div>
               </>
             ) : (
@@ -4687,7 +5046,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           )}
           {!saveResult && !exportResult && !playbackToast && (
             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              Shortcuts: <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>Space</kbd> Play/Pause · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>J</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>K</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>L</kbd> Shuttle · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>←</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>→</kbd> Step · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>1..6</kbd> Assists · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>B</kbd> Bypass
+              Shortcuts: <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>Space</kbd> Play/Pause · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>J</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>K</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>L</kbd> Shuttle · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>I</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>O</kbd> In/Out · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>P</kbd> Set Thumb · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>1..6</kbd> Assists · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>B</kbd> Bypass
             </span>
           )}
         </div>

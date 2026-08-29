@@ -684,15 +684,27 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
     cumulative_offset_sec = 0.0
     for idx, clip in enumerate(target_clips):
         asset_id = f"r{idx+2}"
-        dur_sec = clip.get("duration_seconds", 0.0)
-        dur_str = sec_to_fcpxml_time(dur_sec, fps_base)
+        dur_sec = float(clip.get("duration_seconds", 0.0) or 0.0)
+        
+        # Subclip Conforming (SpeedFlow / NLE Mark In/Out)
+        mark_in_val = clip.get("mark_in")
+        mark_out_val = clip.get("mark_out")
+        in_sec = float(mark_in_val) if mark_in_val is not None else 0.0
+        out_sec = float(mark_out_val) if mark_out_val is not None else dur_sec
+        if out_sec <= in_sec or out_sec > dur_sec:
+            in_sec = 0.0
+            out_sec = dur_sec
+            
+        effective_dur_sec = max(0.04, out_sec - in_sec) if out_sec > in_sec else dur_sec
+        clip_start_str = sec_to_fcpxml_time(in_sec, fps_base)
+        clip_dur_str = sec_to_fcpxml_time(effective_dur_sec, fps_base)
         curr_offset_str = sec_to_fcpxml_time(cumulative_offset_sec, fps_base)
         
         overlaps = get_overlapping_audio(clip, audio_clips_data, fps_base)
         
         if overlaps:
-            sync_clip = ET.SubElement(spine, "sync-clip", name=f"{clip['name']} Sync", offset=curr_offset_str, duration=dur_str)
-            ET.SubElement(sync_clip, "asset-clip", ref=asset_id, name=clip["name"], offset="0s", start="0s", duration=dur_str)
+            sync_clip = ET.SubElement(spine, "sync-clip", name=f"{clip['name']} Sync", offset=curr_offset_str, duration=clip_dur_str)
+            ET.SubElement(sync_clip, "asset-clip", ref=asset_id, name=clip["name"], offset="0s", start=clip_start_str, duration=clip_dur_str)
             
             for i, ov in enumerate(overlaps):
                 a_asset_id = f"aud_r{audio_clips_data.index(ov['clip'])+1}"
@@ -702,11 +714,11 @@ def export_fcpxml(clips_data, output_path, ok_only=False, audio_clips_data=None)
                 off_sec = ov["offset_frames"] / fps_base
                 off_str = sec_to_fcpxml_time(off_sec, fps_base)
                 
-                ET.SubElement(sync_clip, "asset-clip", ref=a_asset_id, name=ov['clip']["name"], lane=str(-1 - i), offset=off_str, start="0s", duration=a_dur_str)
+                ET.SubElement(sync_clip, "asset-clip", ref=a_asset_id, name=ov['clip']["name"], lane=str(-1 - i), offset=off_str, start=clip_start_str, duration=a_dur_str)
         else:
-            ET.SubElement(spine, "asset-clip", ref=asset_id, name=clip["name"], offset=curr_offset_str, start="0s", duration=dur_str)
+            ET.SubElement(spine, "asset-clip", ref=asset_id, name=clip["name"], offset=curr_offset_str, start=clip_start_str, duration=clip_dur_str)
             
-        cumulative_offset_sec += dur_sec
+        cumulative_offset_sec += effective_dur_sec
 
     xmlstr = minidom.parseString(ET.tostring(root)).toprettyxml(indent="  ")
     with open(output_path, "w", encoding="utf-8") as f:
@@ -835,13 +847,23 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
         ET.SubElement(rate_tag, "timebase").text = str(timebase)
         ET.SubElement(rate_tag, "ntsc").text = ntsc
         
+        # Subclip Conforming (SpeedFlow / Premiere Mark In/Out)
+        mark_in_val = clip.get("mark_in")
+        mark_out_val = clip.get("mark_out")
+        in_frames = int(float(mark_in_val) * fps_base) if mark_in_val is not None else 0
+        out_frames = int(float(mark_out_val) * fps_base) if mark_out_val is not None else dur_frames
+        if out_frames <= in_frames or out_frames > dur_frames:
+            in_frames = 0
+            out_frames = dur_frames
+        effective_dur_frames = max(1, out_frames - in_frames)
+        
         # Timeline positions
         ET.SubElement(clipitem, "start").text = str(current_start)
-        ET.SubElement(clipitem, "end").text = str(current_start + dur_frames)
+        ET.SubElement(clipitem, "end").text = str(current_start + effective_dur_frames)
         
         # Source file positions
-        ET.SubElement(clipitem, "in").text = "0"
-        ET.SubElement(clipitem, "out").text = str(dur_frames)
+        ET.SubElement(clipitem, "in").text = str(in_frames)
+        ET.SubElement(clipitem, "out").text = str(out_frames)
         
         # Full Complete File Definition
         file_node = ET.SubElement(clipitem, "file", id=file_id)
@@ -902,9 +924,9 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
             ET.SubElement(a_rate_tag, "ntsc").text = ntsc
             
             ET.SubElement(a_clipitem, "start").text = str(current_start)
-            ET.SubElement(a_clipitem, "end").text = str(current_start + dur_frames)
-            ET.SubElement(a_clipitem, "in").text = "0"
-            ET.SubElement(a_clipitem, "out").text = str(dur_frames)
+            ET.SubElement(a_clipitem, "end").text = str(current_start + effective_dur_frames)
+            ET.SubElement(a_clipitem, "in").text = str(in_frames)
+            ET.SubElement(a_clipitem, "out").text = str(out_frames)
             
             # Reference file by id
             ET.SubElement(a_clipitem, "file", id=file_id)
@@ -921,7 +943,7 @@ def export_premiere_xml(clips_data, output_path, ok_only=False, audio_clips_data
             ET.SubElement(a_link_v, "trackindex").text = "1"
             ET.SubElement(a_link_v, "clipindex").text = str(idx)
         
-        current_start += dur_frames
+        current_start += effective_dur_frames
 
     xmlstr = minidom.parseString(ET.tostring(root)).toprettyxml(indent="  ")
     with open(output_path, "w", encoding="utf-8") as f:
@@ -941,7 +963,7 @@ def export_csv(clips_data, output_path, project_metadata=None):
     headers = [
         "Card", "Clip Name", "Proxy Name", "Rating", "Episode",
         "Scene", "Shot", "Take", "Int/Ext", "Location",
-        "Start TC", "End TC", "Duration", "FPS", "Resolution",
+        "Start TC", "End TC", "Mark In", "Mark Out", "Duration", "FPS", "Resolution",
         "Audio Sync", "Camera", "Date", "Notes", "Source Path", "Proxy Path"
     ]
     
@@ -962,6 +984,8 @@ def export_csv(clips_data, output_path, project_metadata=None):
                 c.get("location") or "",
                 c.get("start_tc") or "",
                 c.get("end_tc") or "",
+                c.get("mark_in_tc") or (f"{c.get('mark_in'):.2f}s" if c.get("mark_in") is not None else ""),
+                c.get("mark_out_tc") or (f"{c.get('mark_out'):.2f}s" if c.get("mark_out") is not None else ""),
                 f"{c.get('duration_seconds', 0):.2f}s" if c.get("duration_seconds") else "",
                 f"{c.get('fps', 0):.3f}" if c.get("fps") else "",
                 c.get("resolution") or "",

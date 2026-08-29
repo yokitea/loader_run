@@ -346,6 +346,148 @@ async def color_refresh_still(body: RefreshStillRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+class SetThumbnailFrameRequest(BaseModel):
+    dest_dir: str
+    clip_id: str
+    time_pos: float = 0.0
+    image_base64: Optional[str] = None
+
+@app.post("/api/clip/set_thumbnail_frame")
+async def clip_set_thumbnail_frame(body: SetThumbnailFrameRequest):
+    """
+    Overwrites the thumbnail still frame for a clip with the exact frame at time_pos
+    either using the supplied base64 image (from WebGL canvas) or extracted via FFmpeg.
+    """
+    dest_dir = body.dest_dir
+    meta = load_metadata_safe(dest_dir, "metadata.json")
+    clips = meta.get("clips", [])
+    
+    target_clip = None
+    for c in clips:
+        if (c.get("id") and c["id"] == body.clip_id) or c.get("name") == body.clip_id or c.get("ingested_path") == body.clip_id:
+            target_clip = c
+            break
+            
+    if not target_clip:
+        raise HTTPException(status_code=404, detail="Clip not found in project")
+        
+    # Determine all target still paths to overwrite
+    target_still_paths = set()
+    for sf in ["still_path", "proxy_still_path", "ingest_still_path", "preview_still_path", "lut1_still", "lut2_still", "log_still"]:
+        p = target_clip.get(sf)
+        if p:
+            abs_p = p if os.path.isabs(p) else os.path.join(dest_dir, p)
+            target_still_paths.add(abs_p)
+    if isinstance(target_clip.get("still_paths"), dict):
+        for p in target_clip["still_paths"].values():
+            if p:
+                abs_p = p if os.path.isabs(p) else os.path.join(dest_dir, p)
+                target_still_paths.add(abs_p)
+            
+    # Also add default canonical still path if none exists
+    if not target_still_paths:
+        card = target_clip.get("card") or "Card_01"
+        cname = os.path.splitext(target_clip.get("name", "clip"))[0]
+        default_still = os.path.join(dest_dir, "stills", card, f"{cname}_Thumb.jpg")
+        target_still_paths.add(default_still)
+        target_clip["still_path"] = default_still
+        target_clip["proxy_still_path"] = default_still
+        
+    # Save image data
+    image_written = False
+    if body.image_base64:
+        try:
+            import base64
+            b64_str = body.image_base64
+            if "," in b64_str:
+                b64_str = b64_str.split(",", 1)[1]
+            img_bytes = base64.b64decode(b64_str)
+            for sp in target_still_paths:
+                os.makedirs(os.path.dirname(sp), exist_ok=True)
+                with open(sp, "wb") as f:
+                    f.write(img_bytes)
+            image_written = True
+        except Exception as e:
+            logger.warning(f"[Thumbnail] Failed writing base64 image: {e}")
+            
+    if not image_written:
+        # Fallback to FFmpeg frame extraction at time_pos
+        video_src = target_clip.get("proxy_path") or target_clip.get("proxy_path_symlink") or target_clip.get("ingested_path") or target_clip.get("path")
+        if video_src:
+            abs_v = video_src if os.path.isabs(video_src) else os.path.join(dest_dir, video_src)
+            if os.path.exists(abs_v):
+                from cli.ingest import get_ffmpeg_path
+                for sp in target_still_paths:
+                    os.makedirs(os.path.dirname(sp), exist_ok=True)
+                    cmd = [
+                        get_ffmpeg_path(),
+                        "-y",
+                        "-ss", f"{body.time_pos:.3f}",
+                        "-i", abs_v,
+                        "-vframes", "1",
+                        "-vf", "scale=1920:-1",
+                        sp
+                    ]
+                    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                image_written = True
+
+    # Update metadata
+    target_clip["thumbnail_time"] = body.time_pos
+    import datetime
+    target_clip["thumbnail_updated_at"] = datetime.datetime.now().isoformat()
+    save_metadata_atomic(dest_dir, meta, "metadata.json")
+    
+    return {
+        "ok": True,
+        "clip_id": body.clip_id,
+        "time_pos": body.time_pos,
+        "updated_paths": list(target_still_paths)
+    }
+
+
+class UpdateMarksRequest(BaseModel):
+    dest_dir: str
+    clip_id: str
+    mark_in: Optional[float] = None
+    mark_out: Optional[float] = None
+    mark_in_tc: Optional[str] = None
+    mark_out_tc: Optional[str] = None
+
+@app.post("/api/clip/update_marks")
+async def clip_update_marks(body: UpdateMarksRequest):
+    """
+    Persists mark_in and mark_out points (and their timecodes) to metadata.json.
+    """
+    dest_dir = body.dest_dir
+    meta = load_metadata_safe(dest_dir, "metadata.json")
+    clips = meta.get("clips", [])
+    
+    target_clip = None
+    for c in clips:
+        if (c.get("id") and c["id"] == body.clip_id) or c.get("name") == body.clip_id or c.get("ingested_path") == body.clip_id:
+            target_clip = c
+            break
+            
+    if not target_clip:
+        raise HTTPException(status_code=404, detail="Clip not found in project")
+        
+    target_clip["mark_in"] = body.mark_in
+    target_clip["mark_out"] = body.mark_out
+    target_clip["mark_in_tc"] = body.mark_in_tc
+    target_clip["mark_out_tc"] = body.mark_out_tc
+    
+    save_metadata_atomic(dest_dir, meta, "metadata.json")
+    
+    return {
+        "ok": True,
+        "clip_id": body.clip_id,
+        "mark_in": body.mark_in,
+        "mark_out": body.mark_out,
+        "mark_in_tc": body.mark_in_tc,
+        "mark_out_tc": body.mark_out_tc
+    }
+
+
 @app.get("/api/color/looks")
 async def color_get_looks(dest_dir: str):
     """Load all saved CDL looks from session_looks.json for a project."""
