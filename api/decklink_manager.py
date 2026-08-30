@@ -441,6 +441,11 @@ def _stop_ffmpeg_only():
     proc = state.ffmpeg_proc
     if proc:
         try:
+            if proc.stdout:
+                proc.stdout.close()
+        except Exception:
+            pass
+        try:
             proc.terminate()
             proc.wait(timeout=0.2)
         except Exception:
@@ -452,21 +457,20 @@ def _stop_ffmpeg_only():
 
     t_writer = state._pipe_thread
     if t_writer and t_writer.is_alive():
-        t_writer.join(timeout=0.3)
+        t_writer.join(timeout=0.4)
     state._pipe_thread = None
 
     t_reader = state._reader_thread
     if t_reader and t_reader.is_alive():
-        t_reader.join(timeout=0.3)
+        t_reader.join(timeout=0.4)
     state._reader_thread = None
-
-    state._pipe_stop_event.clear()
 
 def _start_pipe_thread(ffmpeg_proc):
     """
     Start dual-thread ring buffer pipeline untuk stream FFmpeg stdout -> engine.stdin.
     """
-    state._pipe_stop_event.clear()
+    stop_event = threading.Event()
+    state._pipe_stop_event = stop_event
     state._first_frame_event.clear()
     FRAME_BYTES = 1920 * 1080 * 4
     BUFFER_SLOTS = 4
@@ -479,7 +483,7 @@ def _start_pipe_thread(ffmpeg_proc):
     ready_q = queue.Queue(maxsize=BUFFER_SLOTS)
 
     def _reader_worker():
-        while not state._pipe_stop_event.is_set():
+        while not stop_event.is_set():
             if ffmpeg_proc.poll() is not None:
                 break
             try:
@@ -490,7 +494,7 @@ def _start_pipe_thread(ffmpeg_proc):
             buf = frame_pool[idx]
             view = memoryview(buf)
             bytes_read = 0
-            while bytes_read < FRAME_BYTES and not state._pipe_stop_event.is_set():
+            while bytes_read < FRAME_BYTES and not stop_event.is_set():
                 try:
                     n = ffmpeg_proc.stdout.readinto(view[bytes_read:])
                     if n is None or n == 0:
@@ -499,7 +503,7 @@ def _start_pipe_thread(ffmpeg_proc):
                 except Exception:
                     break
 
-            if bytes_read == FRAME_BYTES:
+            if bytes_read == FRAME_BYTES and not stop_event.is_set():
                 ready_q.put(idx)
             else:
                 free_q.put(idx)
@@ -508,17 +512,17 @@ def _start_pipe_thread(ffmpeg_proc):
 
     def _writer_worker():
         first_frame_signaled = False
-        while not state._pipe_stop_event.is_set():
+        while not stop_event.is_set():
             try:
                 idx = ready_q.get(timeout=0.05)
             except queue.Empty:
-                if ffmpeg_proc.poll() is not None and ready_q.empty():
+                if (ffmpeg_proc.poll() is not None or stop_event.is_set()) and ready_q.empty():
                     break
                 continue
 
             buf = frame_pool[idx]
             with state._engine_write_lock:
-                if state.engine_proc and state.engine_proc.stdin:
+                if not stop_event.is_set() and state.engine_proc and state.engine_proc.stdin:
                     try:
                         state.engine_proc.stdin.write(buf)
                         state.engine_proc.stdin.flush()
