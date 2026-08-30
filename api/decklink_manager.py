@@ -436,12 +436,12 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     if not single_frame:
         cmd += ["-fps_mode", "cfr"]
 
-    # Output: BGRA raw ke stdout
+    # Output: BGRA raw via Unix Domain Socket
     cmd += [
         "-f", "rawvideo",
         "-pix_fmt", "bgra",
         "-an",           # no audio
-        "pipe:1"
+        "unix:///tmp/loaderflow_decklink.sock"
     ]
     return cmd
 
@@ -455,8 +455,6 @@ def _stop_ffmpeg_only():
             proc.wait(timeout=0.1)
         except Exception:
             pass
-    # Kirim sinyal flush_pipe ke C++ engine agar sisa byte parsial di OS pipe langsung dibuang bersih
-    _send_udp_grade({"action": "flush_pipe"})
 
 def _send_single_frame_to_engine(seek_time: float):
     """
@@ -506,15 +504,8 @@ def _send_single_frame_to_engine(seek_time: float):
 
     ffmpeg_cmd = _build_ffmpeg_cmd(source_media, state.active_mode or "1080p25", req, single_frame=True)
     try:
-        proc = subprocess.run(ffmpeg_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2.0)
-        expected_size = 1920 * 1080 * 4
-        if len(proc.stdout) >= expected_size:
-            raw_frame = proc.stdout[:expected_size]
-            with state._engine_write_lock:
-                if state.engine_proc and state.engine_proc.stdin:
-                    state.engine_proc.stdin.write(raw_frame)
-                    state.engine_proc.stdin.flush()
-            logger.info(f"[DeckLink] Single frame rendered from '{os.path.basename(source_media)}' at t={seek_time:.3f}s (mode={state.view_mode}, exp={state.exposure})")
+        subprocess.run(ffmpeg_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0)
+        logger.info(f"[DeckLink] Single frame rendered from '{os.path.basename(source_media)}' at t={seek_time:.3f}s (mode={state.view_mode}, exp={state.exposure})")
     except Exception as e:
         logger.error(f"[DeckLink] Failed to render single frame: {e}")
 
@@ -522,9 +513,9 @@ def _send_single_frame_to_engine(seek_time: float):
 def _restart_ffmpeg_only(seek_time: float = 0.0):
     """
     Restart HANYA FFmpeg — engine tetap hidup.
-    Direct Kernel Pipe: FFmpeg stdout -> C++ engine stdin (zero Python copy overhead).
+    Unix Domain Socket: FFmpeg -> /tmp/loaderflow_decklink.sock (zero Python copy overhead, guaranteed byte alignment).
     """
-    if not state.video_path or not state.engine_proc or not state.engine_proc.stdin:
+    if not state.video_path or not state.engine_proc:
         return
 
     _stop_ffmpeg_only()
@@ -561,12 +552,11 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
     ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req, single_frame=False)
     logger.info(f"[DeckLink] FFmpeg restart t={seek_time:.3f}s (mode={state.view_mode}, exp={state.exposure})")
 
-    # Direct pipe ke C++ engine stdin via macOS kernel zero-copy buffer
+    # Output to Unix domain socket
     ffmpeg_proc = subprocess.Popen(
         ffmpeg_cmd,
-        stdout=state.engine_proc.stdin,
-        stderr=subprocess.DEVNULL,
-        bufsize=0
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL
     )
     state.ffmpeg_proc = ffmpeg_proc
     state.is_paused = False
@@ -729,9 +719,8 @@ def start_decklink_output(req: StartDeckLinkRequest):
 
                     ffmpeg_proc = subprocess.Popen(
                         ffmpeg_cmd,
-                        stdout=state.engine_proc.stdin,
-                        stderr=subprocess.DEVNULL,
-                        bufsize=0
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL
                     )
                     state.ffmpeg_proc = ffmpeg_proc
                     state.play_start_time = time.monotonic()

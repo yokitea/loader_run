@@ -37,6 +37,7 @@
 #include <condition_variable>
 #include <chrono>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -1020,49 +1021,59 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::cerr << "[DeckLink Engine] Scheduled SDI Output ACTIVE — The Bridge v3 (FIFO Buffer + UDP Port "
               << udpPort << ") | Device " << targetDeviceIndex << " (" << modeStr << " " << width << "x" << height << ")" << std::endl;
 
-    // ─── STDIN Reader (Continuous Video Feed from FFmpeg) ─────────────────
+    // ─── Frame Receiver (Unix Domain Socket + STDIN fallback) ─────────────
+    const char* sockPath = "/tmp/loaderflow_decklink.sock";
+    unlink(sockPath);
+
+    int serverSock = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (serverSock >= 0) {
+        sockaddr_un saddr;
+        std::memset(&saddr, 0, sizeof(saddr));
+        saddr.sun_family = AF_UNIX;
+        std::strncpy(saddr.sun_path, sockPath, sizeof(saddr.sun_path) - 1);
+        if (bind(serverSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
+            listen(serverSock, 5);
+            struct timeval tv;
+            tv.tv_sec = 0;
+            tv.tv_usec = 100000; // 100ms timeout on accept
+            setsockopt(serverSock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        } else {
+            close(serverSock);
+            serverSock = -1;
+        }
+    }
+
     std::vector<uint8_t> rawReadBuf(frameSize);
 
     while (g_running) {
-        if (flushPipeRequested.exchange(false, std::memory_order_acq_rel)) {
-            // Drain any partial leftover bytes from previous stream
-            int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
-            fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
-            char trash[65536];
-            while (read(STDIN_FILENO, trash, sizeof(trash)) > 0) {}
-            fcntl(STDIN_FILENO, F_SETFL, flags);
+        int clientFd = -1;
+        if (serverSock >= 0) {
+            clientFd = accept(serverSock, nullptr, nullptr);
+            if (clientFd < 0) {
+                if (!g_running) break;
+                continue;
+            }
+        } else {
+            clientFd = STDIN_FILENO;
+        }
 
-            // Clear any stale pending frames in readyQueue
-            {
-                std::lock_guard<std::mutex> lock(queueMutex);
-                while (!readyQueue.empty()) {
-                    int staleSlot = readyQueue.front();
-                    readyQueue.pop();
-                    if (inFlight[staleSlot] == 0) {
-                        freeSlots.push(staleSlot);
-                    }
+        // Each accepted connection is guaranteed by the OS kernel to start at Byte 0
+        while (g_running) {
+            size_t bytesRead = 0;
+            while (bytesRead < frameSize && g_running) {
+                ssize_t r = read(clientFd, rawReadBuf.data() + bytesRead, frameSize - bytesRead);
+                if (r <= 0) {
+                    // Connection closed / EOF / seek / restart
+                    break;
                 }
-                queueCv.notify_all();
+                bytesRead += r;
             }
-        }
 
-        size_t bytesRead = 0;
-        while (bytesRead < frameSize && g_running) {
-            if (flushPipeRequested.load(std::memory_order_relaxed)) {
-                bytesRead = 0;
+            if (bytesRead != frameSize) {
+                // Partial frame on stream disconnect -> discard cleanly
                 break;
             }
-            ssize_t r = read(STDIN_FILENO, rawReadBuf.data() + bytesRead, frameSize - bytesRead);
-            if (r <= 0) {
-                if (r == 0) { g_running = false; break; }
-                if (errno == EINTR) continue;
-                g_running = false;
-                break;
-            }
-            bytesRead += r;
-        }
 
-        if (bytesRead == frameSize && g_running) {
             // Save to held frame buffer for instant paused grading
             {
                 std::lock_guard<std::mutex> lk(heldRawMutex);
@@ -1096,6 +1107,15 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 readyQueue.push(writeSlot);
             }
         }
+
+        if (clientFd >= 0 && clientFd != STDIN_FILENO) {
+            close(clientFd);
+        }
+    }
+
+    if (serverSock >= 0) {
+        close(serverSock);
+        unlink(sockPath);
     }
 
     // ─── Cleanup ───────────────────────────────────────────────────────────
