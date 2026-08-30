@@ -666,12 +666,8 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
     state.is_paused = False
 
     _start_pipe_thread(ffmpeg_proc)
-
-    # ─── Frame-Accurate Pre-Roll Synchronization ───
-    # Wait until the 1st frame is delivered into the DeckLink engine ring buffer
-    # so hardware output is primed before returning HTTP response to frontend!
-    if hasattr(state, '_first_frame_event') and state._first_frame_event:
-        state._first_frame_event.wait(timeout=2.0)
+    # No blocking wait here — pipe threads deliver frames independently.
+    # Holding state.lock + blocking = deadlock entire FastAPI event loop.
 
 def _stop_all_procs():
     """Hentikan engine + ffmpeg secara paksa."""
@@ -948,7 +944,7 @@ async def decklink_play(request: Request):
         _sync_decklink_grade()
         _restart_ffmpeg_only(start_time)
         logger.info(f"[DeckLink] Playing from t={start_time:.3f}s (mode={state.view_mode}): {state.video_path}")
-        return {"ok": True, "playing": True, "time": start_time}
+        return {"ok": True, "playing": True, "time": start_time, "fps": state.fps}
 
 
 @router.post("/update_grade")
