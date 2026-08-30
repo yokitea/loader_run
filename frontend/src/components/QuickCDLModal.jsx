@@ -2522,6 +2522,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
 
   // ─── Master-Slave Sync (Genlock GUI to DeckLink) ───
+  const lastSnapTimeRef = useRef(0);
+
   useEffect(() => {
     if (!deckLinkActive || !isPlaying || deckLinkModeRef.current !== 'ffmpeg_native') {
       if (videoRef.current && videoRef.current.playbackRate !== 1.0) {
@@ -2547,11 +2549,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             diff = ((diff % dur) + dur * 1.5) % dur - (dur * 0.5);
           }
           
-          // Pure continuous rate adjustment — NEVER set video.currentTime during active playback!
-          if (diff > 0.05) {
-            video.playbackRate = 0.96;
-          } else if (diff < -0.05) {
-            video.playbackRate = 1.04;
+          const now = Date.now();
+          if (Math.abs(diff) > 0.18 && (now - lastSnapTimeRef.current > 800)) {
+            // Significant drift (e.g. entering loop 2/3/4 where WebKit re-buffering lagged)
+            // Snap GUI immediately to DeckLink hardware clock!
+            lastSnapTimeRef.current = now;
+            video.currentTime = dlTime;
+            video.playbackRate = 1.0;
+          } else if (diff > 0.04) {
+            // Micro drift: fine tune rate dynamically
+            const rate = Math.max(0.85, 1.0 - diff * 0.6);
+            video.playbackRate = rate;
+          } else if (diff < -0.04) {
+            const rate = Math.min(1.15, 1.0 - diff * 0.6);
+            video.playbackRate = rate;
           } else {
             video.playbackRate = 1.0;
           }
@@ -2559,7 +2570,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       } catch (err) {
         // silent
       }
-    }, 250);
+    }, 120);
     return () => clearInterval(interval);
   }, [deckLinkActive, isPlaying]);
 
