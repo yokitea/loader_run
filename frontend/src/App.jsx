@@ -1399,6 +1399,27 @@ function App() {
   const [stillsStructure, setStillsStructure] = useState(localStorage.getItem("stillsStructure") || "by_card")
   const [ingestType, setIngestType] = useState('camera') // 'camera' or 'sound'
 
+  const isClipGraded = useCallback((clip, looks) => {
+    if (!clip || !looks) return false;
+    const look = looks[clip.id || clip.name] || looks[clip.id] || looks[clip.name] || (clip.name ? looks[clip.name.replace(/\.[^/.]+$/, '')] : null);
+    if (!look) return false;
+    const isNear = (v, target) => Math.abs((v ?? target) - target) < 0.001;
+    const isDefaultArr = (arr, def) => !arr || (isNear(arr[0], def) && isNear(arr[1], def) && isNear(arr[2], def));
+
+    if (!isNear(look.exposure, 0.0)) return true;
+    if (!isNear(look.contrast, 1.0)) return true;
+    if (!isNear(look.temperature, 0.0)) return true;
+    if (!isNear(look.tint, 0.0)) return true;
+    if (!isNear(look.highlights, 0.0)) return true;
+    if (!isNear(look.shadows, 0.0)) return true;
+    if (!isNear(look.saturation, 1.0)) return true;
+    if (!isDefaultArr(look.slope, 1.0)) return true;
+    if (!isDefaultArr(look.offset, 0.0)) return true;
+    if (!isDefaultArr(look.power, 1.0)) return true;
+    if (look.custom_lut_path || look.custom_lut_name) return true;
+    return false;
+  }, []);
+
   const [recentProjects, setRecentProjects] = useState(() => {
     try {
       const stored = localStorage.getItem("recentProjects")
@@ -5808,7 +5829,7 @@ function App() {
                                 [IN/OUT]
                               </div>
                             )}
-                            {sessionLooks[clip.id || clip.name] && (
+                            {isClipGraded(clip, sessionLooks) && (
                               <div style={{
                                 position: 'absolute',
                                 top: '6px',
@@ -6635,7 +6656,7 @@ function App() {
                             [IN/OUT]
                           </div>
                         )}
-                        {sessionLooks[clip.id || clip.name] && (
+                        {isClipGraded(clip, sessionLooks) && (
                           <div style={{
                             position: 'absolute',
                             top: '6px',
@@ -7456,7 +7477,8 @@ function App() {
             clip={colorInspectorClip}
             destDir={destDir}
             onClose={() => setColorInspectorClip(null)}
-            onLookSaved={(clipId) => {
+            onLookSaved={(clipId, updatedLooks) => {
+              if (updatedLooks) setSessionLooks(updatedLooks);
               // Reload session looks so badge updates immediately
               fetch(`http://127.0.0.1:8000/api/color/looks?dest_dir=${encodeURIComponent(destDir)}`)
                 .then(r => r.json())

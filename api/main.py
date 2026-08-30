@@ -524,7 +524,28 @@ async def color_cdl_save(body: CDLSaveRequest):
         ok = save_session_look(body.dest_dir, body.clip_id, cdl)
         if not ok:
             raise HTTPException(status_code=500, detail="Failed to save session look")
-        return {"ok": True, "clip_id": body.clip_id}
+
+        # Also sync metadata.json
+        try:
+            meta = load_metadata_safe(body.dest_dir, "metadata.json")
+            target_stem = os.path.splitext(body.clip_id)[0]
+            target_name = body.clip_name or body.clip_id
+            for c in meta.get("clips", []):
+                cid = c.get("id") or c.get("name") or ""
+                cname = c.get("name") or ""
+                cstem = os.path.splitext(cname)[0]
+                if cid in (body.clip_id, target_name) or cname in (body.clip_id, target_name) or cstem in (body.clip_id, target_stem):
+                    if cdl.is_neutral():
+                        c.pop("cdl_data", None)
+                        c.pop("cdl_look", None)
+                    else:
+                        c["cdl_data"] = cdl.to_dict()
+            save_metadata_atomic(body.dest_dir, "metadata.json", meta)
+        except Exception as err:
+            logger.debug(f"[ColorEngine] metadata sync notice: {err}")
+
+        updated_looks = load_session_looks(body.dest_dir)
+        return {"ok": True, "clip_id": body.clip_id, "is_neutral": cdl.is_neutral(), "looks": updated_looks}
     except Exception as e:
         logger.error(f"[ColorEngine] cdl_save error: {e}")
         raise HTTPException(status_code=500, detail=str(e))

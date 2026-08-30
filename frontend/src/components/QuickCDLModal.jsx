@@ -3086,9 +3086,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.detail);
-      setSaveResult({ ok: true, msg: 'Grade & CDL saved to session_looks.json' });
+      setSaveResult({ ok: true, msg: d.is_neutral ? 'Grade reset & removed from session looks' : 'Grade & CDL saved to session_looks.json' });
       setIsDirty(false);
-      if (onLookSaved) onLookSaved(clipId);
+      if (onLookSaved) onLookSaved(clipId, d.looks);
     } catch (err) {
       setSaveResult({ ok: false, msg: err.message });
     } finally {

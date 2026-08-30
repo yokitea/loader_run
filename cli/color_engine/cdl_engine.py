@@ -86,16 +86,24 @@ class CDLParams:
     def is_neutral(self) -> bool:
         """Returns True if all params are at default (no grade applied)."""
         return (
-            self.slope       == (1.0, 1.0, 1.0) and
-            self.offset      == (0.0, 0.0, 0.0) and
-            self.power       == (1.0, 1.0, 1.0) and
-            self.saturation  == 1.0 and
-            self.exposure    == 0.0 and
-            self.contrast    == 1.0 and
-            self.temperature == 0.0 and
-            self.tint        == 0.0 and
-            self.highlights  == 0.0 and
-            self.shadows     == 0.0
+            abs(self.slope[0] - 1.0) < 1e-4 and
+            abs(self.slope[1] - 1.0) < 1e-4 and
+            abs(self.slope[2] - 1.0) < 1e-4 and
+            abs(self.offset[0]) < 1e-4 and
+            abs(self.offset[1]) < 1e-4 and
+            abs(self.offset[2]) < 1e-4 and
+            abs(self.power[0] - 1.0) < 1e-4 and
+            abs(self.power[1] - 1.0) < 1e-4 and
+            abs(self.power[2] - 1.0) < 1e-4 and
+            abs(self.saturation - 1.0) < 1e-4 and
+            abs(self.exposure) < 1e-4 and
+            abs(self.contrast - 1.0) < 1e-4 and
+            abs(self.temperature) < 1e-4 and
+            abs(self.tint) < 1e-4 and
+            abs(self.highlights) < 1e-4 and
+            abs(self.shadows) < 1e-4 and
+            not self.custom_lut_path and
+            not self.custom_lut_name
         )
 
 
@@ -462,12 +470,26 @@ def load_session_looks(dest_dir: str) -> dict:
 def save_session_look(dest_dir: str, clip_id: str, cdl: CDLParams) -> bool:
     """
     Save or update CDL for a specific clip_id to session_looks.json.
+    If cdl is neutral (default), remove the look from session_looks.json.
     Returns True on success.
     """
     import json
     looks_path = os.path.join(dest_dir, "session_looks.json")
     looks = load_session_looks(dest_dir)
-    looks[clip_id] = cdl.to_dict()
+
+    stem = os.path.splitext(clip_id)[0]
+    clip_name = cdl.clip_name or clip_id
+    clip_stem = os.path.splitext(clip_name)[0]
+    keys_to_affect = {clip_id, stem, clip_name, clip_stem}
+
+    if cdl.is_neutral():
+        for k in keys_to_affect:
+            looks.pop(k, None)
+    else:
+        d = cdl.to_dict()
+        for k in keys_to_affect:
+            looks[k] = d
+
     try:
         with open(looks_path, "w", encoding="utf-8") as f:
             json.dump(looks, f, indent=2, ensure_ascii=False)
@@ -480,15 +502,31 @@ def save_session_looks_batch(dest_dir: str, looks_to_update: dict) -> bool:
     """
     Atomically save or update multiple CDL looks to session_looks.json.
     looks_to_update is a dict mapping clip_id -> CDLParams or dict.
+    If a look is neutral, remove it from session_looks.json.
     """
     import json
     looks_path = os.path.join(dest_dir, "session_looks.json")
     looks = load_session_looks(dest_dir)
     for k, v in looks_to_update.items():
-        if hasattr(v, 'to_dict'):
-            looks[k] = v.to_dict()
+        is_neut = False
+        if hasattr(v, 'is_neutral'):
+            is_neut = v.is_neutral()
+            val_dict = v.to_dict()
         elif isinstance(v, dict):
-            looks[k] = v
+            try:
+                cp = CDLParams.from_dict(v)
+                is_neut = cp.is_neutral()
+            except Exception:
+                is_neut = False
+            val_dict = v
+        else:
+            val_dict = v
+
+        if is_neut:
+            looks.pop(k, None)
+        else:
+            looks[k] = val_dict
+
     try:
         with open(looks_path, "w", encoding="utf-8") as f:
             json.dump(looks, f, indent=2, ensure_ascii=False)
