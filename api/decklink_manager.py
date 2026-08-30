@@ -411,7 +411,8 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     if not single_frame:
         if req.loop:
             cmd += ["-stream_loop", "-1"]
-        # Do NOT use -re: DeckLink hardware VSYNC and OS pipe backpressure pace the stream with zero latency!
+        # -re ensures FFmpeg delivers frames at exact native media framerate (1.0x real-time)
+        cmd += ["-re"]
 
     # Hardware acceleration di macOS (VideoToolbox)
     if sys.platform == "darwin":
@@ -669,7 +670,6 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
 
     state.fps = _display_mode_to_fps_float(state.active_mode or "1080p25")
     state.frames_written = int(seek_time * state.fps)
-    state.play_start_time = time.monotonic()
     state.play_start_offset = seek_time
 
     ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req, single_frame=False)
@@ -685,6 +685,10 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
     state.is_paused = False
 
     _start_pipe_thread(ffmpeg_proc)
+
+    # Tunggu frame pertama sampai ke hardware DeckLink (maksimal 750ms)
+    state._first_frame_event.wait(timeout=0.75)
+    state.play_start_time = time.monotonic()
     # No blocking wait here — pipe threads deliver frames independently.
     # Holding state.lock + blocking = deadlock entire FastAPI event loop.
 
@@ -1128,9 +1132,8 @@ def stop_decklink_stream():
 def get_decklink_status():
     """Get status of active DeckLink SDI streaming session."""
     with state.lock:
-        if state.is_streaming and not state.is_paused and state.ffmpeg_proc and state.fps > 0:
-            effective_frames = max(0, state.frames_written - 2)
-            decklink_time = effective_frames / state.fps
+        if state.is_streaming and not state.is_paused and state.ffmpeg_proc and state.play_start_time > 0:
+            decklink_time = (time.monotonic() - state.play_start_time) + state.play_start_offset
         else:
             decklink_time = state.last_known_time
 

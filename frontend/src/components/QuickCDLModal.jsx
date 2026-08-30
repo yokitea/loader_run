@@ -2547,25 +2547,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             diff = ((diff % dur) + dur * 1.5) % dur - (dur * 0.5);
           }
           
-          if (Math.abs(diff) > 0.15) {
-            // Significant drift (e.g. initial startup lag or loop boundary) — snap GUI immediately to DeckLink hardware clock
-            video.currentTime = dlTime;
-            video.playbackRate = 1.0;
-          } else if (diff > 0.02) {
-            // GUI ahead by > half-frame, gently slow down GUI
-            video.playbackRate = 0.94;
-          } else if (diff < -0.02) {
-            // GUI behind by > half-frame, gently speed up GUI
-            video.playbackRate = 1.06;
+          // Pure continuous rate adjustment — NEVER set video.currentTime during active playback!
+          if (diff > 0.05) {
+            video.playbackRate = 0.96;
+          } else if (diff < -0.05) {
+            video.playbackRate = 1.04;
           } else {
-            // Frame-accurate genlock
             video.playbackRate = 1.0;
           }
         }
       } catch (err) {
         // silent
       }
-    }, 150);
+    }, 250);
     return () => clearInterval(interval);
   }, [deckLinkActive, isPlaying]);
 
@@ -2680,7 +2674,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
   }, [hasVideo, clipFps, deckLinkActive, renderWebGL, pushFrameToDeckLink]);
 
-  const togglePlayPause = useCallback(() => {
+  const togglePlayPause = useCallback(async () => {
     const video = videoRef.current;
     if (!hasVideo || !video) {
       setPlaybackToast('ℹ️ Live Playback requires a proxy. Click "⚡ Generate Proxy" to enable live playback for RAW media.');
@@ -2699,10 +2693,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       const currentPos = video.currentTime;
 
       if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-        // ─── DeckLink + GUI: Start in parallel (fire and forget) ───
-        // Backend no longer blocks — pipe threads deliver independently.
-        // GUI starts immediately; Master-Slave sync loop handles drift correction.
-        fetch(`${API}/api/decklink/play`, {
+        // Await backend play to confirm DeckLink first frame delivered to hardware
+        await fetch(`${API}/api/decklink/play`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -2727,8 +2719,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             lut_mix: customLutMix,
           })
         }).catch(() => {});
-        // Start GUI video at same moment as DeckLink command (no await)
+
+        // Start GUI video in exact millisecond lockstep with DeckLink SDI
         if (videoRef.current && videoRef.current.paused) {
+          videoRef.current.currentTime = currentPos;
           videoRef.current.play().then(() => {
             setIsPlaying(true);
           }).catch((e) => {
