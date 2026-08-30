@@ -967,6 +967,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
     }
 
+    std::atomic<bool> flushPipeRequested{false};
+
     std::thread udpThread([&]() {
         if (udpSock < 0) return;
         char rxBuf[8192];
@@ -975,6 +977,13 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             if (n > 0) {
                 rxBuf[n] = '\0';
                 std::string jsonStr(rxBuf);
+
+                if (jsonStr.find("\"action\":\"flush_pipe\"") != std::string::npos ||
+                    jsonStr.find("\"action\": \"flush_pipe\"") != std::string::npos) {
+                    flushPipeRequested.store(true, std::memory_order_release);
+                    continue;
+                }
+
                 ColorParams newParams;
                 std::string newLutPath;
                 {
@@ -1015,8 +1024,34 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::vector<uint8_t> rawReadBuf(frameSize);
 
     while (g_running) {
+        if (flushPipeRequested.exchange(false, std::memory_order_acq_rel)) {
+            // Drain any partial leftover bytes from previous stream
+            int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
+            fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
+            char trash[65536];
+            while (read(STDIN_FILENO, trash, sizeof(trash)) > 0) {}
+            fcntl(STDIN_FILENO, F_SETFL, flags);
+
+            // Clear any stale pending frames in readyQueue
+            {
+                std::lock_guard<std::mutex> lock(queueMutex);
+                while (!readyQueue.empty()) {
+                    int staleSlot = readyQueue.front();
+                    readyQueue.pop();
+                    if (inFlight[staleSlot] == 0) {
+                        freeSlots.push(staleSlot);
+                    }
+                }
+                queueCv.notify_all();
+            }
+        }
+
         size_t bytesRead = 0;
         while (bytesRead < frameSize && g_running) {
+            if (flushPipeRequested.load(std::memory_order_relaxed)) {
+                bytesRead = 0;
+                break;
+            }
             ssize_t r = read(STDIN_FILENO, rawReadBuf.data() + bytesRead, frameSize - bytesRead);
             if (r <= 0) {
                 if (r == 0) { g_running = false; break; }

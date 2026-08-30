@@ -452,8 +452,11 @@ def _stop_ffmpeg_only():
     if proc:
         try:
             proc.kill()
+            proc.wait(timeout=0.1)
         except Exception:
             pass
+    # Kirim sinyal flush_pipe ke C++ engine agar sisa byte parsial di OS pipe langsung dibuang bersih
+    _send_udp_grade({"action": "flush_pipe"})
 
 def _send_single_frame_to_engine(seek_time: float):
     """
