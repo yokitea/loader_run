@@ -550,7 +550,7 @@ def _start_pipe_thread(ffmpeg_proc):
                         if not first_frame_signaled:
                             state._first_frame_event.set()
                             first_frame_signaled = True
-                    except (BrokenPipeError, IOError):
+                    except (BrokenPipeError, IOError, ValueError):
                         free_q.put(idx)
                         break
                 else:

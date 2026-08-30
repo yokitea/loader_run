@@ -762,10 +762,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         return 1;
     }
 
-    // ─── Pre-allocate frame pool (Quad-Buffer) ─────────────────────────────
-    constexpr int NUM_BUFFERS = 4;
-    IDeckLinkMutableVideoFrame_v14_2_1* videoFrames[NUM_BUFFERS] = {nullptr, nullptr, nullptr, nullptr};
-    uint8_t* frameDataPtrs[NUM_BUFFERS] = {nullptr, nullptr, nullptr, nullptr};
+    // ─── Pre-allocate frame pool (Octa-Buffer: 8 frames) ───────────────────
+    constexpr int NUM_BUFFERS = 8;
+    IDeckLinkMutableVideoFrame_v14_2_1* videoFrames[NUM_BUFFERS] = {nullptr};
+    uint8_t* frameDataPtrs[NUM_BUFFERS] = {nullptr};
     const size_t frameSize = width * height * 4;
 
     for (int i = 0; i < NUM_BUFFERS; ++i) {
@@ -786,34 +786,56 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
     }
 
-    // ─── Scheduled Output Callback ─────────────────────────────────────────
-    std::atomic<int>     readyFrameIndex{-1};
-    std::atomic<int>     displayedIndex{0};
+    // ─── Thread-Safe FIFO Frame Queue ──────────────────────────────────────
+    std::mutex queueMutex;
+    std::condition_variable queueCv;
+    std::queue<int> readyQueue;       // slots containing freshly rendered frames ready to output
+    std::queue<int> freeSlots;        // slots available for writing
+    for (int i = 1; i < NUM_BUFFERS; ++i) {
+        freeSlots.push(i);
+    }
+    std::atomic<int>     displayedIndex{0}; // currently/most recently displayed slot (for hold/pause)
     std::atomic<bool>    callbackActive{true};
     std::atomic<int64_t> nextScheduleTime{0};
 
     struct ScheduledCallback : IDeckLinkVideoOutputCallback_v14_2_1 {
         IDeckLinkOutput_v14_2_1*             output       = nullptr;
         IDeckLinkMutableVideoFrame_v14_2_1** frames       = nullptr;
-        std::atomic<int>*                    readyIdx     = nullptr;
+        std::mutex*                          qMutex       = nullptr;
+        std::condition_variable*             qCv          = nullptr;
+        std::queue<int>*                     readyQ       = nullptr;
+        std::queue<int>*                     freeQ        = nullptr;
         std::atomic<int>*                    displayedIdx = nullptr;
         std::atomic<bool>*                   active       = nullptr;
         std::atomic<int64_t>*                nextTime     = nullptr;
         BMDTimeValue                         fd           = 0;
         BMDTimeScale                         ts           = 0;
-        int                                  numBufs      = 0;
 
         HRESULT ScheduledFrameCompleted(IDeckLinkVideoFrame_v14_2_1*,
                                          BMDOutputFrameCompletionResult) override {
             if (!active->load(std::memory_order_relaxed)) return S_OK;
 
-            int slot = readyIdx->exchange(-1, std::memory_order_acq_rel);
-            if (slot < 0 || slot >= numBufs)
-                slot = displayedIdx->load(std::memory_order_acquire);
-            displayedIdx->store(slot, std::memory_order_release);
+            int slotToDisplay = -1;
 
-            int64_t t = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
-            output->ScheduleVideoFrame(frames[slot], (BMDTimeValue)t, fd, ts);
+            {
+                std::unique_lock<std::mutex> lock(*qMutex);
+                if (!readyQ->empty()) {
+                    slotToDisplay = readyQ->front();
+                    readyQ->pop();
+                    int prevDisplayed = displayedIdx->exchange(slotToDisplay, std::memory_order_acq_rel);
+                    if (prevDisplayed >= 0 && prevDisplayed != slotToDisplay) {
+                        freeQ->push(prevDisplayed);
+                    }
+                    qCv->notify_one();
+                } else {
+                    slotToDisplay = displayedIdx->load(std::memory_order_acquire);
+                }
+            }
+
+            if (slotToDisplay >= 0) {
+                int64_t t = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
+                output->ScheduleVideoFrame(frames[slotToDisplay], (BMDTimeValue)t, fd, ts);
+            }
             return S_OK;
         }
 
@@ -825,19 +847,21 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
     callback.output      = deckLinkOutput;
     callback.frames      = videoFrames;
-    callback.readyIdx    = &readyFrameIndex;
+    callback.qMutex      = &queueMutex;
+    callback.qCv         = &queueCv;
+    callback.readyQ      = &readyQueue;
+    callback.freeQ       = &freeSlots;
     callback.displayedIdx= &displayedIndex;
     callback.active      = &callbackActive;
     callback.nextTime    = &nextScheduleTime;
     callback.fd          = frameDuration;
     callback.ts          = timeScale;
-    callback.numBufs     = NUM_BUFFERS;
 
     deckLinkOutput->SetScheduledFrameCompletionCallback(&callback);
 
     // ─── Pre-roll ──────────────────────────────────────────────────────────
     int64_t t = 0;
-    for (int i = 0; i < NUM_BUFFERS; ++i, t += frameDuration) {
+    for (int i = 0; i < 4; ++i, t += frameDuration) {
         deckLinkOutput->ScheduleVideoFrame(videoFrames[0], (BMDTimeValue)t, frameDuration, timeScale);
     }
     nextScheduleTime.store(t, std::memory_order_relaxed);
@@ -911,8 +935,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
     }
 
-    std::atomic<int> currentWriteSlot{0};
-
     std::thread udpThread([&]() {
         if (udpSock < 0) return;
         char rxBuf[8192];
@@ -941,18 +963,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 // Instant re-render if we have a held frame (paused / instant grade)
                 if (hasHeldRawFrame.load(std::memory_order_acquire)) {
                     int currentlyDisplayed = displayedIndex.load(std::memory_order_acquire);
-                    int writeSlot = (currentWriteSlot.load(std::memory_order_relaxed) + 1) % NUM_BUFFERS;
-                    if (writeSlot == currentlyDisplayed) {
-                        writeSlot = (writeSlot + 1) % NUM_BUFFERS;
-                    }
-
-                    {
+                    if (currentlyDisplayed >= 0 && currentlyDisplayed < NUM_BUFFERS) {
                         std::lock_guard<std::mutex> lk(heldRawMutex);
-                        RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[writeSlot], newParams);
+                        RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[currentlyDisplayed], newParams);
                     }
-
-                    readyFrameIndex.store(writeSlot, std::memory_order_release);
-                    currentWriteSlot.store(writeSlot, std::memory_order_relaxed);
                 }
             }
         }
@@ -962,7 +976,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     // Signal Python: Engine is ready
     std::cout << "READY" << std::endl;
     fflush(stdout);
-    std::cerr << "[DeckLink Engine] Scheduled SDI Output ACTIVE — The Bridge v3 (SIMD In-Memory Pipeline + UDP Port "
+    std::cerr << "[DeckLink Engine] Scheduled SDI Output ACTIVE — The Bridge v3 (FIFO Buffer + UDP Port "
               << udpPort << ") | Device " << targetDeviceIndex << " (" << modeStr << " " << width << "x" << height << ")" << std::endl;
 
     // ─── STDIN Reader (Continuous Video Feed from FFmpeg) ─────────────────
@@ -989,10 +1003,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 hasHeldRawFrame.store(true, std::memory_order_release);
             }
 
-            int currentlyDisplayed = displayedIndex.load(std::memory_order_acquire);
-            int writeSlot = (currentWriteSlot.load(std::memory_order_relaxed) + 1) % NUM_BUFFERS;
-            if (writeSlot == currentlyDisplayed) {
-                writeSlot = (writeSlot + 1) % NUM_BUFFERS;
+            // Get a free slot to render into
+            int writeSlot = -1;
+            {
+                std::unique_lock<std::mutex> lock(queueMutex);
+                queueCv.wait(lock, [&]() { return !g_running || !freeSlots.empty(); });
+                if (!g_running || freeSlots.empty()) break;
+                writeSlot = freeSlots.front();
+                freeSlots.pop();
             }
 
             // Copy active parameters
@@ -1005,14 +1023,17 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             // Parallel Multithreaded In-Memory Color Pipeline (SIMD-speed)
             RenderFrameParallel(rawReadBuf.data(), frameDataPtrs[writeSlot], activeParams);
 
-            // Publish frame to DeckLink hardware queue (lock-free)
-            readyFrameIndex.store(writeSlot, std::memory_order_release);
-            currentWriteSlot.store(writeSlot, std::memory_order_relaxed);
+            // Push rendered frame to DeckLink ready queue
+            {
+                std::lock_guard<std::mutex> lock(queueMutex);
+                readyQueue.push(writeSlot);
+            }
         }
     }
 
     // ─── Cleanup ───────────────────────────────────────────────────────────
     g_running = false;
+    queueCv.notify_all();
     if (udpThread.joinable()) udpThread.join();
 
     callbackActive.store(false, std::memory_order_release);
