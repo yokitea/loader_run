@@ -331,4 +331,27 @@ $$\text{Relative Stops } (\text{EV}) = \log_2\left(\frac{Y}{Y_{\text{18\% Middle
 - [ ] **Sprint 4 (QC, Packaging & Hardened Runtime)**: Stress test latency I/O (< 2 frames), validasi code signing dan notarisasi macOS.
 
 ---
-*Document last updated: 27 August 2026 (Version 1.1 Lineup: LoaderFlow Pro vs LoaderFlow Studio Initialized)*
+
+## ⚡ High Frame Rate (60 FPS) GUI Optimization Blueprint
+*Catatan Teknis & Solusi: Menjamin kelancaran pemutaran footage 60fps (High Speed / Action / Slow-Mo) pada antarmuka QuickCDL Inspector & Scopes.*
+
+### 🔍 Analisis Beban Kerja GUI pada 60 FPS
+1. **CPU Main-Thread Scopes Sampling:**
+   - Komponen `VideoScopes` saat ini mengekstrak pixel (`getImageData`) dan menghitung kalkulasi histogram / waveform RGB secara sinkron di main thread JS pada setiap `requestAnimationFrame` (60 kali per detik).
+   - Pada frame rate 60fps (frame budget hanya $16.6\text{ ms}$ per frame), kalkulasi array CPU menyita $\approx 10\text{–}14\text{ ms}$, menyisakan waktu yang terlalu sempit bagi WebKit untuk me-render antarmuka, memicu stutter / *"GUI megap-megap"*.
+2. **WebGL Texture Upload Saturation:**
+   - Pemanggilan `gl.texImage2D(..., video)` pada 60Hz mengunggah frame 1080p secara terus-menerus ke GPU VRAM.
+
+### 🛠️ Solusi Terarah (Actionable Plan):
+- [ ] **1. Scopes Refresh Rate Decoupling (24–30 FPS Cap)**:
+  - Batasi eksekusi kalkulasi `VideoScopes` pada interval $\approx 33\text{–}40\text{ ms}$ (25–30fps) saat video 60fps sedang diputar.
+  - Mata manusia tetap melihat scopes bergerak sangat mulus dan *real-time*, sementara konsumsi CPU main-thread turun drastis $> 55\%$.
+- [ ] **2. WebGL Direct Downscaled Scope Extraction**:
+  - Gunakan `gl.readPixels` atau offscreen downsampled canvas $80\times45$ khusus untuk scopes agar meminimalkan memory copy.
+- [ ] **3. Asynchronous Worker / RAF Throttling**:
+  - Pindahkan kalkulasi berat waveform RGB ke Web Worker atau `requestVideoFrameCallback` dengan *frame-skipping guard*.
+- [ ] **4. DeckLink SDI Independent Pipeline**:
+  - DeckLink SDI tetap berjalan lancar pada native 60fps via multithreaded C++ engine hardware FIFO, terisolasi penuh dari beban rendering antarmuka WebKit.
+
+---
+*Document last updated: 31 August 2026 (Version 2.0 Studio Lineup & High FPS Optimization Blueprint)*
