@@ -1032,6 +1032,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         std::strncpy(saddr.sun_path, sockPath, sizeof(saddr.sun_path) - 1);
         if (bind(serverSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
             listen(serverSock, 5);
+            // 200ms timeout on accept so server loop checks g_running and terminates cleanly on SIGTERM
+            struct timeval tvAccept;
+            tvAccept.tv_sec = 0;
+            tvAccept.tv_usec = 200000;
+            setsockopt(serverSock, SOL_SOCKET, SO_RCVTIMEO, &tvAccept, sizeof(tvAccept));
         } else {
             close(serverSock);
             serverSock = -1;

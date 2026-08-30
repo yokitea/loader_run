@@ -578,12 +578,13 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
     # Holding state.lock + blocking = deadlock entire FastAPI event loop.
 
 def _stop_all_procs():
-    """Hentikan engine + ffmpeg secara paksa."""
-    for attr, name in [("engine_proc", "engine"), ("ffmpeg_proc", "ffmpeg")]:
+    """Hentikan engine + ffmpeg secara tuntas dan bersih."""
+    for attr, name in [("ffmpeg_proc", "ffmpeg"), ("engine_proc", "engine")]:
         proc = getattr(state, attr)
         if proc:
             try:
-                proc.stdin.close() if hasattr(proc, 'stdin') and proc.stdin else None
+                if hasattr(proc, 'stdin') and proc.stdin:
+                    proc.stdin.close()
             except Exception:
                 pass
             try:
@@ -592,6 +593,7 @@ def _stop_all_procs():
             except Exception:
                 try:
                     proc.kill()
+                    proc.wait(timeout=0.3)
                 except Exception:
                     pass
             setattr(state, attr, None)
