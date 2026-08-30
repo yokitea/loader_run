@@ -53,12 +53,49 @@ def _send_udp_grade(params: dict, port: int = UDP_IPC_PORT):
     except Exception as e:
         logger.debug(f"[DeckLink] UDP IPC send error: {e}")
 
+from PIL import Image, ImageDraw
+
+def _create_split_composite(left_path: str, right_path: str, split_pos: float = 50.0) -> str:
+    """
+    Buat composite split screen frame dari 2 still (kiri vs kanan) dengan garis pemisah presisi.
+    Disimpan ke /tmp/loaderflow_decklink_split.jpg untuk di-pipe instan ke DeckLink SDI.
+    """
+    target_out = "/tmp/loaderflow_decklink_split.jpg" if sys.platform != "win32" else os.path.join(os.environ.get("TEMP", "."), "loaderflow_decklink_split.jpg")
+    try:
+        split_pct = max(0.0, min(100.0, float(split_pos))) / 100.0
+        split_x = int(1920 * split_pct)
+
+        with Image.open(left_path) as im_l, Image.open(right_path) as im_r:
+            im_l_rgb = im_l.convert("RGB").resize((1920, 1080), Image.Resampling.BILINEAR)
+            im_r_rgb = im_r.convert("RGB").resize((1920, 1080), Image.Resampling.BILINEAR)
+
+            comp = Image.new("RGB", (1920, 1080))
+            if split_x > 0:
+                comp.paste(im_l_rgb.crop((0, 0, split_x, 1080)), (0, 0))
+            if split_x < 1920:
+                comp.paste(im_r_rgb.crop((split_x, 0, 1920, 1080)), (split_x, 0))
+
+            # Garis pemisah oranye presisi (3px)
+            draw = ImageDraw.Draw(comp)
+            draw.line([(split_x, 0), (split_x, 1080)], fill=(232, 106, 37), width=3)
+
+            comp.save(target_out, format="JPEG", quality=95)
+            return target_out
+    except Exception as e:
+        logger.error(f"[DeckLink] Split composite creation error: {e}")
+        return left_path if os.path.exists(left_path) else right_path
+
 class StartDeckLinkRequest(BaseModel):
     device_index: int = 0
     display_mode: str = "1080p25"
     # FFmpeg-native mode: langsung baca file ini dari disk
     video_path: Optional[str] = None
     still_path: Optional[str] = None
+    # Split screen comparison mode (e.g. LUT 1 vs Log, LUT 1 vs LUT 2)
+    split_mode: Optional[bool] = False
+    split_left_path: Optional[str] = None
+    split_right_path: Optional[str] = None
+    split_pos: Optional[float] = 50.0  # percentage 0..100
     # Top-bar display modes & assists: 'lut1' | 'log' | 'false_color' | 'zebra' | 'blue_only' | 'mono'
     view_mode: Optional[str] = "lut1"
     bypass: Optional[bool] = False
@@ -95,6 +132,10 @@ class DeckLinkState:
         self.lock = threading.Lock()
         self.video_path: Optional[str] = None
         self.still_path: Optional[str] = None
+        self.split_mode: bool = False
+        self.split_left_path: Optional[str] = None
+        self.split_right_path: Optional[str] = None
+        self.split_pos: float = 50.0
         self.loop: bool = True
         self._pipe_thread: Optional[threading.Thread] = None
         # Stop event untuk setiap pipe thread — mencegah race condition
@@ -481,19 +522,20 @@ def _stop_ffmpeg_only():
 def _send_single_frame_to_engine(seek_time: float):
     """
     Kirim 1 frame FFmpeg ke /tmp/loaderflow_decklink.sock lalu biarkan engine hold di hardware.
-    Mendukung video frame (at seek_time) maupun still image frame (.jpg/.png).
+    Mendukung video frame (at seek_time), still image frame (.jpg/.png), maupun split screen frame.
     """
     if not state.engine_proc:
         return
 
-    # Prioritaskan video_path (proxy) untuk Live Grade, abaikan still jika proxy tersedia
     source_media = None
-    if state.still_path and os.path.exists(state.still_path):
+    if state.split_mode and state.split_left_path and state.split_right_path and os.path.exists(state.split_left_path) and os.path.exists(state.split_right_path):
+        source_media = _create_split_composite(state.split_left_path, state.split_right_path, state.split_pos)
+    elif state.still_path and os.path.exists(state.still_path):
         source_media = state.still_path
     elif state.video_path and os.path.exists(state.video_path):
         source_media = state.video_path
 
-    if not source_media:
+    if not source_media or not os.path.exists(source_media):
         return
 
     _stop_ffmpeg_only()
@@ -503,6 +545,10 @@ def _send_single_frame_to_engine(seek_time: float):
         display_mode=state.active_mode or "1080p25",
         video_path=source_media,
         still_path=state.still_path,
+        split_mode=state.split_mode,
+        split_left_path=state.split_left_path,
+        split_right_path=state.split_right_path,
+        split_pos=state.split_pos,
         loop=False,
         start_time=seek_time if source_media == state.video_path else 0.0,
         view_mode=state.view_mode,
@@ -528,7 +574,7 @@ def _send_single_frame_to_engine(seek_time: float):
     ffmpeg_cmd = _build_ffmpeg_cmd(source_media, state.active_mode or "1080p25", req, single_frame=True)
     try:
         subprocess.run(ffmpeg_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0)
-        logger.info(f"[DeckLink] Single frame rendered from '{os.path.basename(source_media)}' at t={seek_time:.3f}s (mode={state.view_mode}, exp={state.exposure})")
+        logger.info(f"[DeckLink] Single frame rendered from '{os.path.basename(source_media)}' at t={seek_time:.3f}s (mode={state.view_mode}, split={state.split_mode}, pos={state.split_pos}%)")
     except Exception as e:
         logger.error(f"[DeckLink] Failed to render single frame: {e}")
 
@@ -668,7 +714,7 @@ def start_decklink_output(req: StartDeckLinkRequest):
         if not os.path.exists(bin_path):
             raise HTTPException(status_code=500, detail=f"DeckLink output engine binary not found: {bin_path}")
 
-        is_ffmpeg_native = bool((req.video_path and os.path.exists(req.video_path)) or (req.still_path and os.path.exists(req.still_path)))
+        is_ffmpeg_native = bool((req.video_path and os.path.exists(req.video_path)) or (req.still_path and os.path.exists(req.still_path)) or (req.split_mode and req.split_left_path and req.split_right_path))
 
         cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode]
         if is_ffmpeg_native:
@@ -711,6 +757,10 @@ def start_decklink_output(req: StartDeckLinkRequest):
             if is_ffmpeg_native:
                 state.video_path = req.video_path
                 state.still_path = req.still_path
+                state.split_mode = bool(req.split_mode)
+                state.split_left_path = req.split_left_path
+                state.split_right_path = req.split_right_path
+                state.split_pos = req.split_pos if req.split_pos is not None else 50.0
                 state.loop = req.loop
                 state.bgra_native = req.bgra_native
                 # Simpan View Assists, Bypass, & Primary/CDL/LUT ke state
@@ -903,6 +953,26 @@ def decklink_update_grade(body: dict):
         if "cdl_power" in body:      state.cdl_power      = body["cdl_power"]
         if "cdl_saturation" in body: state.cdl_saturation = float(body["cdl_saturation"]) if body["cdl_saturation"] is not None else None
         has_media_change = False
+        if "split_mode" in body:
+            new_split = bool(body["split_mode"])
+            if new_split != state.split_mode:
+                state.split_mode = new_split
+                has_media_change = True
+        if "split_left_path" in body:
+            new_l = body["split_left_path"]
+            if new_l != state.split_left_path:
+                state.split_left_path = new_l
+                has_media_change = True
+        if "split_right_path" in body:
+            new_r = body["split_right_path"]
+            if new_r != state.split_right_path:
+                state.split_right_path = new_r
+                has_media_change = True
+        if "split_pos" in body and body["split_pos"] is not None:
+            new_pos = float(body["split_pos"])
+            if abs(new_pos - state.split_pos) > 0.1:
+                state.split_pos = new_pos
+                has_media_change = True
         if "still_path" in body:
             new_still = body["still_path"]
             if new_still != state.still_path:
@@ -918,7 +988,7 @@ def decklink_update_grade(body: dict):
         _sync_decklink_grade()
 
         # If in paused or still hold mode and media changed or explicit refresh requested, re-render frame to SDI
-        if (state.is_paused or not state.ffmpeg_proc or has_media_change or body.get("refresh_frame")) and (state.still_path or state.video_path):
+        if (state.is_paused or not state.ffmpeg_proc or has_media_change or body.get("refresh_frame")) and (state.still_path or state.video_path or (state.split_mode and state.split_left_path and state.split_right_path)):
             _send_single_frame_to_engine(state.last_known_time)
 
         return {"ok": True, "applied": True, "mode": "udp_live_ipc"}

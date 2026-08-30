@@ -2982,7 +2982,10 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             })
             .catch(() => {});
 
-        function syncDeckLink() {
+        let lastDeckLinkPos = 50;
+        let deckLinkDragTimer = null;
+
+        function syncDeckLink(forceSplitPos = null) {
             if (!isDeckLinkActive || !currentClip) return;
             
             if (activeViews.includes('proxy')) {
@@ -2999,6 +3002,41 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                         view_mode: 'lut1'
                     })
                 }).catch(e => console.warn('[DeckLink] Start proxy error:', e));
+            } else if (activeViews.length === 2) {
+                // Split Screen Comparison mode
+                const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
+                const sortedViews = [...activeViews].sort((a, b) => (orderMap[a] || 99) - (orderMap[b] || 99));
+                const leftView = sortedViews[0];
+                const rightView = sortedViews[1];
+                
+                const leftPath = currentClip.abs_stills ? currentClip.abs_stills[leftView] : (currentClip.stills ? currentClip.stills[leftView] : null);
+                const rightPath = currentClip.abs_stills ? currentClip.abs_stills[rightView] : (currentClip.stills ? currentClip.stills[rightView] : null);
+                
+                if (!leftPath || !rightPath) return;
+
+                let splitPos = 50.0;
+                if (forceSplitPos !== null) {
+                    splitPos = forceSplitPos;
+                } else if (sliderHandle && sliderHandle.style.left) {
+                    splitPos = parseFloat(sliderHandle.style.left) || 50.0;
+                }
+                lastDeckLinkPos = splitPos;
+
+                fetch(API_BASE + '/api/decklink/start', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        still_path: null,
+                        video_path: null,
+                        split_mode: true,
+                        split_left_path: leftPath,
+                        split_right_path: rightPath,
+                        split_pos: splitPos,
+                        is_paused: true,
+                        start_time: 0.0,
+                        view_mode: 'lut1'
+                    })
+                }).catch(e => console.warn('[DeckLink] Split still error:', e));
             } else {
                 let stillPath = null;
                 const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
@@ -3021,6 +3059,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                     body: JSON.stringify({
                         still_path: stillPath,
                         video_path: null,
+                        split_mode: false,
                         is_paused: true,
                         start_time: 0.0,
                         view_mode: primaryView === 'log' ? 'log' : 'lut1'
@@ -3684,6 +3723,14 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             splitOverlay.style.width = `${percentage}%`;
             
             syncExternal();
+            if (isDeckLinkActive && activeViews.length === 2) {
+                if (!deckLinkDragTimer) {
+                    deckLinkDragTimer = setTimeout(() => {
+                        deckLinkDragTimer = null;
+                        syncDeckLink(percentage);
+                    }, 40);
+                }
+            }
         }
         
         sliderHandle.addEventListener('mousedown', () => isDragging = true);

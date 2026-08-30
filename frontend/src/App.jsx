@@ -3183,8 +3183,35 @@ function App() {
     const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
     const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));
     const sortedViews = [...(validActive.length > 0 ? validActive : ['lut1'])].sort((a, b) => (orderMap[a] || 0) - (orderMap[b] || 0));
-    const primaryView = sortedViews[0] || 'lut1';
 
+    if (previewStillSplitActive && sortedViews.length >= 2) {
+      // Split Screen comparison mode
+      const leftKey = sortedViews[0];
+      const rightKey = sortedViews[1];
+      const leftPath = leftKey === 'lut1' ? lut1Src : (leftKey === 'lut2' ? lut2Src : logSrc);
+      const rightPath = rightKey === 'lut1' ? lut1Src : (rightKey === 'lut2' ? lut2Src : logSrc);
+
+      if (leftPath && rightPath) {
+        fetch('http://127.0.0.1:8000/api/decklink/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            still_path: null,
+            video_path: null,
+            split_mode: true,
+            split_left_path: leftPath,
+            split_right_path: rightPath,
+            split_pos: previewStillSplitPos,
+            is_paused: true,
+            start_time: 0.0,
+            view_mode: 'lut1'
+          })
+        }).catch(e => console.warn('[DeckLink Modal] Sync split error:', e));
+        return;
+      }
+    }
+
+    const primaryView = sortedViews[0] || 'lut1';
     let activeStill = null;
     if (primaryView === 'lut1') activeStill = lut1Src || logSrc || previewStillModalClip.still_path;
     else if (primaryView === 'lut2') activeStill = lut2Src || logSrc || previewStillModalClip.still_path;
@@ -3198,12 +3225,13 @@ function App() {
       body: JSON.stringify({
         still_path: activeStill,
         video_path: null,
+        split_mode: false,
         is_paused: true,
         start_time: 0.0,
         view_mode: primaryView === 'log' ? 'log' : 'lut1'
       })
     }).catch(e => console.warn('[DeckLink Modal] Sync error:', e));
-  }, [deckLinkModalActive, previewStillModalClip, previewStillActiveViews]);
+  }, [deckLinkModalActive, previewStillModalClip, previewStillActiveViews, previewStillSplitActive, previewStillSplitPos]);
 
   useEffect(() => {
     if (!previewStillModalClip && deckLinkModalActive) {
@@ -3229,8 +3257,35 @@ function App() {
         const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
         const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));
         const sortedViews = [...(validActive.length > 0 ? validActive : ['lut1'])].sort((a, b) => (orderMap[a] || 0) - (orderMap[b] || 0));
-        const primaryView = sortedViews[0] || 'lut1';
 
+        if (previewStillSplitActive && sortedViews.length >= 2) {
+          const leftKey = sortedViews[0];
+          const rightKey = sortedViews[1];
+          const leftPath = leftKey === 'lut1' ? lut1Src : (leftKey === 'lut2' ? lut2Src : logSrc);
+          const rightPath = rightKey === 'lut1' ? lut1Src : (rightKey === 'lut2' ? lut2Src : logSrc);
+
+          if (leftPath && rightPath) {
+            await fetch('http://127.0.0.1:8000/api/decklink/start', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                still_path: null,
+                video_path: null,
+                split_mode: true,
+                split_left_path: leftPath,
+                split_right_path: rightPath,
+                split_pos: previewStillSplitPos,
+                is_paused: true,
+                start_time: 0.0,
+                view_mode: 'lut1'
+              })
+            });
+            setDeckLinkModalActive(true);
+            return;
+          }
+        }
+
+        const primaryView = sortedViews[0] || 'lut1';
         let activeStill = null;
         if (primaryView === 'lut1') activeStill = lut1Src || logSrc || previewStillModalClip.still_path;
         else if (primaryView === 'lut2') activeStill = lut2Src || logSrc || previewStillModalClip.still_path;
@@ -3243,6 +3298,7 @@ function App() {
             body: JSON.stringify({
               still_path: activeStill,
               video_path: null,
+              split_mode: false,
               is_paused: true,
               start_time: 0.0,
               view_mode: primaryView === 'log' ? 'log' : 'lut1'
