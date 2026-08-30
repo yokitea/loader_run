@@ -1051,6 +1051,8 @@ def decklink_update_grade(body: dict):
         if "cdl_offset" in body:     state.cdl_offset     = body["cdl_offset"]
         if "cdl_power" in body:      state.cdl_power      = body["cdl_power"]
         if "cdl_saturation" in body: state.cdl_saturation = float(body["cdl_saturation"]) if body["cdl_saturation"] is not None else None
+        if "lut_path" in body:       state.lut_path       = body["lut_path"]
+        if "lut_mix" in body and body["lut_mix"] is not None: state.lut_mix = float(body["lut_mix"])
         has_media_change = False
         if "split_mode" in body:
             new_split = bool(body["split_mode"])

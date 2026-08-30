@@ -3018,17 +3018,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     setSlope([1.0, 1.0, 1.0]);
     setOffset([0.0, 0.0, 0.0]);
     setPower([1.0, 1.0, 1.0]);
+    setBypass(false);
+    setViewMode('log');
     handleUnloadCube();
     markDirty();
 
     // Instant zero-delay sync to DeckLink SDI output
-    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+    if (deckLinkActive) {
+      const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
       fetch(`${API}/api/decklink/update_grade`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          view_mode: viewMode,
-          bypass: bypass,
+          view_mode: 'log',
+          bypass: false,
           zebra_mode: zebraMode,
           log_format: logFormat,
           exposure: 0.0,
@@ -3044,8 +3047,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           cdl_saturation: 1.0,
           lut_path: "",
           lut_mix: 1.0,
-          still_path: null,
+          still_path: hasVideo ? null : activeStill,
           video_path: videoPath,
+          refresh_frame: true,
           time: videoRef.current ? videoRef.current.currentTime : 0,
         })
       }).catch(() => {});
