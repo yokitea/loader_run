@@ -2521,57 +2521,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const deckLinkModeRef = useRef(null);
   useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
 
-  // ─── Master-Slave Sync (Genlock GUI to DeckLink) ───
-  const lastSnapTimeRef = useRef(0);
-
+  // Ensure 1.0x playback rate
   useEffect(() => {
-    if (!deckLinkActive || !isPlaying || deckLinkModeRef.current !== 'ffmpeg_native') {
-      if (videoRef.current && videoRef.current.playbackRate !== 1.0) {
-        videoRef.current.playbackRate = 1.0;
-      }
-      return;
+    if (videoRef.current && videoRef.current.playbackRate !== 1.0) {
+      videoRef.current.playbackRate = 1.0;
     }
-    const interval = setInterval(async () => {
-      if (!videoRef.current || videoRef.current.paused) return;
-      try {
-        const res = await fetch(`${API}/api/decklink/status`).then(r => r.json());
-        if (res.ok && res.is_streaming && res.playback_time >= 0 && !res.is_paused) {
-          const video = videoRef.current;
-          const dur = video.duration || 100;
-          let dlTime = res.playback_time;
-          if (dur > 0 && dlTime > dur) {
-            dlTime = dlTime % dur;
-          }
-          
-          let diff = video.currentTime - dlTime;
-          if (dur > 0) {
-            // Normalize circular wrap-around difference
-            diff = ((diff % dur) + dur * 1.5) % dur - (dur * 0.5);
-          }
-          
-          const now = Date.now();
-          if (Math.abs(diff) > 0.18 && (now - lastSnapTimeRef.current > 800)) {
-            // Significant drift (e.g. entering loop 2/3/4 where WebKit re-buffering lagged)
-            // Snap GUI immediately to DeckLink hardware clock!
-            lastSnapTimeRef.current = now;
-            video.currentTime = dlTime;
-            video.playbackRate = 1.0;
-          } else if (diff > 0.04) {
-            // Micro drift: fine tune rate dynamically
-            const rate = Math.max(0.85, 1.0 - diff * 0.6);
-            video.playbackRate = rate;
-          } else if (diff < -0.04) {
-            const rate = Math.min(1.15, 1.0 - diff * 0.6);
-            video.playbackRate = rate;
-          } else {
-            video.playbackRate = 1.0;
-          }
-        }
-      } catch (err) {
-        // silent
-      }
-    }, 120);
-    return () => clearInterval(interval);
   }, [deckLinkActive, isPlaying]);
 
 
@@ -3296,7 +3250,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           crossOrigin="anonymous"
           playsInline
           muted
-          loop={false}
+          loop={isLooping && markInRef.current === null && markOutRef.current === null}
           onLoadedData={() => {
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
               const gl = glContextRef.current;
@@ -3343,46 +3297,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           onEnded={() => {
             const activeMarkIn = markInRef.current;
             const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-            if (isLooping) {
+            if (isLooping && (markInRef.current !== null || markOutRef.current !== null)) {
+              // Custom in/out points loop
               const v = videoRef.current;
               if (v) {
                 v.currentTime = targetIn;
-                const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
-                if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                  fetch(`${API}/api/decklink/play`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      time: targetIn,
-                      video_path: videoPath,
-                      still_path: null,
-                      loop: isLooping,
-                      view_mode: viewMode,
-                      bypass: bypass,
-                      zebra_mode: zebraMode,
-                      log_format: logFormat,
-                      exposure: exposure,
-                      contrast: contrast,
-                      pivot: pivot,
-                      temperature: temperature,
-                      tint: tint,
-                      cdl_slope: slope,
-                      cdl_offset: offset,
-                      cdl_power: power,
-                      cdl_saturation: saturation,
-                      lut_path: absLut,
-                      lut_mix: customLutMix,
-                    })
-                  }).then(() => {
-                    v.play().catch(() => {});
-                  }).catch(() => {
-                    v.play().catch(() => {});
-                  });
-                } else {
-                  v.play().catch(() => {});
-                }
+                v.play().catch(() => {});
               }
-            } else {
+            } else if (!isLooping) {
               setIsPlaying(false);
               if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
                 fetch(`${API}/api/decklink/pause`, {
