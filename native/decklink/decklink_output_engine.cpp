@@ -786,11 +786,15 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
     }
 
-    // ─── Thread-Safe FIFO Frame Queue ──────────────────────────────────────
+    // ─── Thread-Safe FIFO Frame Queue with Hardware Ref-Counting ──────────
     std::mutex queueMutex;
     std::condition_variable queueCv;
     std::queue<int> readyQueue;       // slots containing freshly rendered frames ready to output
     std::queue<int> freeSlots;        // slots available for writing
+    int inFlight[NUM_BUFFERS] = {0};
+
+    // Pre-roll: slot 0 is scheduled 4 times
+    inFlight[0] = 4;
     for (int i = 1; i < NUM_BUFFERS; ++i) {
         freeSlots.push(i);
     }
@@ -805,6 +809,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         std::condition_variable*             qCv          = nullptr;
         std::queue<int>*                     readyQ       = nullptr;
         std::queue<int>*                     freeQ        = nullptr;
+        int*                                 inFlightArr  = nullptr;
         std::atomic<int>*                    displayedIdx = nullptr;
         std::atomic<bool>*                   active       = nullptr;
         std::atomic<int64_t>*                nextTime     = nullptr;
@@ -816,35 +821,44 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                          BMDOutputFrameCompletionResult) override {
             if (!active->load(std::memory_order_relaxed)) return S_OK;
 
-            // 1. Recycle completedFrame back into freeQ (it is 100% finished on hardware DMA)
-            if (completedFrame) {
-                int completedIdx = -1;
-                for (int i = 0; i < numBufs; ++i) {
-                    if (frames[i] == completedFrame) {
-                        completedIdx = i;
-                        break;
-                    }
-                }
-                if (completedIdx >= 0) {
-                    std::lock_guard<std::mutex> lock(*qMutex);
-                    int held = displayedIdx->load(std::memory_order_relaxed);
-                    if (completedIdx != held) {
-                        freeQ->push(completedIdx);
-                        qCv->notify_one();
-                    }
-                }
-            }
-
-            // 2. Schedule next frame from readyQ
             int slotToDisplay = -1;
+
             {
                 std::lock_guard<std::mutex> lock(*qMutex);
+
+                // 1. Decrement in-flight count for completedFrame
+                if (completedFrame) {
+                    for (int i = 0; i < numBufs; ++i) {
+                        if (frames[i] == completedFrame) {
+                            if (inFlightArr[i] > 0) inFlightArr[i]--;
+                            int held = displayedIdx->load(std::memory_order_relaxed);
+                            if (inFlightArr[i] == 0 && i != held) {
+                                freeQ->push(i);
+                                qCv->notify_one();
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                // 2. Select next slot to display
+                int prevHeld = displayedIdx->load(std::memory_order_relaxed);
                 if (!readyQ->empty()) {
                     slotToDisplay = readyQ->front();
                     readyQ->pop();
                     displayedIdx->store(slotToDisplay, std::memory_order_release);
+                    // If previously held frame now has 0 in-flight and is not the current slot, recycle it!
+                    if (prevHeld >= 0 && prevHeld != slotToDisplay && inFlightArr[prevHeld] == 0) {
+                        freeQ->push(prevHeld);
+                        qCv->notify_one();
+                    }
                 } else {
-                    slotToDisplay = displayedIdx->load(std::memory_order_acquire);
+                    slotToDisplay = prevHeld;
+                }
+
+                // 3. Mark newly scheduled slot as in-flight
+                if (slotToDisplay >= 0 && slotToDisplay < numBufs) {
+                    inFlightArr[slotToDisplay]++;
                 }
             }
 
@@ -867,6 +881,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     callback.qCv         = &queueCv;
     callback.readyQ      = &readyQueue;
     callback.freeQ       = &freeSlots;
+    callback.inFlightArr = inFlight;
     callback.displayedIdx= &displayedIndex;
     callback.active      = &callbackActive;
     callback.nextTime    = &nextScheduleTime;
