@@ -1418,6 +1418,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   // ─── Zebra Mode: 'highlights' (>=95%) | 'skin' (68-76%) | 'gray' (38-44%) ───
   const [zebraMode, setZebraMode] = useState('highlights');
 
+  // ─── Batch Apply Active State ───
+  const [batchApplying, setBatchApplying] = useState(null); // 'scene' | 'card' | null
+
   // ─── Grading Panel Sub-Tab: 'wheels' | 'primaries' | 'numbers' ───
   const [gradeTab, setGradeTab] = useState('wheels');
 
@@ -3190,6 +3193,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   const handleBatchApply = async (targetType) => {
     try {
+      setBatchApplying(targetType);
       const label = targetType === 'scene' ? `Scene ${clip.scene || '-'}` : (targetType === 'card' ? `Card ${clip.card || '-'}` : 'All Clips');
       setPlaybackToast(`⚡ Applying Look to entire ${label}...`);
       const payload = {
@@ -3211,6 +3215,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     } catch (err) {
       setPlaybackToast(`❌ Batch apply error: ${err.message}`);
       setTimeout(() => setPlaybackToast(null), 4000);
+    } finally {
+      setTimeout(() => setBatchApplying(null), 1200);
     }
   };
 
@@ -3628,47 +3634,75 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             {clip.scene && (
               <button
                 onClick={() => handleBatchApply('scene')}
+                disabled={batchApplying !== null}
                 style={{
                   height: '24px',
-                  padding: '0 7px',
+                  padding: '0 8px',
                   fontSize: '0.68rem',
                   fontWeight: 600,
                   borderRadius: '4px',
-                  border: '1px solid rgba(56, 189, 248, 0.25)',
-                  background: 'rgba(56, 189, 248, 0.08)',
-                  color: '#38bdf8',
-                  cursor: 'pointer',
-                  transition: 'all 0.12s',
+                  border: batchApplying === 'scene' ? '1px solid #6366f1' : '1px solid rgba(255, 255, 255, 0.12)',
+                  background: batchApplying === 'scene' ? 'rgba(99, 102, 241, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                  color: batchApplying === 'scene' ? '#818cf8' : '#cbd5e1',
+                  cursor: batchApplying !== null ? 'wait' : 'pointer',
+                  transition: 'all 0.15s',
+                  display: 'inline-flex', alignItems: 'center', gap: '3px',
                   boxSizing: 'border-box'
                 }}
-                onMouseEnter={e => { e.currentTarget.style.background = 'rgba(56, 189, 248, 0.18)'; }}
-                onMouseLeave={e => { e.currentTarget.style.background = 'rgba(56, 189, 248, 0.08)'; }}
+                onMouseEnter={e => {
+                  if (batchApplying !== 'scene') {
+                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.08)';
+                    e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.25)';
+                    e.currentTarget.style.color = '#fff';
+                  }
+                }}
+                onMouseLeave={e => {
+                  if (batchApplying !== 'scene') {
+                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.04)';
+                    e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.12)';
+                    e.currentTarget.style.color = '#cbd5e1';
+                  }
+                }}
                 title={`Apply current Look to all clips in Scene ${clip.scene}`}
               >
-                Scene {clip.scene}
+                {batchApplying === 'scene' ? '⏳' : null} Scene {clip.scene}
               </button>
             )}
             {clip.card && (
               <button
                 onClick={() => handleBatchApply('card')}
+                disabled={batchApplying !== null}
                 style={{
                   height: '24px',
-                  padding: '0 7px',
+                  padding: '0 8px',
                   fontSize: '0.68rem',
                   fontWeight: 600,
                   borderRadius: '4px',
-                  border: '1px solid rgba(168, 85, 247, 0.25)',
-                  background: 'rgba(168, 85, 247, 0.08)',
-                  color: '#c084fc',
-                  cursor: 'pointer',
-                  transition: 'all 0.12s',
+                  border: batchApplying === 'card' ? '1px solid #6366f1' : '1px solid rgba(255, 255, 255, 0.12)',
+                  background: batchApplying === 'card' ? 'rgba(99, 102, 241, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                  color: batchApplying === 'card' ? '#818cf8' : '#cbd5e1',
+                  cursor: batchApplying !== null ? 'wait' : 'pointer',
+                  transition: 'all 0.15s',
+                  display: 'inline-flex', alignItems: 'center', gap: '3px',
                   boxSizing: 'border-box'
                 }}
-                onMouseEnter={e => { e.currentTarget.style.background = 'rgba(168, 85, 247, 0.18)'; }}
-                onMouseLeave={e => { e.currentTarget.style.background = 'rgba(168, 85, 247, 0.08)'; }}
+                onMouseEnter={e => {
+                  if (batchApplying !== 'card') {
+                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.08)';
+                    e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.25)';
+                    e.currentTarget.style.color = '#fff';
+                  }
+                }}
+                onMouseLeave={e => {
+                  if (batchApplying !== 'card') {
+                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.04)';
+                    e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.12)';
+                    e.currentTarget.style.color = '#cbd5e1';
+                  }
+                }}
                 title={`Apply current Look to all clips in Card ${clip.card}`}
               >
-                Card {clip.card}
+                {batchApplying === 'card' ? '⏳' : null} Card {clip.card}
               </button>
             )}
           </div>

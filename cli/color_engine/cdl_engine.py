@@ -476,6 +476,27 @@ def save_session_look(dest_dir: str, clip_id: str, cdl: CDLParams) -> bool:
         return False
 
 
+def save_session_looks_batch(dest_dir: str, looks_to_update: dict) -> bool:
+    """
+    Atomically save or update multiple CDL looks to session_looks.json.
+    looks_to_update is a dict mapping clip_id -> CDLParams or dict.
+    """
+    import json
+    looks_path = os.path.join(dest_dir, "session_looks.json")
+    looks = load_session_looks(dest_dir)
+    for k, v in looks_to_update.items():
+        if hasattr(v, 'to_dict'):
+            looks[k] = v.to_dict()
+        elif isinstance(v, dict):
+            looks[k] = v
+    try:
+        with open(looks_path, "w", encoding="utf-8") as f:
+            json.dump(looks, f, indent=2, ensure_ascii=False)
+        return True
+    except Exception:
+        return False
+
+
 def get_clip_look(dest_dir: str, clip_id: str) -> Optional[CDLParams]:
     """
     Load CDL for a clip_id from session_looks.json.

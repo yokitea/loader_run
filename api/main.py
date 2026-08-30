@@ -133,7 +133,7 @@ try:
     )
     from cli.color_engine.cdl_engine import (
         CDLParams, export_cdl_file, export_cube_file, export_braw_sidecar_file,
-        load_session_looks, save_session_look, get_clip_look
+        load_session_looks, save_session_look, save_session_looks_batch, get_clip_look
     )
     _COLOR_ENGINE_AVAILABLE = True
 except ImportError as _ce_err:
@@ -546,48 +546,81 @@ async def color_batch_apply(body: CDLBatchApplyRequest):
         clips = meta.get("clips", [])
         
         target_clips = []
+        target_clip_names = []
         for c in clips:
-            c_id = c.get("name") or c.get("id") or ""
-            if body.target_type == "clip_ids" and c_id in (body.clip_ids or []):
-                target_clips.append(c_id)
-            elif body.target_type == "scene" and body.scene and str(c.get("scene", "")).strip() == str(body.scene).strip():
-                target_clips.append(c_id)
-            elif body.target_type == "card" and body.card and str(c.get("card", "")).strip() == str(body.card).strip():
-                target_clips.append(c_id)
+            c_name = c.get("name", "")
+            c_id = c.get("id", "")
+            c_scene = str(c.get("scene", "")).strip()
+            c_card = str(c.get("card", "")).strip()
+            
+            matched = False
+            if body.target_type == "clip_ids" and (c_name in (body.clip_ids or []) or c_id in (body.clip_ids or [])):
+                matched = True
+            elif body.target_type == "scene" and body.scene and c_scene == str(body.scene).strip():
+                matched = True
+            elif body.target_type == "card" and body.card and c_card == str(body.card).strip():
+                matched = True
             elif body.target_type == "all":
-                target_clips.append(c_id)
+                matched = True
+                
+            if matched:
+                target_clips.append(c)
+                target_clip_names.append(c_name or c_id)
 
         resolved_lut = resolve_lut_file_path(body.custom_lut_path or body.custom_lut_name)
 
-        cdl = CDLParams(
-            slope           = tuple(body.slope or [1.0, 1.0, 1.0]),
-            offset          = tuple(body.offset or [0.0, 0.0, 0.0]),
-            power           = tuple(body.power or [1.0, 1.0, 1.0]),
-            saturation      = body.saturation if body.saturation is not None else 1.0,
-            exposure        = body.exposure if body.exposure is not None else 0.0,
-            contrast        = body.contrast if body.contrast is not None else 1.0,
-            pivot           = body.pivot if body.pivot is not None else 0.18,
-            temperature     = body.temperature if body.temperature is not None else 0.0,
-            tint            = body.tint if body.tint is not None else 0.0,
-            highlights      = body.highlights if body.highlights is not None else 0.0,
-            shadows         = body.shadows if body.shadows is not None else 0.0,
-            log_format      = body.log_format or "",
-            notes           = body.notes or "",
-            custom_lut_name = body.custom_lut_name,
-            custom_lut_path = resolved_lut or body.custom_lut_path,
-            custom_lut_mix  = body.custom_lut_mix if body.custom_lut_mix is not None else 1.0,
-        )
+        cdl_dict = {
+            "slope": list(body.slope or [1.0, 1.0, 1.0]),
+            "offset": list(body.offset or [0.0, 0.0, 0.0]),
+            "power": list(body.power or [1.0, 1.0, 1.0]),
+            "saturation": body.saturation if body.saturation is not None else 1.0,
+            "exposure": body.exposure if body.exposure is not None else 0.0,
+            "contrast": body.contrast if body.contrast is not None else 1.0,
+            "pivot": body.pivot if body.pivot is not None else 0.18,
+            "temperature": body.temperature if body.temperature is not None else 0.0,
+            "tint": body.tint if body.tint is not None else 0.0,
+            "highlights": body.highlights if body.highlights is not None else 0.0,
+            "shadows": body.shadows if body.shadows is not None else 0.0,
+            "log_format": body.log_format or "",
+            "notes": body.notes or "",
+            "custom_lut_name": body.custom_lut_name,
+            "custom_lut_path": resolved_lut or body.custom_lut_path,
+            "custom_lut_mix": body.custom_lut_mix if body.custom_lut_mix is not None else 1.0,
+        }
 
-        applied_count = 0
-        for cid in target_clips:
-            cdl.clip_name = cid
-            if save_session_look(dest_dir, cid, cdl):
-                applied_count += 1
+        # Build batch dictionary keyed by id, name, and stem
+        batch_looks = {}
+        for c in target_clips:
+            c["cdl"] = cdl_dict.copy()
+            c_name = c.get("name", "")
+            c_id = c.get("id", "")
+            stem = os.path.splitext(c_name)[0] if c_name else ""
+            
+            c_cdl_dict = cdl_dict.copy()
+            c_cdl_dict["clip_name"] = c_name or c_id
+            
+            if c_name:
+                batch_looks[c_name] = c_cdl_dict
+            if c_id:
+                batch_looks[c_id] = c_cdl_dict
+            if stem:
+                batch_looks[stem] = c_cdl_dict
+
+        # Save to session_looks.json
+        save_session_looks_batch(dest_dir, batch_looks)
+        
+        # Save to metadata.json
+        meta_path = os.path.join(dest_dir, "metadata.json")
+        try:
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(meta, f, indent=2, ensure_ascii=False)
+        except Exception as me:
+            logger.warning(f"[ColorEngine] Could not update metadata.json in batch_apply: {me}")
 
         return {
             "ok": True,
-            "applied_count": applied_count,
-            "target_clips": target_clips
+            "applied_count": len(target_clips),
+            "target_clips": target_clip_names
         }
     except Exception as e:
         logger.error(f"[ColorEngine] batch_apply error: {e}")
