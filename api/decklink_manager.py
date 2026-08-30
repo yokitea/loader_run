@@ -436,9 +436,12 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
 
 def _stop_ffmpeg_only():
     """Hentikan HANYA proses FFmpeg dan reader/writer thread, biarkan engine tetap hidup."""
+    # 1. Signal threads to stop
     state._pipe_stop_event.set()
 
+    # 2. Kill FFmpeg process - closing stdout unblocks readinto() instantly
     proc = state.ffmpeg_proc
+    state.ffmpeg_proc = None
     if proc:
         try:
             if proc.stdout:
@@ -446,31 +449,32 @@ def _stop_ffmpeg_only():
         except Exception:
             pass
         try:
-            proc.terminate()
-            proc.wait(timeout=0.2)
+            proc.kill()  # kill langsung, bukan terminate — lebih cepat
         except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-        state.ffmpeg_proc = None
+            pass
 
+    # 3. Join threads dengan timeout sangat singkat
+    #    Threads sudah dapat: stop_event.set() + stdout close → exit near-instantly
     t_writer = state._pipe_thread
-    if t_writer and t_writer.is_alive():
-        t_writer.join(timeout=0.4)
     state._pipe_thread = None
+    if t_writer and t_writer.is_alive():
+        t_writer.join(timeout=0.15)
 
     t_reader = state._reader_thread
-    if t_reader and t_reader.is_alive():
-        t_reader.join(timeout=0.4)
     state._reader_thread = None
+    if t_reader and t_reader.is_alive():
+        t_reader.join(timeout=0.15)
+
+    # 4. Reset event untuk siklus berikutnya
+    state._pipe_stop_event.clear()
 
 def _start_pipe_thread(ffmpeg_proc):
     """
     Start dual-thread ring buffer pipeline untuk stream FFmpeg stdout -> engine.stdin.
+    Menggunakan shared state._pipe_stop_event (bukan closure baru) agar _stop_ffmpeg_only()
+    dapat mensinyalkan thread kapanpun dengan benar.
     """
-    stop_event = threading.Event()
-    state._pipe_stop_event = stop_event
+    # Event sudah di-clear oleh _stop_ffmpeg_only() sebelum kita dipanggil
     state._first_frame_event.clear()
     FRAME_BYTES = 1920 * 1080 * 4
     BUFFER_SLOTS = 4
@@ -483,7 +487,7 @@ def _start_pipe_thread(ffmpeg_proc):
     ready_q = queue.Queue(maxsize=BUFFER_SLOTS)
 
     def _reader_worker():
-        while not stop_event.is_set():
+        while not state._pipe_stop_event.is_set():
             if ffmpeg_proc.poll() is not None:
                 break
             try:
@@ -494,7 +498,7 @@ def _start_pipe_thread(ffmpeg_proc):
             buf = frame_pool[idx]
             view = memoryview(buf)
             bytes_read = 0
-            while bytes_read < FRAME_BYTES and not stop_event.is_set():
+            while bytes_read < FRAME_BYTES and not state._pipe_stop_event.is_set():
                 try:
                     n = ffmpeg_proc.stdout.readinto(view[bytes_read:])
                     if n is None or n == 0:
@@ -503,7 +507,7 @@ def _start_pipe_thread(ffmpeg_proc):
                 except Exception:
                     break
 
-            if bytes_read == FRAME_BYTES and not stop_event.is_set():
+            if bytes_read == FRAME_BYTES and not state._pipe_stop_event.is_set():
                 ready_q.put(idx)
             else:
                 free_q.put(idx)
@@ -512,17 +516,21 @@ def _start_pipe_thread(ffmpeg_proc):
 
     def _writer_worker():
         first_frame_signaled = False
-        while not stop_event.is_set():
+        while not state._pipe_stop_event.is_set():
             try:
                 idx = ready_q.get(timeout=0.05)
             except queue.Empty:
-                if (ffmpeg_proc.poll() is not None or stop_event.is_set()) and ready_q.empty():
+                if (ffmpeg_proc.poll() is not None or state._pipe_stop_event.is_set()) and ready_q.empty():
                     break
                 continue
 
+            if state._pipe_stop_event.is_set():
+                free_q.put(idx)
+                break
+
             buf = frame_pool[idx]
             with state._engine_write_lock:
-                if not stop_event.is_set() and state.engine_proc and state.engine_proc.stdin:
+                if not state._pipe_stop_event.is_set() and state.engine_proc and state.engine_proc.stdin:
                     try:
                         state.engine_proc.stdin.write(buf)
                         state.engine_proc.stdin.flush()
