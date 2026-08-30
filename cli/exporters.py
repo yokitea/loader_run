@@ -2870,6 +2870,11 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 <button class="view-btn" data-view="lut2">LUT 2</button>
                 
                 <button class="view-btn" data-view="split" style="margin-left: 4px;">Compare (Split)</button>
+                <div id="split-presets" style="display: none; align-items: center; gap: 3px; margin-left: 2px;">
+                    <button class="view-btn" style="padding: 2px 6px; font-size: 11px; min-width: 32px;" onclick="setSplitPreset(25)" title="25% Split Point">25%</button>
+                    <button class="view-btn" style="padding: 2px 6px; font-size: 11px; min-width: 32px;" onclick="setSplitPreset(50)" title="50% Center Split Point">50%</button>
+                    <button class="view-btn" style="padding: 2px 6px; font-size: 11px; min-width: 32px;" onclick="setSplitPreset(75)" title="75% Split Point">75%</button>
+                </div>
                 
                 <button class="view-btn" id="btn-play-proxy" data-view="proxy" style="color: var(--accent-gold); margin-left: 4px; display: none;">▶ Play Proxy</button>
                 <button class="view-btn" id="btn-fullscreen" style="background: #202024; border: 1px solid var(--border-color); color: var(--text-main); font-weight: bold; margin-left: 4px;">⛶ Fullscreen</button>
@@ -3406,6 +3411,11 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 }
             }
             
+            const splitPresets = document.getElementById('split-presets');
+            if (splitPresets) {
+                splitPresets.style.display = (splitModeActive && activeViews.length === 2) ? 'inline-flex' : 'none';
+            }
+            
             syncExternal();
             syncDeckLink();
         }
@@ -3711,32 +3721,75 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         
         renderThumbnails();
         
-        // Split Slider Logic
-        function onDrag(e) {
-            if(!isDragging) return;
+        // Split Preset Click
+        function setSplitPreset(pct) {
+            sliderHandle.style.left = `${pct}%`;
+            splitOverlay.style.width = `${pct}%`;
+            if (activeViews.length === 2) {
+                splitFg.style.width = imgContainer.clientWidth + 'px';
+            }
+            syncExternal();
+            syncDeckLink(pct);
+        }
+
+        function handleSplitClickOrDrag(e) {
             const rect = imgContainer.getBoundingClientRect();
-            let x = (e.clientX || e.touches[0].clientX) - rect.left;
+            let clientX = e.clientX;
+            if (e.touches && e.touches.length > 0) clientX = e.touches[0].clientX;
+            else if (e.changedTouches && e.changedTouches.length > 0) clientX = e.changedTouches[0].clientX;
+            if (clientX === undefined) return 50;
+            
+            let x = clientX - rect.left;
             x = Math.max(0, Math.min(x, rect.width));
             const percentage = (x / rect.width) * 100;
             
             sliderHandle.style.left = `${percentage}%`;
             splitOverlay.style.width = `${percentage}%`;
-            
-            syncExternal();
-            if (isDeckLinkActive && activeViews.length === 2) {
-                if (!deckLinkDragTimer) {
-                    deckLinkDragTimer = setTimeout(() => {
-                        deckLinkDragTimer = null;
-                        syncDeckLink(percentage);
-                    }, 40);
-                }
+            if (activeViews.length === 2) {
+                splitFg.style.width = imgContainer.clientWidth + 'px';
             }
+            syncExternal();
+            return percentage;
+        }
+
+        // Direct click or tap anywhere on image container to jump split divider point
+        imgContainer.addEventListener('click', (e) => {
+            if (activeViews.length === 2 && splitModeActive) {
+                if (e.target.closest('.view-controls') || e.target.closest('.view-btn') || e.target.closest('#split-presets')) return;
+                const pct = handleSplitClickOrDrag(e);
+                syncDeckLink(pct);
+            }
+        });
+
+        // Split Slider Drag Logic — 60fps on screen, syncs DeckLink on release
+        function onDrag(e) {
+            if (!isDragging) return;
+            handleSplitClickOrDrag(e);
         }
         
-        sliderHandle.addEventListener('mousedown', () => isDragging = true);
-        sliderHandle.addEventListener('touchstart', () => isDragging = true, {passive: true});
-        window.addEventListener('mouseup', () => isDragging = false);
-        window.addEventListener('touchend', () => isDragging = false);
+        sliderHandle.addEventListener('mousedown', (e) => {
+            isDragging = true;
+            e.stopPropagation();
+        });
+        sliderHandle.addEventListener('touchstart', (e) => {
+            isDragging = true;
+            e.stopPropagation();
+        }, {passive: true});
+
+        window.addEventListener('mouseup', (e) => {
+            if (isDragging) {
+                isDragging = false;
+                const pct = handleSplitClickOrDrag(e);
+                syncDeckLink(pct);
+            }
+        });
+        window.addEventListener('touchend', (e) => {
+            if (isDragging) {
+                isDragging = false;
+                const pct = handleSplitClickOrDrag(e);
+                syncDeckLink(pct);
+            }
+        });
         window.addEventListener('mousemove', onDrag);
         window.addEventListener('touchmove', onDrag, {passive: true});
         

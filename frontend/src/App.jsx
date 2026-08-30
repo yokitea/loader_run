@@ -8265,6 +8265,31 @@ function App() {
                       Compare (Split) <span style={{ opacity: 0.7, fontSize: '0.75rem' }}>[S]</span>
                     </button>
                   )}
+
+                  {previewStillSplitActive && numStills >= 2 && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '3px', marginLeft: '0.35rem' }}>
+                      {[25, 50, 75].map(pct => (
+                        <button
+                          key={pct}
+                          onClick={() => setPreviewStillSplitPos(pct)}
+                          title={`Set split point to ${pct}%`}
+                          style={{
+                            padding: '0.3rem 0.55rem',
+                            fontSize: '0.75rem',
+                            fontWeight: 'bold',
+                            borderRadius: '3px',
+                            border: Math.round(previewStillSplitPos) === pct ? '1px solid #E86A25' : '1px solid #3f3f46',
+                            background: Math.round(previewStillSplitPos) === pct ? '#E86A25' : '#202024',
+                            color: Math.round(previewStillSplitPos) === pct ? '#ffffff' : 'var(--text-muted)',
+                            cursor: 'pointer',
+                            transition: 'all 0.15s ease'
+                          }}
+                        >
+                          {pct}%
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </>
               );
             })()}
