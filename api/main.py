@@ -603,10 +603,9 @@ class MatchShotRequest(BaseModel):
 @app.post("/api/color/match_shot")
 async def color_match_shot(body: MatchShotRequest):
     """
-    Auto Color Match: compute CDL (slope, offset, power) that transforms
-    the source still's color statistics to match the reference still.
-    Uses per-channel mean/std matching in linear light (Reinhard-style).
-    Returns: slope, offset, power, saturation, delta_e (perceptual error estimate).
+    Auto Color Match: compute balanced CDL (slope, offset, power, exposure, saturation)
+    that aligns the source shot's luminance, chromatic white balance, and contrast curve
+    to closely match the reference shot with broadcast-safe limits.
     """
     if not _COLOR_ENGINE_AVAILABLE:
         raise HTTPException(status_code=503, detail="Color Engine module not available")
@@ -618,47 +617,55 @@ async def color_match_shot(body: MatchShotRequest):
             """Load image, convert to float32 [0,1], gamma-expand to linear."""
             img = Image.open(path).convert("RGB")
             arr = np.array(img, dtype=np.float32) / 255.0
-            # sRGB to linear (approximate gamma 2.2 removal)
+            # sRGB to linear (standard inverse transfer)
             return np.where(arr <= 0.04045, arr / 12.92, ((arr + 0.055) / 1.055) ** 2.4)
 
         src_lin  = load_image_linear(body.source_still)
         ref_lin  = load_image_linear(body.reference_still)
 
-        # Compute per-channel mean and std in linear light
-        src_mean = src_lin.mean(axis=(0, 1))   # [R, G, B]
-        src_std  = src_lin.std(axis=(0, 1))
-        ref_mean = ref_lin.mean(axis=(0, 1))
-        ref_std  = ref_lin.std(axis=(0, 1))
+        EPSILON = 1e-5
 
-        # Slope = std_ratio (scales contrast per-channel)
-        EPSILON = 1e-6
-        slope = np.clip(ref_std / (src_std + EPSILON), 0.2, 4.0).tolist()
+        # 1. Global Luminance Matching (Exposure Stops Delta)
+        src_lum_map = 0.2126 * src_lin[:,:,0] + 0.7152 * src_lin[:,:,1] + 0.0722 * src_lin[:,:,2]
+        ref_lum_map = 0.2126 * ref_lin[:,:,0] + 0.7152 * ref_lin[:,:,1] + 0.0722 * ref_lin[:,:,2]
 
-        # Offset = shift after slope to align means
-        # ref_mean ≈ slope * src_mean + offset
-        offset = np.clip(ref_mean - np.array(slope) * src_mean, -0.5, 0.5).tolist()
+        src_lum = float(np.mean(src_lum_map))
+        ref_lum = float(np.mean(ref_lum_map))
 
-        # Power stays neutral (gamma tweak — derived from log-ratio of means)
-        power_raw = np.log(ref_mean + EPSILON) / np.log(src_mean + EPSILON)
-        power = np.clip(power_raw, 0.3, 3.0).tolist()
-        # Replace NaN/Inf with 1.0
-        power = [p if np.isfinite(p) else 1.0 for p in power]
-
-        # Exposure delta (in stops): log2 of luminance ratio
-        src_lum = float(0.2126 * src_mean[0] + 0.7152 * src_mean[1] + 0.0722 * src_mean[2])
-        ref_lum = float(0.2126 * ref_mean[0] + 0.7152 * ref_mean[1] + 0.0722 * ref_mean[2])
         exposure_delta = float(np.log2((ref_lum + EPSILON) / (src_lum + EPSILON)))
-        exposure_delta = max(-3.0, min(3.0, exposure_delta))
+        exposure_delta = float(np.clip(exposure_delta, -1.25, 1.25))
 
-        # Saturation: ratio of color variance (chroma spread)
-        src_chroma = float(src_std.max() / (src_std.mean() + EPSILON))
-        ref_chroma = float(ref_std.max() / (ref_std.mean() + EPSILON))
-        saturation = float(np.clip(ref_chroma / (src_chroma + EPSILON), 0.3, 2.5))
+        # 2. White Balance / Chromatic Slope (Normalized by luminance to avoid double-gain)
+        src_mean_rgb = np.mean(src_lin, axis=(0,1))
+        ref_mean_rgb = np.mean(ref_lin, axis=(0,1))
 
-        # Delta-E estimate: Euclidean distance of RGB means (perceptual proxy)
-        delta_e = float(np.sqrt(np.sum((ref_mean - src_mean) ** 2)) * 100.0)
+        src_chroma_gain = src_mean_rgb / (src_lum + EPSILON)
+        ref_chroma_gain = ref_mean_rgb / (ref_lum + EPSILON)
 
-        logger.info(f"[MatchShot] slope={slope} offset={offset} power={power} exposure={exposure_delta:.3f} ΔE={delta_e:.2f}")
+        raw_slope = ref_chroma_gain / (src_chroma_gain + EPSILON)
+        # Normalize around 1.0 and clamp to safe color grading range
+        slope = np.clip(raw_slope, 0.75, 1.35).tolist()
+
+        # 3. Shadow / Black Level Alignment (Offset via 2nd percentile)
+        src_p02 = np.percentile(src_lin, 2, axis=(0,1))
+        ref_p02 = np.percentile(ref_lin, 2, axis=(0,1))
+        offset = np.clip(ref_p02 - src_p02, -0.05, 0.05).tolist()
+
+        # 4. Midtone Gamma / Contrast Curvature (Power)
+        src_std = np.std(src_lin, axis=(0,1))
+        ref_std = np.std(ref_lin, axis=(0,1))
+        raw_power = (src_std + EPSILON) / (ref_std + EPSILON)
+        power = np.clip(raw_power, 0.85, 1.15).tolist()
+
+        # 5. Saturation Alignment (Ratio of chroma deviations from luma)
+        src_sat = float(np.std(src_lin[:,:,0] - src_lum_map) + np.std(src_lin[:,:,2] - src_lum_map))
+        ref_sat = float(np.std(ref_lin[:,:,0] - ref_lum_map) + np.std(ref_lin[:,:,2] - ref_lum_map))
+        saturation = float(np.clip(ref_sat / (src_sat + EPSILON), 0.75, 1.35))
+
+        # Delta-E estimate: Perceptual error proxy between shots
+        delta_e = float(np.sqrt(np.sum((ref_mean_rgb - src_mean_rgb) ** 2)) * 100.0)
+
+        logger.info(f"[MatchShot] balanced slope={slope} offset={offset} power={power} exposure={exposure_delta:.3f} sat={saturation:.2f} ΔE={delta_e:.2f}")
 
         return {
             "ok": True,

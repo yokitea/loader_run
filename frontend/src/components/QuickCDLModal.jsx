@@ -1625,9 +1625,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setTimeout(() => setPlaybackToast(null), 3000);
       return;
     }
-    const srcStill = logStillPath || stillPath;
-    const refRaw = refClip.stills?.lut1 || refClip.lut1_still || refClip.ingest_still_path;
+    // Both source and reference MUST be compared in the same domain (Production Look/LUT1 still):
+    const srcRaw = (clip.stills && (clip.stills.lut1 || clip.stills.lut2)) || clip.lut1_still || clip.proxy_still_path || clip.still_path || stillPath;
+    const srcStill = srcRaw ? (srcRaw.startsWith('/') ? srcRaw : `${destDir}/${srcRaw}`) : (stillPath || logStillPath);
+
+    const refRaw = (refClip.stills && (refClip.stills.lut1 || refClip.stills.lut2)) || refClip.lut1_still || refClip.proxy_still_path || refClip.still_path || refClip.ingest_still_path;
     const refStill = refRaw ? (refRaw.startsWith('/') ? refRaw : `${destDir}/${refRaw}`) : null;
+
     if (!srcStill || !refStill) {
       setPlaybackToast('❌ Source or Reference still not found for Color Match.');
       setTimeout(() => setPlaybackToast(null), 4000);
@@ -1648,7 +1652,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.detail || 'Color match failed');
-      // Apply matched CDL values
+      // Reset extreme tint/temperature and apply balanced matched CDL values
+      setTemperature(0.0);
+      setTint(0.0);
       if (d.slope) setSlope(d.slope);
       if (d.offset) setOffset(d.offset);
       if (d.power) setPower(d.power);
@@ -1665,7 +1671,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     } finally {
       setMatchLoading(false);
     }
-  }, [refClip, logFormat, destDir, clip]);
+  }, [refClip, logFormat, destDir, clip, stillPath, logStillPath, markDirty]);
 
 
   // ─── Canvas & WebGL Refs ───
