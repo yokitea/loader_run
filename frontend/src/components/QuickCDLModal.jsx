@@ -3430,8 +3430,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 disabled={deckLinkActive}
                 style={{
                   height: '22px',
+                  minWidth: '140px',
                   fontSize: '0.68rem',
-                  padding: '0 4px',
+                  padding: '0 6px',
                   background: '#14171d',
                   color: '#cbd5e1',
                   border: '1px solid rgba(255, 255, 255, 0.1)',
@@ -3454,8 +3455,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 disabled={deckLinkActive}
                 style={{
                   height: '22px',
+                  minWidth: '88px',
                   fontSize: '0.68rem',
-                  padding: '0 4px',
+                  padding: '0 6px',
                   background: '#14171d',
                   color: '#cbd5e1',
                   border: '1px solid rgba(255, 255, 255, 0.1)',
