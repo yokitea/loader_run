@@ -419,25 +419,28 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
 
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning"]
 
-    # Fast frame-accurate input seek for both single frame and stream playback
-    if req.start_time and req.start_time > 0:
+    is_image = video_path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff', '.bmp'))
+
+    # Fast frame-accurate input seek for both single frame and stream playback (video only)
+    if not is_image and req.start_time and req.start_time > 0:
         cmd += ["-ss", f"{req.start_time:.3f}", "-accurate_seek"]
 
-    if not single_frame:
+    if not single_frame and not is_image:
         if req.loop:
             cmd += ["-stream_loop", "-1"]
 
-    # Hardware acceleration per platform
-    if sys.platform == "darwin":
-        cmd += ["-hwaccel", "videotoolbox"]
-    elif sys.platform == "win32":
-        cmd += ["-hwaccel", "d3d11va"]
-    elif sys.platform.startswith("linux"):
-        cmd += ["-hwaccel", "vaapi"]
+    # Hardware acceleration per platform (videos only, not for still images)
+    if not is_image:
+        if sys.platform == "darwin":
+            cmd += ["-hwaccel", "videotoolbox"]
+        elif sys.platform == "win32":
+            cmd += ["-hwaccel", "d3d11va"]
+        elif sys.platform.startswith("linux"):
+            cmd += ["-hwaccel", "vaapi"]
 
     cmd += ["-i", video_path]
 
-    if single_frame:
+    if single_frame or is_image:
         cmd += ["-frames:v", "1"]
 
     # Pure geometry scaling & target fps (no color filters - pure flat feed!)
@@ -447,7 +450,7 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     ]
     cmd += ["-vf", ",".join(filters)]
 
-    if not single_frame:
+    if not single_frame and not is_image:
         cmd += ["-fps_mode", "cfr"]
 
     # Output: BGRA raw via Unix Domain Socket (macOS/Linux) or Local Loopback
@@ -463,29 +466,32 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
 def _stop_ffmpeg_only():
     """Hentikan HANYA proses FFmpeg, biarkan engine tetap hidup."""
     proc = state.ffmpeg_proc
-    state.ffmpeg_proc = None
     if proc:
         try:
-            proc.kill()
-            proc.wait(timeout=0.1)
+            proc.terminate()
+            proc.wait(timeout=0.5)
         except Exception:
-            pass
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        state.ffmpeg_proc = None
+        logger.info("[DeckLink] FFmpeg process stopped (engine stays alive holding last frame)")
 
 def _send_single_frame_to_engine(seek_time: float):
     """
-    Kirim tepat 1 frame ke engine saat PAUSED (misal: saat seek atau CDL slider di-geser).
-    Engine akan langsung me-refresh display dan me-lock/hold frame tersebut di VSYNC hardware.
-    Tidak ada proses FFmpeg yang tertinggal berjalan di background.
+    Kirim 1 frame FFmpeg ke /tmp/loaderflow_decklink.sock lalu biarkan engine hold di hardware.
+    Mendukung video frame (at seek_time) maupun still image frame (.jpg/.png).
     """
     if not state.engine_proc:
         return
 
     # Prioritaskan video_path (proxy) untuk Live Grade, abaikan still jika proxy tersedia
     source_media = None
-    if state.video_path and os.path.exists(state.video_path):
-        source_media = state.video_path
-    elif state.still_path and os.path.exists(state.still_path):
+    if state.still_path and os.path.exists(state.still_path):
         source_media = state.still_path
+    elif state.video_path and os.path.exists(state.video_path):
+        source_media = state.video_path
 
     if not source_media:
         return
@@ -662,7 +668,7 @@ def start_decklink_output(req: StartDeckLinkRequest):
         if not os.path.exists(bin_path):
             raise HTTPException(status_code=500, detail=f"DeckLink output engine binary not found: {bin_path}")
 
-        is_ffmpeg_native = bool(req.video_path and os.path.exists(req.video_path))
+        is_ffmpeg_native = bool((req.video_path and os.path.exists(req.video_path)) or (req.still_path and os.path.exists(req.still_path)))
 
         cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode]
         if is_ffmpeg_native:
@@ -731,8 +737,8 @@ def start_decklink_output(req: StartDeckLinkRequest):
                 # Kirim initial grade parameters ke C++ engine via UDP IPC
                 _sync_decklink_grade()
 
-                if req.is_paused:
-                    # Mulai dalam kondisi PAUSED — render 1 frame instan dan hold pada hardware VSYNC
+                if req.is_paused or not req.video_path:
+                    # Mulai dalam kondisi PAUSED / Still hold — render 1 frame instan dan hold pada hardware VSYNC
                     _send_single_frame_to_engine(req.start_time)
                     logger.info(f"[DeckLink] Started in PAUSED hold mode at t={req.start_time:.3f}s (mode={state.view_mode})")
                 else:
@@ -896,13 +902,24 @@ def decklink_update_grade(body: dict):
         if "cdl_offset" in body:     state.cdl_offset     = body["cdl_offset"]
         if "cdl_power" in body:      state.cdl_power      = body["cdl_power"]
         if "cdl_saturation" in body: state.cdl_saturation = float(body["cdl_saturation"]) if body["cdl_saturation"] is not None else None
-        if "lut_path" in body:       state.lut_path       = body["lut_path"]
-        if "lut_mix" in body:        state.lut_mix        = float(body["lut_mix"])
-        if "still_path" in body and body["still_path"]: state.still_path = body["still_path"]
-        if "video_path" in body and body["video_path"]: state.video_path = body["video_path"]
+        has_media_change = False
+        if "still_path" in body:
+            new_still = body["still_path"]
+            if new_still != state.still_path:
+                state.still_path = new_still
+                has_media_change = True
+        if "video_path" in body:
+            new_vid = body["video_path"]
+            if new_vid != state.video_path:
+                state.video_path = new_vid
+                has_media_change = True
         if "time" in body and body["time"] is not None: state.last_known_time = float(body["time"])
 
         _sync_decklink_grade()
+
+        # If in paused or still hold mode and media changed or explicit refresh requested, re-render frame to SDI
+        if (state.is_paused or not state.ffmpeg_proc or has_media_change or body.get("refresh_frame")) and (state.still_path or state.video_path):
+            _send_single_frame_to_engine(state.last_known_time)
 
         return {"ok": True, "applied": True, "mode": "udp_live_ipc"}
 

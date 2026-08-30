@@ -1439,6 +1439,8 @@ function App() {
   const [selectedPreviewCard, setSelectedPreviewCard] = useState("")
   const [selectedPreviewClip, setSelectedPreviewClip] = useState("")
   const [previewStillModalClip, setPreviewStillModalClip] = useState(null)
+  const [deckLinkModalActive, setDeckLinkModalActive] = useState(false)
+  const [deckLinkModalLoading, setDeckLinkModalLoading] = useState(false)
   const [previewStillSplitActive, setPreviewStillSplitActive] = useState(true)
   const [previewStillActiveViews, setPreviewStillActiveViews] = useState(['lut1', 'log'])
   const [previewStillSplitPos, setPreviewStillSplitPos] = useState(50)
@@ -3168,6 +3170,93 @@ function App() {
       await showAlert("Preview Stills Error: " + (data.detail || "Unknown error"))
     }
   }
+
+  // ─── DeckLink SDI Hardware Output for Still Preview Modal ───
+  useEffect(() => {
+    if (!deckLinkModalActive || !previewStillModalClip) return;
+
+    const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
+    const logSrc = stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.still_path;
+    const lut1Src = stills.lut1;
+    const lut2Src = stills.lut2;
+
+    const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
+    const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));
+    const sortedViews = [...(validActive.length > 0 ? validActive : ['lut1'])].sort((a, b) => (orderMap[a] || 0) - (orderMap[b] || 0));
+    const primaryView = sortedViews[0] || 'lut1';
+
+    let activeStill = null;
+    if (primaryView === 'lut1') activeStill = lut1Src || logSrc || previewStillModalClip.still_path;
+    else if (primaryView === 'lut2') activeStill = lut2Src || logSrc || previewStillModalClip.still_path;
+    else activeStill = logSrc || lut1Src || previewStillModalClip.still_path;
+
+    if (!activeStill) return;
+
+    fetch('http://127.0.0.1:8000/api/decklink/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        still_path: activeStill,
+        video_path: null,
+        is_paused: true,
+        start_time: 0.0,
+        view_mode: primaryView === 'log' ? 'log' : 'lut1'
+      })
+    }).catch(e => console.warn('[DeckLink Modal] Sync error:', e));
+  }, [deckLinkModalActive, previewStillModalClip, previewStillActiveViews]);
+
+  useEffect(() => {
+    if (!previewStillModalClip && deckLinkModalActive) {
+      setDeckLinkModalActive(false);
+      fetch('http://127.0.0.1:8000/api/decklink/stop', { method: 'POST' }).catch(() => {});
+    }
+  }, [previewStillModalClip, deckLinkModalActive]);
+
+  const toggleDeckLinkModal = async () => {
+    if (deckLinkModalActive) {
+      setDeckLinkModalActive(false);
+      try {
+        await fetch('http://127.0.0.1:8000/api/decklink/stop', { method: 'POST' });
+      } catch (e) {}
+    } else {
+      setDeckLinkModalLoading(true);
+      try {
+        const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
+        const logSrc = stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.still_path;
+        const lut1Src = stills.lut1;
+        const lut2Src = stills.lut2;
+
+        const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
+        const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));
+        const sortedViews = [...(validActive.length > 0 ? validActive : ['lut1'])].sort((a, b) => (orderMap[a] || 0) - (orderMap[b] || 0));
+        const primaryView = sortedViews[0] || 'lut1';
+
+        let activeStill = null;
+        if (primaryView === 'lut1') activeStill = lut1Src || logSrc || previewStillModalClip.still_path;
+        else if (primaryView === 'lut2') activeStill = lut2Src || logSrc || previewStillModalClip.still_path;
+        else activeStill = logSrc || lut1Src || previewStillModalClip.still_path;
+
+        if (activeStill) {
+          await fetch('http://127.0.0.1:8000/api/decklink/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              still_path: activeStill,
+              video_path: null,
+              is_paused: true,
+              start_time: 0.0,
+              view_mode: primaryView === 'log' ? 'log' : 'lut1'
+            })
+          });
+          setDeckLinkModalActive(true);
+        }
+      } catch (e) {
+        console.warn('[DeckLink Modal] Failed to start DeckLink:', e);
+      } finally {
+        setDeckLinkModalLoading(false);
+      }
+    }
+  };
 
   const handleMetadataUpdate = async () => {
     if (!destDir) return
@@ -8141,6 +8230,32 @@ function App() {
             >
               ⛶ Fullscreen <span style={{ opacity: 0.7, fontSize: '0.75rem' }}>[F]</span>
             </button>
+
+            {systemEdition?.is_studio && (
+              <button
+                onClick={toggleDeckLinkModal}
+                disabled={deckLinkModalLoading}
+                title="Toggle Hardware SDI Output (Blackmagic DeckLink / UltraStudio)"
+                style={{
+                  padding: '0.4rem 0.9rem',
+                  fontSize: '0.85rem',
+                  fontWeight: 'bold',
+                  borderRadius: '4px',
+                  border: deckLinkModalActive ? '1px solid #10b981' : '1px solid #3f3f46',
+                  background: deckLinkModalActive ? '#065f46' : '#202024',
+                  color: deckLinkModalActive ? '#34d399' : 'var(--text-main)',
+                  cursor: 'pointer',
+                  marginLeft: '0.5rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                <span style={{ fontSize: '0.9rem' }}>🎬</span>
+                <span>{deckLinkModalActive ? 'DeckLink SDI (Live)' : 'DeckLink SDI'}</span>
+              </button>
+            )}
           </div>
 
           <button

@@ -2374,6 +2374,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
     
     for c in report_clips:
         c['stills'] = {}
+        c['abs_stills'] = {}
         stills_dict = {}
         # 1. Base preview stills (if any)
         if c.get("preview_still_paths") and isinstance(c["preview_still_paths"], dict):
@@ -2394,6 +2395,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 if resolved and os.path.exists(resolved):
                     rel_p = os.path.relpath(resolved, os.path.dirname(output_path)).replace("\\", "/")
                     c['stills'][k] = rel_p
+                    c['abs_stills'][k] = os.path.abspath(resolved)
                     
         # Fallback: if 'lut1' is still missing, try resolving any still_path
         if not c['stills'].get('lut1'):
@@ -2403,6 +2405,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                     if resolved and os.path.exists(resolved):
                         rel_p = os.path.relpath(resolved, os.path.dirname(output_path)).replace("\\", "/")
                         c['stills']['lut1'] = rel_p
+                        c['abs_stills']['lut1'] = os.path.abspath(resolved)
                         break
 
         # Fallback: if 'log' is still missing and ingest_still_path exists
@@ -2411,6 +2414,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             if resolved and os.path.exists(resolved):
                 rel_p = os.path.relpath(resolved, os.path.dirname(output_path)).replace("\\", "/")
                 c['stills']['log'] = rel_p
+                c['abs_stills']['log'] = os.path.abspath(resolved)
              
         if not c.get('lut1_name'):
             if c.get('lut_name'):
@@ -2428,6 +2432,10 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 
         if c.get("proxy_path") and os.path.exists(c["proxy_path"]):
              c['proxy_rel'] = os.path.relpath(c['proxy_path'], os.path.dirname(output_path)).replace("\\", "/")
+             c['abs_proxy_path'] = os.path.abspath(c["proxy_path"])
+        elif c.get("ingested_proxy_path") and os.path.exists(c["ingested_proxy_path"]):
+             c['proxy_rel'] = os.path.relpath(c['ingested_proxy_path'], os.path.dirname(output_path)).replace("\\", "/")
+             c['abs_proxy_path'] = os.path.abspath(c["ingested_proxy_path"])
         c['display_name'] = resolve_clip_display_name(c)
                     
     clips_json = json.dumps(report_clips)
@@ -2865,6 +2873,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 
                 <button class="view-btn" id="btn-play-proxy" data-view="proxy" style="color: var(--accent-gold); margin-left: 4px; display: none;">▶ Play Proxy</button>
                 <button class="view-btn" id="btn-fullscreen" style="background: #202024; border: 1px solid var(--border-color); color: var(--text-main); font-weight: bold; margin-left: 4px;">⛶ Fullscreen</button>
+                <button class="view-btn" id="btn-decklink" title="Toggle Hardware SDI Output (Blackmagic DeckLink / UltraStudio)" style="background: #202024; border: 1px solid var(--border-color); color: var(--text-main); font-weight: bold; margin-left: 4px; display: none; align-items: center; gap: 4px;">🎬 DeckLink SDI</button>
             </div>
             
             <img id="img-log" class="image-layer" src="" alt="Log">
@@ -2953,9 +2962,91 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         const isCleanMode = new URLSearchParams(window.location.search).get('clean') === '1';
         
         const viewControls = document.getElementById('view-controls');
-        const viewBtns = document.querySelectorAll('.view-btn:not(#btn-fullscreen)');
+        const viewBtns = document.querySelectorAll('.view-btn:not(#btn-fullscreen):not(#btn-decklink)');
         const btnFullscreen = document.getElementById('btn-fullscreen');
+        const btnDecklink = document.getElementById('btn-decklink');
         let externalWindow = null;
+
+        const API_BASE = (window.location.origin.includes(':8000') || window.location.origin.includes(':5173')) ? window.location.origin.replace(':5173', ':8000') : 'http://127.0.0.1:8000';
+        let isStudioEdition = false;
+        let isDeckLinkActive = false;
+
+        // Auto-detect Studio Edition to show DeckLink button
+        fetch(API_BASE + '/api/system/edition')
+            .then(r => r.json())
+            .then(data => {
+                if (data && data.is_studio) {
+                    isStudioEdition = true;
+                    if (btnDecklink) btnDecklink.style.display = 'inline-flex';
+                }
+            })
+            .catch(() => {});
+
+        function syncDeckLink() {
+            if (!isDeckLinkActive || !currentClip) return;
+            
+            if (activeViews.includes('proxy')) {
+                const vidPath = currentClip.abs_proxy_path || currentClip.proxy_path || currentClip.ingested_proxy_path;
+                if (!vidPath) return;
+                const currentTime = videoProxy ? (videoProxy.currentTime || 0) : 0;
+                fetch(API_BASE + '/api/decklink/start', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        video_path: vidPath,
+                        start_time: currentTime,
+                        is_paused: videoProxy ? videoProxy.paused : true,
+                        view_mode: 'lut1'
+                    })
+                }).catch(e => console.warn('[DeckLink] Start proxy error:', e));
+            } else {
+                let stillPath = null;
+                const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
+                const sortedViews = [...activeViews].sort((a, b) => (orderMap[a] || 99) - (orderMap[b] || 99));
+                const primaryView = sortedViews[0] || 'lut1';
+                
+                if (currentClip.abs_stills && currentClip.abs_stills[primaryView]) {
+                    stillPath = currentClip.abs_stills[primaryView];
+                } else if (currentClip.stills && currentClip.stills[primaryView]) {
+                    stillPath = currentClip.stills[primaryView];
+                } else if (currentClip.abs_stills) {
+                    stillPath = currentClip.abs_stills.lut1 || currentClip.abs_stills.log || currentClip.abs_stills.lut2;
+                }
+                
+                if (!stillPath) return;
+                
+                fetch(API_BASE + '/api/decklink/start', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        still_path: stillPath,
+                        video_path: null,
+                        is_paused: true,
+                        start_time: 0.0,
+                        view_mode: primaryView === 'log' ? 'log' : 'lut1'
+                    })
+                }).catch(e => console.warn('[DeckLink] Still output error:', e));
+            }
+        }
+
+        if (btnDecklink) {
+            btnDecklink.onclick = () => {
+                isDeckLinkActive = !isDeckLinkActive;
+                if (isDeckLinkActive) {
+                    btnDecklink.style.background = '#065f46';
+                    btnDecklink.style.borderColor = '#10b981';
+                    btnDecklink.style.color = '#34d399';
+                    btnDecklink.innerHTML = '🎬 DeckLink SDI (Live)';
+                    syncDeckLink();
+                } else {
+                    btnDecklink.style.background = '#202024';
+                    btnDecklink.style.borderColor = 'var(--border-color)';
+                    btnDecklink.style.color = 'var(--text-main)';
+                    btnDecklink.innerHTML = '🎬 DeckLink SDI';
+                    fetch(API_BASE + '/api/decklink/stop', { method: 'POST' }).catch(() => {});
+                }
+            };
+        }
         
         if (isCleanMode) {
             document.querySelector('.header').style.display = 'none';
@@ -3277,7 +3368,46 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             }
             
             syncExternal();
+            syncDeckLink();
         }
+        
+        if (videoProxy) {
+            videoProxy.addEventListener('play', () => {
+                if (!isDeckLinkActive || !currentClip) return;
+                const vidPath = currentClip.abs_proxy_path || currentClip.proxy_path || currentClip.ingested_proxy_path;
+                if (vidPath) {
+                    fetch(API_BASE + '/api/decklink/play', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ video_path: vidPath, time: videoProxy.currentTime })
+                    }).catch(() => {});
+                }
+            });
+
+            videoProxy.addEventListener('pause', () => {
+                if (!isDeckLinkActive) return;
+                fetch(API_BASE + '/api/decklink/pause', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ time: videoProxy.currentTime })
+                }).catch(() => {});
+            });
+
+            videoProxy.addEventListener('seeked', () => {
+                if (!isDeckLinkActive) return;
+                fetch(API_BASE + '/api/decklink/seek', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ time: videoProxy.currentTime })
+                }).catch(() => {});
+            });
+        }
+
+        window.addEventListener('beforeunload', () => {
+            if (isDeckLinkActive) {
+                navigator.sendBeacon ? navigator.sendBeacon(API_BASE + '/api/decklink/stop') : fetch(API_BASE + '/api/decklink/stop', { method: 'POST', keepalive: true }).catch(() => {});
+            }
+        });
         
         // Window resize handler to keep split screen aligned
         window.addEventListener('resize', () => {
