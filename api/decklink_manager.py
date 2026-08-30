@@ -315,27 +315,28 @@ def _sanitize_lut_for_ffmpeg(lut_path: str) -> str:
         return lut_path
 
 def get_engine_binary() -> str:
+    bin_name = "decklink_output_engine.exe" if sys.platform == "win32" else "decklink_output_engine"
     if hasattr(sys, '_MEIPASS'):
-        cand = os.path.join(sys._MEIPASS, "native", "decklink", "decklink_output_engine")
+        cand = os.path.join(sys._MEIPASS, "native", "decklink", bin_name)
         if os.path.exists(cand):
             return cand
 
     exe_dir = os.path.dirname(sys.executable)
     for sub in [
-        os.path.join(exe_dir, "native", "decklink", "decklink_output_engine"),
-        os.path.join(exe_dir, "..", "Resources", "native", "decklink", "decklink_output_engine"),
-        os.path.join(exe_dir, "..", "native", "decklink", "decklink_output_engine")
+        os.path.join(exe_dir, "native", "decklink", bin_name),
+        os.path.join(exe_dir, "..", "Resources", "native", "decklink", bin_name),
+        os.path.join(exe_dir, "..", "native", "decklink", bin_name)
     ]:
         if os.path.exists(sub):
             return os.path.abspath(sub)
 
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    cand_dev = os.path.join(base_dir, "native", "decklink", "decklink_output_engine")
+    cand_dev = os.path.join(base_dir, "native", "decklink", bin_name)
     if os.path.exists(cand_dev):
         return cand_dev
 
     native_dir = os.path.join(base_dir, "native", "decklink")
-    if os.path.exists(native_dir) and os.path.exists(os.path.join(native_dir, "Makefile")):
+    if os.path.exists(native_dir) and os.path.exists(os.path.join(native_dir, "Makefile")) and sys.platform != "win32":
         try:
             subprocess.run(["make", "-C", native_dir], capture_output=True, check=True)
             if os.path.exists(cand_dev):
@@ -382,6 +383,14 @@ def _display_mode_to_fps(mode: str) -> str:
         "1080i50": "25",
         "1080i5994": "30000/1001",
         "1080i60": "30",
+        "2160p2398": "24000/1001",
+        "2160p24": "24",
+        "2160p25": "25",
+        "2160p2997": "30000/1001",
+        "2160p30": "30",
+        "2160p50": "50",
+        "2160p5994": "60000/1001",
+        "2160p60": "60",
     }
     return mapping.get(mode, "25")
 
@@ -396,7 +405,7 @@ def _display_mode_to_fps_float(mode: str) -> float:
 def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequest, single_frame: bool = False) -> list:
     """
     Bangun command FFmpeg decoupled: pure video decoder outputting clean uncompressed
-    1920x1080 BGRA frames ke stdout. Seluruh color grading (CDL, LUT, Exposure, Assists)
+    1920x1080 BGRA frames. Seluruh color grading (CDL, LUT, Exposure, Assists)
     dieksekusi secara real-time in-memory oleh C++ engine via SIMD/multithreading.
     """
     fps = _display_mode_to_fps(display_mode)
@@ -411,11 +420,14 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     if not single_frame:
         if req.loop:
             cmd += ["-stream_loop", "-1"]
-        # Do NOT use -re: C++ 8-slot FIFO ring buffer and DeckLink hardware VSYNC clock pace the stream perfectly at 25.000 fps without starvation!
 
-    # Hardware acceleration di macOS (VideoToolbox)
+    # Hardware acceleration per platform
     if sys.platform == "darwin":
         cmd += ["-hwaccel", "videotoolbox"]
+    elif sys.platform == "win32":
+        cmd += ["-hwaccel", "d3d11va"]
+    elif sys.platform.startswith("linux"):
+        cmd += ["-hwaccel", "vaapi"]
 
     cmd += ["-i", video_path]
 
@@ -436,12 +448,13 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     if not single_frame:
         cmd += ["-fps_mode", "cfr"]
 
-    # Output: BGRA raw via Unix Domain Socket
+    # Output: BGRA raw via Unix Domain Socket (macOS/Linux) or Local Loopback
+    socket_target = "unix:///tmp/loaderflow_decklink.sock" if sys.platform != "win32" else "tcp://127.0.0.1:9098"
     cmd += [
         "-f", "rawvideo",
         "-pix_fmt", "bgra",
         "-an",           # no audio
-        "unix:///tmp/loaderflow_decklink.sock"
+        socket_target
     ]
     return cmd
 
