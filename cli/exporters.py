@@ -2588,6 +2588,31 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             border-color: var(--accent-gold);
             background: transparent;
         }
+        .split-preset-btn {
+            background: #202024;
+            border: 1px solid var(--border-color);
+            color: var(--text-muted);
+            padding: 2px 7px;
+            font-size: 11px;
+            font-weight: 700;
+            border-radius: 3px;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 32px;
+        }
+        .split-preset-btn:hover {
+            background: #27272a;
+            color: var(--text-main);
+            border-color: #52525b;
+        }
+        .split-preset-btn.active {
+            background: var(--accent-gold);
+            color: var(--bg-dark);
+            border-color: var(--accent-gold);
+        }
         
         .image-container {
             width: 100%;
@@ -2870,10 +2895,10 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 <button class="view-btn" data-view="lut2">LUT 2</button>
                 
                 <button class="view-btn" data-view="split" style="margin-left: 4px;">Compare (Split)</button>
-                <div id="split-presets" style="display: none; align-items: center; gap: 3px; margin-left: 2px;">
-                    <button class="view-btn" style="padding: 2px 6px; font-size: 11px; min-width: 32px;" onclick="setSplitPreset(25)" title="25% Split Point">25%</button>
-                    <button class="view-btn" style="padding: 2px 6px; font-size: 11px; min-width: 32px;" onclick="setSplitPreset(50)" title="50% Center Split Point">50%</button>
-                    <button class="view-btn" style="padding: 2px 6px; font-size: 11px; min-width: 32px;" onclick="setSplitPreset(75)" title="75% Split Point">75%</button>
+                <div id="split-presets" style="display: none; align-items: center; gap: 3px; margin-left: 3px;">
+                    <button type="button" class="split-preset-btn" data-pct="25" onclick="window.setSplitPreset(25)" title="25% Split Point">25%</button>
+                    <button type="button" class="split-preset-btn active" data-pct="50" onclick="window.setSplitPreset(50)" title="50% Center Split Point">50%</button>
+                    <button type="button" class="split-preset-btn" data-pct="75" onclick="window.setSplitPreset(75)" title="75% Split Point">75%</button>
                 </div>
                 
                 <button class="view-btn" id="btn-play-proxy" data-view="proxy" style="color: var(--accent-gold); margin-left: 4px; display: none;">▶ Play Proxy</button>
@@ -3725,12 +3750,20 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         function setSplitPreset(pct) {
             sliderHandle.style.left = `${pct}%`;
             splitOverlay.style.width = `${pct}%`;
-            if (activeViews.length === 2) {
+            if (activeViews.length === 2 && imgContainer) {
                 splitFg.style.width = imgContainer.clientWidth + 'px';
             }
+            document.querySelectorAll('.split-preset-btn').forEach(btn => {
+                if (parseInt(btn.dataset.pct, 10) === pct) {
+                    btn.classList.add('active');
+                } else {
+                    btn.classList.remove('active');
+                }
+            });
             syncExternal();
             syncDeckLink(pct);
         }
+        window.setSplitPreset = setSplitPreset;
 
         function handleSplitClickOrDrag(e) {
             const rect = imgContainer.getBoundingClientRect();
@@ -3741,13 +3774,20 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             
             let x = clientX - rect.left;
             x = Math.max(0, Math.min(x, rect.width));
-            const percentage = (x / rect.width) * 100;
+            const percentage = Math.round((x / rect.width) * 100);
             
             sliderHandle.style.left = `${percentage}%`;
             splitOverlay.style.width = `${percentage}%`;
-            if (activeViews.length === 2) {
+            if (activeViews.length === 2 && imgContainer) {
                 splitFg.style.width = imgContainer.clientWidth + 'px';
             }
+            document.querySelectorAll('.split-preset-btn').forEach(btn => {
+                if (parseInt(btn.dataset.pct, 10) === percentage) {
+                    btn.classList.add('active');
+                } else {
+                    btn.classList.remove('active');
+                }
+            });
             syncExternal();
             return percentage;
         }
@@ -3755,7 +3795,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         // Direct click or tap anywhere on image container to jump split divider point
         imgContainer.addEventListener('click', (e) => {
             if (activeViews.length === 2 && splitModeActive) {
-                if (e.target.closest('.view-controls') || e.target.closest('.view-btn') || e.target.closest('#split-presets')) return;
+                if (e.target.closest('.view-controls') || e.target.closest('.view-btn') || e.target.closest('#split-presets') || e.target.closest('.split-preset-btn')) return;
                 const pct = handleSplitClickOrDrag(e);
                 syncDeckLink(pct);
             }

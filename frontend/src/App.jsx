@@ -8271,7 +8271,11 @@ function App() {
                       {[25, 50, 75].map(pct => (
                         <button
                           key={pct}
-                          onClick={() => setPreviewStillSplitPos(pct)}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setPreviewStillSplitPos(pct);
+                          }}
                           title={`Set split point to ${pct}%`}
                           style={{
                             padding: '0.3rem 0.55rem',
