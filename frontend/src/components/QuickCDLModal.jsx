@@ -61,31 +61,68 @@ function formatDuration(seconds) {
 
 function parseClipFps(c) {
   if (!c) return 24;
-  const raw = c.fps ?? c.fps_str ?? c.framerate ?? 24;
+  const raw = c.fps ?? c.fps_str ?? c.framerate ?? c.frame_rate ?? c.video_fps ?? 24;
   if (typeof raw === 'number' && !isNaN(raw) && raw > 0) return raw;
   if (typeof raw === 'string') {
-    if (raw.includes('/')) {
-      const parts = raw.split('/');
+    const clean = raw.replace(/[^\d./]/g, '').trim();
+    if (clean.includes('/')) {
+      const parts = clean.split('/');
       const num = parseFloat(parts[0]);
       const den = parseFloat(parts[1]);
       if (num && den && den !== 0) return num / den;
     }
-    const parsed = parseFloat(raw);
+    const parsed = parseFloat(clean);
     if (!isNaN(parsed) && parsed > 0) return parsed;
   }
   return 24;
 }
 
 function formatDisplayFps(fps) {
-  if (Math.abs(fps - 23.976) < 0.05 || Math.abs(fps - 23.98) < 0.05) return '23.98 fps';
-  if (Math.abs(fps - 24.0) < 0.05) return '24 fps';
-  if (Math.abs(fps - 25.0) < 0.05) return '25 fps';
-  if (Math.abs(fps - 29.97) < 0.05) return '29.97 fps';
-  if (Math.abs(fps - 30.0) < 0.05) return '30 fps';
-  if (Math.abs(fps - 50.0) < 0.05) return '50 fps';
-  if (Math.abs(fps - 59.94) < 0.05) return '59.94 fps';
-  if (Math.abs(fps - 60.0) < 0.05) return '60 fps';
+  if (!fps || isNaN(fps)) return '24 fps';
+  if (Math.abs(fps - 23.976023976) < 0.03 || Math.abs(fps - 23.976) < 0.03 || Math.abs(fps - 23.98) < 0.03) return '23.98 fps';
+  if (Math.abs(fps - 24.0) < 0.03) return '24 fps';
+  if (Math.abs(fps - 25.0) < 0.03) return '25 fps';
+  if (Math.abs(fps - 29.97002997) < 0.03 || Math.abs(fps - 29.97) < 0.03) return '29.97 fps';
+  if (Math.abs(fps - 30.0) < 0.03) return '30 fps';
+  if (Math.abs(fps - 50.0) < 0.03) return '50 fps';
+  if (Math.abs(fps - 59.94005994) < 0.03 || Math.abs(fps - 59.94) < 0.03) return '59.94 fps';
+  if (Math.abs(fps - 60.0) < 0.03) return '60 fps';
   return `${fps.toFixed(2)} fps`;
+}
+
+function getBestDeckLinkMode(fps) {
+  if (!fps || isNaN(fps)) return '1080p25';
+  if (Math.abs(fps - 23.976023976) < 0.03 || Math.abs(fps - 23.976) < 0.03 || Math.abs(fps - 23.98) < 0.03) {
+    return '1080p2398';
+  }
+  if (Math.abs(fps - 24.0) < 0.03) {
+    return '1080p24';
+  }
+  if (Math.abs(fps - 25.0) < 0.03) {
+    return '1080p25';
+  }
+  if (Math.abs(fps - 29.97002997) < 0.03 || Math.abs(fps - 29.97) < 0.03) {
+    return '1080p2997';
+  }
+  if (Math.abs(fps - 30.0) < 0.03) {
+    return '1080p30';
+  }
+  if (Math.abs(fps - 50.0) < 0.03) {
+    return '1080p50';
+  }
+  if (Math.abs(fps - 59.94005994) < 0.03 || Math.abs(fps - 59.94) < 0.03) {
+    return '1080p5994';
+  }
+  if (Math.abs(fps - 60.0) < 0.03) {
+    return '1080p60';
+  }
+  if (fps > 55) return '1080p5994';
+  if (fps > 45) return '1080p50';
+  if (fps > 27 && fps < 30.5) return '1080p2997';
+  if (fps > 24.5 && fps < 26) return '1080p25';
+  if (fps >= 23.5 && fps <= 24.5) return '1080p24';
+  if (fps < 24) return '1080p2398';
+  return '1080p25';
 }
 
 // ─── 3D LUT (.cube) Parser & Texture Atlas Generator ───
@@ -1484,24 +1521,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   useEffect(() => {
     const fps = parseClipFps(clip);
     if (!fps) return;
-
-    if (Math.abs(fps - 23.976) < 0.05 || Math.abs(fps - 23.98) < 0.05) {
-      setSelectedDeckLinkMode('1080p2398');
-    } else if (Math.abs(fps - 24.0) < 0.05) {
-      setSelectedDeckLinkMode('1080p24');
-    } else if (Math.abs(fps - 25.0) < 0.05) {
-      setSelectedDeckLinkMode('1080p25');
-    } else if (Math.abs(fps - 29.97) < 0.05) {
-      setSelectedDeckLinkMode('1080p2997');
-    } else if (Math.abs(fps - 30.0) < 0.05) {
-      setSelectedDeckLinkMode('1080p30');
-    } else if (Math.abs(fps - 50.0) < 0.05) {
-      setSelectedDeckLinkMode('1080p50');
-    } else if (Math.abs(fps - 59.94) < 0.05) {
-      setSelectedDeckLinkMode('1080p5994');
-    } else if (Math.abs(fps - 60.0) < 0.05) {
-      setSelectedDeckLinkMode('1080p60');
-    }
+    const bestMode = getBestDeckLinkMode(fps);
+    setSelectedDeckLinkMode(bestMode);
   }, [clip]);
 
   // Maintain persistent low-latency WebSocket connection for DeckLink SDI stream
@@ -1932,26 +1953,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setLogFormat('sony_slog3');
     }
 
-    // Auto-detect DeckLink SDI Hardware Clock / Framerate from clip metadata
-    const rawFps = clip.fps || clip.framerate || clip.frame_rate;
-    if (rawFps) {
-      let numFps = typeof rawFps === 'number' ? rawFps : parseFloat(rawFps);
-      if (typeof rawFps === 'string' && rawFps.includes('/')) {
-        const parts = rawFps.split('/');
-        if (parts.length === 2 && parseFloat(parts[1]) !== 0) {
-          numFps = parseFloat(parts[0]) / parseFloat(parts[1]);
-        }
-      }
-      if (!isNaN(numFps)) {
-        if (Math.abs(numFps - 23.976) < 0.08 || Math.abs(numFps - 23.98) < 0.08) setSelectedDeckLinkMode('1080p2398');
-        else if (Math.abs(numFps - 24.0) < 0.08) setSelectedDeckLinkMode('1080p24');
-        else if (Math.abs(numFps - 25.0) < 0.08) setSelectedDeckLinkMode('1080p25');
-        else if (Math.abs(numFps - 29.97) < 0.08) setSelectedDeckLinkMode('1080p2997');
-        else if (Math.abs(numFps - 30.0) < 0.08) setSelectedDeckLinkMode('1080p30');
-        else if (Math.abs(numFps - 50.0) < 0.08) setSelectedDeckLinkMode('1080p50');
-        else if (Math.abs(numFps - 59.94) < 0.08) setSelectedDeckLinkMode('1080p5994');
-        else if (Math.abs(numFps - 60.0) < 0.08) setSelectedDeckLinkMode('1080p60');
-      }
+    const detectedFps = parseClipFps(clip);
+    if (detectedFps) {
+      setSelectedDeckLinkMode(getBestDeckLinkMode(detectedFps));
     }
 
     if (destDir) {
