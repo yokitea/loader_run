@@ -340,87 +340,25 @@ static inline void GetFalseColorRGB(float ev, float& r, float& g, float& b) {
     else if (ev >= -0.5f) { r = 0.200f; g = 0.800f; b = 0.200f; } // 18% Middle Gray Green (-0.5 to +0.5 EV)
     else if (ev >= -1.5f) { r = 0.200f; g = 0.700f; b = 0.900f; } // Lower Mid Light Cyan (-1.5 to -0.5 EV)
     else if (ev >= -3.0f) { r = 0.100f; g = 0.300f; b = 0.800f; } // Shadow Blue / Aspal (-3.0 to -1.5 EV)
-    else if (ev >= -5.0f) { r = 0.400f; g = 0.100f; b = 0.500f; } // Deep Shadow Purple (-5.0 to -3.0 EV)
     else                  { r = 0.000f; g = 0.000f; b = 0.000f; } // Clip Black (below -5.0 EV)
 }
 
 static inline uint8_t ClampToByte(float v) {
-    int iv = (int)(v * 255.0f + 0.5f);
-    return (uint8_t)(std::max(0, std::min(255, iv)));
+    float scaled = v * 255.0f + 0.5f;
+    if (scaled <= 0.0f) return 0;
+    if (scaled >= 255.0f) return 255;
+    return (uint8_t)scaled;
 }
 
-// ─── Parallel Worker Thread Pool for Image Processing ─────────────────────
+// ─── Precomputed 1D Primary Tables for ASC CDL / Exposure / WB / Gamma ───────
 
-class ImageWorkerPool {
-public:
-    ImageWorkerPool(size_t threads = 8) : stop_(false) {
-        for (size_t i = 0; i < threads; ++i) {
-            workers_.emplace_back([this]() {
-                while (true) {
-                    std::function<void()> task;
-                    {
-                        std::unique_lock<std::mutex> lock(queue_mutex_);
-                        cv_.wait(lock, [this]() { return stop_ || !tasks_.empty(); });
-                        if (stop_ && tasks_.empty()) return;
-                        task = std::move(tasks_.front());
-                        tasks_.pop();
-                    }
-                    task();
-                    {
-                        std::unique_lock<std::mutex> lock(queue_mutex_);
-                        active_tasks_--;
-                        if (active_tasks_ == 0 && tasks_.empty()) {
-                            done_cv_.notify_all();
-                        }
-                    }
-                }
-            });
-        }
-    }
-
-    void Enqueue(std::function<void()> task) {
-        {
-            std::unique_lock<std::mutex> lock(queue_mutex_);
-            tasks_.push(std::move(task));
-            active_tasks_++;
-        }
-        cv_.notify_one();
-    }
-
-    void WaitForAll() {
-        std::unique_lock<std::mutex> lock(queue_mutex_);
-        done_cv_.wait(lock, [this]() { return active_tasks_ == 0 && tasks_.empty(); });
-    }
-
-    ~ImageWorkerPool() {
-        {
-            std::unique_lock<std::mutex> lock(queue_mutex_);
-            stop_ = true;
-        }
-        cv_.notify_all();
-        for (std::thread& worker : workers_) {
-            if (worker.joinable()) worker.join();
-        }
-    }
-
-private:
-    std::vector<std::thread> workers_;
-    std::queue<std::function<void()>> tasks_;
-    std::mutex queue_mutex_;
-    std::condition_variable cv_;
-    std::condition_variable done_cv_;
-    std::atomic<size_t> active_tasks_{0};
-    bool stop_;
+struct PrimaryLookupTables {
+    float r[256];
+    float g[256];
+    float b[256];
 };
 
-// ─── Core High-Performance Image Processing Kernel ─────────────────────────
-
-static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict dst,
-                              int width, int start_y, int end_y, int height, bool noFlip,
-                              const ColorParams& params, const LUTCube* lut) {
-    const size_t rowBytes = width * 4;
-
-    // Precalculate common multipliers
+static inline void BuildPrimaryTables(const ColorParams& params, PrimaryLookupTables& luts) {
     float exp_mult = std::pow(2.0f, params.exposure);
     float gain_r = std::max(0.0f, 1.0f + params.temperature * 0.4f + params.tint * 0.2f);
     float gain_g = std::max(0.0f, 1.0f - params.tint * 0.4f);
@@ -438,9 +376,123 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
     float pow_r = params.power[0];
     float pow_g = params.power[1];
     float pow_b = params.power[2];
-    bool has_power = (std::abs(pow_r - 1.0f) > 0.001f || std::abs(pow_g - 1.0f) > 0.001f || std::abs(pow_b - 1.0f) > 0.001f);
+
+    for (int i = 0; i < 256; ++i) {
+        float in_val = (float)i * (1.0f / 255.0f);
+
+        // R
+        float r = std::max(0.0f, in_val * final_sr + final_or);
+        if (pow_r != 1.0f && r > 0.0f) r = std::pow(r, pow_r);
+        luts.r[i] = r;
+
+        // G
+        float g = std::max(0.0f, in_val * final_sg + final_og);
+        if (pow_g != 1.0f && g > 0.0f) g = std::pow(g, pow_g);
+        luts.g[i] = g;
+
+        // B
+        float b = std::max(0.0f, in_val * final_sb + final_ob);
+        if (pow_b != 1.0f && b > 0.0f) b = std::pow(b, pow_b);
+        luts.b[i] = b;
+    }
+}
+
+// ─── Parallel Generation-Barrier Worker Pool for Image Processing ────────────
+
+class FrameThreadPool {
+public:
+    explicit FrameThreadPool(size_t numThreads = 0) {
+        if (numThreads == 0) {
+            numThreads = std::thread::hardware_concurrency();
+            if (numThreads < 4) numThreads = 4;
+            if (numThreads > 16) numThreads = 16;
+        }
+        num_threads_ = numThreads;
+        stop_ = false;
+        generation_ = 0;
+        completed_ = 0;
+
+        for (size_t i = 0; i < num_threads_; ++i) {
+            workers_.emplace_back([this, i]() {
+                uint64_t my_gen = 0;
+                while (true) {
+                    {
+                        std::unique_lock<std::mutex> lock(mutex_);
+                        cv_start_.wait(lock, [this, my_gen]() {
+                            return stop_ || (generation_ > my_gen);
+                        });
+                        if (stop_) return;
+                        my_gen = generation_;
+                    }
+
+                    if (task_fn_) {
+                        task_fn_(i, num_threads_);
+                    }
+
+                    if (++completed_ == num_threads_) {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        cv_done_.notify_one();
+                    }
+                }
+            });
+        }
+    }
+
+    ~FrameThreadPool() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+        }
+        cv_start_.notify_all();
+        for (std::thread& w : workers_) {
+            if (w.joinable()) w.join();
+        }
+    }
+
+    void RunParallel(std::function<void(size_t, size_t)> fn) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            task_fn_ = fn;
+            completed_ = 0;
+            generation_++;
+        }
+        cv_start_.notify_all();
+
+        std::unique_lock<std::mutex> lock(mutex_);
+        cv_done_.wait(lock, [this]() { return completed_ == num_threads_; });
+    }
+
+    size_t GetNumThreads() const { return num_threads_; }
+
+private:
+    size_t num_threads_;
+    std::vector<std::thread> workers_;
+    std::mutex mutex_;
+    std::condition_variable cv_start_;
+    std::condition_variable cv_done_;
+    std::function<void(size_t, size_t)> task_fn_;
+    std::atomic<size_t> completed_{0};
+    uint64_t generation_{0};
+    bool stop_{false};
+};
+
+// ─── Core High-Performance Vectorized Image Processing Kernel ────────────────
+
+static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict dst,
+                              int width, int start_y, int end_y, int height, bool noFlip,
+                              const ColorParams& params, const PrimaryLookupTables& luts,
+                              const float* __restrict lut_data, int lut_size) {
+    const size_t rowBytes = width * 4;
+
     bool has_sat = (std::abs(params.saturation - 1.0f) > 0.001f);
-    bool has_lut = (lut && lut->size > 0 && params.lut_mix > 0.0f);
+    bool has_lut = (lut_data && lut_size > 1 && params.lut_mix > 0.0f);
+    const float lut_max_idx = (float)(lut_size - 1);
+    const int stride_g = lut_size * 3;
+    const int stride_b = lut_size * lut_size * 3;
+
+    bool has_hl_sh = (params.shadows != 0.0f || params.highlights != 0.0f);
+    float shadow_gain = params.shadows * 0.2f;
+    float highlight_gain = params.highlights * 0.2f;
 
     bool is_log = (params.view_mode == "log");
     bool is_bypass = params.bypass;
@@ -457,48 +509,41 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
         for (int x = 0; x < width; ++x) {
             int off = x * 4;
             // Native input is BGRA
-            float b_in = (float)sRow[off + 0] / 255.0f;
-            float g_in = (float)sRow[off + 1] / 255.0f;
-            float r_in = (float)sRow[off + 2] / 255.0f;
+            uint8_t b_raw = sRow[off + 0];
+            uint8_t g_raw = sRow[off + 1];
+            uint8_t r_raw = sRow[off + 2];
 
             if (is_log) {
                 // Pure flat log (untouched)
-                dRow[off + 0] = sRow[off + 0];
-                dRow[off + 1] = sRow[off + 1];
-                dRow[off + 2] = sRow[off + 2];
+                dRow[off + 0] = b_raw;
+                dRow[off + 1] = g_raw;
+                dRow[off + 2] = r_raw;
                 dRow[off + 3] = 255;
                 continue;
             }
 
-            float r = r_in, g = g_in, b = b_in;
+            float r, g, b;
 
-            if (!is_bypass) {
-                // 1. Slope & Offset (Exposure + WB + Contrast + CDL)
-                r = std::max(0.0f, r * final_sr + final_or);
-                g = std::max(0.0f, g * final_sg + final_og);
-                b = std::max(0.0f, b * final_sb + final_ob);
-
-                // 2. Power (Gamma)
-                if (has_power) {
-                    if (pow_r != 1.0f && r > 0.0f) r = std::pow(r, pow_r);
-                    if (pow_g != 1.0f && g > 0.0f) g = std::pow(g, pow_g);
-                    if (pow_b != 1.0f && b > 0.0f) b = std::pow(b, pow_b);
-                }
+            if (is_bypass) {
+                r = (float)r_raw * (1.0f / 255.0f);
+                g = (float)g_raw * (1.0f / 255.0f);
+                b = (float)b_raw * (1.0f / 255.0f);
+            } else {
+                // 1 & 2. 1D Precomputed ASC CDL Primary (Exposure, WB, Contrast, Pivot, Slope, Offset, Power)
+                r = luts.r[r_raw];
+                g = luts.g[g_raw];
+                b = luts.b[b_raw];
 
                 // 3. Highlights & Shadows Recovery
-                if (params.shadows != 0.0f || params.highlights != 0.0f) {
-                    float avgLuma = (r + g + b) / 3.0f;
-                    if (params.shadows != 0.0f) {
-                        float sMask = std::max(0.0f, 1.0f - (avgLuma / 0.4f));
-                        r += params.shadows * 0.2f * sMask;
-                        g += params.shadows * 0.2f * sMask;
-                        b += params.shadows * 0.2f * sMask;
+                if (has_hl_sh) {
+                    float avgLuma = (r + g + b) * 0.33333333f;
+                    if (params.shadows != 0.0f && avgLuma < 0.4f) {
+                        float sMask = (1.0f - avgLuma * 2.5f) * shadow_gain;
+                        r += sMask; g += sMask; b += sMask;
                     }
-                    if (params.highlights != 0.0f) {
-                        float hMask = std::max(0.0f, (avgLuma - 0.6f) / 0.4f);
-                        r += params.highlights * 0.2f * hMask;
-                        g += params.highlights * 0.2f * hMask;
-                        b += params.highlights * 0.2f * hMask;
+                    if (params.highlights != 0.0f && avgLuma > 0.6f) {
+                        float hMask = (avgLuma - 0.6f) * 2.5f * highlight_gain;
+                        r += hMask; g += hMask; b += hMask;
                     }
                     r = std::max(0.0f, std::min(1.0f, r));
                     g = std::max(0.0f, std::min(1.0f, g));
@@ -513,24 +558,81 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                     b = std::max(0.0f, std::min(1.0f, luma + params.saturation * (b - luma)));
                 }
 
-                // 5. Apply 3D LUT if loaded (unless in pure False Color)
+                // 5. Direct Contiguous Vectorized 3D LUT Sampling (unless in False Color)
                 if (has_lut && !is_false_color) {
-                    float lut_r = r, lut_g = g, lut_b = b;
-                    lut->sample(r, g, b, lut_r, lut_g, lut_b);
+                    float rf = std::max(0.0f, std::min(1.0f, r)) * lut_max_idx;
+                    float gf = std::max(0.0f, std::min(1.0f, g)) * lut_max_idx;
+                    float bf = std::max(0.0f, std::min(1.0f, b)) * lut_max_idx;
+
+                    int r0 = (int)rf;
+                    int g0 = (int)gf;
+                    int b0 = (int)bf;
+                    int r1 = (r0 < lut_size - 1) ? r0 + 1 : r0;
+                    int g1 = (g0 < lut_size - 1) ? g0 + 1 : g0;
+                    int b1 = (b0 < lut_size - 1) ? b0 + 1 : b0;
+
+                    float dr = rf - (float)r0;
+                    float dg = gf - (float)g0;
+                    float db = bf - (float)b0;
+
+                    int r0_3 = r0 * 3;
+                    int r1_3 = r1 * 3;
+                    int i00 = g0 * stride_g + b0 * stride_b;
+                    int i10 = g1 * stride_g + b0 * stride_b;
+                    int i01 = g0 * stride_g + b1 * stride_b;
+                    int i11 = g1 * stride_g + b1 * stride_b;
+
+                    const float* p000 = lut_data + i00 + r0_3;
+                    const float* p100 = lut_data + i00 + r1_3;
+                    const float* p010 = lut_data + i10 + r0_3;
+                    const float* p110 = lut_data + i10 + r1_3;
+                    const float* p001 = lut_data + i01 + r0_3;
+                    const float* p101 = lut_data + i01 + r1_3;
+                    const float* p011 = lut_data + i11 + r0_3;
+                    const float* p111 = lut_data + i11 + r1_3;
+
+                    float c00_r = p000[0] + dr * (p100[0] - p000[0]);
+                    float c00_g = p000[1] + dr * (p100[1] - p000[1]);
+                    float c00_b = p000[2] + dr * (p100[2] - p000[2]);
+
+                    float c10_r = p010[0] + dr * (p110[0] - p010[0]);
+                    float c10_g = p010[1] + dr * (p110[1] - p010[1]);
+                    float c10_b = p010[2] + dr * (p110[2] - p010[2]);
+
+                    float c01_r = p001[0] + dr * (p101[0] - p001[0]);
+                    float c01_g = p001[1] + dr * (p101[1] - p001[1]);
+                    float c01_b = p001[2] + dr * (p101[2] - p001[2]);
+
+                    float c11_r = p011[0] + dr * (p111[0] - p011[0]);
+                    float c11_g = p011[1] + dr * (p111[1] - p011[1]);
+                    float c11_b = p011[2] + dr * (p111[2] - p011[2]);
+
+                    float c0_r = c00_r + dg * (c10_r - c00_r);
+                    float c0_g = c00_g + dg * (c10_g - c00_g);
+                    float c0_b = c00_b + dg * (c10_b - c00_b);
+
+                    float c1_r = c01_r + dg * (c11_r - c01_r);
+                    float c1_g = c01_g + dg * (c11_g - c01_g);
+                    float c1_b = c01_b + dg * (c11_b - c01_b);
+
+                    float lut_r = c0_r + db * (c1_r - c0_r);
+                    float lut_g = c0_g + db * (c1_g - c0_g);
+                    float lut_b = c0_b + db * (c1_b - c0_b);
+
                     if (params.lut_mix < 1.0f) {
-                        r = (1.0f - params.lut_mix) * r + params.lut_mix * lut_r;
-                        g = (1.0f - params.lut_mix) * g + params.lut_mix * lut_g;
-                        b = (1.0f - params.lut_mix) * b + params.lut_mix * lut_b;
+                        r = r + params.lut_mix * (lut_r - r);
+                        g = g + params.lut_mix * (lut_g - g);
+                        b = b + params.lut_mix * (lut_b - b);
                     } else {
                         r = lut_r; g = lut_g; b = lut_b;
                     }
                 }
 
-                // 5. Assists (False Color, Zebra, Blue Only, Mono)
+                // 6. Assists (False Color, Zebra, Blue Only, Mono)
                 if (is_false_color) {
                     float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
                     float lin = DecodeLogLuma(luma, params.log_format_idx);
-                    float ev = (lin <= 0.00001f) ? -12.0f : std::log2(std::max(0.000001f, lin / 0.18f));
+                    float ev = (lin <= 0.00001f) ? -12.0f : std::log2(std::max(0.000001f, lin * (1.0f / 0.18f)));
                     GetFalseColorRGB(ev, r, g, b);
                 } else if (is_zebra) {
                     float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
@@ -543,7 +645,6 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                     bool is_masked = (luma >= zMin && luma <= zMax);
 
                     if (is_masked) {
-                        // 45-degree diagonal alternating stripe (8px white, 8px black)
                         int diag = (x + y) & 15;
                         if (diag < 8) { r = 1.0f; g = 1.0f; b = 1.0f; }
                         else         { r = 0.0f; g = 0.0f; b = 0.0f; }
@@ -947,7 +1048,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     LUTCube currentLUT;
     std::mutex lutMutex;
 
-    ImageWorkerPool workerPool(8);
+    FrameThreadPool workerPool;
 
     // Raw un-graded frame buffer storage (for holding & instant re-render)
     std::vector<uint8_t> heldRawFrame(frameSize, 0);
@@ -956,23 +1057,27 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
     // Helper: Execute parallel grading on src -> dst
     auto RenderFrameParallel = [&](const uint8_t* srcBuf, uint8_t* dstBuf, const ColorParams& params) {
-        const int numSlices = 8;
-        const int sliceHeight = height / numSlices;
+        PrimaryLookupTables luts;
+        BuildPrimaryTables(params, luts);
 
-        LUTCube* lutPtr = nullptr;
+        const float* lutData = nullptr;
+        int lutSize = 0;
         {
             std::lock_guard<std::mutex> lock(lutMutex);
-            if (currentLUT.size > 0) lutPtr = &currentLUT;
+            if (currentLUT.size > 0 && !currentLUT.table.empty()) {
+                lutData = currentLUT.table.data();
+                lutSize = currentLUT.size;
+            }
         }
 
-        for (int s = 0; s < numSlices; ++s) {
-            int start_y = s * sliceHeight;
-            int end_y = (s == numSlices - 1) ? height : (s + 1) * sliceHeight;
-            workerPool.Enqueue([=]() {
-                ProcessFrameSlice(srcBuf, dstBuf, width, start_y, end_y, height, noFlip, params, lutPtr);
-            });
-        }
-        workerPool.WaitForAll();
+        const size_t totalThreads = workerPool.GetNumThreads();
+        const int sliceHeight = height / (int)totalThreads;
+
+        workerPool.RunParallel([&](size_t s, size_t count) {
+            int start_y = (int)s * sliceHeight;
+            int end_y = (s == count - 1) ? height : (int)(s + 1) * sliceHeight;
+            ProcessFrameSlice(srcBuf, dstBuf, width, start_y, end_y, height, noFlip, params, luts, lutData, lutSize);
+        });
     };
 
     // ─── UDP IPC Listener Thread ───────────────────────────────────────────
