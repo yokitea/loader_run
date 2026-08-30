@@ -124,6 +124,27 @@ class DeckLinkState:
 
 state = DeckLinkState()
 
+def _sync_decklink_grade():
+    """Kirim snapshot lengkap seluruh parameter color grading & view assists dari state ke C++ engine via UDP."""
+    grade_payload = {
+        "view_mode": state.view_mode,
+        "bypass": state.bypass,
+        "zebra_mode": state.zebra_mode,
+        "log_format": state.log_format,
+        "exposure": state.exposure,
+        "contrast": state.contrast,
+        "pivot": state.pivot,
+        "temperature": state.temperature,
+        "tint": state.tint,
+        "cdl_slope": state.cdl_slope or [1.0, 1.0, 1.0],
+        "cdl_offset": state.cdl_offset or [0.0, 0.0, 0.0],
+        "cdl_power": state.cdl_power or [1.0, 1.0, 1.0],
+        "cdl_saturation": state.cdl_saturation if state.cdl_saturation is not None else 1.0,
+        "lut_path": state.lut_path or "",
+        "lut_mix": state.lut_mix if state.lut_mix is not None else 1.0,
+    }
+    _send_udp_grade(grade_payload)
+
 LOG_FORMAT_INDEX = {
     'arri_logc3': 0,
     'arri_logc4': 1,
@@ -780,23 +801,7 @@ async def start_decklink_output(req: StartDeckLinkRequest):
                 state.is_paused      = req.is_paused
 
                 # Kirim initial grade parameters ke C++ engine via UDP IPC
-                _send_udp_grade({
-                    "view_mode": state.view_mode,
-                    "bypass": state.bypass,
-                    "zebra_mode": state.zebra_mode,
-                    "log_format": state.log_format,
-                    "exposure": state.exposure,
-                    "contrast": state.contrast,
-                    "pivot": state.pivot,
-                    "temperature": state.temperature,
-                    "tint": state.tint,
-                    "cdl_slope": state.cdl_slope or [1.0, 1.0, 1.0],
-                    "cdl_offset": state.cdl_offset or [0.0, 0.0, 0.0],
-                    "cdl_power": state.cdl_power or [1.0, 1.0, 1.0],
-                    "cdl_saturation": state.cdl_saturation if state.cdl_saturation is not None else 1.0,
-                    "lut_path": state.lut_path or "",
-                    "lut_mix": state.lut_mix if state.lut_mix is not None else 1.0,
-                })
+                _sync_decklink_grade()
 
                 if req.is_paused:
                     # Mulai dalam kondisi PAUSED — render 1 frame instan dan hold pada hardware VSYNC
@@ -856,10 +861,12 @@ async def decklink_seek(request: Request):
     with state.lock:
         if not state.is_streaming or not state.engine_proc:
             return {"ok": False, "error": "Not streaming"}
-        if not state.video_path:
+        if not state.video_path and not state.still_path:
             return {"ok": False, "error": "Not in FFmpeg native mode"}
 
         state.last_known_time = seek_time
+        _sync_decklink_grade()
+
         if state.is_paused:
             _send_single_frame_to_engine(seek_time)
         else:
@@ -925,6 +932,7 @@ async def decklink_play(request: Request):
 
         state.last_known_time = start_time
         state.is_paused = False
+        _sync_decklink_grade()
         _restart_ffmpeg_only(start_time)
         logger.info(f"[DeckLink] Playing from t={start_time:.3f}s (mode={state.view_mode}): {state.video_path}")
         return {"ok": True, "playing": True, "time": start_time}
@@ -942,7 +950,7 @@ async def decklink_update_grade(request: Request):
     with state.lock:
         if not state.is_streaming or not state.engine_proc:
             return {"ok": False, "error": "Not streaming"}
-        if not state.video_path:
+        if not state.video_path and not state.still_path:
             return {"ok": False, "error": "Not in FFmpeg native mode"}
 
         # Update Top-Bar View Assists & Bypass state
@@ -963,28 +971,11 @@ async def decklink_update_grade(request: Request):
         if "cdl_saturation" in body: state.cdl_saturation = float(body["cdl_saturation"]) if body["cdl_saturation"] is not None else None
         if "lut_path" in body:       state.lut_path       = body["lut_path"]
         if "lut_mix" in body:        state.lut_mix        = float(body["lut_mix"])
-        if "still_path" in body:     state.still_path     = body["still_path"]
-        if "time" in body:           state.last_known_time = float(body["time"])
+        if "still_path" in body and body["still_path"]: state.still_path = body["still_path"]
+        if "video_path" in body and body["video_path"]: state.video_path = body["video_path"]
+        if "time" in body and body["time"] is not None: state.last_known_time = float(body["time"])
 
-        # Format and dispatch UDP IPC packet to C++ engine
-        grade_payload = {
-            "view_mode": state.view_mode,
-            "bypass": state.bypass,
-            "zebra_mode": state.zebra_mode,
-            "log_format": state.log_format,
-            "exposure": state.exposure,
-            "contrast": state.contrast,
-            "pivot": state.pivot,
-            "temperature": state.temperature,
-            "tint": state.tint,
-            "cdl_slope": state.cdl_slope or [1.0, 1.0, 1.0],
-            "cdl_offset": state.cdl_offset or [0.0, 0.0, 0.0],
-            "cdl_power": state.cdl_power or [1.0, 1.0, 1.0],
-            "cdl_saturation": state.cdl_saturation if state.cdl_saturation is not None else 1.0,
-            "lut_path": state.lut_path or "",
-            "lut_mix": state.lut_mix if state.lut_mix is not None else 1.0,
-        }
-        _send_udp_grade(grade_payload)
+        _sync_decklink_grade()
 
         return {"ok": True, "applied": True, "mode": "udp_live_ipc"}
 

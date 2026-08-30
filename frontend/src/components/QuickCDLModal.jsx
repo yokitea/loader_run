@@ -2556,7 +2556,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
     }, 20);  // ultra-low latency debounce (50fps real-time UDP IPC to C++ engine)
     return () => clearTimeout(timer);
-  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix]);
+  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix, deckLinkActive, deckLinkMode, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath]);
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
   const seekTo = useCallback((seconds) => {
