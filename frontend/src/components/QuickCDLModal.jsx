@@ -2547,25 +2547,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             diff = ((diff % dur) + dur * 1.5) % dur - (dur * 0.5);
           }
           
-          if (Math.abs(diff) > 0.5) {
-            // Large drift (e.g. after loop jump or seek) — snap GUI directly to DeckLink time
+          if (Math.abs(diff) > 0.15) {
+            // Significant drift (e.g. initial startup lag or loop boundary) — snap GUI immediately to DeckLink hardware clock
             video.currentTime = dlTime;
             video.playbackRate = 1.0;
-          } else if (diff > 0.04) {
-            // GUI ahead by > 1 frame, gently slow down GUI
-            video.playbackRate = 0.95;
-          } else if (diff < -0.04) {
-            // GUI behind by > 1 frame, gently speed up GUI
-            video.playbackRate = 1.05;
+          } else if (diff > 0.02) {
+            // GUI ahead by > half-frame, gently slow down GUI
+            video.playbackRate = 0.94;
+          } else if (diff < -0.02) {
+            // GUI behind by > half-frame, gently speed up GUI
+            video.playbackRate = 1.06;
           } else {
-            // Frame-accurate synchrony
+            // Frame-accurate genlock
             video.playbackRate = 1.0;
           }
         }
       } catch (err) {
         // silent
       }
-    }, 250);
+    }, 150);
     return () => clearInterval(interval);
   }, [deckLinkActive, isPlaying]);
 
