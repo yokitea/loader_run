@@ -139,8 +139,19 @@ struct LUTCube {
     std::vector<float> table; // size * size * size * 3 (R, G, B)
     std::string loaded_path = "";
 
+    void clear() {
+        size = 0;
+        table.clear();
+        loaded_path = "";
+    }
+
     bool load(const std::string& path) {
-        if (path.empty() || path == loaded_path) return (size > 0);
+        if (path.empty()) {
+            clear();
+            return true;
+        }
+        if (path == loaded_path && size > 0) return true;
+        clear();
         std::ifstream file(path);
         if (!file.is_open()) return false;
 
@@ -1016,11 +1027,15 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     currentParams = newParams;
                 }
 
-                // If LUT path changed, load it
-                if (!newLutPath.empty()) {
+                // If LUT path changed, load or unload it
+                {
                     std::lock_guard<std::mutex> lk(lutMutex);
                     if (currentLUT.loaded_path != newLutPath) {
-                        currentLUT.load(newLutPath);
+                        if (newLutPath.empty()) {
+                            currentLUT.clear();
+                        } else {
+                            currentLUT.load(newLutPath);
+                        }
                     }
                 }
 

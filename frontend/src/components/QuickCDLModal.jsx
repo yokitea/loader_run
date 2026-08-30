@@ -3021,6 +3021,36 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     setPower([1.0, 1.0, 1.0]);
     handleUnloadCube();
     markDirty();
+
+    // Instant zero-delay sync to DeckLink SDI output
+    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+      fetch(`${API}/api/decklink/update_grade`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          view_mode: viewMode,
+          bypass: bypass,
+          zebra_mode: zebraMode,
+          log_format: logFormat,
+          exposure: 0.0,
+          contrast: 1.0,
+          pivot: 0.18,
+          temperature: 0.0,
+          tint: 0.0,
+          highlights: 0.0,
+          shadows: 0.0,
+          cdl_slope: [1.0, 1.0, 1.0],
+          cdl_offset: [0.0, 0.0, 0.0],
+          cdl_power: [1.0, 1.0, 1.0],
+          cdl_saturation: 1.0,
+          lut_path: "",
+          lut_mix: 1.0,
+          still_path: null,
+          video_path: videoPath,
+          time: videoRef.current ? videoRef.current.currentTime : 0,
+        })
+      }).catch(() => {});
+    }
   };
 
   const buildCDLPayload = () => ({
