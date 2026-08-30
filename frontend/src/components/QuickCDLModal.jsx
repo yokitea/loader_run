@@ -2383,9 +2383,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     initWebGL();
   }, [initWebGL]);
 
-  // ─── Initial Image Load (Only used if clip has NO video file, e.g. standalone still image) ───
+  // ─── Initial Image Load (Always load still for instant canvas backdrop before video loads) ───
   useEffect(() => {
-    if (hasVideo) return; // Live Grade exclusively uses the paused video frame as the still frame!
     if (!displayStillUrl) return;
 
     isImageLoadedRef.current = false;
