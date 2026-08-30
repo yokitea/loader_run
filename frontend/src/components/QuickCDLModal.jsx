@@ -393,7 +393,7 @@ void main() {
 `;
 
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade / Histogram) ───
-function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip }) {
+function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying }) {
   const [scopeMode, setScopeMode] = useState('waveform');
   const [scopeZoom, setScopeZoom] = useState(1); // 1 | 2 | 4 (for Vectorscope)
   const [isExpanded, setIsExpanded] = useState(false); // false (140px) | true (260px)
@@ -531,9 +531,18 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
   };
 
   useEffect(() => {
-    // Use RAF to ensure the canvas DOM node is fully mounted & sized before drawing.
-    // This prevents blank canvas after floating toggle or expand/compact transitions.
-    let rafId;
+    let animId = null;
+    let isDisposed = false;
+
+    const renderLoop = () => {
+      if (isDisposed) return;
+      draw();
+      let source = renderSource;
+      if (source && source.tagName === 'VIDEO' && !source.paused && !source.ended) {
+        animId = requestAnimationFrame(renderLoop);
+      }
+    };
+
     const draw = () => {
     let source = renderSource;
     if (source && source.tagName === 'VIDEO' && (source.readyState < 2 || source.videoWidth === 0)) {
@@ -897,9 +906,12 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
     }
     }; // end draw()
 
-    rafId = requestAnimationFrame(draw);
-    return () => { if (rafId) cancelAnimationFrame(rafId); };
-  }, [renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey]);
+    animId = requestAnimationFrame(renderLoop);
+    return () => {
+      isDisposed = true;
+      if (animId) cancelAnimationFrame(animId);
+    };
+  }, [renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying]);
 
   // ─── Canvas height: float uses floatSize, else compact/expanded ───
   const effectiveH = isFloating ? floatSize.h : (isExpanded ? 260 : 140);
@@ -5110,6 +5122,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             bypass={bypass}
             triggerKey={scopeTrigger}
             clip={clip}
+            isPlaying={isPlaying}
           />
 
           {/* ─── SECTION 3: COLORIST / DIT NOTES (Positioned at bottom) ─── */}
