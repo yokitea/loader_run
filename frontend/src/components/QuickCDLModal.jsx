@@ -1423,12 +1423,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const [analyzing,    setAnalyzing]    = useState(false);
   const [analyzeError, setAnalyzeError] = useState(null);
 
-  // ─── Export State ───
   const [exporting,    setExporting]    = useState(null);
   const [exportResult, setExportResult] = useState(null);
   const [lastExported, setLastExported] = useState(null);
   const [saving,       setSaving]       = useState(false);
   const [saveResult,   setSaveResult]   = useState(null);
+
+  const markDirty = useCallback(() => {
+    setIsDirty(true);
+    setSaveResult(null);
+    setExportResult(null);
+  }, []);
 
   // ─── Video & Playback Engine (Silverstack-Style Live 60fps Grading) ───
   const videoRef = useRef(null);
@@ -2962,8 +2967,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       runAnalysis(logFormat);
     }
   }, [viewMode, logFormat]);
-
-  const markDirty = () => { setIsDirty(true); setSaveResult(null); setExportResult(null); };
 
   const resetAllNeutral = () => {
     setExposure(0.0);
