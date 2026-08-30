@@ -762,8 +762,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         return 1;
     }
 
-    // ─── Pre-allocate frame pool (Octa-Buffer: 8 frames) ───────────────────
-    constexpr int NUM_BUFFERS = 8;
+    // ─── Pre-allocate frame pool (16 frames for deep jitter absorption) ───
+    constexpr int NUM_BUFFERS = 16;
     IDeckLinkMutableVideoFrame_v14_2_1* videoFrames[NUM_BUFFERS] = {nullptr};
     uint8_t* frameDataPtrs[NUM_BUFFERS] = {nullptr};
     const size_t frameSize = width * height * 4;
@@ -810,23 +810,39 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         std::atomic<int64_t>*                nextTime     = nullptr;
         BMDTimeValue                         fd           = 0;
         BMDTimeScale                         ts           = 0;
+        int                                  numBufs      = 0;
 
-        HRESULT ScheduledFrameCompleted(IDeckLinkVideoFrame_v14_2_1*,
+        HRESULT ScheduledFrameCompleted(IDeckLinkVideoFrame_v14_2_1* completedFrame,
                                          BMDOutputFrameCompletionResult) override {
             if (!active->load(std::memory_order_relaxed)) return S_OK;
 
-            int slotToDisplay = -1;
+            // 1. Recycle completedFrame back into freeQ (it is 100% finished on hardware DMA)
+            if (completedFrame) {
+                int completedIdx = -1;
+                for (int i = 0; i < numBufs; ++i) {
+                    if (frames[i] == completedFrame) {
+                        completedIdx = i;
+                        break;
+                    }
+                }
+                if (completedIdx >= 0) {
+                    std::lock_guard<std::mutex> lock(*qMutex);
+                    int held = displayedIdx->load(std::memory_order_relaxed);
+                    if (completedIdx != held) {
+                        freeQ->push(completedIdx);
+                        qCv->notify_one();
+                    }
+                }
+            }
 
+            // 2. Schedule next frame from readyQ
+            int slotToDisplay = -1;
             {
-                std::unique_lock<std::mutex> lock(*qMutex);
+                std::lock_guard<std::mutex> lock(*qMutex);
                 if (!readyQ->empty()) {
                     slotToDisplay = readyQ->front();
                     readyQ->pop();
-                    int prevDisplayed = displayedIdx->exchange(slotToDisplay, std::memory_order_acq_rel);
-                    if (prevDisplayed >= 0 && prevDisplayed != slotToDisplay) {
-                        freeQ->push(prevDisplayed);
-                    }
-                    qCv->notify_one();
+                    displayedIdx->store(slotToDisplay, std::memory_order_release);
                 } else {
                     slotToDisplay = displayedIdx->load(std::memory_order_acquire);
                 }
@@ -856,6 +872,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     callback.nextTime    = &nextScheduleTime;
     callback.fd          = frameDuration;
     callback.ts          = timeScale;
+    callback.numBufs     = NUM_BUFFERS;
 
     deckLinkOutput->SetScheduledFrameCompletionCallback(&callback);
 

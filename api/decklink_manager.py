@@ -446,128 +446,14 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     return cmd
 
 def _stop_ffmpeg_only():
-    """Hentikan HANYA proses FFmpeg dan reader/writer thread, biarkan engine tetap hidup."""
-    # 1. Signal threads to stop
-    state._pipe_stop_event.set()
-
-    # 2. Kill FFmpeg process - closing stdout unblocks readinto() instantly
+    """Hentikan HANYA proses FFmpeg, biarkan engine tetap hidup."""
     proc = state.ffmpeg_proc
     state.ffmpeg_proc = None
     if proc:
         try:
-            if proc.stdout:
-                proc.stdout.close()
+            proc.kill()
         except Exception:
             pass
-        try:
-            proc.kill()  # kill langsung, bukan terminate — lebih cepat
-        except Exception:
-            pass
-
-    # 3. Join threads dengan timeout sangat singkat
-    #    Threads sudah dapat: stop_event.set() + stdout close → exit near-instantly
-    t_writer = state._pipe_thread
-    state._pipe_thread = None
-    if t_writer and t_writer.is_alive():
-        t_writer.join(timeout=0.15)
-
-    t_reader = state._reader_thread
-    state._reader_thread = None
-    if t_reader and t_reader.is_alive():
-        t_reader.join(timeout=0.15)
-
-    # 4. Reset event untuk siklus berikutnya
-    state._pipe_stop_event.clear()
-
-def _start_pipe_thread(ffmpeg_proc):
-    """
-    Start dual-thread ring buffer pipeline untuk stream FFmpeg stdout -> engine.stdin.
-    Menggunakan shared state._pipe_stop_event (bukan closure baru) agar _stop_ffmpeg_only()
-    dapat mensinyalkan thread kapanpun dengan benar.
-    """
-    # Event sudah di-clear oleh _stop_ffmpeg_only() sebelum kita dipanggil
-    state._first_frame_event.clear()
-    FRAME_BYTES = 1920 * 1080 * 4
-    BUFFER_SLOTS = 4
-
-    frame_pool = [bytearray(FRAME_BYTES) for _ in range(BUFFER_SLOTS)]
-    free_q = queue.Queue(maxsize=BUFFER_SLOTS)
-    for i in range(BUFFER_SLOTS):
-        free_q.put(i)
-
-    ready_q = queue.Queue(maxsize=BUFFER_SLOTS)
-
-    def _reader_worker():
-        while not state._pipe_stop_event.is_set():
-            if ffmpeg_proc.poll() is not None:
-                break
-            try:
-                idx = free_q.get(timeout=0.05)
-            except queue.Empty:
-                continue
-
-            buf = frame_pool[idx]
-            view = memoryview(buf)
-            bytes_read = 0
-            while bytes_read < FRAME_BYTES and not state._pipe_stop_event.is_set():
-                try:
-                    n = ffmpeg_proc.stdout.readinto(view[bytes_read:])
-                    if n is None or n == 0:
-                        break
-                    bytes_read += n
-                except Exception:
-                    break
-
-            if bytes_read == FRAME_BYTES and not state._pipe_stop_event.is_set():
-                ready_q.put(idx)
-            else:
-                free_q.put(idx)
-                break
-        logger.debug("[DeckLink] Reader thread exited")
-
-    def _writer_worker():
-        first_frame_signaled = False
-        while not state._pipe_stop_event.is_set():
-            try:
-                idx = ready_q.get(timeout=0.05)
-            except queue.Empty:
-                if (ffmpeg_proc.poll() is not None or state._pipe_stop_event.is_set()) and ready_q.empty():
-                    break
-                continue
-
-            if state._pipe_stop_event.is_set():
-                free_q.put(idx)
-                break
-
-            buf = frame_pool[idx]
-            with state._engine_write_lock:
-                if not state._pipe_stop_event.is_set() and state.engine_proc and state.engine_proc.stdin:
-                    try:
-                        state.engine_proc.stdin.write(buf)
-                        state.engine_proc.stdin.flush()
-                        state.frames_written += 1
-                        if not first_frame_signaled:
-                            state._first_frame_event.set()
-                            first_frame_signaled = True
-                    except (BrokenPipeError, IOError, ValueError):
-                        free_q.put(idx)
-                        break
-                else:
-                    free_q.put(idx)
-                    break
-
-            free_q.put(idx)
-
-        logger.debug("[DeckLink] Writer thread exited")
-
-    t_reader = threading.Thread(target=_reader_worker, daemon=True, name="dl-reader")
-    t_writer = threading.Thread(target=_writer_worker, daemon=True, name="dl-writer")
-    t_reader.start()
-    t_writer.start()
-
-    state._pipe_thread = t_writer
-    state._reader_thread = t_reader
-    return t_writer
 
 def _send_single_frame_to_engine(seek_time: float):
     """
@@ -633,13 +519,11 @@ def _send_single_frame_to_engine(seek_time: float):
 def _restart_ffmpeg_only(seek_time: float = 0.0):
     """
     Restart HANYA FFmpeg — engine tetap hidup.
-    Digunakan untuk: seek saat playing, update_grade saat playing, play.
-    CDL/LUT diambil dari state yang tersimpan.
+    Direct Kernel Pipe: FFmpeg stdout -> C++ engine stdin (zero Python copy overhead).
     """
-    if not state.video_path or not state.engine_proc:
+    if not state.video_path or not state.engine_proc or not state.engine_proc.stdin:
         return
 
-    # KRITIS: Stop thread lama dulu, tunggu hingga benar-benar mati
     _stop_ffmpeg_only()
 
     # Rebuild FFmpeg command dengan CDL/LUT/Assists terkini dari state
@@ -674,19 +558,15 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
     ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req, single_frame=False)
     logger.info(f"[DeckLink] FFmpeg restart t={seek_time:.3f}s (mode={state.view_mode}, exp={state.exposure})")
 
+    # Direct pipe ke C++ engine stdin via macOS kernel zero-copy buffer
     ffmpeg_proc = subprocess.Popen(
         ffmpeg_cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        bufsize=0   # unbuffered raw — ring buffer handles jitter
+        stdout=state.engine_proc.stdin,
+        stderr=subprocess.DEVNULL,
+        bufsize=0
     )
     state.ffmpeg_proc = ffmpeg_proc
     state.is_paused = False
-
-    _start_pipe_thread(ffmpeg_proc)
-
-    # Tunggu frame pertama sampai ke hardware DeckLink (maksimal 750ms)
-    state._first_frame_event.wait(timeout=0.75)
     state.play_start_time = time.monotonic()
     # No blocking wait here — pipe threads deliver frames independently.
     # Holding state.lock + blocking = deadlock entire FastAPI event loop.
@@ -846,12 +726,12 @@ def start_decklink_output(req: StartDeckLinkRequest):
 
                     ffmpeg_proc = subprocess.Popen(
                         ffmpeg_cmd,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        bufsize=0   # unbuffered raw — ring buffer handles jitter
+                        stdout=state.engine_proc.stdin,
+                        stderr=subprocess.DEVNULL,
+                        bufsize=0
                     )
                     state.ffmpeg_proc = ffmpeg_proc
-                    _start_pipe_thread(ffmpeg_proc)
+                    state.play_start_time = time.monotonic()
 
                 return {
                     "ok": True,
