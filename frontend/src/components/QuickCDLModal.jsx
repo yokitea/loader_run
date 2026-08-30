@@ -2535,9 +2535,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         const res = await fetch(`${API}/api/decklink/status`).then(r => r.json());
         if (res.ok && res.is_streaming && res.playback_time >= 0 && !res.is_paused) {
           const video = videoRef.current;
-          const diff = video.currentTime - res.playback_time;
+          const dur = video.duration || 100;
+          let dlTime = res.playback_time;
+          if (dur > 0 && dlTime > dur) {
+            dlTime = dlTime % dur;
+          }
           
-          if (diff > 0.04) {
+          let diff = video.currentTime - dlTime;
+          if (dur > 0) {
+            // Normalize circular wrap-around difference
+            diff = ((diff % dur) + dur * 1.5) % dur - (dur * 0.5);
+          }
+          
+          if (Math.abs(diff) > 0.5) {
+            // Large drift (e.g. after loop jump or seek) — snap GUI directly to DeckLink time
+            video.currentTime = dlTime;
+            video.playbackRate = 1.0;
+          } else if (diff > 0.04) {
             // GUI ahead by > 1 frame, gently slow down GUI
             video.playbackRate = 0.95;
           } else if (diff < -0.04) {
