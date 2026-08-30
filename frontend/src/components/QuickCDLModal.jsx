@@ -2381,27 +2381,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     initWebGL();
   }, [initWebGL]);
 
-  // ─── Initial Still Image Load (Instant 0ms baseline preview on modal open) ───
+  // ─── Initial Image Load (Only used if clip has NO video file, e.g. standalone still image) ───
   useEffect(() => {
-    console.log('[QuickCDL] displayStillUrl:', displayStillUrl);
-    console.log('[QuickCDL] glContext:', glContextRef.current ? 'OK' : 'NULL');
-    console.log('[QuickCDL] glTexture:', glTextureRef.current ? 'OK' : 'NULL');
-    if (!displayStillUrl) {
-      console.warn('[QuickCDL] No displayStillUrl, clip still fields:', {
-        still_path: clip.still_path,
-        proxy_still_path: clip.proxy_still_path,
-        ingest_still_path: clip.ingest_still_path,
-        stillPath,
-        logStillPath
-      });
-      return;
-    }
+    if (hasVideo) return; // Live Grade exclusively uses the paused video frame as the still frame!
+    if (!displayStillUrl) return;
 
     isImageLoadedRef.current = false;
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      console.log('[QuickCDL] Still image loaded OK:', displayStillUrl, img.naturalWidth, 'x', img.naturalHeight);
       setLoadedImageElement(img);
       isImageLoadedRef.current = true;
 
@@ -2412,14 +2400,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
 
       if (!glContextRef.current) {
-        console.warn('[QuickCDL] No GL context on img.onload, reinit...');
         initWebGL();
       }
 
       const gl = glContextRef.current;
-      const video = videoRef.current;
-      // Only upload still image if video is not available or not yet ready
-      if (gl && glTextureRef.current && (!hasVideo || !video || video.readyState < 2)) {
+      if (gl && glTextureRef.current) {
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
