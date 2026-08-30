@@ -8,6 +8,53 @@ import QuickCDLModal from './components/QuickCDLModal'
 import ProjectMergeModal from './components/ProjectMergeModal'
 import PDFCoverModal from './components/PDFCoverModal'
 
+// ─── Modal Error Boundary Guard (Zero Blank Screen) ───
+class ModalErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, error: null, errorInfo: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
+  }
+  componentDidCatch(error, errorInfo) {
+    console.error('[ModalErrorBoundary] Error caught:', error, errorInfo);
+    this.setState({ error, errorInfo });
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{
+          position: 'fixed', inset: 0, zIndex: 99999, background: '#0a0a0c', color: '#f87171',
+          padding: '2.5rem', display: 'flex', flexDirection: 'column', gap: '1rem', overflow: 'auto',
+          boxSizing: 'border-box'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <h2 style={{ color: '#ef4444', margin: 0, fontSize: '1.2rem', fontWeight: 800 }}>
+              ⚠️ Live Grade / Color Inspector Render Error
+            </h2>
+            <button
+              onClick={() => { this.setState({ hasError: false, error: null, errorInfo: null }); if (this.props.onClose) this.props.onClose(); }}
+              style={{ padding: '0.4rem 0.9rem', background: '#ef4444', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}
+            >
+              ✕ Close Modal
+            </button>
+          </div>
+          <div style={{ background: '#1c1917', padding: '1rem', borderRadius: '8px', border: '1px solid #7f1d1d', color: '#fca5a5', fontFamily: 'monospace', fontSize: '0.9rem' }}>
+            <strong>Error:</strong> {this.state.error?.toString()}
+          </div>
+          <pre style={{ background: '#111827', padding: '1rem', borderRadius: '8px', border: '1px solid #374151', color: '#9ca3af', fontSize: '0.75rem', overflow: 'auto', flex: 1, whiteSpace: 'pre-wrap' }}>
+            {this.state.error?.stack}
+            {'\n\nComponent Stack:\n'}
+            {this.state.errorInfo?.componentStack}
+          </pre>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 // ─── macOS-style Floating Preview Window ───
 function FloatingPreview({ clip, onClose }) {
   const [pos, setPos] = useState({ x: Math.max(0, window.innerWidth / 2 - 480), y: 80 })
@@ -7404,19 +7451,21 @@ function App() {
 
       {/* ─── Quick CDL & Stop False Color Modal (Studio Edition only) ─── */}
       {colorInspectorClip && destDir && systemEdition?.is_studio && (
-        <QuickCDLModal
-          clip={colorInspectorClip}
-          destDir={destDir}
-          onClose={() => setColorInspectorClip(null)}
-          onLookSaved={(clipId) => {
-            // Reload session looks so badge updates immediately
-            fetch(`http://127.0.0.1:8000/api/color/looks?dest_dir=${encodeURIComponent(destDir)}`)
-              .then(r => r.json())
-              .then(d => { if (d.looks) setSessionLooks(d.looks); })
-              .catch(() => {});
-            loadMetadata(destDir);
-          }}
-        />
+        <ModalErrorBoundary onClose={() => setColorInspectorClip(null)}>
+          <QuickCDLModal
+            clip={colorInspectorClip}
+            destDir={destDir}
+            onClose={() => setColorInspectorClip(null)}
+            onLookSaved={(clipId) => {
+              // Reload session looks so badge updates immediately
+              fetch(`http://127.0.0.1:8000/api/color/looks?dest_dir=${encodeURIComponent(destDir)}`)
+                .then(r => r.json())
+                .then(d => { if (d.looks) setSessionLooks(d.looks); })
+                .catch(() => {});
+              loadMetadata(destDir);
+            }}
+          />
+        </ModalErrorBoundary>
       )}
 
       {/* ─── Project Consolidate & Merge Modal (Multi-SSD) ─── */}
