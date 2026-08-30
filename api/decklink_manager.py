@@ -419,8 +419,8 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
 
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning"]
 
-    # Frame-accurate seek (input option)
-    if req.start_time and req.start_time > 0 and not single_frame:
+    # Fast frame-accurate input seek for both single frame and stream playback
+    if req.start_time and req.start_time > 0:
         cmd += ["-ss", f"{req.start_time:.3f}", "-accurate_seek"]
 
     if not single_frame:
@@ -436,10 +436,6 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
         cmd += ["-hwaccel", "vaapi"]
 
     cmd += ["-i", video_path]
-
-    # Output seek for single frame to avoid keyframe snapping
-    if req.start_time and req.start_time > 0 and single_frame:
-        cmd += ["-ss", f"{req.start_time:.3f}"]
 
     if single_frame:
         cmd += ["-frames:v", "1"]
@@ -512,6 +508,8 @@ def _send_single_frame_to_engine(seek_time: float):
         pivot=state.pivot,
         temperature=state.temperature,
         tint=state.tint,
+        highlights=state.highlights,
+        shadows=state.shadows,
         cdl_slope=state.cdl_slope,
         cdl_offset=state.cdl_offset,
         cdl_power=state.cdl_power,
@@ -555,6 +553,8 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
         pivot=state.pivot,
         temperature=state.temperature,
         tint=state.tint,
+        highlights=state.highlights,
+        shadows=state.shadows,
         cdl_slope=state.cdl_slope,
         cdl_offset=state.cdl_offset,
         cdl_power=state.cdl_power,
