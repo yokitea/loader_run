@@ -3343,7 +3343,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           minHeight: '44px'
         }}
       >
-        {/* Left: Title & Clip Meta */}
+        {/* Left: Inspector Brand Badge */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0 }}>
           <div style={{
             display: 'inline-flex', alignItems: 'center', gap: '5px',
@@ -3355,55 +3355,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           }}>
             <span>🎨</span>
             <span>COLOR INSPECTOR</span>
-          </div>
-
-          <span style={{
-            fontSize: '0.85rem',
-            fontWeight: 700,
-            color: '#f8fafc',
-            whiteSpace: 'nowrap',
-            maxWidth: '180px',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis'
-          }} title={clip.name}>
-            {clip.name}
-          </span>
-
-          {/* Unified Metadata Pill */}
-          <div style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            height: '26px',
-            background: 'rgba(255, 255, 255, 0.04)',
-            border: '1px solid rgba(255, 255, 255, 0.08)',
-            borderRadius: '4px',
-            padding: '0 8px',
-            gap: '8px',
-            fontSize: '0.68rem',
-            color: '#94a3b8',
-            boxSizing: 'border-box'
-          }}>
-            {hasVideo ? (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', color: '#4ade80', fontWeight: 700 }}>
-                <span style={{ fontSize: '7px' }}>●</span> 60FPS
-              </span>
-            ) : (
-              <span style={{ color: '#fbbf24', fontWeight: 600 }}>STILL</span>
-            )}
-            {clip.resolution && (
-              <>
-                <span style={{ width: '1px', height: '10px', background: 'rgba(255, 255, 255, 0.1)' }} />
-                <span style={{ color: '#cbd5e1' }}>{clip.resolution}</span>
-              </>
-            )}
-            <span style={{ width: '1px', height: '10px', background: 'rgba(255, 255, 255, 0.1)' }} />
-            <span style={{ color: '#cbd5e1' }}>{displayFps}</span>
-            {clip.card && (
-              <>
-                <span style={{ width: '1px', height: '10px', background: 'rgba(255, 255, 255, 0.1)' }} />
-                <span style={{ color: '#38bdf8', fontWeight: 600 }}>{clip.card}</span>
-              </>
-            )}
           </div>
         </div>
 
@@ -3978,6 +3929,62 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 <span style={{ color: '#f59e0b', fontWeight: 800, fontSize: '0.7rem', background: 'rgba(245, 158, 11, 0.2)', padding: '1px 6px', borderRadius: '3px' }}>
                   BYPASSED
                 </span>
+              )}
+            </div>
+
+            {/* Bottom-Left: Video Canvas Metadata Info HUD (Aligned with Bottom-Right FPS Badge) */}
+            <div style={{
+              position: 'absolute',
+              bottom: '1.25rem',
+              left: '1.25rem',
+              background: 'rgba(18, 21, 27, 0.85)',
+              border: '1px solid rgba(255,255,255,0.1)',
+              backdropFilter: 'blur(8px)',
+              borderRadius: '6px',
+              padding: '6px 12px',
+              fontSize: '0.75rem',
+              color: '#cbd5e1',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              boxShadow: '0 4px 16px rgba(0,0,0,0.6)',
+              zIndex: 10,
+              maxWidth: '65%'
+            }}>
+              <span style={{ fontWeight: 700, color: '#f8fafc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={clip.name}>
+                {clip.name}
+              </span>
+              {clip.card && (
+                <>
+                  <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
+                  <span style={{ color: '#38bdf8', fontWeight: 700, fontSize: '0.72rem', whiteSpace: 'nowrap' }}>
+                    {clip.card}
+                  </span>
+                </>
+              )}
+              {clip.scene && (
+                <>
+                  <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
+                  <span style={{ color: '#e2e8f0', fontWeight: 600, fontSize: '0.72rem', whiteSpace: 'nowrap' }}>
+                    SC {clip.scene}{clip.take ? ` / TK ${clip.take}` : ''}
+                  </span>
+                </>
+              )}
+              {clip.resolution && (
+                <>
+                  <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
+                  <span style={{ color: '#94a3b8', fontSize: '0.7rem', whiteSpace: 'nowrap' }}>
+                    {clip.resolution}
+                  </span>
+                </>
+              )}
+              {clip.camera_model && (
+                <>
+                  <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
+                  <span style={{ color: '#94a3b8', fontSize: '0.7rem', whiteSpace: 'nowrap' }}>
+                    {clip.camera_model}
+                  </span>
+                </>
               )}
             </div>
 
