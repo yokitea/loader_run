@@ -1623,6 +1623,81 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     setRefStillUrl(`${API}/api/file?path=${encodeURIComponent(absPath)}`);
   }, [refClip, destDir]);
 
+  // ─── Canvas & WebGL Refs ───
+  const canvasRef = useRef(null);
+  const glContextRef = useRef(null);
+  const glProgramRef = useRef(null);
+  const glTextureRef = useRef(null);
+  const posBufferRef = useRef(null);
+  const texBufferRef = useRef(null);
+  const [loadedImageElement, setLoadedImageElement] = useState(null);
+  const isImageLoadedRef = useRef(false);
+
+  // ─── Absolute path resolution helper ───
+  const resolveAbsPath = useCallback((p) => {
+    if (!p) return null;
+    if (p.startsWith('/') || p.startsWith('\\') || (p.length > 2 && p[1] === ':')) return p;
+    return destDir ? `${destDir}/${p}`.replace(/\\/g, '/') : p;
+  }, [destDir]);
+
+  // ─── Media path resolution ───
+  const getVideoPath = useCallback(() => {
+    if (proxyGenerated) return resolveAbsPath(proxyGenerated);
+    if (clip.proxy_path_symlink) return resolveAbsPath(clip.proxy_path_symlink);
+    if (clip.proxy_path) return resolveAbsPath(clip.proxy_path);
+    const master = clip.ingested_path || clip.path || '';
+    const absMaster = resolveAbsPath(master);
+    if (absMaster && ['.mov', '.mp4', '.m4v'].some(e => absMaster.toLowerCase().endsWith(e))) {
+      return absMaster;
+    }
+    return null;
+  }, [proxyGenerated, clip, resolveAbsPath]);
+
+  const videoPath = getVideoPath();
+  const hasVideo = Boolean(videoPath);
+  const videoUrl = hasVideo ? `${API}/api/file?path=${encodeURIComponent(videoPath)}` : null;
+
+  const stillPath = useMemo(() => {
+    const p = clip.proxy_still_path ||
+      clip.still_path ||
+      (clip.still_paths && (clip.still_paths.lut1 || clip.still_paths.lut2 || clip.still_paths.log)) ||
+      (clip.preview_still_paths && (clip.preview_still_paths.lut1 || clip.preview_still_paths.lut2 || clip.preview_still_paths.log)) ||
+      clip.preview_still_path ||
+      clip.lut1_still ||
+      (clip.stills && clip.stills.lut1) ||
+      clip.ingest_still_path;
+    return p ? resolveAbsPath(p) : null;
+  }, [clip, resolveAbsPath]);
+
+  const logStillPath = useMemo(() => {
+    const p = (clip.still_paths && clip.still_paths.log) ||
+      (clip.preview_still_paths && clip.preview_still_paths.log) ||
+      clip.log_still ||
+      (clip.stills && clip.stills.log);
+    return p ? resolveAbsPath(p) : stillPath;
+  }, [clip, resolveAbsPath, stillPath]);
+
+  const isBraw = (clip.ingested_path || clip.name || '').toLowerCase().endsWith('.braw') || logFormat === 'bmd_gen5' || (clip.camera_model && clip.camera_model.toUpperCase().includes('BLACKMAGIC'));
+  const isRawOrLog = isBraw || Boolean(logFormat) || (clip.camera_model && !['REC709', 'STANDARD'].includes((clip.color_space || '').toUpperCase()));
+  const activeStillPath = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
+
+  const getDisplayStillUrl = () => {
+    const path = (viewMode === 'log') ? logStillPath : (isRawOrLog ? (logStillPath || stillPath) : stillPath);
+    if (!path) return null;
+    return `${API}/api/file?path=${encodeURIComponent(path)}&dest_dir=${encodeURIComponent(destDir || '')}`;
+  };
+
+  // Stable memoized URL used directly as useEffect dependency
+  const displayStillUrl = useMemo(() => {
+    const path = (viewMode === 'log') ? logStillPath : (isRawOrLog ? (logStillPath || stillPath) : stillPath);
+    if (!path) return null;
+    return `${API}/api/file?path=${encodeURIComponent(path)}&dest_dir=${encodeURIComponent(destDir || '')}`;
+  }, [destDir, viewMode, stillPath, logStillPath, isRawOrLog]);
+
+  const clipId = clip.id || clip.name;
+  const clipFps = useMemo(() => parseClipFps(clip), [clip]);
+  const displayFps = useMemo(() => formatDisplayFps(clipFps), [clipFps]);
+
   // ─── Auto Color Match: current clip → reference clip ───
   const handleMatchShot = useCallback(async () => {
     if (!refClip) {
@@ -1677,82 +1752,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setMatchLoading(false);
     }
   }, [refClip, logFormat, destDir, clip, stillPath, logStillPath, markDirty]);
-
-
-  // ─── Canvas & WebGL Refs ───
-  const canvasRef = useRef(null);
-  const glContextRef = useRef(null);
-  const glProgramRef = useRef(null);
-  const glTextureRef = useRef(null);
-  const posBufferRef = useRef(null);
-  const texBufferRef = useRef(null);
-  const [loadedImageElement, setLoadedImageElement] = useState(null);
-  const isImageLoadedRef = useRef(false);
-
-  // ─── Absolute path resolution helper ───
-  const resolveAbsPath = (p) => {
-    if (!p) return null;
-    if (p.startsWith('/') || p.startsWith('\\') || (p.length > 2 && p[1] === ':')) return p;
-    return destDir ? `${destDir}/${p}`.replace(/\\/g, '/') : p;
-  };
-
-  // ─── Media path resolution ───
-  const getVideoPath = () => {
-    if (proxyGenerated) return resolveAbsPath(proxyGenerated);
-    if (clip.proxy_path_symlink) return resolveAbsPath(clip.proxy_path_symlink);
-    if (clip.proxy_path) return resolveAbsPath(clip.proxy_path);
-    const master = clip.ingested_path || clip.path || '';
-    const absMaster = resolveAbsPath(master);
-    if (absMaster && ['.mov', '.mp4', '.m4v'].some(e => absMaster.toLowerCase().endsWith(e))) {
-      return absMaster;
-    }
-    return null;
-  };
-
-  const videoPath = getVideoPath();
-  const hasVideo = Boolean(videoPath);
-  const videoUrl = hasVideo ? `${API}/api/file?path=${encodeURIComponent(videoPath)}` : null;
-
-  const stillPath = useMemo(() => {
-    const p = clip.proxy_still_path ||
-      clip.still_path ||
-      (clip.still_paths && (clip.still_paths.lut1 || clip.still_paths.lut2 || clip.still_paths.log)) ||
-      (clip.preview_still_paths && (clip.preview_still_paths.lut1 || clip.preview_still_paths.lut2 || clip.preview_still_paths.log)) ||
-      clip.preview_still_path ||
-      clip.lut1_still ||
-      (clip.stills && clip.stills.lut1) ||
-      clip.ingest_still_path;
-    return p ? resolveAbsPath(p) : null;
-  }, [clip, destDir]);
-
-  const logStillPath = useMemo(() => {
-    const p = (clip.still_paths && clip.still_paths.log) ||
-      (clip.preview_still_paths && clip.preview_still_paths.log) ||
-      clip.log_still ||
-      (clip.stills && clip.stills.log);
-    return p ? resolveAbsPath(p) : stillPath;
-  }, [clip, destDir, stillPath]);
-
-  const isBraw = (clip.ingested_path || clip.name || '').toLowerCase().endsWith('.braw') || logFormat === 'bmd_gen5' || (clip.camera_model && clip.camera_model.toUpperCase().includes('BLACKMAGIC'));
-  const isRawOrLog = isBraw || Boolean(logFormat) || (clip.camera_model && !['REC709', 'STANDARD'].includes((clip.color_space || '').toUpperCase()));
-  const activeStillPath = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
-
-  const getDisplayStillUrl = () => {
-    const path = (viewMode === 'log') ? logStillPath : (isRawOrLog ? (logStillPath || stillPath) : stillPath);
-    if (!path) return null;
-    return `${API}/api/file?path=${encodeURIComponent(path)}&dest_dir=${encodeURIComponent(destDir || '')}`;
-  };
-
-  // Stable memoized URL used directly as useEffect dependency
-  const displayStillUrl = useMemo(() => {
-    const path = (viewMode === 'log') ? logStillPath : (isRawOrLog ? (logStillPath || stillPath) : stillPath);
-    if (!path) return null;
-    return `${API}/api/file?path=${encodeURIComponent(path)}&dest_dir=${encodeURIComponent(destDir || '')}`;
-  }, [clip, destDir, viewMode, stillPath, logStillPath, isRawOrLog]);
-
-  const clipId = clip.id || clip.name;
-  const clipFps = useMemo(() => parseClipFps(clip), [clip]);
-  const displayFps = useMemo(() => formatDisplayFps(clipFps), [clipFps]);
 
   // ─── Upload 3D LUT Texture Buffer into WebGL Pipeline ───
   const uploadLutTexture = (gl, lutData) => {
