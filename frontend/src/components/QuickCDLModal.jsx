@@ -2666,7 +2666,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             time: currentPos,
             video_path: videoPath,
             still_path: null,
-            loop: isLooping,
+            loop: false,
             view_mode: viewMode,
             bypass: bypass,
             zebra_mode: zebraMode,
@@ -3250,7 +3250,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           crossOrigin="anonymous"
           playsInline
           muted
-          loop={isLooping && markInRef.current === null && markOutRef.current === null}
+          loop={false}
           onLoadedData={() => {
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
               const gl = glContextRef.current;
@@ -3294,17 +3294,48 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             setIsPlaying(false);
             setScopeTrigger(prev => prev + 1);
           }}
-          onEnded={() => {
+          onEnded={async () => {
             const activeMarkIn = markInRef.current;
             const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-            if (isLooping && (markInRef.current !== null || markOutRef.current !== null)) {
-              // Custom in/out points loop
+            if (isLooping) {
               const v = videoRef.current;
               if (v) {
-                v.currentTime = targetIn;
-                v.play().catch(() => {});
+                const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
+                if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+                  // Coordinate fresh loop start together with DeckLink
+                  await fetch(`${API}/api/decklink/play`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      time: targetIn,
+                      video_path: videoPath,
+                      still_path: null,
+                      loop: false,
+                      view_mode: viewMode,
+                      bypass: bypass,
+                      zebra_mode: zebraMode,
+                      log_format: logFormat,
+                      exposure: exposure,
+                      contrast: contrast,
+                      pivot: pivot,
+                      temperature: temperature,
+                      tint: tint,
+                      cdl_slope: slope,
+                      cdl_offset: offset,
+                      cdl_power: power,
+                      cdl_saturation: saturation,
+                      lut_path: absLut,
+                      lut_mix: customLutMix,
+                    })
+                  }).catch(() => {});
+                  v.currentTime = targetIn;
+                  v.play().catch(() => {});
+                } else {
+                  v.currentTime = targetIn;
+                  v.play().catch(() => {});
+                }
               }
-            } else if (!isLooping) {
+            } else {
               setIsPlaying(false);
               if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
                 fetch(`${API}/api/decklink/pause`, {
