@@ -411,8 +411,7 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     if not single_frame:
         if req.loop:
             cmd += ["-stream_loop", "-1"]
-        # -re ensures FFmpeg delivers frames at exact native media framerate (1.0x real-time)
-        cmd += ["-re"]
+        # Do NOT use -re: C++ 8-slot FIFO ring buffer and DeckLink hardware VSYNC clock pace the stream perfectly at 25.000 fps without starvation!
 
     # Hardware acceleration di macOS (VideoToolbox)
     if sys.platform == "darwin":
