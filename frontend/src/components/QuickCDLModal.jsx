@@ -2337,6 +2337,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           pivot: pivot,
           temperature: temperature,
           tint: tint,
+          highlights: highlights,
+          shadows: shadows,
           cdl_slope: slope,
           cdl_offset: offset,
           cdl_power: power,
@@ -2562,6 +2564,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             pivot: pivot,
             temperature: temperature,
             tint: tint,
+            highlights: highlights,
+            shadows: shadows,
             cdl_slope: slope,
             cdl_offset: offset,
             cdl_power: power,
@@ -2578,7 +2582,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
     }, 20);  // ultra-low latency debounce (50fps real-time UDP IPC to C++ engine)
     return () => clearTimeout(timer);
-  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix, deckLinkActive, deckLinkMode, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath]);
+  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix, deckLinkActive, deckLinkMode, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath]);
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
   const seekTo = useCallback((seconds) => {
@@ -2686,6 +2690,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             pivot: pivot,
             temperature: temperature,
             tint: tint,
+            highlights: highlights,
+            shadows: shadows,
             cdl_slope: slope,
             cdl_offset: offset,
             cdl_power: power,
@@ -2728,7 +2734,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
       }
     }
-  }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, isLooping, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, slope, offset, power, saturation, customLutMix, renderWebGL, pushFrameToDeckLink]);
+  }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, isLooping, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, renderWebGL, pushFrameToDeckLink]);
 
   // ─── Mark 3-Point Functions (In / Out & Thumbnail Poster) ───
   const persistMarks = useCallback(async (newIn, newOut) => {
@@ -3340,6 +3346,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                       pivot: pivot,
                       temperature: temperature,
                       tint: tint,
+                      highlights: highlights,
+                      shadows: shadows,
                       cdl_slope: slope,
                       cdl_offset: offset,
                       cdl_power: power,

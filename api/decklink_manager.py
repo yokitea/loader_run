@@ -70,6 +70,8 @@ class StartDeckLinkRequest(BaseModel):
     pivot: Optional[float] = 0.18         # Contrast pivot (0.0 to 1.0)
     temperature: Optional[float] = 0.0    # Color Temp (-1.0 to +1.0)
     tint: Optional[float] = 0.0           # Color Tint (-1.0 to +1.0)
+    highlights: Optional[float] = 0.0     # Highlights Rolloff (-1.0 to +1.0)
+    shadows: Optional[float] = 0.0        # Shadows Lift (-1.0 to +1.0)
     cdl_slope: Optional[list] = None      # [r, g, b]
     cdl_offset: Optional[list] = None     # [r, g, b]
     cdl_power: Optional[list] = None      # [r, g, b]
@@ -109,6 +111,8 @@ class DeckLinkState:
         self.pivot: float = 0.18
         self.temperature: float = 0.0
         self.tint: float = 0.0
+        self.highlights: float = 0.0
+        self.shadows: float = 0.0
         self.cdl_slope: Optional[list] = None
         self.cdl_offset: Optional[list] = None
         self.cdl_power: Optional[list] = None
@@ -141,6 +145,8 @@ def _sync_decklink_grade():
         "pivot": state.pivot,
         "temperature": state.temperature,
         "tint": state.tint,
+        "highlights": state.highlights,
+        "shadows": state.shadows,
         "cdl_slope": state.cdl_slope or [1.0, 1.0, 1.0],
         "cdl_offset": state.cdl_offset or [0.0, 0.0, 0.0],
         "cdl_power": state.cdl_power or [1.0, 1.0, 1.0],
@@ -711,6 +717,8 @@ def start_decklink_output(req: StartDeckLinkRequest):
                 state.pivot          = req.pivot if req.pivot is not None else 0.18
                 state.temperature    = req.temperature or 0.0
                 state.tint           = req.tint or 0.0
+                state.highlights     = req.highlights or 0.0
+                state.shadows        = req.shadows or 0.0
                 state.cdl_slope      = req.cdl_slope
                 state.cdl_offset     = req.cdl_offset
                 state.cdl_power      = req.cdl_power
@@ -837,6 +845,8 @@ def decklink_play(body: dict):
         if "pivot" in body and body["pivot"] is not None:       state.pivot          = float(body["pivot"])
         if "temperature" in body and body["temperature"] is not None: state.temperature = float(body["temperature"])
         if "tint" in body and body["tint"] is not None:         state.tint           = float(body["tint"])
+        if "highlights" in body and body["highlights"] is not None: state.highlights = float(body["highlights"])
+        if "shadows" in body and body["shadows"] is not None:   state.shadows        = float(body["shadows"])
         if "cdl_slope" in body and body["cdl_slope"]:           state.cdl_slope      = body["cdl_slope"]
         if "cdl_offset" in body and body["cdl_offset"]:         state.cdl_offset     = body["cdl_offset"]
         if "cdl_power" in body and body["cdl_power"]:           state.cdl_power      = body["cdl_power"]
@@ -880,6 +890,8 @@ def decklink_update_grade(body: dict):
         if "pivot" in body and body["pivot"] is not None:       state.pivot          = float(body["pivot"])
         if "temperature" in body and body["temperature"] is not None: state.temperature = float(body["temperature"])
         if "tint" in body and body["tint"] is not None:         state.tint           = float(body["tint"])
+        if "highlights" in body and body["highlights"] is not None: state.highlights = float(body["highlights"])
+        if "shadows" in body and body["shadows"] is not None:   state.shadows        = float(body["shadows"])
         if "cdl_slope" in body:      state.cdl_slope      = body["cdl_slope"]
         if "cdl_offset" in body:     state.cdl_offset     = body["cdl_offset"]
         if "cdl_power" in body:      state.cdl_power      = body["cdl_power"]

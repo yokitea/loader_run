@@ -122,6 +122,8 @@ struct ColorParams {
     float pivot = 0.18f;
     float temperature = 0.0f;
     float tint = 0.0f;
+    float highlights = 0.0f;
+    float shadows = 0.0f;
     float slope[3] = {1.0f, 1.0f, 1.0f};
     float offset[3] = {0.0f, 0.0f, 0.0f};
     float power[3] = {1.0f, 1.0f, 1.0f};
@@ -472,7 +474,27 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                     if (pow_b != 1.0f && b > 0.0f) b = std::pow(b, pow_b);
                 }
 
-                // 3. Saturation (Rec.709 Luma)
+                // 3. Highlights & Shadows Recovery
+                if (params.shadows != 0.0f || params.highlights != 0.0f) {
+                    float avgLuma = (r + g + b) / 3.0f;
+                    if (params.shadows != 0.0f) {
+                        float sMask = std::max(0.0f, 1.0f - (avgLuma / 0.4f));
+                        r += params.shadows * 0.2f * sMask;
+                        g += params.shadows * 0.2f * sMask;
+                        b += params.shadows * 0.2f * sMask;
+                    }
+                    if (params.highlights != 0.0f) {
+                        float hMask = std::max(0.0f, (avgLuma - 0.6f) / 0.4f);
+                        r += params.highlights * 0.2f * hMask;
+                        g += params.highlights * 0.2f * hMask;
+                        b += params.highlights * 0.2f * hMask;
+                    }
+                    r = std::max(0.0f, std::min(1.0f, r));
+                    g = std::max(0.0f, std::min(1.0f, g));
+                    b = std::max(0.0f, std::min(1.0f, b));
+                }
+
+                // 4. Saturation (Rec.709 Luma)
                 if (has_sat && !is_false_color) {
                     float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
                     r = std::max(0.0f, std::min(1.0f, luma + params.saturation * (r - luma)));
@@ -480,7 +502,7 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                     b = std::max(0.0f, std::min(1.0f, luma + params.saturation * (b - luma)));
                 }
 
-                // 4. Apply 3D LUT if loaded (unless in pure False Color)
+                // 5. Apply 3D LUT if loaded (unless in pure False Color)
                 if (has_lut && !is_false_color) {
                     float lut_r = r, lut_g = g, lut_b = b;
                     lut->sample(r, g, b, lut_r, lut_g, lut_b);
@@ -626,6 +648,8 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
     if (json.find("\"pivot\"") != std::string::npos)    p.pivot = get_float("pivot", p.pivot);
     if (json.find("\"temperature\"") != std::string::npos) p.temperature = get_float("temperature", p.temperature);
     if (json.find("\"tint\"") != std::string::npos)        p.tint = get_float("tint", p.tint);
+    if (json.find("\"highlights\"") != std::string::npos)  p.highlights = get_float("highlights", p.highlights);
+    if (json.find("\"shadows\"") != std::string::npos)     p.shadows = get_float("shadows", p.shadows);
     if (json.find("\"cdl_saturation\"") != std::string::npos) p.saturation = get_float("cdl_saturation", p.saturation);
     if (json.find("\"lut_mix\"") != std::string::npos)     p.lut_mix = get_float("lut_mix", p.lut_mix);
 
