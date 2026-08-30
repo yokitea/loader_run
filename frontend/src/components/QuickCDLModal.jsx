@@ -2521,6 +2521,41 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const deckLinkModeRef = useRef(null);
   useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
 
+  // ─── Master-Slave Sync (Genlock GUI to DeckLink) ───
+  useEffect(() => {
+    if (!deckLinkActive || !isPlaying || deckLinkModeRef.current !== 'ffmpeg_native') {
+      if (videoRef.current && videoRef.current.playbackRate !== 1.0) {
+        videoRef.current.playbackRate = 1.0;
+      }
+      return;
+    }
+    const interval = setInterval(async () => {
+      if (!videoRef.current || videoRef.current.paused) return;
+      try {
+        const res = await fetch(`${API}/api/decklink/status`).then(r => r.json());
+        if (res.ok && res.is_streaming && res.playback_time >= 0 && !res.is_paused) {
+          const video = videoRef.current;
+          const diff = video.currentTime - res.playback_time;
+          
+          if (diff > 0.04) {
+            // GUI ahead by > 1 frame, gently slow down GUI
+            video.playbackRate = 0.95;
+          } else if (diff < -0.04) {
+            // GUI behind by > 1 frame, gently speed up GUI
+            video.playbackRate = 1.05;
+          } else {
+            // Frame-accurate synchrony
+            video.playbackRate = 1.0;
+          }
+        }
+      } catch (err) {
+        // silent
+      }
+    }, 250);
+    return () => clearInterval(interval);
+  }, [deckLinkActive, isPlaying]);
+
+
   useEffect(() => {
     if (!deckLinkActive || deckLinkModeRef.current !== 'ffmpeg_native') return;
     const timer = setTimeout(async () => {

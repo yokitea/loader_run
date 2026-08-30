@@ -812,6 +812,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 slot = displayedIdx->load(std::memory_order_acquire);
             displayedIdx->store(slot, std::memory_order_release);
 
+            BMDTimeValue hwTime = 0, timeInFrame = 0, ticksPerFrame = 0;
+            if (output->GetHardwareReferenceClock(ts, &hwTime, &timeInFrame, &ticksPerFrame) == S_OK) {
+                int64_t curNext = nextTime->load(std::memory_order_relaxed);
+                if (curNext < (int64_t)hwTime) {
+                    nextTime->store((int64_t)hwTime + (int64_t)fd, std::memory_order_relaxed);
+                }
+            }
+
             int64_t t = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
             output->ScheduleVideoFrame(frames[slot], (BMDTimeValue)t, fd, ts);
             return S_OK;

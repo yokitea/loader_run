@@ -116,6 +116,11 @@ class DeckLinkState:
         self.lut_path: Optional[str] = None
         self.lut_mix: float = 1.0
         self.last_known_time: float = 0.0
+        # Tracking for Master-Slave Sync
+        self.play_start_time: float = 0.0
+        self.play_start_offset: float = 0.0
+        self.frames_written: int = 0
+        self.fps: float = 25.0
         # Mode flag — True = FFmpeg output bgra pix_fmt (engine pakai memcpy, lebih cepat)
         self.bgra_native: bool = True
         # Dual-thread ring buffer: reader + writer
@@ -396,11 +401,9 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
         cmd += ["-ss", f"{req.start_time:.3f}", "-accurate_seek"]
 
     if not single_frame:
-        # -re: rate-limit FFmpeg output ke real-time (kunci fps)
-        cmd += ["-re"]
-
+        # -re ensures FFmpeg delivers frames at exact native media framerate (1.0x real-time)
         # Force CFR output — WAJIB untuk VFR source
-        cmd += ["-vsync", "cfr"]
+        cmd += ["-re", "-vsync", "cfr"]
 
     # Hardware acceleration di macOS (VideoToolbox)
     if sys.platform == "darwin":
@@ -519,6 +522,7 @@ def _start_pipe_thread(ffmpeg_proc):
                     try:
                         state.engine_proc.stdin.write(buf)
                         state.engine_proc.stdin.flush()
+                        state.frames_written += 1
                         if not first_frame_signaled:
                             state._first_frame_event.set()
                             first_frame_signaled = True
@@ -640,6 +644,11 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
         bgra_native=state.bgra_native,
     )
 
+    state.fps = _display_mode_to_fps(state.active_mode or "1080p25")
+    state.frames_written = int(seek_time * state.fps)
+    state.play_start_time = time.monotonic()
+    state.play_start_offset = seek_time
+
     ffmpeg_cmd = _build_ffmpeg_cmd(state.video_path, state.active_mode or "1080p25", req, single_frame=False)
     logger.info(f"[DeckLink] FFmpeg restart t={seek_time:.3f}s (mode={state.view_mode}, exp={state.exposure})")
 
@@ -658,7 +667,7 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
     # Wait until the 1st frame is delivered into the DeckLink engine ring buffer
     # so hardware output is primed before returning HTTP response to frontend!
     if hasattr(state, '_first_frame_event') and state._first_frame_event:
-        state._first_frame_event.wait(timeout=0.15)
+        state._first_frame_event.wait(timeout=2.0)
 
 def _stop_all_procs():
     """Hentikan engine + ffmpeg secara paksa."""
@@ -1102,11 +1111,20 @@ async def stop_decklink_stream():
 @router.get("/status")
 async def get_decklink_status():
     """Get status of active DeckLink SDI streaming session."""
+    if state.is_streaming and not state.is_paused and state.ffmpeg_proc and state.play_start_time > 0:
+        decklink_time = (time.monotonic() - state.play_start_time) + state.play_start_offset
+    else:
+        decklink_time = state.last_known_time
+
     return {
         "ok": True,
         "is_streaming": state.is_streaming,
         "device_index": state.active_device_index,
         "display_mode": state.active_mode,
         "video_path": state.video_path,
-        "mode": "ffmpeg_native" if state.ffmpeg_proc else ("websocket_push" if state.is_streaming else "idle")
+        "mode": "ffmpeg_native" if state.ffmpeg_proc else ("websocket_push" if state.is_streaming else "idle"),
+        "playback_time": decklink_time,
+        "frames_written": state.frames_written,
+        "fps": state.fps,
+        "is_paused": state.is_paused
     }
