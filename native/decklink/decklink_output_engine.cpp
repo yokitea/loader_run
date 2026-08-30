@@ -833,7 +833,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             int held = displayedIdx->load(std::memory_order_relaxed);
                             if (inFlightArr[i] == 0 && i != held) {
                                 freeQ->push(i);
-                                qCv->notify_one();
+                                qCv->notify_all();
                             }
                             break;
                         }
@@ -849,7 +849,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     // If previously held frame now has 0 in-flight and is not the current slot, recycle it!
                     if (prevHeld >= 0 && prevHeld != slotToDisplay && inFlightArr[prevHeld] == 0) {
                         freeQ->push(prevHeld);
-                        qCv->notify_one();
+                        qCv->notify_all();
                     }
                 } else {
                     slotToDisplay = prevHeld;
@@ -1019,22 +1019,19 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::cerr << "[DeckLink Engine] Scheduled SDI Output ACTIVE — The Bridge v3 (FIFO Buffer + UDP Port "
               << udpPort << ") | Device " << targetDeviceIndex << " (" << modeStr << " " << width << "x" << height << ")" << std::endl;
 
-    // ─── Frame Receiver (Unix Domain Socket + STDIN fallback) ─────────────
+    // ─── Main Ingest Loop: Read Raw Frames from Unix Socket / stdin ─────────
     const char* sockPath = "/tmp/loaderflow_decklink.sock";
-    unlink(sockPath);
-
-    int serverSock = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (serverSock >= 0) {
+    bool useUnixSocket = true;
+    int serverSock = -1;
+    if (useUnixSocket && sockPath) {
+        unlink(sockPath);
+        serverSock = socket(AF_UNIX, SOCK_STREAM, 0);
         sockaddr_un saddr;
         std::memset(&saddr, 0, sizeof(saddr));
         saddr.sun_family = AF_UNIX;
         std::strncpy(saddr.sun_path, sockPath, sizeof(saddr.sun_path) - 1);
         if (bind(serverSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
             listen(serverSock, 5);
-            struct timeval tv;
-            tv.tv_sec = 0;
-            tv.tv_usec = 100000; // 100ms timeout on accept
-            setsockopt(serverSock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         } else {
             close(serverSock);
             serverSock = -1;
@@ -1051,6 +1048,16 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 if (!g_running) break;
                 continue;
             }
+
+            // CRITICAL: Explicitly clear SO_RCVTIMEO on clientFd so read() never times out on slow frame decode
+            struct timeval tvZero;
+            tvZero.tv_sec = 0;
+            tvZero.tv_usec = 0;
+            setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tvZero, sizeof(tvZero));
+
+            // Set socket receive buffer to 16MB for smooth streaming without backpressure
+            int rcvBufSize = 16 * 1024 * 1024;
+            setsockopt(clientFd, SOL_SOCKET, SO_RCVBUF, &rcvBufSize, sizeof(rcvBufSize));
         } else {
             clientFd = STDIN_FILENO;
         }
@@ -1060,8 +1067,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             size_t bytesRead = 0;
             while (bytesRead < frameSize && g_running) {
                 ssize_t r = read(clientFd, rawReadBuf.data() + bytesRead, frameSize - bytesRead);
-                if (r <= 0) {
-                    // Connection closed / EOF / seek / restart
+                if (r < 0) {
+                    if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+                        continue;
+                    }
+                    // Actual socket error / disconnect
+                    break;
+                } else if (r == 0) {
+                    // Clean EOF (FFmpeg closed connection on seek/stop/loop)
                     break;
                 }
                 bytesRead += r;
