@@ -3962,10 +3962,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
               zIndex: 10,
               maxWidth: '65%'
             }}>
-              <span style={{ fontWeight: 700, color: '#f8fafc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={clip.name}>
-                {clip.name}
+              <span style={{ fontWeight: 700, color: '#f8fafc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={clip?.name || ''}>
+                {clip?.name || ''}
               </span>
-              {clip.card && (
+              {clip?.card && (
                 <>
                   <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
                   <span style={{ color: '#38bdf8', fontWeight: 700, fontSize: '0.72rem', whiteSpace: 'nowrap' }}>
@@ -3973,15 +3973,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   </span>
                 </>
               )}
-              {clip.scene && (
+              {clip?.scene && (
                 <>
                   <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
                   <span style={{ color: '#e2e8f0', fontWeight: 600, fontSize: '0.72rem', whiteSpace: 'nowrap' }}>
-                    SC {clip.scene}{clip.take ? ` / TK ${clip.take}` : ''}
+                    SC {clip.scene}{clip?.take ? ` / TK ${clip.take}` : ''}
                   </span>
                 </>
               )}
-              {clip.resolution && (
+              {clip?.resolution && (
                 <>
                   <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
                   <span style={{ color: '#94a3b8', fontSize: '0.7rem', whiteSpace: 'nowrap' }}>
@@ -3989,7 +3989,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   </span>
                 </>
               )}
-              {clip.camera_model && (
+              {clip?.camera_model && (
                 <>
                   <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
                   <span style={{ color: '#94a3b8', fontSize: '0.7rem', whiteSpace: 'nowrap' }}>
