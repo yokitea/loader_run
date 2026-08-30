@@ -3327,211 +3327,166 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         />
       )}
 
-      {/* ─── Top Control Bar ─── */}
+      {/* ─── Top Control Bar (Cinema Console Standard) ─── */}
       <div
         style={{
-          padding: '0.65rem 1.5rem',
+          padding: '0.45rem 1.25rem',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          background: 'rgba(18, 21, 27, 0.95)',
-          borderBottom: '1px solid var(--border-color)',
+          background: '#0d1015',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
           zIndex: 10,
-          gap: '1rem',
-          flexWrap: 'nowrap'
+          gap: '0.75rem',
+          flexWrap: 'nowrap',
+          boxSizing: 'border-box',
+          minHeight: '44px'
         }}
       >
         {/* Left: Title & Clip Meta */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0 }}>
           <div style={{
-            display: 'flex', alignItems: 'center', gap: '6px',
-            padding: '4px 10px', borderRadius: '6px',
-            background: 'rgba(245, 158, 11, 0.15)',
-            border: '1px solid rgba(245, 158, 11, 0.4)',
-            color: '#fbbf24', fontSize: '0.75rem', fontWeight: 800, letterSpacing: '0.5px'
+            display: 'inline-flex', alignItems: 'center', gap: '5px',
+            height: '26px', padding: '0 8px', borderRadius: '4px',
+            background: 'rgba(232, 106, 37, 0.12)',
+            border: '1px solid rgba(232, 106, 37, 0.3)',
+            color: '#f97316', fontSize: '0.7rem', fontWeight: 700, letterSpacing: '0.4px',
+            boxSizing: 'border-box'
           }}>
             <span>🎨</span>
-            <span>LIVE EXPOSURE &amp; CDL INSPECTOR</span>
+            <span>COLOR INSPECTOR</span>
           </div>
 
           <span style={{
-            fontSize: '0.92rem',
+            fontSize: '0.85rem',
             fontWeight: 700,
             color: '#f8fafc',
             whiteSpace: 'nowrap',
+            maxWidth: '180px',
             overflow: 'hidden',
             textOverflow: 'ellipsis'
-          }}>
+          }} title={clip.name}>
             {clip.name}
           </span>
 
-          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+          {/* Unified Metadata Pill */}
+          <div style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            height: '26px',
+            background: 'rgba(255, 255, 255, 0.04)',
+            border: '1px solid rgba(255, 255, 255, 0.08)',
+            borderRadius: '4px',
+            padding: '0 8px',
+            gap: '8px',
+            fontSize: '0.68rem',
+            color: '#94a3b8',
+            boxSizing: 'border-box'
+          }}>
             {hasVideo ? (
-              <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(52, 211, 153, 0.15)', border: '1px solid rgba(52, 211, 153, 0.4)', color: '#34d399', fontWeight: 800 }}>
-                ⚡ 60FPS LIVE PLAYBACK
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', color: '#4ade80', fontWeight: 700 }}>
+                <span style={{ fontSize: '7px' }}>●</span> 60FPS
               </span>
             ) : (
-              <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(245, 158, 11, 0.15)', border: '1px solid rgba(245, 158, 11, 0.4)', color: '#fbbf24', fontWeight: 700 }}>
-                📷 RAW STILL MODE
-              </span>
-            )}
-            {clip.camera_model && (
-              <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
-                {clip.camera_model}
-              </span>
+              <span style={{ color: '#fbbf24', fontWeight: 600 }}>STILL</span>
             )}
             {clip.resolution && (
-              <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
-                {clip.resolution}
-              </span>
+              <>
+                <span style={{ width: '1px', height: '10px', background: 'rgba(255, 255, 255, 0.1)' }} />
+                <span style={{ color: '#cbd5e1' }}>{clip.resolution}</span>
+              </>
             )}
-            <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: '#1e2430', border: '1px solid #334155', color: '#94a3b8' }}>
-              {displayFps}
-            </span>
+            <span style={{ width: '1px', height: '10px', background: 'rgba(255, 255, 255, 0.1)' }} />
+            <span style={{ color: '#cbd5e1' }}>{displayFps}</span>
             {clip.card && (
-              <span style={{ fontSize: '0.68rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(56, 189, 248, 0.15)', border: '1px solid rgba(56, 189, 248, 0.4)', color: '#38bdf8', fontWeight: 700 }}>
-                {clip.card}
-              </span>
+              <>
+                <span style={{ width: '1px', height: '10px', background: 'rgba(255, 255, 255, 0.1)' }} />
+                <span style={{ color: '#38bdf8', fontWeight: 600 }}>{clip.card}</span>
+              </>
             )}
           </div>
         </div>
 
-        {/* Center: View Switcher Tabs */}
+        {/* Center: View Switcher Tabs (Segmented Monitor Controller) */}
         <div style={{
-          display: 'flex',
-          background: '#12151b',
-          padding: '3px',
-          borderRadius: '8px',
-          border: '1px solid var(--border-color)',
-          gap: '3px',
-          alignItems: 'center'
+          display: 'inline-flex',
+          background: '#07090c',
+          padding: '2px',
+          borderRadius: '6px',
+          border: '1px solid rgba(255, 255, 255, 0.1)',
+          gap: '2px',
+          alignItems: 'center',
+          height: '28px',
+          boxSizing: 'border-box'
         }}>
-          <button
-            onClick={() => setViewMode('lut1')}
-            style={{
-              padding: '5px 12px',
-              fontSize: '0.75rem',
-              fontWeight: 700,
-              borderRadius: '5px',
-              border: 'none',
-              cursor: 'pointer',
-              background: viewMode === 'lut1' ? 'var(--accent)' : 'transparent',
-              color: viewMode === 'lut1' ? '#fff' : 'var(--text-muted)',
-              transition: 'all 0.15s'
-            }}
-          >
-            🎬 LUT 1 <span style={{ opacity: 0.6, fontSize: '0.65rem' }}>[1]</span>
-          </button>
-          <button
-            onClick={() => setViewMode('log')}
-            style={{
-              padding: '5px 12px',
-              fontSize: '0.75rem',
-              fontWeight: 700,
-              borderRadius: '5px',
-              border: 'none',
-              cursor: 'pointer',
-              background: viewMode === 'log' ? 'var(--accent)' : 'transparent',
-              color: viewMode === 'log' ? '#fff' : 'var(--text-muted)',
-              transition: 'all 0.15s'
-            }}
-          >
-            📷 LOG <span style={{ opacity: 0.6, fontSize: '0.65rem' }}>[2]</span>
-          </button>
-          <button
-            onClick={() => setViewMode('false_color')}
-            style={{
-              padding: '5px 12px',
-              fontSize: '0.75rem',
-              fontWeight: 800,
-              borderRadius: '5px',
-              border: 'none',
-              cursor: 'pointer',
-              background: viewMode === 'false_color' ? 'linear-gradient(135deg, #f59e0b, #d97706)' : 'transparent',
-              color: viewMode === 'false_color' ? '#000' : 'var(--text-muted)',
-              boxShadow: viewMode === 'false_color' ? '0 0 10px rgba(245, 158, 11, 0.4)' : 'none',
-              transition: 'all 0.15s'
-            }}
-          >
-            ⚡ FALSE COLOR <span style={{ opacity: 0.7, fontSize: '0.65rem' }}>[3]</span>
-          </button>
-          <button
-            onClick={() => setViewMode('zebra')}
-            style={{
-              padding: '5px 12px',
-              fontSize: '0.75rem',
-              fontWeight: 800,
-              borderRadius: '5px',
-              border: 'none',
-              cursor: 'pointer',
-              background: viewMode === 'zebra' ? 'linear-gradient(135deg, #ec4899, #be185d)' : 'transparent',
-              color: viewMode === 'zebra' ? '#fff' : 'var(--text-muted)',
-              boxShadow: viewMode === 'zebra' ? '0 0 10px rgba(236, 72, 153, 0.4)' : 'none',
-              transition: 'all 0.15s'
-            }}
-          >
-            🦓 ZEBRA <span style={{ opacity: 0.7, fontSize: '0.65rem' }}>[4]</span>
-          </button>
-          <button
-            onClick={() => setViewMode('blue_only')}
-            style={{
-              padding: '5px 12px',
-              fontSize: '0.75rem',
-              fontWeight: 800,
-              borderRadius: '5px',
-              border: 'none',
-              cursor: 'pointer',
-              background: viewMode === 'blue_only' ? 'linear-gradient(135deg, #3b82f6, #1d4ed8)' : 'transparent',
-              color: viewMode === 'blue_only' ? '#fff' : 'var(--text-muted)',
-              boxShadow: viewMode === 'blue_only' ? '0 0 10px rgba(59, 130, 246, 0.4)' : 'none',
-              transition: 'all 0.15s'
-            }}
-          >
-            💙 BLUE ONLY <span style={{ opacity: 0.7, fontSize: '0.65rem' }}>[5]</span>
-          </button>
-          <button
-            onClick={() => setViewMode('mono')}
-            style={{
-              padding: '5px 12px',
-              fontSize: '0.75rem',
-              fontWeight: 800,
-              borderRadius: '5px',
-              border: 'none',
-              cursor: 'pointer',
-              background: viewMode === 'mono' ? '#475569' : 'transparent',
-              color: viewMode === 'mono' ? '#fff' : 'var(--text-muted)',
-              transition: 'all 0.15s'
-            }}
-          >
-            ⬛ MONO <span style={{ opacity: 0.7, fontSize: '0.65rem' }}>[6]</span>
-          </button>
+          {[
+            { id: 'lut1', label: 'LUT 1', key: '1' },
+            { id: 'log', label: 'LOG', key: '2' },
+            { id: 'false_color', label: 'FALSE COLOR', key: '3' },
+            { id: 'zebra', label: 'ZEBRA', key: '4' },
+            { id: 'blue_only', label: 'BLUE ONLY', key: '5' },
+            { id: 'mono', label: 'MONO', key: '6' }
+          ].map(tab => {
+            const isActive = viewMode === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setViewMode(tab.id)}
+                style={{
+                  height: '24px',
+                  padding: '0 8px',
+                  fontSize: '0.7rem',
+                  fontWeight: isActive ? 700 : 500,
+                  borderRadius: '4px',
+                  border: 'none',
+                  cursor: 'pointer',
+                  background: isActive ? 'rgba(255, 255, 255, 0.12)' : 'transparent',
+                  color: isActive ? '#ffffff' : '#64748b',
+                  boxShadow: isActive ? '0 1px 2px rgba(0, 0, 0, 0.4)' : 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '3px',
+                  transition: 'all 0.12s ease',
+                  boxSizing: 'border-box'
+                }}
+                onMouseEnter={e => { if (!isActive) e.currentTarget.style.color = '#cbd5e1'; }}
+                onMouseLeave={e => { if (!isActive) e.currentTarget.style.color = '#64748b'; }}
+              >
+                <span>{tab.label}</span>
+                <span style={{ fontSize: '0.6rem', opacity: isActive ? 0.8 : 0.4 }}>[{tab.key}]</span>
+              </button>
+            );
+          })}
         </div>
 
-        {/* Right: DeckLink SDI Broadcast Output, Bypass & Close */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        {/* Right: DeckLink SDI Broadcast Output, Grade Tools, Bypass & Close */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
           {deckLinkDevices.length > 0 ? (
             <div style={{
-              display: 'flex',
+              display: 'inline-flex',
               alignItems: 'center',
-              gap: '5px',
-              background: '#12151b',
-              padding: '3px 6px',
-              borderRadius: '8px',
-              border: deckLinkActive ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid var(--border-color)',
-              boxShadow: deckLinkActive ? '0 0 10px rgba(34, 197, 94, 0.15)' : 'none'
+              height: '28px',
+              gap: '4px',
+              background: '#07090c',
+              padding: '2px 4px',
+              borderRadius: '6px',
+              border: deckLinkActive ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid rgba(255, 255, 255, 0.08)',
+              boxSizing: 'border-box'
             }}>
               <select
                 value={selectedDeckLinkIndex}
                 onChange={e => setSelectedDeckLinkIndex(parseInt(e.target.value))}
                 disabled={deckLinkActive}
                 style={{
-                  fontSize: '0.72rem',
-                  padding: '3px 6px',
-                  background: '#1c1c1e',
-                  color: 'var(--text-main)',
-                  border: '1px solid #334155',
-                  borderRadius: '5px',
-                  cursor: deckLinkActive ? 'not-allowed' : 'pointer'
+                  height: '22px',
+                  fontSize: '0.68rem',
+                  padding: '0 4px',
+                  background: '#14171d',
+                  color: '#cbd5e1',
+                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                  borderRadius: '3px',
+                  cursor: deckLinkActive ? 'not-allowed' : 'pointer',
+                  boxSizing: 'border-box'
                 }}
                 title="Select Blackmagic DeckLink SDI Port"
               >
@@ -3547,35 +3502,37 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 onChange={e => setSelectedDeckLinkMode(e.target.value)}
                 disabled={deckLinkActive}
                 style={{
-                  fontSize: '0.72rem',
-                  padding: '3px 6px',
-                  background: '#1c1c1e',
-                  color: 'var(--text-main)',
-                  border: '1px solid #334155',
-                  borderRadius: '5px',
-                  cursor: deckLinkActive ? 'not-allowed' : 'pointer'
+                  height: '22px',
+                  fontSize: '0.68rem',
+                  padding: '0 4px',
+                  background: '#14171d',
+                  color: '#cbd5e1',
+                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                  borderRadius: '3px',
+                  cursor: deckLinkActive ? 'not-allowed' : 'pointer',
+                  boxSizing: 'border-box'
                 }}
                 title="Select SDI Broadcast Resolution & Framerate (Auto-matches Clip FPS)"
               >
                 <optgroup label="HD 1080p (Progressive)">
-                  <option value="1080p2398">1080p 23.98 fps</option>
-                  <option value="1080p24">1080p 24 fps</option>
-                  <option value="1080p25">1080p 25 fps</option>
-                  <option value="1080p2997">1080p 29.97 fps</option>
-                  <option value="1080p30">1080p 30 fps</option>
-                  <option value="1080p50">1080p 50 fps</option>
-                  <option value="1080p5994">1080p 59.94 fps</option>
-                  <option value="1080p60">1080p 60 fps</option>
+                  <option value="1080p2398">1080p 23.98</option>
+                  <option value="1080p24">1080p 24</option>
+                  <option value="1080p25">1080p 25</option>
+                  <option value="1080p2997">1080p 29.97</option>
+                  <option value="1080p30">1080p 30</option>
+                  <option value="1080p50">1080p 50</option>
+                  <option value="1080p5994">1080p 59.94</option>
+                  <option value="1080p60">1080p 60</option>
                 </optgroup>
                 <optgroup label="HD 1080i (Interlaced)">
-                  <option value="1080i50">1080i 50 Hz</option>
-                  <option value="1080i5994">1080i 59.94 Hz</option>
-                  <option value="1080i60">1080i 60 Hz</option>
+                  <option value="1080i50">1080i 50</option>
+                  <option value="1080i5994">1080i 59.94</option>
+                  <option value="1080i60">1080i 60</option>
                 </optgroup>
                 <optgroup label="HD 720p">
-                  <option value="720p50">720p 50 fps</option>
-                  <option value="720p5994">720p 59.94 fps</option>
-                  <option value="720p60">720p 60 fps</option>
+                  <option value="720p50">720p 50</option>
+                  <option value="720p5994">720p 59.94</option>
+                  <option value="720p60">720p 60</option>
                 </optgroup>
               </select>
 
@@ -3583,120 +3540,152 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 onClick={handleToggleDeckLink}
                 disabled={deckLinkLoading}
                 style={{
-                  padding: '4px 10px',
-                  fontSize: '0.72rem',
-                  fontWeight: 800,
-                  borderRadius: '5px',
-                  border: deckLinkActive ? '1px solid #22c55e' : '1px solid #334155',
-                  background: deckLinkActive ? 'rgba(34, 197, 94, 0.25)' : 'transparent',
-                  color: deckLinkActive ? '#4ade80' : 'var(--text-muted)',
+                  height: '22px',
+                  padding: '0 6px',
+                  fontSize: '0.68rem',
+                  fontWeight: 700,
+                  borderRadius: '3px',
+                  border: deckLinkActive ? '1px solid #16a34a' : '1px solid rgba(255, 255, 255, 0.1)',
+                  background: deckLinkActive ? 'rgba(22, 163, 74, 0.2)' : 'transparent',
+                  color: deckLinkActive ? '#4ade80' : '#64748b',
                   cursor: 'pointer',
-                  display: 'flex',
+                  display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '5px',
-                  transition: 'all 0.15s'
+                  gap: '4px',
+                  transition: 'all 0.15s',
+                  boxSizing: 'border-box'
                 }}
                 title="Toggle Live Broadcast SDI Output via Blackmagic DeckLink"
               >
-                <span style={{ fontSize: '0.65rem', color: deckLinkActive ? '#22c55e' : '#64748b' }}>●</span>
-                {deckLinkActive ? 'SDI LIVE' : 'SDI OFF'}
+                <span style={{ fontSize: '6px', color: deckLinkActive ? '#22c55e' : '#475569' }}>●</span>
+                <span>{deckLinkActive ? 'SDI LIVE' : 'SDI'}</span>
               </button>
             </div>
           ) : (
             <div
               onClick={probeDeckLink}
               style={{
-                display: 'flex',
+                display: 'inline-flex',
                 alignItems: 'center',
-                gap: '5px',
-                background: '#12151b',
-                padding: '4px 8px',
+                height: '28px',
+                gap: '4px',
+                background: '#07090c',
+                padding: '0 8px',
                 borderRadius: '6px',
-                border: '1px solid #334155',
+                border: '1px solid rgba(255, 255, 255, 0.08)',
                 cursor: 'pointer',
-                fontSize: '0.72rem',
+                fontSize: '0.68rem',
                 color: '#64748b',
-                transition: 'all 0.15s'
+                transition: 'all 0.15s',
+                boxSizing: 'border-box'
               }}
               title="Click to scan for connected Blackmagic DeckLink cards"
             >
-              <span style={{ fontSize: '0.65rem', color: '#475569' }}>●</span>
-              <span>SDI: NO CARD ↻</span>
+              <span style={{ fontSize: '6px', color: '#475569' }}>●</span>
+              <span>NO SDI ↻</span>
             </div>
           )}
 
           {/* Grade Clipboard (Copy / Paste / Batch) */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', background: '#12151b', padding: '2px 4px', borderRadius: '6px', border: '1px solid #334155' }}>
+          <div style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            height: '28px',
+            gap: '2px',
+            background: '#07090c',
+            padding: '2px',
+            borderRadius: '6px',
+            border: '1px solid rgba(255, 255, 255, 0.08)',
+            boxSizing: 'border-box'
+          }}>
             <button
               onClick={handleCopyGrade}
               style={{
-                padding: '0.35rem 0.6rem',
-                fontSize: '0.75rem',
-                fontWeight: 700,
+                height: '24px',
+                padding: '0 7px',
+                fontSize: '0.68rem',
+                fontWeight: 600,
                 borderRadius: '4px',
-                border: '1px solid #334155',
-                background: '#1e2430',
-                color: '#f8fafc',
+                border: 'none',
+                background: 'transparent',
+                color: '#94a3b8',
                 cursor: 'pointer',
-                transition: 'all 0.15s'
+                transition: 'all 0.12s',
+                display: 'inline-flex', alignItems: 'center', gap: '3px',
+                boxSizing: 'border-box'
               }}
-              title="Copy Grade (ASC CDL, Exposure, Wheels & 3D LUT) to Clipboard [⌘C / Ctrl+C]"
+              onMouseEnter={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.06)'; e.currentTarget.style.color = '#fff'; }}
+              onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = '#94a3b8'; }}
+              title="Copy Grade (ASC CDL & 3D LUT) to Clipboard [⌘C / Ctrl+C]"
             >
-              📋 Copy (⌘C)
+              <span>📋</span> Copy
             </button>
             <button
               onClick={handlePasteGrade}
               style={{
-                padding: '0.35rem 0.6rem',
-                fontSize: '0.75rem',
-                fontWeight: 700,
+                height: '24px',
+                padding: '0 7px',
+                fontSize: '0.68rem',
+                fontWeight: 600,
                 borderRadius: '4px',
-                border: '1px solid #334155',
-                background: '#1e2430',
-                color: '#f8fafc',
+                border: 'none',
+                background: 'transparent',
+                color: '#94a3b8',
                 cursor: 'pointer',
-                transition: 'all 0.15s'
+                transition: 'all 0.12s',
+                display: 'inline-flex', alignItems: 'center', gap: '3px',
+                boxSizing: 'border-box'
               }}
+              onMouseEnter={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.06)'; e.currentTarget.style.color = '#fff'; }}
+              onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = '#94a3b8'; }}
               title="Paste Grade from Clipboard [⌘V / Ctrl+V]"
             >
-              📥 Paste (⌘V)
+              <span>📥</span> Paste
             </button>
             {clip.scene && (
               <button
                 onClick={() => handleBatchApply('scene')}
                 style={{
-                  padding: '0.35rem 0.6rem',
-                  fontSize: '0.75rem',
-                  fontWeight: 800,
+                  height: '24px',
+                  padding: '0 7px',
+                  fontSize: '0.68rem',
+                  fontWeight: 600,
                   borderRadius: '4px',
-                  border: '1px solid #38bdf8',
-                  background: 'rgba(56, 189, 248, 0.15)',
+                  border: '1px solid rgba(56, 189, 248, 0.25)',
+                  background: 'rgba(56, 189, 248, 0.08)',
                   color: '#38bdf8',
                   cursor: 'pointer',
-                  transition: 'all 0.15s'
+                  transition: 'all 0.12s',
+                  boxSizing: 'border-box'
                 }}
+                onMouseEnter={e => { e.currentTarget.style.background = 'rgba(56, 189, 248, 0.18)'; }}
+                onMouseLeave={e => { e.currentTarget.style.background = 'rgba(56, 189, 248, 0.08)'; }}
                 title={`Apply current Look to all clips in Scene ${clip.scene}`}
               >
-                ⚡ Scene {clip.scene}
+                Scene {clip.scene}
               </button>
             )}
             {clip.card && (
               <button
                 onClick={() => handleBatchApply('card')}
                 style={{
-                  padding: '0.35rem 0.6rem',
-                  fontSize: '0.75rem',
-                  fontWeight: 800,
+                  height: '24px',
+                  padding: '0 7px',
+                  fontSize: '0.68rem',
+                  fontWeight: 600,
                   borderRadius: '4px',
-                  border: '1px solid #a855f7',
-                  background: 'rgba(168, 85, 247, 0.15)',
+                  border: '1px solid rgba(168, 85, 247, 0.25)',
+                  background: 'rgba(168, 85, 247, 0.08)',
                   color: '#c084fc',
                   cursor: 'pointer',
-                  transition: 'all 0.15s'
+                  transition: 'all 0.12s',
+                  boxSizing: 'border-box'
                 }}
+                onMouseEnter={e => { e.currentTarget.style.background = 'rgba(168, 85, 247, 0.18)'; }}
+                onMouseLeave={e => { e.currentTarget.style.background = 'rgba(168, 85, 247, 0.08)'; }}
                 title={`Apply current Look to all clips in Card ${clip.card}`}
               >
-                ⚡ Card {clip.card}
+                Card {clip.card}
               </button>
             )}
           </div>
@@ -3705,76 +3694,94 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           <button
             onClick={() => setSplitScreenMode(prev => !prev)}
             style={{
-              padding: '0.35rem 0.7rem',
-              fontSize: '0.75rem',
-              fontWeight: 800,
-              borderRadius: '5px',
-              border: splitScreenMode ? '1px solid #818cf8' : '1px solid #334155',
-              background: splitScreenMode ? 'rgba(129, 140, 248, 0.2)' : 'transparent',
-              color: splitScreenMode ? '#a5b4fc' : '#64748b',
+              height: '28px',
+              padding: '0 8px',
+              fontSize: '0.7rem',
+              fontWeight: 600,
+              borderRadius: '6px',
+              border: splitScreenMode ? '1px solid #6366f1' : '1px solid rgba(255, 255, 255, 0.1)',
+              background: splitScreenMode ? 'rgba(99, 102, 241, 0.15)' : 'transparent',
+              color: splitScreenMode ? '#a5b4fc' : '#94a3b8',
               cursor: 'pointer',
-              transition: 'all 0.15s',
-              display: 'flex', alignItems: 'center', gap: '4px'
+              transition: 'all 0.12s',
+              display: 'inline-flex', alignItems: 'center', gap: '4px',
+              boxSizing: 'border-box'
             }}
+            onMouseEnter={e => { if (!splitScreenMode) { e.currentTarget.style.background = 'rgba(255,255,255,0.06)'; e.currentTarget.style.color = '#fff'; } }}
+            onMouseLeave={e => { if (!splitScreenMode) { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = '#94a3b8'; } }}
             title="Toggle Multi-Cam Split Screen Inspector [M]"
           >
-            🔀 {splitScreenMode ? 'EXIT SPLIT' : 'SPLIT [M]'}
+            <span>🔀</span> {splitScreenMode ? 'EXIT SPLIT' : 'SPLIT [M]'}
           </button>
+
           {splitScreenMode && refClip && (
             <button
               onClick={handleMatchShot}
               disabled={matchLoading}
               style={{
-                padding: '0.35rem 0.7rem',
-                fontSize: '0.75rem',
-                fontWeight: 800,
-                borderRadius: '5px',
-                border: '1px solid #f59e0b',
-                background: matchLoading ? 'rgba(245,158,11,0.1)' : 'rgba(245,158,11,0.2)',
+                height: '28px',
+                padding: '0 8px',
+                fontSize: '0.7rem',
+                fontWeight: 600,
+                borderRadius: '6px',
+                border: '1px solid rgba(245, 158, 11, 0.3)',
+                background: matchLoading ? 'rgba(245,158,11,0.05)' : 'rgba(245,158,11,0.12)',
                 color: matchLoading ? '#78350f' : '#fbbf24',
                 cursor: matchLoading ? 'not-allowed' : 'pointer',
-                transition: 'all 0.15s',
-                display: 'flex', alignItems: 'center', gap: '4px'
+                transition: 'all 0.12s',
+                display: 'inline-flex', alignItems: 'center', gap: '4px',
+                boxSizing: 'border-box'
               }}
               title="Auto Color Match: Match current clip to reference clip [X]"
             >
-              {matchLoading ? '⏳ Matching...' : '🎯 MATCH [X]'}
+              <span>🎯</span> {matchLoading ? 'Matching...' : 'MATCH [X]'}
             </button>
           )}
 
           <button
             onClick={() => setBypass(prev => !prev)}
             style={{
-              padding: '0.4rem 0.75rem',
-              fontSize: '0.78rem',
-              fontWeight: 700,
+              height: '28px',
+              padding: '0 8px',
+              fontSize: '0.7rem',
+              fontWeight: 600,
               borderRadius: '6px',
-              border: bypass ? '1px solid #f59e0b' : '1px solid #334155',
-              background: bypass ? 'rgba(245, 158, 11, 0.2)' : '#161b22',
+              border: bypass ? '1px solid #d97706' : '1px solid rgba(255, 255, 255, 0.1)',
+              background: bypass ? 'rgba(217, 119, 6, 0.15)' : 'transparent',
               color: bypass ? '#fbbf24' : '#94a3b8',
-              cursor: 'pointer'
+              cursor: 'pointer',
+              display: 'inline-flex', alignItems: 'center', gap: '4px',
+              transition: 'all 0.12s',
+              boxSizing: 'border-box'
             }}
+            onMouseEnter={e => { if (!bypass) { e.currentTarget.style.background = 'rgba(255,255,255,0.06)'; e.currentTarget.style.color = '#fff'; } }}
+            onMouseLeave={e => { if (!bypass) { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = '#94a3b8'; } }}
             title="Toggle Bypass Grading [B]"
           >
-            {bypass ? '👁️ UN-BYPASS' : '🚫 BYPASS [B]'}
+            <span>{bypass ? '👁️' : '🚫'}</span> {bypass ? 'BYPASSED' : 'BYPASS [B]'}
           </button>
+
           <button
             onClick={handleClose}
             style={{
-              padding: '0.4rem 0.8rem',
-              fontSize: '0.9rem',
-              fontWeight: 'bold',
+              height: '28px',
+              padding: '0 10px',
+              fontSize: '0.75rem',
+              fontWeight: 600,
               borderRadius: '6px',
-              border: '1px solid #ef4444',
-              background: 'rgba(239, 68, 68, 0.15)',
+              border: '1px solid rgba(239, 68, 68, 0.3)',
+              background: 'rgba(239, 68, 68, 0.08)',
               color: '#f87171',
               cursor: 'pointer',
-              transition: 'all 0.15s'
+              display: 'inline-flex', alignItems: 'center', gap: '4px',
+              transition: 'all 0.15s',
+              boxSizing: 'border-box'
             }}
-            onMouseEnter={e => { e.currentTarget.style.background = '#ef4444'; e.currentTarget.style.color = '#fff'; }}
-            onMouseLeave={e => { e.currentTarget.style.background = 'rgba(239, 68, 68, 0.15)'; e.currentTarget.style.color = '#f87171'; }}
+            onMouseEnter={e => { e.currentTarget.style.background = '#dc2626'; e.currentTarget.style.color = '#fff'; e.currentTarget.style.borderColor = '#dc2626'; }}
+            onMouseLeave={e => { e.currentTarget.style.background = 'rgba(239, 68, 68, 0.08)'; e.currentTarget.style.color = '#f87171'; e.currentTarget.style.borderColor = 'rgba(239, 68, 68, 0.3)'; }}
+            title="Close Inspector [ESC]"
           >
-            ✕ Close
+            <span>✕</span> Close
           </button>
         </div>
       </div>
