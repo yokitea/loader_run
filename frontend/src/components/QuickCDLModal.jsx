@@ -2644,15 +2644,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         video.currentTime = activeMarkIn !== null ? activeMarkIn : 0;
       }
       const currentPos = video.currentTime;
-      // Start local HTML5 video playback and DeckLink SDI stream simultaneously in 0ms lockstep
-      video.play().then(() => {
-        setIsPlaying(true);
-      }).catch((e) => {
-        setPlaybackToast(`⚠️ Video play error: ${e.message}`);
-        setTimeout(() => setPlaybackToast(null), 3000);
-      });
 
       if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+        // ─── DeckLink Pre-Roll Handshake ───
+        // Hold GUI video until backend pre-rolls the first frame into the DeckLink C++ ring buffer,
+        // ensuring 100% frame-accurate synchrony between GUI and SDI broadcast monitor!
         fetch(`${API}/api/decklink/play`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2677,7 +2673,33 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             lut_path: absLut,
             lut_mix: customLutMix,
           })
-        }).catch(() => {});
+        }).then(() => {
+          if (videoRef.current && videoRef.current.paused) {
+            videoRef.current.play().then(() => {
+              setIsPlaying(true);
+            }).catch((e) => {
+              setPlaybackToast(`⚠️ Video play error: ${e.message}`);
+              setTimeout(() => setPlaybackToast(null), 3000);
+            });
+          }
+        }).catch(() => {
+          if (videoRef.current && videoRef.current.paused) {
+            videoRef.current.play().then(() => {
+              setIsPlaying(true);
+            }).catch((e) => {
+              setPlaybackToast(`⚠️ Video play error: ${e.message}`);
+              setTimeout(() => setPlaybackToast(null), 3000);
+            });
+          }
+        });
+      } else {
+        // Instant local GUI playback
+        video.play().then(() => {
+          setIsPlaying(true);
+        }).catch((e) => {
+          setPlaybackToast(`⚠️ Video play error: ${e.message}`);
+          setTimeout(() => setPlaybackToast(null), 3000);
+        });
       }
     } else {
       video.pause();

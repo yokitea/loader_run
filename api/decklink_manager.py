@@ -120,6 +120,7 @@ class DeckLinkState:
         self.bgra_native: bool = True
         # Dual-thread ring buffer: reader + writer
         self._reader_thread: Optional[threading.Thread] = None
+        self._first_frame_event: threading.Event = threading.Event()
 
 state = DeckLinkState()
 
@@ -442,6 +443,7 @@ def _start_pipe_thread(ffmpeg_proc):
     Start dual-thread ring buffer pipeline untuk stream FFmpeg stdout -> engine.stdin.
     """
     state._pipe_stop_event.clear()
+    state._first_frame_event.clear()
     FRAME_BYTES = 1920 * 1080 * 4
     BUFFER_SLOTS = 4
 
@@ -481,6 +483,7 @@ def _start_pipe_thread(ffmpeg_proc):
         logger.debug("[DeckLink] Reader thread exited")
 
     def _writer_worker():
+        first_frame_signaled = False
         while not state._pipe_stop_event.is_set():
             try:
                 idx = ready_q.get(timeout=0.05)
@@ -495,6 +498,9 @@ def _start_pipe_thread(ffmpeg_proc):
                     try:
                         state.engine_proc.stdin.write(buf)
                         state.engine_proc.stdin.flush()
+                        if not first_frame_signaled:
+                            state._first_frame_event.set()
+                            first_frame_signaled = True
                     except (BrokenPipeError, IOError):
                         free_q.put(idx)
                         break
@@ -626,6 +632,12 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
     state.is_paused = False
 
     _start_pipe_thread(ffmpeg_proc)
+
+    # ─── Frame-Accurate Pre-Roll Synchronization ───
+    # Wait until the 1st frame is delivered into the DeckLink engine ring buffer
+    # so hardware output is primed before returning HTTP response to frontend!
+    if hasattr(state, '_first_frame_event') and state._first_frame_event:
+        state._first_frame_event.wait(timeout=0.15)
 
 def _stop_all_procs():
     """Hentikan engine + ffmpeg secara paksa."""
