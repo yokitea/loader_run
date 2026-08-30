@@ -473,14 +473,27 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                 }
 
                 // 3. Saturation (Rec.709 Luma)
-                if (has_sat && !is_false_color && !is_zebra) {
+                if (has_sat && !is_false_color) {
                     float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
                     r = std::max(0.0f, std::min(1.0f, luma + params.saturation * (r - luma)));
                     g = std::max(0.0f, std::min(1.0f, luma + params.saturation * (g - luma)));
                     b = std::max(0.0f, std::min(1.0f, luma + params.saturation * (b - luma)));
                 }
 
-                // 4. Assists or 3D LUT
+                // 4. Apply 3D LUT if loaded (unless in pure False Color)
+                if (has_lut && !is_false_color) {
+                    float lut_r = r, lut_g = g, lut_b = b;
+                    lut->sample(r, g, b, lut_r, lut_g, lut_b);
+                    if (params.lut_mix < 1.0f) {
+                        r = (1.0f - params.lut_mix) * r + params.lut_mix * lut_r;
+                        g = (1.0f - params.lut_mix) * g + params.lut_mix * lut_g;
+                        b = (1.0f - params.lut_mix) * b + params.lut_mix * lut_b;
+                    } else {
+                        r = lut_r; g = lut_g; b = lut_b;
+                    }
+                }
+
+                // 5. Assists (False Color, Zebra, Blue Only, Mono)
                 if (is_false_color) {
                     float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
                     float lin = DecodeLogLuma(luma, params.log_format_idx);
@@ -506,26 +519,11 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                         g *= 0.85f;
                         b *= 0.85f;
                     }
-                } else {
-                    // Apply 3D LUT if loaded
-                    if (has_lut) {
-                        float lut_r = r, lut_g = g, lut_b = b;
-                        lut->sample(r, g, b, lut_r, lut_g, lut_b);
-                        if (params.lut_mix < 1.0f) {
-                            r = (1.0f - params.lut_mix) * r + params.lut_mix * lut_r;
-                            g = (1.0f - params.lut_mix) * g + params.lut_mix * lut_g;
-                            b = (1.0f - params.lut_mix) * b + params.lut_mix * lut_b;
-                        } else {
-                            r = lut_r; g = lut_g; b = lut_b;
-                        }
-                    }
-
-                    if (is_blue_only) {
-                        r = b; g = b;
-                    } else if (is_mono) {
-                        float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                        r = luma; g = luma; b = luma;
-                    }
+                } else if (is_blue_only) {
+                    r = b; g = b;
+                } else if (is_mono) {
+                    float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                    r = luma; g = luma; b = luma;
                 }
             }
 

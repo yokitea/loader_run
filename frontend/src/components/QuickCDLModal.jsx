@@ -2658,8 +2658,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       const currentPos = video.currentTime;
 
       if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-        // Await backend play to confirm DeckLink first frame delivered to hardware
-        await fetch(`${API}/api/decklink/play`, {
+        // Fire DeckLink play and GUI play simultaneously for sub-frame synchronization
+        fetch(`${API}/api/decklink/play`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -2685,8 +2685,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           })
         }).catch(() => {});
 
-        // Start GUI video in exact millisecond lockstep with DeckLink SDI
-        if (videoRef.current && videoRef.current.paused) {
+        if (videoRef.current) {
           videoRef.current.currentTime = currentPos;
           videoRef.current.play().then(() => {
             setIsPlaying(true);
@@ -3294,16 +3293,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             setIsPlaying(false);
             setScopeTrigger(prev => prev + 1);
           }}
-          onEnded={async () => {
+          onEnded={() => {
             const activeMarkIn = markInRef.current;
             const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
             if (isLooping) {
               const v = videoRef.current;
               if (v) {
                 const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
+                v.currentTime = targetIn;
                 if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                  // Coordinate fresh loop start together with DeckLink
-                  await fetch(`${API}/api/decklink/play`, {
+                  // Coordinate fresh loop start together with DeckLink simultaneously
+                  fetch(`${API}/api/decklink/play`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -3328,10 +3328,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                       lut_mix: customLutMix,
                     })
                   }).catch(() => {});
-                  v.currentTime = targetIn;
                   v.play().catch(() => {});
                 } else {
-                  v.currentTime = targetIn;
                   v.play().catch(() => {});
                 }
               }
