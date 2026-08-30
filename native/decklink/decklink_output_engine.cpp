@@ -855,6 +855,25 @@ static void GenerateColorBars(uint8_t* buf, int w, int h) {
 static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noFlip = false, int udpPort = 9099) {
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
+    signal(SIGHUP, signal_handler);
+#ifdef SIGPIPE
+    signal(SIGPIPE, SIG_IGN);
+#endif
+
+    // Parent process watchdog: auto-terminate and release hardware if parent Python dies
+    pid_t parentPid = getppid();
+    std::thread parentWatchdog([&, parentPid]() {
+        while (g_running) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            pid_t currentPpid = getppid();
+            if (currentPpid != parentPid || currentPpid <= 1) {
+                std::cerr << "[DeckLink Engine] Parent process terminated (orphan detected). Auto-releasing SDI hardware..." << std::endl;
+                g_running = false;
+                break;
+            }
+        }
+    });
+    parentWatchdog.detach();
 
     IDeckLinkIterator* iterator = CreateDeckLinkIteratorInstance();
     if (!iterator) {

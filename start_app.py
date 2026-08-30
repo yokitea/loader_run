@@ -542,6 +542,14 @@ def main():
                 event.set()
         except Exception:
             pass
+
+        # Stop DeckLink hardware output & kill engine process cleanly
+        try:
+            from api.decklink_manager import stop_decklink_stream, cleanup_orphaned_decklink_engines
+            stop_decklink_stream()
+            cleanup_orphaned_decklink_engines()
+        except Exception:
+            pass
             
         # Close any other windows (External Monitor/Gallery) so webview.start() can return
         import webview
@@ -695,6 +703,13 @@ def main():
         traceback.print_exc()
     finally:
         print("Shutting down...")
+        # Stop DeckLink hardware output & kill engine process cleanly
+        try:
+            from api.decklink_manager import stop_decklink_stream, cleanup_orphaned_decklink_engines
+            stop_decklink_stream()
+            cleanup_orphaned_decklink_engines()
+        except Exception:
+            pass
         # Cleanup
         try:
             uvicorn_proc.kill()

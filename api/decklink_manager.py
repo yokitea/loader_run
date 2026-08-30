@@ -703,7 +703,7 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
     # Holding state.lock + blocking = deadlock entire FastAPI event loop.
 
 def _stop_all_procs():
-    """Hentikan engine + ffmpeg secara tuntas dan bersih."""
+    """Hentikan engine + ffmpeg secara tuntas dan bersih serta hapus socket file."""
     for attr, name in [("ffmpeg_proc", "ffmpeg"), ("engine_proc", "engine")]:
         proc = getattr(state, attr)
         if proc:
@@ -714,21 +714,53 @@ def _stop_all_procs():
                 pass
             try:
                 proc.terminate()
-                proc.wait(timeout=0.3)
+                proc.wait(timeout=0.2)
             except Exception:
                 try:
                     proc.kill()
-                    proc.wait(timeout=0.3)
+                    proc.wait(timeout=0.2)
                 except Exception:
                     pass
             setattr(state, attr, None)
             logger.info(f"[DeckLink] {name} stopped")
 
     _stop_ffmpeg_only()
+    sock_path = "/tmp/loaderflow_decklink.sock"
+    if os.path.exists(sock_path):
+        try:
+            os.unlink(sock_path)
+        except Exception:
+            pass
     state.is_streaming = False
     state.is_paused = False
     state.video_path = None
+    state.still_path = None
+    state.split_mode = False
+    state.split_left_path = None
+    state.split_right_path = None
     state.last_known_time = 0.0
+
+def cleanup_orphaned_decklink_engines():
+    """Kill lingering decklink_output_engine processes from previous crash/exit."""
+    if sys.platform == "win32":
+        try:
+            subprocess.run(["taskkill", "/F", "/IM", "decklink_output_engine.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+    else:
+        try:
+            subprocess.run(["pkill", "-9", "-f", "decklink_output_engine"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            sock_path = "/tmp/loaderflow_decklink.sock"
+            if os.path.exists(sock_path):
+                try:
+                    os.unlink(sock_path)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+import atexit
+atexit.register(_stop_all_procs)
 
 
 # ─── REST / WebSocket API ───────────────────────────────────────────────────
