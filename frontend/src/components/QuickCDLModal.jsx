@@ -1694,13 +1694,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const videoUrl = hasVideo ? `${API}/api/file?path=${encodeURIComponent(videoPath)}` : null;
 
   const stillPath = useMemo(() => {
-    const p = clip.proxy_still_path ||
-      clip.still_path ||
-      (clip.still_paths && (clip.still_paths.lut1 || clip.still_paths.lut2 || clip.still_paths.log)) ||
-      (clip.preview_still_paths && (clip.preview_still_paths.lut1 || clip.preview_still_paths.lut2 || clip.preview_still_paths.log)) ||
+    const p = (clip.still_paths && (clip.still_paths.log || clip.still_paths.lut1 || clip.still_paths.lut2)) ||
+      (clip.preview_still_paths && (clip.preview_still_paths.log || clip.preview_still_paths.lut1 || clip.preview_still_paths.lut2)) ||
+      clip.log_still ||
       clip.preview_still_path ||
       clip.lut1_still ||
-      (clip.stills && clip.stills.lut1) ||
+      (clip.stills && (clip.stills.log || clip.stills.lut1)) ||
       clip.ingest_still_path;
     return p ? resolveAbsPath(p) : null;
   }, [clip, resolveAbsPath]);
@@ -2206,6 +2205,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     const program = glProgramRef.current;
     if (!gl || !program) return;
 
+    // When video is present and ready, always sample directly from video element to ensure paused still matches playback 100%
+    const video = videoRef.current;
+    if (hasVideo && video && video.readyState >= 2 && glTextureRef.current) {
+      try {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      } catch (err) {}
+    }
+
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
     gl.useProgram(program);
 
@@ -2408,20 +2417,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       }
 
       const gl = glContextRef.current;
-      if (gl && glTextureRef.current) {
+      const video = videoRef.current;
+      // Only upload still image if video is not available or not yet ready
+      if (gl && glTextureRef.current && (!hasVideo || !video || video.readyState < 2)) {
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        renderWebGL();
       }
-
-      renderWebGL();
       setScopeTrigger(prev => prev + 1);
     };
     img.onerror = (e) => {
       console.warn('[QuickCDL] Still image load failed:', displayStillUrl, e);
     };
     img.src = displayStillUrl;
-  }, [displayStillUrl, initWebGL, renderWebGL]);
+  }, [displayStillUrl, initWebGL, renderWebGL, hasVideo]);
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
   const initialVideoFramePaintedRef = useRef(false);
@@ -3309,6 +3319,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           onPlay={() => setIsPlaying(true)}
           onPause={() => {
             setIsPlaying(false);
+            if (videoRef.current && glContextRef.current && glTextureRef.current) {
+              const gl = glContextRef.current;
+              gl.activeTexture(gl.TEXTURE0);
+              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              renderWebGL();
+            }
             setScopeTrigger(prev => prev + 1);
           }}
           onEnded={() => {
