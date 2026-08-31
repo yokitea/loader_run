@@ -347,14 +347,14 @@ export default function LiveFeedTab({
         ctx.font = '10px Inter, sans-serif';
         const now = performance.now();
 
-        // ── Broadcast live graded frame to secondary external monitor window (Throttled to 25 FPS) ──
+        // ── Broadcast to Secondary External Monitor Window (Throttled to 15 FPS to prevent memory spike) ──
         if (isLiveActive && isExtBroadcastOpenRef.current && broadcastChannelRef.current) {
-          if (now - lastExtPushTimeRef.current >= 40) {
+          if (now - lastExtPushTimeRef.current >= 66) { // ~15 FPS
             lastExtPushTimeRef.current = now;
             try {
               broadcastChannelRef.current.postMessage({
                 type: 'LIVE_FRAME',
-                image: canvas.toDataURL('image/jpeg', 0.7),
+                image: canvas.toDataURL('image/jpeg', 0.6),
                 hud: {
                   camera: cameraLabel,
                   scene,
@@ -370,7 +370,7 @@ export default function LiveFeedTab({
 
         // ── Push Raw 1920x1080 Graded Frame to DeckLink SDI Hardware Output via WebSocket (Zero Latency / No Backlog) ──
         if (isLiveActive && outputDevice >= 0 && deckLinkWsRef.current && deckLinkWsRef.current.readyState === WebSocket.OPEN && deckLinkWsRef.current.bufferedAmount === 0) {
-          if (now - lastDeckLinkPushTimeRef.current >= 38) {
+          if (now - lastDeckLinkPushTimeRef.current >= 40) { // ~25 FPS
             lastDeckLinkPushTimeRef.current = now;
             try {
               const outCanvas = outCanvasRef.current;
