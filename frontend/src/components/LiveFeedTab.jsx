@@ -65,8 +65,9 @@ export default function LiveFeedTab({
   const broadcastChannelRef = useRef(null);
   const isExtBroadcastOpenRef = useRef(false);
   const deckLinkWsRef = useRef(null);
-  const deckLinkInFlightRef = useRef(0);
   const outCanvasRef = useRef(null);
+  const lastDeckLinkPushTimeRef = useRef(0);
+  const lastExtPushTimeRef = useRef(0);
 
   useEffect(() => {
     try {
@@ -108,16 +109,9 @@ export default function LiveFeedTab({
         deckLinkWsRef.current = ws;
         ws.onopen = () => {
           console.log('[LiveFeed] DeckLink Hardware SDI WebSocket Connected');
-          deckLinkInFlightRef.current = 0;
-        };
-        ws.onmessage = (msg) => {
-          if (msg.data === 'ACK') {
-            deckLinkInFlightRef.current = Math.max(0, deckLinkInFlightRef.current - 1);
-          }
         };
         ws.onclose = () => {
           deckLinkWsRef.current = null;
-          deckLinkInFlightRef.current = 0;
           if (!isDisposed && isLiveActive && outputDevice >= 0) {
             setTimeout(connectDeckLink, 1000);
           }
@@ -351,49 +345,55 @@ export default function LiveFeedTab({
         ctx.textAlign = 'right';
         ctx.fillText(customLut ? `LUT: ${customLut.slice(0, 16)}` : 'LOOK: CLEAN REC.709', w - 28, 36);
         ctx.font = '10px Inter, sans-serif';
-        ctx.fillStyle = '#9ca3af';
-        // ── Broadcast live graded frame to secondary external broadcast monitor window ──
+        const now = performance.now();
+
+        // ── Broadcast live graded frame to secondary external monitor window (Throttled to 25 FPS) ──
         if (isLiveActive && isExtBroadcastOpenRef.current && broadcastChannelRef.current) {
-          try {
-            broadcastChannelRef.current.postMessage({
-              type: 'LIVE_FRAME',
-              image: canvas.toDataURL('image/jpeg', 0.8),
-              hud: {
-                camera: cameraLabel,
-                scene,
-                shot,
-                take,
-                look: customLut ? `LUT: ${customLut.split(/[\\/]/).pop().slice(0, 16)}` : 'LOOK: CLEAN REC.709',
-                cst: `CST: ${logFormat.toUpperCase()}`
-              }
-            });
-          } catch (e) {}
+          if (now - lastExtPushTimeRef.current >= 40) {
+            lastExtPushTimeRef.current = now;
+            try {
+              broadcastChannelRef.current.postMessage({
+                type: 'LIVE_FRAME',
+                image: canvas.toDataURL('image/jpeg', 0.7),
+                hud: {
+                  camera: cameraLabel,
+                  scene,
+                  shot,
+                  take,
+                  look: customLut ? `LUT: ${customLut.split(/[\\/]/).pop().slice(0, 16)}` : 'LOOK: CLEAN REC.709',
+                  cst: `CST: ${logFormat.toUpperCase()}`
+                }
+              });
+            } catch (e) {}
+          }
         }
 
-        // ── Push Raw 1920x1080 Graded Frame to DeckLink SDI Hardware Output via WebSocket ──
-        if (isLiveActive && outputDevice >= 0 && deckLinkWsRef.current && deckLinkWsRef.current.readyState === WebSocket.OPEN && deckLinkInFlightRef.current < 2) {
-          try {
-            const outCanvas = outCanvasRef.current;
-            if (outCanvas) {
-              const outCtx = outCanvas.getContext('2d');
-              // Vertically invert so the raw buffer matches standard bottom-up raster expected by DeckLink engine
-              outCtx.save();
-              outCtx.translate(0, 1080);
-              outCtx.scale(1, -1);
-              outCtx.drawImage(canvas, 0, 0, 1920, 1080);
-              outCtx.restore();
+        // ── Push Raw 1920x1080 Graded Frame to DeckLink SDI Hardware Output via WebSocket (Cadence Throttled) ──
+        if (isLiveActive && outputDevice >= 0 && deckLinkWsRef.current && deckLinkWsRef.current.readyState === WebSocket.OPEN) {
+          if (now - lastDeckLinkPushTimeRef.current >= 38) {
+            lastDeckLinkPushTimeRef.current = now;
+            try {
+              const outCanvas = outCanvasRef.current;
+              if (outCanvas) {
+                const outCtx = outCanvas.getContext('2d', { willReadFrequently: true });
+                // Vertically invert so the raw buffer matches standard bottom-up raster expected by DeckLink engine
+                outCtx.save();
+                outCtx.translate(0, 1080);
+                outCtx.scale(1, -1);
+                outCtx.drawImage(canvas, 0, 0, 1920, 1080);
+                outCtx.restore();
 
-              const imgData = outCtx.getImageData(0, 0, 1920, 1080);
-              const u32 = new Uint32Array(imgData.data.buffer);
-              // Fast in-place RGBA -> BGRA byte swap for DeckLink Hardware (bmdFormat8BitBGRA)
-              for (let i = 0; i < u32.length; i++) {
-                const px = u32[i];
-                u32[i] = (px & 0xFF00FF00) | ((px & 0x00FF0000) >> 16) | ((px & 0x000000FF) << 16);
+                const imgData = outCtx.getImageData(0, 0, 1920, 1080);
+                const u32 = new Uint32Array(imgData.data.buffer);
+                // Fast in-place RGBA -> BGRA byte swap for DeckLink Hardware (bmdFormat8BitBGRA)
+                for (let i = 0; i < u32.length; i++) {
+                  const px = u32[i];
+                  u32[i] = (px & 0xFF00FF00) | ((px & 0x00FF0000) >> 16) | ((px & 0x000000FF) << 16);
+                }
+                deckLinkWsRef.current.send(u32.buffer);
               }
-              deckLinkWsRef.current.send(u32.buffer);
-              deckLinkInFlightRef.current++;
-            }
-          } catch (e) {}
+            } catch (e) {}
+          }
         }
       }
 
