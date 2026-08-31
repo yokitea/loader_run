@@ -1530,41 +1530,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [slateNotes, setSlateNotes] = useState(safeClip.notes || '');
   const [sessionLooks, setSessionLooks] = useState([]);
   const [isGrabbingStill, setIsGrabbingStill] = useState(false);
+
+  // ─── Primary DOM & Hardware Refs (Declared at top to prevent TDZ ReferenceErrors) ───
   const liveStreamRef = useRef(null);
-
-  // ─── Close handler: stop Camera Stream + DeckLink + close scope monitor ───
-  const handleClose = useCallback(async () => {
-    // 0. Stop live webcam / capture card tracks
-    if (liveStreamRef.current) {
-      try {
-        liveStreamRef.current.getTracks().forEach(t => t.stop());
-      } catch (e) {}
-      liveStreamRef.current = null;
-    }
-    if (videoRef.current && videoRef.current.srcObject) {
-      try {
-        videoRef.current.srcObject.getTracks().forEach(t => t.stop());
-      } catch (e) {}
-      videoRef.current.srcObject = null;
-    }
-
-    // 1. Stop DeckLink engine agar broadcast monitor tidak freeze/linger
-    try {
-      const status = await fetch(`${API}/api/decklink/status`).then(r => r.json()).catch(() => null);
-      if (status?.is_streaming) {
-        await fetch(`${API}/api/decklink/stop`, { method: 'POST' }).catch(() => {});
-      }
-    } catch (e) { /* silent */ }
-
-    // 2. Close external scope monitor window (2nd monitor)
-    try {
-      if (window.pywebview?.api?.close_scopes_external) {
-        window.pywebview.api.close_scopes_external();
-      }
-    } catch (e) { /* silent */ }
-
-    onClose();
-  }, [onClose]);
+  const videoRef = useRef(null);
+  const canvasRef = useRef(null);
+  const glContextRef = useRef(null);
+  const glProgramRef = useRef(null);
+  const glTextureRef = useRef(null);
+  const posBufferRef = useRef(null);
+  const texBufferRef = useRef(null);
+  const glLutTextureRef = useRef(null);
+  const cachedLutDataRef = useRef(null);
 
   // ─── View mode: 'lut1' | 'log' | 'false_color' | 'zebra' | 'blue_only' | 'mono' ───
   const [viewMode, setViewMode] = useState('lut1');
@@ -1612,8 +1589,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [customLutMix,  setCustomLutMix]  = useState(1.0);
   const [customLutEnabled, setCustomLutEnabled] = useState(false);
   const [filePickerOpen, setFilePickerOpen] = useState(false);
-  const cachedLutDataRef = useRef(null);
-  const glLutTextureRef = useRef(null);
 
   // ─── EV Analysis ───
   const [analysis,     setAnalysis]     = useState(null);
@@ -1637,10 +1612,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const clipDuration = useMemo(() => parseClipDuration(safeClip, clipFps), [safeClip, clipFps]);
 
   // ─── Video & Playback Engine (Silverstack-Style Live 60fps Grading) ───
-  const videoRef = useRef(null);
   const [isPlaying, setIsPlaying] = useState(isLiveMode);
   const [currentTime, setCurrentTime] = useState(0);
-  // Track mode DeckLink yang aktif: 'ffmpeg_native' atau 'websocket_push'
   const [deckLinkMode, setDeckLinkMode] = useState(null);
   const [duration, setDuration] = useState(isLiveMode ? 0 : clipDuration);
   const [isLooping, setIsLooping] = useState(!isLiveMode);
@@ -1678,9 +1651,43 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const pbo1Ref = useRef(null);
   const pboFlipRef = useRef(false);
   const pboReadyRef = useRef(false);
-  const deckLinkInFlightRef = useRef(0); // Track un-ACKed frames
-  const lastDeckLinkPushTimeRef = useRef(0); // Cadence throttle for 24/25/60 fps playback
-  const gradeDebounceRef = useRef(null); // Debounce for real-time grade updates during video playback
+  const deckLinkInFlightRef = useRef(0);
+  const lastDeckLinkPushTimeRef = useRef(0);
+  const gradeDebounceRef = useRef(null);
+
+  // ─── Close handler: stop Camera Stream + DeckLink + close scope monitor ───
+  const handleClose = useCallback(async () => {
+    // 0. Stop live webcam / capture card tracks
+    if (liveStreamRef.current) {
+      try {
+        liveStreamRef.current.getTracks().forEach(t => t.stop());
+      } catch (e) {}
+      liveStreamRef.current = null;
+    }
+    if (videoRef.current && videoRef.current.srcObject) {
+      try {
+        videoRef.current.srcObject.getTracks().forEach(t => t.stop());
+      } catch (e) {}
+      videoRef.current.srcObject = null;
+    }
+
+    // 1. Stop DeckLink engine agar broadcast monitor tidak freeze/linger
+    try {
+      const status = await fetch(`${API}/api/decklink/status`).then(r => r.json()).catch(() => null);
+      if (status?.is_streaming) {
+        await fetch(`${API}/api/decklink/stop`, { method: 'POST' }).catch(() => {});
+      }
+    } catch (e) { /* silent */ }
+
+    // 2. Close external scope monitor window (2nd monitor)
+    try {
+      if (window.pywebview?.api?.close_scopes_external) {
+        window.pywebview.api.close_scopes_external();
+      }
+    } catch (e) { /* silent */ }
+
+    onClose();
+  }, [onClose]);
 
   // ─── Auto-Match DeckLink Output Framerate & Sync Duration to Active Clip ───
   useEffect(() => {
@@ -1783,12 +1790,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   // ─── Multi-Cam Split Screen & Color Matcher ───
   const [splitScreenMode, setSplitScreenMode] = useState(false);
-  const [refClip, setRefClip] = useState(null);          // reference clip for split/match
-  const [refStillUrl, setRefStillUrl] = useState(null);  // resolved URL of ref still
+  const [refClip, setRefClip] = useState(null);
+  const [refStillUrl, setRefStillUrl] = useState(null);
   const [matchLoading, setMatchLoading] = useState(false);
-  const [matchResult, setMatchResult] = useState(null);  // { ok, msg, slope, offset, power }
-  const [allClips, setAllClips] = useState([]);           // all clips in project (for picker)
+  const [matchResult, setMatchResult] = useState(null);
+  const [allClips, setAllClips] = useState([]);
   const [splitPickerOpen, setSplitPickerOpen] = useState(false);
+  const [loadedImageElement, setLoadedImageElement] = useState(null);
+  const isImageLoadedRef = useRef(false);
 
   // Load all clips list when split mode opens
   useEffect(() => {
@@ -1797,13 +1806,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         .then(r => r.json())
         .then(d => {
           const all = d.clips || [];
-          // Exclude only the exact current clip (match by id AND name)
           const others = all.filter(c => !(c.id === clip.id && c.name === clip.name));
-          setAllClips(others.length > 0 ? others : all); // fallback: show all if filter empty
+          setAllClips(others.length > 0 ? others : all);
         })
         .catch(() => {});
     }
-  }, [splitScreenMode, destDir]);
+  }, [splitScreenMode, destDir, clip]);
 
   // Resolve ref still URL whenever refClip changes
   useEffect(() => {
@@ -1814,22 +1822,86 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setRefStillUrl(`${API}/api/file?path=${encodeURIComponent(absPath)}`);
   }, [refClip, destDir]);
 
-  // ─── Canvas & WebGL Refs ───
-  const canvasRef = useRef(null);
-  const glContextRef = useRef(null);
-  const glProgramRef = useRef(null);
-  const glTextureRef = useRef(null);
-  const posBufferRef = useRef(null);
-  const texBufferRef = useRef(null);
-  const [loadedImageElement, setLoadedImageElement] = useState(null);
-  const isImageLoadedRef = useRef(false);
-
   // ─── Absolute path resolution helper ───
   const resolveAbsPath = useCallback((p) => {
     if (!p) return null;
     if (p.startsWith('/') || p.startsWith('\\') || (p.length > 2 && p[1] === ':')) return p;
     return destDir ? `${destDir}/${p}`.replace(/\\/g, '/') : p;
   }, [destDir]);
+
+  // ─── Upload 3D LUT Texture Buffer into WebGL Pipeline ───
+  const uploadLutTexture = useCallback((gl, lutData) => {
+    if (!gl || !lutData) return;
+    try {
+      if (!glLutTextureRef.current) {
+        glLutTextureRef.current = gl.createTexture();
+      }
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, glLutTextureRef.current);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        lutData.width,
+        lutData.height,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        lutData.textureData
+      );
+      gl.activeTexture(gl.TEXTURE0);
+    } catch (e) {
+      console.warn('uploadLutTexture error:', e);
+    }
+  }, []);
+
+  // ─── Unload / Clear Active 3D LUT ───
+  const handleUnloadCube = useCallback(() => {
+    setCustomLutName(null);
+    setCustomLutPath(null);
+    setCustomLutSize(0);
+    setCustomLutEnabled(false);
+    setCustomLutMode('none');
+    setCustomLutMix(1.0);
+    cachedLutDataRef.current = null;
+    markDirty();
+    setScopeTrigger(prev => prev + 1);
+  }, [markDirty]);
+
+  // ─── Load LUT from path (Library / Custom) ───
+  const handleSelectLutPath = useCallback(async (lutPath) => {
+    if (!lutPath) {
+      handleUnloadCube();
+      return;
+    }
+    try {
+      const res = await fetch(`${API}/api/file?path=${encodeURIComponent(lutPath)}`);
+      if (!res.ok) throw new Error(`Could not read LUT file: ${res.statusText}`);
+      const text = await res.text();
+      const parsed = parseCubeFile(text);
+      const gl = glContextRef.current;
+      if (gl) {
+        uploadLutTexture(gl, parsed);
+      }
+      cachedLutDataRef.current = parsed;
+      const baseName = lutPath.replace(/\\/g, '/').split('/').pop();
+      setCustomLutName(baseName);
+      setCustomLutPath(lutPath);
+      setCustomLutSize(parsed.size);
+      setCustomLutEnabled(true);
+      setCustomLutMode('selected');
+      markDirty();
+      setScopeTrigger(prev => prev + 1);
+    } catch (err) {
+      setPlaybackToast(`❌ Error loading LUT: ${err.message}`);
+      setTimeout(() => setPlaybackToast(null), 4000);
+    }
+  }, [handleUnloadCube, markDirty, uploadLutTexture]);
 
   // ─── Media path resolution ───
   const getVideoPath = useCallback(() => {
@@ -2180,80 +2252,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setMatchLoading(false);
     }
   }, [refClip, logFormat, destDir, clip, stillPath, logStillPath, markDirty]);
-
-  // ─── Upload 3D LUT Texture Buffer into WebGL Pipeline ───
-  const uploadLutTexture = (gl, lutData) => {
-    if (!gl || !lutData) return;
-    try {
-      if (!glLutTextureRef.current) {
-        glLutTextureRef.current = gl.createTexture();
-      }
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, glLutTextureRef.current);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA,
-        lutData.width,
-        lutData.height,
-        0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        lutData.textureData
-      );
-      gl.activeTexture(gl.TEXTURE0);
-    } catch (e) {
-      console.warn('uploadLutTexture error:', e);
-    }
-  };
-
-  // ─── Load LUT from path (Library / Custom) ───
-  const handleSelectLutPath = async (lutPath) => {
-    if (!lutPath) {
-      handleUnloadCube();
-      return;
-    }
-    try {
-      const res = await fetch(`${API}/api/file?path=${encodeURIComponent(lutPath)}`);
-      if (!res.ok) throw new Error(`Could not read LUT file: ${res.statusText}`);
-      const text = await res.text();
-      const parsed = parseCubeFile(text);
-      const gl = glContextRef.current;
-      if (gl) {
-        uploadLutTexture(gl, parsed);
-      }
-      cachedLutDataRef.current = parsed;
-      const baseName = lutPath.replace(/\\/g, '/').split('/').pop();
-      setCustomLutName(baseName);
-      setCustomLutPath(lutPath);
-      setCustomLutSize(parsed.size);
-      setCustomLutEnabled(true);
-      setCustomLutMode('selected');
-      markDirty();
-      setScopeTrigger(prev => prev + 1);
-    } catch (err) {
-      setPlaybackToast(`❌ Error loading LUT: ${err.message}`);
-      setTimeout(() => setPlaybackToast(null), 4000);
-    }
-  };
-
-  // ─── Unload / Clear Active 3D LUT ───
-  const handleUnloadCube = () => {
-    setCustomLutName(null);
-    setCustomLutPath(null);
-    setCustomLutSize(0);
-    setCustomLutEnabled(false);
-    setCustomLutMode('none');
-    setCustomLutMix(1.0);
-    cachedLutDataRef.current = null;
-    markDirty();
-    setScopeTrigger(prev => prev + 1);
-  };
 
   // ─── Quick 1-Click Proxy Generator for Live Playback ───
   const handleQuickTranscode = async () => {
