@@ -562,11 +562,52 @@ def main():
                     except Exception:
                         pass
 
+    # ── CRITICAL: Inject NSCameraUsageDescription into runtime Info.plist ─────────────────
+    # macOS TCC requires NSCameraUsageDescription in the app's Info.plist before it will
+    # grant camera access to WKWebView (WebContent XPC process). When running as python3
+    # (development mode), Python.app's Info.plist does NOT include this key.
+    # pywebview already injects NSAppTransportSecurity this way — we do the same.
+    if sys.platform == "darwin":
+        try:
+            import AppKit, Foundation
+            bundle = AppKit.NSBundle.mainBundle()
+            info = bundle.localizedInfoDictionary() or bundle.infoDictionary()
+            if 'NSCameraUsageDescription' not in info:
+                info['NSCameraUsageDescription'] = (
+                    'LoaderFlow needs camera access for the Live Camera Feed '
+                    'and Live Grade Inspector (QuickCDL).'
+                )
+                print("[MediaCapture] NSCameraUsageDescription injected into NSBundle ✓")
+            else:
+                print("[MediaCapture] NSCameraUsageDescription already present ✓")
+        except Exception as e:
+            print(f"[MediaCapture] NSCameraUsageDescription injection note: {e}")
+
     # Enable camera and media capture in Cocoa WKWebView (macOS)
     if sys.platform == "darwin":
         try:
             from webview.platforms import cocoa
             import WebKit
+            import objc
+
+            # Patch WKUIDelegate to auto-grant camera/mic capture requests
+            try:
+                @objc.typedSelector(b'v@:@@@q@?')
+                def webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_(
+                    self, webview, origin, frame, capture_type, decision_handler
+                ):
+                    if decision_handler:
+                        try:
+                            decision_handler(1)  # WKPermissionDecisionGrant = 1
+                        except Exception:
+                            pass
+
+                cocoa.BrowserView.BrowserDelegate.webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_ = (
+                    webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_
+                )
+                print("[MediaCapture] Cocoa BrowserDelegate media capture permission handler registered ✓")
+            except Exception as ex_del:
+                print(f"[MediaCapture] Cocoa delegate method note: {ex_del}")
             
             orig_init = cocoa.BrowserView.__init__
             def patched_init(self, window):
