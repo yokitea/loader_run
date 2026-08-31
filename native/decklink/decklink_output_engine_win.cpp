@@ -849,6 +849,40 @@ static int ListDevices() {
     return 0;
 }
 
+// ─── Direct Frame Buffer Pointer Resolver ─────────────────────────────────
+
+static uint8_t* GetVideoFrameBufferPointer(IDeckLinkMutableVideoFrame* frame) {
+    if (!frame) return nullptr;
+    void* fb = nullptr;
+
+    IDeckLinkVideoBuffer* buffer16 = nullptr;
+    if (frame->QueryInterface(IID_IDeckLinkVideoBuffer, (void**)&buffer16) == S_OK && buffer16) {
+        buffer16->StartAccess(bmdBufferAccessReadAndWrite);
+        buffer16->GetBytes(&fb);
+        buffer16->EndAccess(bmdBufferAccessReadAndWrite);
+        buffer16->Release();
+        if (fb) return static_cast<uint8_t*>(fb);
+    }
+
+    IDeckLinkVideoBuffer_v15_3_1* buffer15 = nullptr;
+    if (frame->QueryInterface(IID_IDeckLinkVideoBuffer_v15_3_1, (void**)&buffer15) == S_OK && buffer15) {
+        buffer15->StartAccess(bmdBufferAccessReadAndWrite);
+        buffer15->GetBytes(&fb);
+        buffer15->EndAccess(bmdBufferAccessReadAndWrite);
+        buffer15->Release();
+        if (fb) return static_cast<uint8_t*>(fb);
+    }
+
+    IDeckLinkVideoFrame_v14_2_1* frame14 = nullptr;
+    if (frame->QueryInterface(IID_IDeckLinkVideoFrame_v14_2_1, (void**)&frame14) == S_OK && frame14) {
+        frame14->GetBytes(&fb);
+        frame14->Release();
+        if (fb) return static_cast<uint8_t*>(fb);
+    }
+
+    return nullptr;
+}
+
 // ─── Color bar test pattern ───────────────────────────────────────────────
 
 static void GenerateColorBars(uint8_t* buf, int w, int h) {
@@ -888,6 +922,10 @@ struct ScheduledCallback : public IDeckLinkVideoOutputCallback {
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, LPVOID* ppv) override {
         if (!ppv) return E_POINTER;
         if (iid == IID_IUnknown || iid == IID_IDeckLinkVideoOutputCallback) {
+            *ppv = static_cast<IDeckLinkVideoOutputCallback*>(this);
+            AddRef();
+            return S_OK;
+        } else if (iid == IID_IDeckLinkVideoOutputCallback_v14_2_1) {
             *ppv = static_cast<IDeckLinkVideoOutputCallback*>(this);
             AddRef();
             return S_OK;
@@ -1052,15 +1090,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             CoUninitialize();
             return 1;
         }
-        void* fb = nullptr;
-        IDeckLinkVideoBuffer* buffer = nullptr;
-        if (videoFrames[i]->QueryInterface(IID_IDeckLinkVideoBuffer, (void**)&buffer) == S_OK && buffer) {
-            buffer->StartAccess(bmdBufferAccessReadAndWrite);
-            buffer->GetBytes(&fb);
-            buffer->Release();
-        }
-        frameDataPtrs[i] = static_cast<uint8_t*>(fb);
-        if (frameDataPtrs[i]) {
+        frameDataPtrs[i] = GetVideoFrameBufferPointer(videoFrames[i]);
+        if (!frameDataPtrs[i]) {
+            std::cerr << "[DeckLink Engine] Error: Failed to access byte buffer for frame " << i << std::endl;
+        } else {
             std::memset(frameDataPtrs[i], 0, frameSize);
             for (size_t px = 0; px < frameSize; px += 4) {
                 frameDataPtrs[i][px + 3] = 255;
@@ -1447,15 +1480,11 @@ int main(int argc, char** argv) {
         out->EnableVideoOutput(dm, bmdVideoOutputFlagDefault);
         IDeckLinkMutableVideoFrame* vf = nullptr;
         out->CreateVideoFrame(w, h, w * 4, bmdFormat8BitBGRA, bmdFrameFlagDefault, &vf);
-        void* fb = nullptr;
-        IDeckLinkVideoBuffer* buffer = nullptr;
-        if (vf->QueryInterface(IID_IDeckLinkVideoBuffer, (void**)&buffer) == S_OK && buffer) {
-            buffer->StartAccess(bmdBufferAccessReadAndWrite);
-            buffer->GetBytes(&fb);
-            buffer->Release();
-        }
+        uint8_t* fb = GetVideoFrameBufferPointer(vf);
         if (fb) {
-            GenerateColorBars((uint8_t*)fb, w, h);
+            GenerateColorBars(fb, w, h);
+        } else {
+            std::cerr << "[DeckLink Engine] Error: GetVideoFrameBufferPointer failed in --test" << std::endl;
         }
 
         out->DisplayVideoFrameSync(vf);
