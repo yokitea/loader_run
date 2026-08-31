@@ -1053,9 +1053,9 @@ def start_decklink_output(req: StartDeckLinkRequest):
                 }
 
         except Exception as e:
-            logger.exception("Failed to start DeckLink output")
+            logger.warning(f"[DeckLink] Failed to start DeckLink output: {e}")
             _stop_all_procs()
-            raise HTTPException(status_code=500, detail=str(e))
+            return {"ok": False, "error": str(e), "detail": str(e)}
 
 
 @router.post("/seek")

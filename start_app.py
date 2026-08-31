@@ -562,6 +562,37 @@ def main():
                     except Exception:
                         pass
 
+    # Enable camera and media capture in Cocoa WKWebView (macOS)
+    if sys.platform == "darwin":
+        try:
+            from webview.platforms import cocoa
+            def webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_(
+                self, webview, origin, frame, capture_type, decision_handler
+            ):
+                decision_handler(1)  # 1 = WKPermissionDecisionGrant
+            
+            cocoa.BrowserView.BrowserDelegate.webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_ = (
+                webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_
+            )
+            
+            orig_init = cocoa.BrowserView.__init__
+            def patched_init(self, window):
+                orig_init(self, window)
+                try:
+                    cfg = self.webview.configuration()
+                    if hasattr(cfg, 'setAllowsInlineMediaPlayback_'):
+                        cfg.setAllowsInlineMediaPlayback_(True)
+                    if hasattr(cfg, 'setMediaTypesRequiringUserActionForPlayback_'):
+                        cfg.setMediaTypesRequiringUserActionForPlayback_(0)
+                    prefs = cfg.preferences()
+                    if hasattr(prefs, '_setMediaCaptureEnabled_'):
+                        prefs._setMediaCaptureEnabled_(True)
+                except Exception:
+                    pass
+            cocoa.BrowserView.__init__ = patched_init
+        except Exception as e:
+            print(f"[MediaCapture] Cocoa delegate patch note: {e}")
+
     api = AppAPI()
     window = webview.create_window(
         _app_name,
