@@ -4447,7 +4447,7 @@ function App() {
               {workspaceSubTab === 'live_feed' && (
                 <ModalErrorBoundary>
                   <LiveFeedTab 
-                    projectPath={projectPath} 
+                    projectPath={destDir} 
                     projectTitle={projectTitle} 
                     onNotify={showNotification} 
                     isStudio={Boolean(systemEdition?.is_studio)} 
