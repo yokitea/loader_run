@@ -2038,6 +2038,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // ─── Enumerate Live Video Inputs (Webcams, Capture Cards & SDI In) ───
   useEffect(() => {
     if (!isLiveMode) return;
+    let isDisposed = false;
+
     const enumerateInputs = async () => {
       let allInputs = [];
       if (typeof navigator !== 'undefined' && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
@@ -2047,7 +2049,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           vInputs.forEach((d, idx) => {
             allInputs.push({
               deviceId: d.deviceId,
-              name: d.label ? `📷 ${d.label}` : `📷 USB Camera / Webcam ${idx + 1}`,
+              name: d.label ? `📷 ${d.label}` : `📷 Camera ${idx + 1}`,
               is_webcam: true
             });
           });
@@ -2073,14 +2075,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         is_dummy: true
       });
 
-      setInputDevices(allInputs);
-      if (allInputs.length > 0 && !selectedInputDeviceId) {
-        setSelectedInputDeviceId(allInputs[0].deviceId);
+      if (!isDisposed) {
+        setInputDevices(allInputs);
       }
     };
 
     enumerateInputs();
-  }, [isLiveMode, selectedInputDeviceId]);
+
+    return () => {
+      isDisposed = true;
+    };
+  }, [isLiveMode]);
 
   // ─── Attach Live Camera Stream to videoRef ───
   useEffect(() => {
@@ -2097,10 +2102,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
 
       try {
-        const constraints = {
-          video: selectedInputDeviceId ? { deviceId: { exact: selectedInputDeviceId } } : true,
-          audio: false
-        };
+        const constraints = (selectedInputDeviceId && selectedInputDeviceId !== 'default_dummy')
+          ? { video: { deviceId: { ideal: selectedInputDeviceId } }, audio: false }
+          : { video: true, audio: false };
 
         try {
           stream = await navigator.mediaDevices.getUserMedia(constraints);
@@ -2114,30 +2118,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
         liveStreamRef.current = stream;
 
-        stream.getVideoTracks().forEach(track => {
-          track.onended = () => {
-            if (renderWebGLRef.current) renderWebGLRef.current();
-          };
-        });
-
-        // Re-probe device labels after camera permission is active
-        try {
-          const freshDevs = await navigator.mediaDevices.enumerateDevices();
-          const freshVInputs = freshDevs.filter(d => d.kind === 'videoinput');
-          if (freshVInputs.some(d => d.label)) {
-            setInputDevices(prev => prev.map(item => {
-              const match = freshVInputs.find(v => v.deviceId === item.deviceId);
-              return (match && match.label) ? { ...item, name: `📷 ${match.label}` } : item;
-            }));
-          }
-        } catch (e) {}
-
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
-          videoRef.current.onloadedmetadata = () => {
-            try { videoRef.current.play(); } catch (e) {}
+          videoRef.current.onloadedmetadata = async () => {
+            try { await videoRef.current.play(); } catch (e) {}
             if (renderWebGLRef.current) renderWebGLRef.current();
             setScopeTrigger(prev => prev + 1);
+          };
+          videoRef.current.oncanplay = () => {
+            if (renderWebGLRef.current) renderWebGLRef.current();
+          };
+          videoRef.current.onplaying = () => {
+            if (renderWebGLRef.current) renderWebGLRef.current();
           };
           try {
             await videoRef.current.play();
