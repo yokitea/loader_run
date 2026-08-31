@@ -185,9 +185,9 @@ export default function LiveFeedTab({
         ctx.fillText('Select SDI In or Webcam Dummy & Press "START LIVE FEED" to monitor', w / 2, h / 2 + 15);
       } else {
         const videoEl = webcamVideoRef.current;
-        const hasActiveWebcam = videoEl && videoEl.readyState >= 2 && !videoEl.paused;
+        const hasActiveWebcam = videoEl && videoEl.srcObject && (videoEl.readyState >= 1 || videoEl.videoWidth > 0);
 
-        if (hasActiveWebcam) {
+        if (hasActiveWebcam && videoEl.videoWidth > 0) {
           ctx.save();
           const expMult = Math.pow(2, exposure);
           const tempShift = temperature * 25;
@@ -195,7 +195,11 @@ export default function LiveFeedTab({
           if (tempShift !== 0) filterStr += ` hue-rotate(${tempShift}deg)`;
           if (viewMode === 'mono') filterStr += ' grayscale(100%)';
           
-          ctx.filter = filterStr;
+          try {
+            ctx.filter = filterStr;
+          } catch(e) {
+            ctx.filter = 'none';
+          }
 
           const vW = videoEl.videoWidth || 1280;
           const vH = videoEl.videoHeight || 720;
@@ -513,7 +517,9 @@ export default function LiveFeedTab({
             >
               {devices.filter(d => d.can_input).length > 0 ? (
                 devices.filter(d => d.can_input).map(d => (
-                  <option key={d.index} value={d.index}>DeckLink #{d.index}: {d.name}</option>
+                  <option key={d.index} value={d.index}>
+                    {d.is_webcam || d.index < 0 ? d.name : `DeckLink #${d.index}: ${d.name}`}
+                  </option>
                 ))
               ) : (
                 <option value={0}>DeckLink Port 1 (SDI In)</option>
@@ -631,7 +637,13 @@ export default function LiveFeedTab({
               height={540} 
               style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
             />
-            <video ref={webcamVideoRef} autoPlay playsInline muted style={{ display: 'none' }} />
+            <video 
+              ref={webcamVideoRef} 
+              autoPlay 
+              playsInline 
+              muted 
+              style={{ position: 'absolute', top: -9999, left: -9999, width: '320px', height: '240px', opacity: 0, pointerEvents: 'none' }} 
+            />
           </div>
 
           {/* Quick Action Bar Under Video */}
