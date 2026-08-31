@@ -568,21 +568,22 @@ def main():
             from webview.platforms import cocoa
             import objc
             
-            @objc.typedSelector(b'v@:@@@q@?')
-            def webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_(
-                self, webview, origin, frame, capture_type, decision_handler
-            ):
-                if decision_handler:
-                    decision_handler(1)  # 1 = WKPermissionDecisionGrant
-            
-            cocoa.BrowserView.BrowserDelegate.webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_ = (
-                webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_
-            )
+            class LoaderFlowBrowserDelegate(cocoa.BrowserView.BrowserDelegate):
+                @objc.typedSelector(b'v@:@@@q@?')
+                def webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_(
+                    self, webview, origin, frame, capture_type, decision_handler
+                ):
+                    if decision_handler:
+                        decision_handler(1)  # 1 = WKPermissionDecisionGrant
             
             orig_init = cocoa.BrowserView.__init__
             def patched_init(self, window):
                 orig_init(self, window)
                 try:
+                    # Replace delegate with subclass that handles media capture permission
+                    self._browserDelegate = LoaderFlowBrowserDelegate.alloc().init()
+                    self.webview.setUIDelegate_(self._browserDelegate)
+                    
                     cfg = self.webview.configuration()
                     if hasattr(cfg, 'setAllowsInlineMediaPlayback_'):
                         cfg.setAllowsInlineMediaPlayback_(True)
@@ -591,9 +592,10 @@ def main():
                     prefs = cfg.preferences()
                     if hasattr(prefs, '_setMediaCaptureEnabled_'):
                         prefs._setMediaCaptureEnabled_(True)
-                except Exception:
-                    pass
+                except Exception as ex:
+                    print(f"[MediaCapture] Preferences setup note: {ex}")
             cocoa.BrowserView.__init__ = patched_init
+            print("[MediaCapture] macOS Cocoa WKWebView Camera Media Capture Delegate ACTIVE")
         except Exception as e:
             print(f"[MediaCapture] Cocoa delegate patch note: {e}")
 
