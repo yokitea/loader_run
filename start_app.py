@@ -457,8 +457,17 @@ def main():
                 screen=target_screen, 
                 fullscreen=True,
                 background_color='#000000',
-                frameless=True
+                frameless=True,
+                js_api=self
             )
+
+        def close_live_broadcast_monitor(self):
+            if self.ext_window is not None:
+                try:
+                    self.ext_window.destroy()
+                except Exception:
+                    pass
+                self.ext_window = None
 
         def open_gallery_external(self, url):
             import webview

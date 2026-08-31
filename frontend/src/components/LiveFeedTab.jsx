@@ -531,9 +531,12 @@ export default function LiveFeedTab({
   // 4b. Toggle External Broadcast Monitor Window (Secondary Screen)
   const handleToggleExtBroadcast = () => {
     if (isExtBroadcastOpen) {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.close_live_broadcast_monitor) {
+        window.pywebview.api.close_live_broadcast_monitor();
+      }
       setIsExtBroadcastOpen(false);
       isExtBroadcastOpenRef.current = false;
-      if (onNotify) onNotify('Live Broadcast Monitor disconnected', 'info');
+      if (onNotify) onNotify('Live Broadcast Monitor closed', 'info');
     } else {
       if (window.pywebview && window.pywebview.api && window.pywebview.api.open_live_broadcast_monitor) {
         window.pywebview.api.open_live_broadcast_monitor();
@@ -542,7 +545,7 @@ export default function LiveFeedTab({
       }
       setIsExtBroadcastOpen(true);
       isExtBroadcastOpenRef.current = true;
-      if (onNotify) onNotify('Live Broadcast Monitor opened on Secondary Screen', 'success');
+      if (onNotify) onNotify('Live Broadcast Monitor opened (Press ESC or click ✕ to close)', 'success');
     }
   };
 

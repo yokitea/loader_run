@@ -12,6 +12,14 @@ export default function LiveBroadcastMonitor() {
   });
   const [showOsd, setShowOsd] = useState(true);
 
+  const handleClose = () => {
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.close_live_broadcast_monitor) {
+      window.pywebview.api.close_live_broadcast_monitor();
+    } else {
+      window.close();
+    }
+  };
+
   useEffect(() => {
     let bc = null;
     try {
@@ -30,6 +38,9 @@ export default function LiveBroadcastMonitor() {
     }
 
     const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        handleClose();
+      }
       if (e.key === 'o' || e.key === 'O') {
         setShowOsd(prev => !prev);
       }
@@ -106,25 +117,55 @@ export default function LiveBroadcastMonitor() {
             </span>
           </div>
 
+          {/* Top Right: Look Badge + Close Button */}
           <div style={{
             position: 'absolute',
             top: '24px',
             right: '28px',
-            background: 'rgba(0, 0, 0, 0.65)',
-            backdropFilter: 'blur(8px)',
-            border: '1px solid rgba(255, 255, 255, 0.1)',
-            borderRadius: '6px',
-            padding: '6px 14px',
             display: 'flex',
             alignItems: 'center',
-            gap: '10px'
+            gap: '12px'
           }}>
-            <span style={{ color: 'var(--accent, #e86a25)', fontSize: '0.8rem', fontWeight: 800 }}>
-              {hudData.look}
-            </span>
-            <span style={{ color: '#6b7280', fontSize: '0.75rem' }}>
-              {hudData.cst}
-            </span>
+            <div style={{
+              background: 'rgba(0, 0, 0, 0.65)',
+              backdropFilter: 'blur(8px)',
+              border: '1px solid rgba(255, 255, 255, 0.1)',
+              borderRadius: '6px',
+              padding: '6px 14px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px'
+            }}>
+              <span style={{ color: 'var(--accent, #e86a25)', fontSize: '0.8rem', fontWeight: 800 }}>
+                {hudData.look}
+              </span>
+              <span style={{ color: '#6b7280', fontSize: '0.75rem' }}>
+                {hudData.cst}
+              </span>
+            </div>
+
+            <button
+              onClick={handleClose}
+              style={{
+                background: 'rgba(239, 68, 68, 0.8)',
+                color: '#ffffff',
+                border: 'none',
+                borderRadius: '6px',
+                width: '32px',
+                height: '32px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                fontWeight: 800,
+                fontSize: '1rem',
+                backdropFilter: 'blur(8px)',
+                boxShadow: '0 2px 8px rgba(0,0,0,0.5)'
+              }}
+              title="Close Fullscreen Broadcast Monitor (or press ESC)"
+            >
+              ✕
+            </button>
           </div>
 
           <div style={{
@@ -136,7 +177,7 @@ export default function LiveBroadcastMonitor() {
             fontSize: '0.7rem',
             fontFamily: 'sans-serif'
           }}>
-            Press 'O' or double click to toggle OSD
+            Press 'ESC' or click ✕ to close • Press 'O' to toggle OSD
           </div>
         </>
       )}
