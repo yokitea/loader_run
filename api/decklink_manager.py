@@ -1451,8 +1451,10 @@ def start_live_feed(req: StartLiveFeedRequest):
     with state.lock:
         _stop_all_procs()
         state.is_streaming = True
+        state.video_path = None  # Ensure WebSocket frames pass through to SDI playout
         state.active_device_index = req.output_device_index if req.output_device_index is not None and req.output_device_index >= 0 else None
         state.active_mode = req.display_mode
+        state.fps = _display_mode_to_fps_float(req.display_mode)
         state.view_mode = req.view_mode or "lut1"
         state.log_format = req.log_format or "sony_slog3"
         state.custom_lut_path = req.custom_lut_path
@@ -1462,13 +1464,31 @@ def start_live_feed(req: StartLiveFeedRequest):
         bin_path = get_engine_binary()
         if os.path.exists(bin_path) and req.output_device_index is not None and req.output_device_index >= 0:
             cmd = [bin_path, "--stream", str(req.output_device_index), req.display_mode]
+            logger.info(f"[DeckLink Live] Spawning SDI output engine: {' '.join(cmd)}")
             try:
-                state.engine_proc = subprocess.Popen(
+                engine_proc = subprocess.Popen(
                     cmd,
                     stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    bufsize=0
                 )
+                ready = False
+                for _ in range(30):
+                    line = engine_proc.stdout.readline().decode('utf-8', errors='ignore').strip()
+                    if "READY" in line:
+                        ready = True
+                        break
+                    if engine_proc.poll() is not None:
+                        err = engine_proc.stderr.read().decode('utf-8', errors='ignore')
+                        logger.error(f"[DeckLink Live] Engine exited prematurely: {err}")
+                        break
+                if ready:
+                    state.engine_proc = engine_proc
+                    logger.info(f"[DeckLink Live] Engine READY on SDI output #{req.output_device_index}")
+                else:
+                    engine_proc.kill()
+                    logger.error("[DeckLink Live] Timed out waiting for READY from engine")
             except Exception as e:
                 logger.error(f"[DeckLink Live] Failed to spawn engine proc: {e}")
 

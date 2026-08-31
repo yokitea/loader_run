@@ -64,6 +64,9 @@ export default function LiveFeedTab({
   const animationFrameRef = useRef(null);
   const broadcastChannelRef = useRef(null);
   const isExtBroadcastOpenRef = useRef(false);
+  const deckLinkWsRef = useRef(null);
+  const deckLinkInFlightRef = useRef(0);
+  const outCanvasRef = useRef(null);
 
   useEffect(() => {
     try {
@@ -75,6 +78,70 @@ export default function LiveFeedTab({
       }
     };
   }, []);
+
+  // ─── DeckLink Hardware SDI Out WebSocket Streamer ───
+  useEffect(() => {
+    if (!outCanvasRef.current) {
+      const c = document.createElement('canvas');
+      c.width = 1920;
+      c.height = 1080;
+      outCanvasRef.current = c;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isLiveActive || outputDevice < 0) {
+      if (deckLinkWsRef.current) {
+        try { deckLinkWsRef.current.close(); } catch (e) {}
+        deckLinkWsRef.current = null;
+      }
+      return;
+    }
+
+    let ws = null;
+    let isDisposed = false;
+    const connectDeckLink = () => {
+      if (isDisposed || !isLiveActive || outputDevice < 0) return;
+      try {
+        ws = new WebSocket('ws://127.0.0.1:8000/api/decklink/ws');
+        ws.binaryType = 'arraybuffer';
+        deckLinkWsRef.current = ws;
+        ws.onopen = () => {
+          console.log('[LiveFeed] DeckLink Hardware SDI WebSocket Connected');
+          deckLinkInFlightRef.current = 0;
+        };
+        ws.onmessage = (msg) => {
+          if (msg.data === 'ACK') {
+            deckLinkInFlightRef.current = Math.max(0, deckLinkInFlightRef.current - 1);
+          }
+        };
+        ws.onclose = () => {
+          deckLinkWsRef.current = null;
+          deckLinkInFlightRef.current = 0;
+          if (!isDisposed && isLiveActive && outputDevice >= 0) {
+            setTimeout(connectDeckLink, 1000);
+          }
+        };
+        ws.onerror = () => {
+          try { ws.close(); } catch (e) {}
+        };
+      } catch (e) {
+        if (!isDisposed && isLiveActive && outputDevice >= 0) {
+          setTimeout(connectDeckLink, 1000);
+        }
+      }
+    };
+
+    connectDeckLink();
+
+    return () => {
+      isDisposed = true;
+      if (deckLinkWsRef.current) {
+        try { deckLinkWsRef.current.close(); } catch (e) {}
+        deckLinkWsRef.current = null;
+      }
+    };
+  }, [isLiveActive, outputDevice]);
 
   // 1. Fetch available DeckLink devices & Webcams / Virtual Dummies on mount
   const fetchDevices = async () => {
@@ -285,7 +352,7 @@ export default function LiveFeedTab({
         ctx.fillText(customLut ? `LUT: ${customLut.slice(0, 16)}` : 'LOOK: CLEAN REC.709', w - 28, 36);
         ctx.font = '10px Inter, sans-serif';
         ctx.fillStyle = '#9ca3af';
-        // Broadcast live graded frame to secondary external broadcast monitor window
+        // ── Broadcast live graded frame to secondary external broadcast monitor window ──
         if (isLiveActive && isExtBroadcastOpenRef.current && broadcastChannelRef.current) {
           try {
             broadcastChannelRef.current.postMessage({
@@ -302,6 +369,20 @@ export default function LiveFeedTab({
             });
           } catch (e) {}
         }
+
+        // ── Push Raw 1920x1080 Graded Frame to DeckLink SDI Hardware Output via WebSocket ──
+        if (isLiveActive && outputDevice >= 0 && deckLinkWsRef.current && deckLinkWsRef.current.readyState === WebSocket.OPEN && deckLinkInFlightRef.current < 2) {
+          try {
+            const outCanvas = outCanvasRef.current;
+            if (outCanvas) {
+              const outCtx = outCanvas.getContext('2d');
+              outCtx.drawImage(canvas, 0, 0, 1920, 1080);
+              const imgData = outCtx.getImageData(0, 0, 1920, 1080);
+              deckLinkWsRef.current.send(imgData.data.buffer);
+              deckLinkInFlightRef.current++;
+            }
+          } catch (e) {}
+        }
       }
 
       animationFrameRef.current = requestAnimationFrame(render);
@@ -311,7 +392,7 @@ export default function LiveFeedTab({
     return () => {
       if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
     };
-  }, [isLiveActive, scene, shot, take, cameraLabel, exposure, contrast, slopeR, slopeG, slopeB, offsetR, offsetG, offsetB, powerR, powerG, powerB, saturation, temperature, tint, customLut, customLutMix, logFormat, viewMode]);
+  }, [isLiveActive, outputDevice, scene, shot, take, cameraLabel, exposure, contrast, slopeR, slopeG, slopeB, offsetR, offsetG, offsetB, powerR, powerG, powerB, saturation, temperature, tint, customLut, customLutMix, logFormat, viewMode]);
 
   // 3. Real-time UDP IPC Sync when color parameters change
   useEffect(() => {
@@ -370,15 +451,44 @@ export default function LiveFeedTab({
       if (selectedDev?.is_webcam || inputDevice < 0) {
         try {
           const constraints = {
-            video: selectedDev?.deviceId ? { deviceId: { exact: selectedDev.deviceId } } : true
+            video: selectedDev?.deviceId ? { deviceId: { exact: selectedDev.deviceId } } : true,
+            audio: false
           };
           const stream = await navigator.mediaDevices.getUserMedia(constraints);
           if (webcamVideoRef.current) {
             webcamVideoRef.current.srcObject = stream;
-            await webcamVideoRef.current.play();
+            webcamVideoRef.current.onloadedmetadata = () => {
+              webcamVideoRef.current.play().catch(() => {});
+            };
+            try {
+              await webcamVideoRef.current.play();
+            } catch (e) {}
           }
           setIsLiveActive(true);
-          if (onNotify) onNotify(`Live Webcam Test Feed Active (${selectedDev?.name || 'Webcam'})`, 'success');
+
+          // If DeckLink SDI Out is selected, launch backend DeckLink SDI output engine
+          if (outputDevice >= 0) {
+            try {
+              await fetch('http://127.0.0.1:8000/api/decklink/live/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  input_device_index: inputDevice,
+                  output_device_index: outputDevice,
+                  display_mode: displayMode,
+                  log_format: logFormat,
+                  view_mode: viewMode,
+                  custom_lut_path: customLut,
+                  custom_lut_mix: customLutMix
+                })
+              });
+              if (onNotify) onNotify(`Live Webcam Active & Outputting to DeckLink SDI #${outputDevice}`, 'success');
+            } catch (e) {
+              if (onNotify) onNotify(`Live Webcam Active (DeckLink SDI output initializing...)`, 'info');
+            }
+          } else {
+            if (onNotify) onNotify(`Live Webcam Test Feed Active (${selectedDev?.name || 'Webcam'})`, 'success');
+          }
         } catch (err) {
           console.error('[Webcam] Access error:', err);
           if (onNotify) onNotify('Webcam access error: ' + (err.message || 'Permission denied'), 'error');
