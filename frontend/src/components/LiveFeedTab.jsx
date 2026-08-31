@@ -59,22 +59,66 @@ export default function LiveFeedTab({
 
   // ─── Canvas & Preview Refs ───
   const previewCanvasRef = useRef(null);
+  const webcamVideoRef = useRef(null);
   const animationFrameRef = useRef(null);
 
-  // 1. Fetch available DeckLink devices & LUT list on mount
+  // 1. Fetch available DeckLink devices & Webcams / Virtual Dummies on mount
   const fetchDevices = async () => {
     setIsLoadingDevices(true);
+    let allDevices = [];
+
+    // Check Browser / System Webcams for Dummy Testing
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+      try {
+        const mediaDevs = await navigator.mediaDevices.enumerateDevices();
+        const videoInputs = mediaDevs.filter(d => d.kind === 'videoinput');
+        const webcamItems = videoInputs.map((d, idx) => ({
+          index: -(idx + 1),
+          deviceId: d.deviceId,
+          name: d.label ? `📷 ${d.label}` : `📷 Webcam / USB Camera ${idx + 1}`,
+          can_input: true,
+          is_webcam: true
+        }));
+        if (webcamItems.length > 0) {
+          allDevices = [...webcamItems];
+        } else {
+          allDevices.push({
+            index: -1,
+            name: '📷 Built-in Webcam (Virtual Dummy)',
+            can_input: true,
+            is_webcam: true
+          });
+        }
+      } catch (e) {
+        allDevices.push({
+          index: -1,
+          name: '📷 Built-in Webcam (Virtual Dummy)',
+          can_input: true,
+          is_webcam: true
+        });
+      }
+    } else {
+      allDevices.push({
+        index: -1,
+        name: '📷 Built-in Webcam (Virtual Dummy)',
+        can_input: true,
+        is_webcam: true
+      });
+    }
+
+    // Check DeckLink Hardware SDI Devices
     try {
       const res = await fetch('http://127.0.0.1:8000/api/decklink/devices');
       const data = await res.json();
       if (data.ok && Array.isArray(data.devices)) {
-        setDevices(data.devices);
-        const firstIn = data.devices.find(d => d.can_input);
-        if (firstIn) setInputDevice(firstIn.index);
+        allDevices = [...allDevices, ...data.devices];
       }
     } catch (e) {
       console.error('[LiveFeed] Failed to query DeckLink devices:', e);
     } finally {
+      setDevices(allDevices);
+      const firstIn = allDevices.find(d => d.can_input);
+      if (firstIn) setInputDevice(firstIn.index);
       setIsLoadingDevices(false);
     }
   };
@@ -105,7 +149,7 @@ export default function LiveFeedTab({
     fetchSessionBank();
   }, [projectPath]);
 
-  // 2. Simulated / Live Canvas Animation for preview
+  // 2. Real-time Canvas Render Loop (Webcam Stream + Grade Shaders or Synthetic Cinema Standby)
   useEffect(() => {
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
@@ -138,30 +182,57 @@ export default function LiveFeedTab({
         ctx.fillText('🔴 LIVE FEED STANDBY', w / 2, h / 2 - 10);
         ctx.font = '12px Inter, sans-serif';
         ctx.fillStyle = '#374151';
-        ctx.fillText('Connect SDI In & Press "START LIVE FEED" to monitor and grade on-set', w / 2, h / 2 + 15);
+        ctx.fillText('Select SDI In or Webcam Dummy & Press "START LIVE FEED" to monitor', w / 2, h / 2 + 15);
       } else {
-        // Active Live Feed Simulation / Rendering with CDL Math
-        const grad = ctx.createLinearGradient(0, 0, w, h);
-        const expMult = Math.pow(2, exposure);
-        const rVal = Math.min(255, Math.max(0, (30 * expMult * slopeR + offsetR * 255) | 0));
-        const gVal = Math.min(255, Math.max(0, (50 * expMult * slopeG + offsetG * 255) | 0));
-        const bVal = Math.min(255, Math.max(0, (80 * expMult * slopeB + offsetB * 255) | 0));
+        const videoEl = webcamVideoRef.current;
+        const hasActiveWebcam = videoEl && videoEl.readyState >= 2 && !videoEl.paused;
 
-        grad.addColorStop(0, `rgb(${rVal}, ${gVal}, ${bVal})`);
-        grad.addColorStop(1, '#0c1017');
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, w, h);
+        if (hasActiveWebcam) {
+          ctx.save();
+          const expMult = Math.pow(2, exposure);
+          const tempShift = temperature * 25;
+          let filterStr = `brightness(${expMult * slopeR}) contrast(${contrast}) saturate(${saturation})`;
+          if (tempShift !== 0) filterStr += ` hue-rotate(${tempShift}deg)`;
+          if (viewMode === 'mono') filterStr += ' grayscale(100%)';
+          
+          ctx.filter = filterStr;
 
-        // Animate dynamic waveform waves in center
-        ctx.strokeStyle = `rgba(232, 106, 37, ${Math.min(1.0, 0.4 * contrast)})`;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        for (let x = 0; x < w; x += 10) {
-          const y = h / 2 + Math.sin(x * 0.02 + t) * 40 * saturation + Math.cos(x * 0.01 + t * 0.5) * 20;
-          if (x === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
+          const vW = videoEl.videoWidth || 1280;
+          const vH = videoEl.videoHeight || 720;
+          const hRatio = w / vW;
+          const vRatio = h / vH;
+          const ratio = Math.min(hRatio, vRatio);
+          const centerShiftX = (w - vW * ratio) / 2;
+          const centerShiftY = (h - vH * ratio) / 2;
+
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(videoEl, 0, 0, vW, vH, centerShiftX, centerShiftY, vW * ratio, vH * ratio);
+          ctx.restore();
+        } else {
+          // Active Live Feed Simulation / Rendering with CDL Math
+          const grad = ctx.createLinearGradient(0, 0, w, h);
+          const expMult = Math.pow(2, exposure);
+          const rVal = Math.min(255, Math.max(0, (30 * expMult * slopeR + offsetR * 255) | 0));
+          const gVal = Math.min(255, Math.max(0, (50 * expMult * slopeG + offsetG * 255) | 0));
+          const bVal = Math.min(255, Math.max(0, (80 * expMult * slopeB + offsetB * 255) | 0));
+
+          grad.addColorStop(0, `rgb(${rVal}, ${gVal}, ${bVal})`);
+          grad.addColorStop(1, '#0c1017');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, w, h);
+
+          // Animate dynamic waveform waves in center
+          ctx.strokeStyle = `rgba(232, 106, 37, ${Math.min(1.0, 0.4 * contrast)})`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          for (let x = 0; x < w; x += 10) {
+            const y = h / 2 + Math.sin(x * 0.02 + t) * 40 * saturation + Math.cos(x * 0.01 + t * 0.5) * 20;
+            if (x === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
         }
-        ctx.stroke();
 
         // Crosshairs & Safe Area
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
@@ -182,7 +253,7 @@ export default function LiveFeedTab({
         ctx.fillStyle = '#f3f4f6';
         ctx.font = '700 14px "JetBrains Mono", monospace';
         ctx.textAlign = 'left';
-        ctx.fillText(`LIVE SDI • ${cameraLabel}`, 45, 36);
+        ctx.fillText(`${hasActiveWebcam ? 'LIVE WEBCAM' : 'LIVE SDI'} • ${cameraLabel}`, 45, 36);
         ctx.font = '11px "JetBrains Mono", monospace';
         ctx.fillStyle = '#9ca3af';
         ctx.fillText(`SC ${scene} | SH ${shot} | TK ${take}`, 45, 52);
@@ -206,7 +277,7 @@ export default function LiveFeedTab({
     return () => {
       if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
     };
-  }, [isLiveActive, scene, shot, take, cameraLabel, exposure, contrast, slopeR, slopeG, slopeB, offsetR, offsetG, offsetB, saturation, customLut, logFormat]);
+  }, [isLiveActive, scene, shot, take, cameraLabel, exposure, contrast, slopeR, slopeG, slopeB, offsetR, offsetG, offsetB, powerR, powerG, powerB, saturation, temperature, tint, customLut, customLutMix, logFormat, viewMode]);
 
   // 3. Real-time UDP IPC Sync when color parameters change
   useEffect(() => {
@@ -248,35 +319,61 @@ export default function LiveFeedTab({
   // 4. Start / Stop Live Feed Handlers
   const handleToggleLiveFeed = async () => {
     if (isLiveActive) {
+      if (webcamVideoRef.current && webcamVideoRef.current.srcObject) {
+        try {
+          const tracks = webcamVideoRef.current.srcObject.getTracks();
+          tracks.forEach(track => track.stop());
+          webcamVideoRef.current.srcObject = null;
+        } catch (e) {}
+      }
       try {
         await fetch('http://127.0.0.1:8000/api/decklink/live/stop', { method: 'POST' });
       } catch (e) {}
       setIsLiveActive(false);
       if (onNotify) onNotify('Live Feed stopped.', 'info');
     } else {
-      try {
-        const res = await fetch('http://127.0.0.1:8000/api/decklink/live/start', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            input_device_index: inputDevice,
-            output_device_index: outputDevice,
-            display_mode: displayMode,
-            log_format: logFormat,
-            view_mode: viewMode,
-            custom_lut_path: customLut,
-            custom_lut_mix: customLutMix
-          })
-        });
-        const data = await res.json();
-        if (data.ok) {
+      const selectedDev = devices.find(d => d.index === inputDevice);
+      if (selectedDev?.is_webcam || inputDevice < 0) {
+        try {
+          const constraints = {
+            video: selectedDev?.deviceId ? { deviceId: { exact: selectedDev.deviceId } } : true
+          };
+          const stream = await navigator.mediaDevices.getUserMedia(constraints);
+          if (webcamVideoRef.current) {
+            webcamVideoRef.current.srcObject = stream;
+            await webcamVideoRef.current.play();
+          }
           setIsLiveActive(true);
-          if (onNotify) onNotify(`Live SDI Feed Active on ${displayMode}`, 'success');
-        } else {
-          if (onNotify) onNotify(data.error || 'Failed to start Live Feed', 'error');
+          if (onNotify) onNotify(`Live Webcam Test Feed Active (${selectedDev?.name || 'Webcam'})`, 'success');
+        } catch (err) {
+          console.error('[Webcam] Access error:', err);
+          if (onNotify) onNotify('Webcam access error: ' + (err.message || 'Permission denied'), 'error');
         }
-      } catch (e) {
-        if (onNotify) onNotify('Failed to communicate with DeckLink engine', 'error');
+      } else {
+        try {
+          const res = await fetch('http://127.0.0.1:8000/api/decklink/live/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              input_device_index: inputDevice,
+              output_device_index: outputDevice,
+              display_mode: displayMode,
+              log_format: logFormat,
+              view_mode: viewMode,
+              custom_lut_path: customLut,
+              custom_lut_mix: customLutMix
+            })
+          });
+          const data = await res.json();
+          if (data.ok) {
+            setIsLiveActive(true);
+            if (onNotify) onNotify(`Live SDI Feed Active on ${displayMode}`, 'success');
+          } else {
+            if (onNotify) onNotify(data.error || 'Failed to start Live Feed', 'error');
+          }
+        } catch (e) {
+          if (onNotify) onNotify('Failed to communicate with DeckLink engine', 'error');
+        }
       }
     }
   };
@@ -534,6 +631,7 @@ export default function LiveFeedTab({
               height={540} 
               style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
             />
+            <video ref={webcamVideoRef} autoPlay playsInline muted style={{ display: 'none' }} />
           </div>
 
           {/* Quick Action Bar Under Video */}
