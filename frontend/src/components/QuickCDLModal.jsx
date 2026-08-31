@@ -3449,40 +3449,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             if (isLooping) {
               const v = videoRef.current;
               if (v) {
-                const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
                 v.currentTime = targetIn;
+                v.play().catch(() => {});
                 if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                  // Coordinate fresh loop start together with DeckLink simultaneously
-                  fetch(`${API}/api/decklink/play`, {
+                  fetch(`${API}/api/decklink/seek`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      time: targetIn,
-                      video_path: videoPath,
-                      still_path: null,
-                      loop: false,
-                      view_mode: viewMode,
-                      bypass: bypass,
-                      zebra_mode: zebraMode,
-                      log_format: logFormat,
-                      exposure: exposure,
-                      contrast: contrast,
-                      pivot: pivot,
-                      temperature: temperature,
-                      tint: tint,
-                      highlights: highlights,
-                      shadows: shadows,
-                      cdl_slope: slope,
-                      cdl_offset: offset,
-                      cdl_power: power,
-                      cdl_saturation: saturation,
-                      lut_path: absLut,
-                      lut_mix: customLutMix,
-                    })
+                    body: JSON.stringify({ time: targetIn })
                   }).catch(() => {});
-                  v.play().catch(() => {});
-                } else {
-                  v.play().catch(() => {});
                 }
               }
             } else {

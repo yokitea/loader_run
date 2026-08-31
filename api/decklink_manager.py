@@ -670,6 +670,7 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
         return
 
     _stop_ffmpeg_only()
+    _send_udp_grade({"action": "flush_pipe"})
 
     # Rebuild FFmpeg command dengan CDL/LUT/Assists terkini dari state
     req = StartDeckLinkRequest(

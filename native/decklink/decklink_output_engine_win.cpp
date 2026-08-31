@@ -1220,7 +1220,16 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
                 if (jsonStr.find("\"action\":\"flush_pipe\"") != std::string::npos ||
                     jsonStr.find("\"action\": \"flush_pipe\"") != std::string::npos) {
-                    flushPipeRequested.store(true, std::memory_order_release);
+                    std::lock_guard<std::mutex> lock(queueMutex);
+                    while (!readyQueue.empty()) {
+                        int s = readyQueue.front();
+                        readyQueue.pop();
+                        int held = displayedIndex.load(std::memory_order_relaxed);
+                        if (s != held && inFlight[s] == 0) {
+                            freeSlots.push(s);
+                        }
+                    }
+                    queueCv.notify_all();
                     continue;
                 }
 
@@ -1276,8 +1285,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
         if (bind(tcpServerSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
             listen(tcpServerSock, 5);
-            DWORD acceptTimeoutMs = 200;
-            setsockopt(tcpServerSock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&acceptTimeoutMs, sizeof(acceptTimeoutMs));
         } else {
             closesocket(tcpServerSock);
             tcpServerSock = INVALID_SOCKET;
@@ -1290,7 +1297,16 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     while (g_running) {
         SOCKET clientSock = INVALID_SOCKET;
         if (tcpServerSock != INVALID_SOCKET) {
-            clientSock = accept(tcpServerSock, nullptr, nullptr);
+            fd_set readFds;
+            FD_ZERO(&readFds);
+            FD_SET(tcpServerSock, &readFds);
+            timeval tv;
+            tv.tv_sec = 0;
+            tv.tv_usec = 50000; // 50ms timeout
+            int sel = select(0, &readFds, nullptr, nullptr, &tv);
+            if (sel > 0 && FD_ISSET(tcpServerSock, &readFds)) {
+                clientSock = accept(tcpServerSock, nullptr, nullptr);
+            }
             if (clientSock == INVALID_SOCKET) {
                 if (!g_running) break;
                 DWORD bytesAvail = 0;
@@ -1363,6 +1379,21 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
         if (clientSock != INVALID_SOCKET) {
             closesocket(clientSock);
+            clientSock = INVALID_SOCKET;
+        }
+
+        // Reclaim unheld slots from readyQueue so freeSlots is full for the next connection
+        {
+            std::lock_guard<std::mutex> lock(queueMutex);
+            while (!readyQueue.empty()) {
+                int s = readyQueue.front();
+                readyQueue.pop();
+                int held = displayedIndex.load(std::memory_order_relaxed);
+                if (s != held && inFlight[s] == 0) {
+                    freeSlots.push(s);
+                }
+            }
+            queueCv.notify_all();
         }
     }
 
