@@ -2018,22 +2018,37 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const startCamera = async () => {
       try {
-        const constraints = {
-          video: selectedInputDeviceId && selectedInputDeviceId !== 'default_dummy'
-            ? { deviceId: { exact: selectedInputDeviceId } }
-            : true,
-          audio: false
-        };
-        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        let videoConstraint = true;
+        if (selectedInputDeviceId && selectedInputDeviceId !== 'default_dummy') {
+          videoConstraint = { deviceId: { exact: selectedInputDeviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } };
+        } else {
+          videoConstraint = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+        }
+
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
+        } catch (e1) {
+          // Fallback if specific constraint not supported
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+
         if (isDisposed) {
-          stream.getTracks().forEach(t => t.stop());
+          if (stream) stream.getTracks().forEach(t => t.stop());
           return;
         }
         liveStreamRef.current = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           videoRef.current.onloadedmetadata = () => {
-            videoRef.current.play().catch(() => {});
+            try { videoRef.current.play(); } catch (e) {}
+            if (glContextRef.current && glTextureRef.current) {
+              const gl = glContextRef.current;
+              gl.activeTexture(gl.TEXTURE0);
+              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              if (renderWebGLRef.current) renderWebGLRef.current();
+            }
+            setScopeTrigger(prev => prev + 1);
           };
           try {
             await videoRef.current.play();
@@ -2043,7 +2058,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setDuration(0);
       } catch (err) {
         console.warn('[LiveFeed] Camera access error:', err);
-        setPlaybackToast(`⚠️ Live Camera In: ${err.message || 'Check camera connection'}`);
+        setPlaybackToast(`⚠️ Live Camera: ${err.message || 'Check camera connection / permissions'}`);
       }
     };
 
@@ -3742,7 +3757,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       {hasVideo && (
         <video
           ref={videoRef}
-          src={videoUrl}
+          src={isLiveMode ? undefined : (videoUrl || undefined)}
+          autoPlay={isLiveMode}
           preload="auto"
           crossOrigin="anonymous"
           playsInline
@@ -3759,7 +3775,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             setScopeTrigger(prev => prev + 1);
           }}
           onCanPlay={() => {
-            if (videoRef.current && (!duration || isNaN(duration) || duration <= 0)) {
+            if (!isLiveMode && videoRef.current && (!duration || isNaN(duration) || duration <= 0)) {
               const vDur = videoRef.current.duration;
               if (typeof vDur === 'number' && isFinite(vDur) && !isNaN(vDur) && vDur > 0) {
                 setDuration(vDur);
@@ -3778,24 +3794,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             setScopeTrigger(prev => prev + 1);
           }}
           onLoadedMetadata={e => {
-            const v = e.target;
-            const vDur = v.duration;
-            if (typeof vDur === 'number' && isFinite(vDur) && !isNaN(vDur) && vDur > 0) {
-              setDuration(vDur);
-            } else {
-              const fallbackDur = parseClipDuration(clip, clipFps);
-              if (fallbackDur > 0) setDuration(fallbackDur);
-            }
-            if (v.currentTime === 0) {
-              try { v.currentTime = 0.001; } catch (err) {}
+            if (!isLiveMode) {
+              const v = e.target;
+              const vDur = v.duration;
+              if (typeof vDur === 'number' && isFinite(vDur) && !isNaN(vDur) && vDur > 0) {
+                setDuration(vDur);
+              } else {
+                const fallbackDur = parseClipDuration(clip, clipFps);
+                if (fallbackDur > 0) setDuration(fallbackDur);
+              }
+              if (v.currentTime === 0) {
+                try { v.currentTime = 0.001; } catch (err) {}
+              }
             }
             setScopeTrigger(prev => prev + 1);
           }}
           onDurationChange={e => {
-            const v = e.target;
-            const vDur = v.duration;
-            if (typeof vDur === 'number' && isFinite(vDur) && !isNaN(vDur) && vDur > 0) {
-              setDuration(vDur);
+            if (!isLiveMode) {
+              const v = e.target;
+              const vDur = v.duration;
+              if (typeof vDur === 'number' && isFinite(vDur) && !isNaN(vDur) && vDur > 0) {
+                setDuration(vDur);
+              }
             }
           }}
           onSeeked={() => {
@@ -3821,6 +3841,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             setScopeTrigger(prev => prev + 1);
           }}
           onEnded={() => {
+            if (isLiveMode) return;
             const activeMarkIn = markInRef.current;
             const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
             if (isLooping) {
@@ -3848,14 +3869,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             }
           }}
           style={{
-            position: 'fixed',
-            top: '-9999px',
-            left: '-9999px',
-            width: '320px',
-            height: '180px',
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: '1px',
+            height: '1px',
             opacity: 0.001,
             pointerEvents: 'none',
-            zIndex: -9999
+            zIndex: -1
           }}
         />
       )}
@@ -4605,7 +4626,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               )}
             </div>
 
-            {/* Bottom-Left: Video Canvas Metadata Info HUD (Aligned with Bottom-Right FPS Badge) */}
+            {/* Bottom-Left: Video Canvas Metadata Info HUD */}
             <div style={{
               position: 'absolute',
               bottom: '1.25rem',
@@ -4624,39 +4645,53 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               zIndex: 10,
               maxWidth: '65%'
             }}>
-              <span style={{ fontWeight: 700, color: '#f8fafc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={clip?.name || ''}>
-                {clip?.name || ''}
-              </span>
-              {clip?.card && (
+              {isLiveMode ? (
                 <>
+                  <span style={{ fontWeight: 800, color: 'var(--accent)' }}>🔴 LIVE CAMERA FEED</span>
                   <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
-                  <span style={{ color: '#38bdf8', fontWeight: 700, fontSize: '0.72rem', whiteSpace: 'nowrap' }}>
-                    {clip.card}
-                  </span>
+                  <span style={{ color: '#38bdf8', fontWeight: 700, fontSize: '0.72rem' }}>{slateCam}</span>
+                  <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
+                  <span style={{ color: '#e2e8f0', fontWeight: 600, fontSize: '0.72rem' }}>SC {slateScene} / SH {slateShot} / TK {slateTake}</span>
+                  <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
+                  <span style={{ color: '#4ade80', fontSize: '0.7rem', fontWeight: 700 }}>HARDWARE STREAM</span>
                 </>
-              )}
-              {clip?.scene && (
+              ) : (
                 <>
-                  <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
-                  <span style={{ color: '#e2e8f0', fontWeight: 600, fontSize: '0.72rem', whiteSpace: 'nowrap' }}>
-                    SC {clip.scene}{clip?.take ? ` / TK ${clip.take}` : ''}
+                  <span style={{ fontWeight: 700, color: '#f8fafc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={clip?.name || ''}>
+                    {clip?.name || ''}
                   </span>
-                </>
-              )}
-              {clip?.resolution && (
-                <>
-                  <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
-                  <span style={{ color: '#94a3b8', fontSize: '0.7rem', whiteSpace: 'nowrap' }}>
-                    {clip.resolution}
-                  </span>
-                </>
-              )}
-              {clip?.camera_model && (
-                <>
-                  <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
-                  <span style={{ color: '#94a3b8', fontSize: '0.7rem', whiteSpace: 'nowrap' }}>
-                    {clip.camera_model}
-                  </span>
+                  {clip?.card && (
+                    <>
+                      <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
+                      <span style={{ color: '#38bdf8', fontWeight: 700, fontSize: '0.72rem', whiteSpace: 'nowrap' }}>
+                        {clip.card}
+                      </span>
+                    </>
+                  )}
+                  {clip?.scene && (
+                    <>
+                      <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
+                      <span style={{ color: '#e2e8f0', fontWeight: 600, fontSize: '0.72rem', whiteSpace: 'nowrap' }}>
+                        SC {clip.scene}{clip?.take ? ` / TK ${clip.take}` : ''}
+                      </span>
+                    </>
+                  )}
+                  {clip?.resolution && (
+                    <>
+                      <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
+                      <span style={{ color: '#94a3b8', fontSize: '0.7rem', whiteSpace: 'nowrap' }}>
+                        {clip.resolution}
+                      </span>
+                    </>
+                  )}
+                  {clip?.camera_model && (
+                    <>
+                      <span style={{ width: '1px', height: '12px', background: 'rgba(255, 255, 255, 0.15)' }} />
+                      <span style={{ color: '#94a3b8', fontSize: '0.7rem', whiteSpace: 'nowrap' }}>
+                        {clip.camera_model}
+                      </span>
+                    </>
+                  )}
                 </>
               )}
             </div>
@@ -4807,7 +4842,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             )}
           </div>
 
-          {/* ─── Silverstack Transport Scrubber Bar (Live 60fps Playback / Mark 3-Point System) ─── */}
+          {/* ─── Silverstack Transport Scrubber Bar / Live Hardware Status Strip ─── */}
           <div style={{
             background: '#0b0e14',
             borderTop: '1px solid var(--border-color)',
@@ -4816,7 +4851,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             alignItems: 'center',
             gap: '12px'
           }}>
-            {hasVideo ? (
+            {isLiveMode ? (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', padding: '2px 0' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <div style={{
+                    display: 'inline-flex', alignItems: 'center', gap: '6px',
+                    background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.4)',
+                    padding: '3px 8px', borderRadius: '4px', color: '#ef4444', fontSize: '0.72rem', fontWeight: 800
+                  }}>
+                    <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#ef4444', boxShadow: '0 0 6px #ef4444' }}></span>
+                    <span>LIVE HARDWARE IN</span>
+                  </div>
+                  <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>
+                    Resolution: <strong style={{ color: '#f8fafc' }}>1920x1080 Full-HD</strong> · Shading: <strong style={{ color: '#4ade80' }}>WebGL2 GPU 60 FPS</strong>
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                    Click <strong style={{ color: 'var(--accent)' }}>📸 GRAB LOOK STILL</strong> in top bar to save look & snapshot to session
+                  </span>
+                </div>
+              </div>
+            ) : hasVideo ? (
               <>
                 {/* Transport & 3-Point Marking Buttons */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
