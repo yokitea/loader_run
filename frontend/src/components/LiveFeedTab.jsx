@@ -397,7 +397,7 @@ export default function LiveFeedTab({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', background: '#090b0e', color: '#f3f4f6' }}>
+    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0, overflow: 'hidden', background: '#090b0e', color: '#f3f4f6' }}>
       
       {/* ─── Top Control Bar: Hardware I/O & Slate Metadata ─── */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.6rem 1.5rem', background: '#11151c', borderBottom: '1px solid rgba(255,255,255,0.08)', gap: '1rem', flexWrap: 'wrap' }}>

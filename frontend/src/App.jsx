@@ -4444,7 +4444,7 @@ function App() {
             </div>
             
             <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-              {workspaceSubTab === 'live_feed' && systemEdition?.is_studio && (
+              {workspaceSubTab === 'live_feed' && (
                 <ModalErrorBoundary>
                   <LiveFeedTab 
                     projectPath={projectPath} 
