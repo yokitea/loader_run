@@ -452,7 +452,7 @@ def main():
             target_screen = screens[1] if len(screens) > 1 else screens[0]
             
             self.ext_window = webview.create_window(
-                "LoaderFlow Studio — Live Broadcast Monitor", 
+                "LoaderFlow Studio — External Monitor", 
                 url, 
                 screen=target_screen, 
                 width=1280,

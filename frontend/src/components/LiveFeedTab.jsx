@@ -534,7 +534,7 @@ export default function LiveFeedTab({
     }
   };
 
-  // 4b. Toggle External Broadcast Monitor Window (Secondary Screen)
+  // 4b. Toggle External Monitor Window (Secondary Screen)
   const handleToggleExtBroadcast = () => {
     if (isExtBroadcastOpen) {
       if (window.pywebview && window.pywebview.api && window.pywebview.api.close_live_broadcast_monitor) {
@@ -542,7 +542,7 @@ export default function LiveFeedTab({
       }
       setIsExtBroadcastOpen(false);
       isExtBroadcastOpenRef.current = false;
-      if (onNotify) onNotify('Live Broadcast Monitor closed', 'info');
+      if (onNotify) onNotify('External Monitor closed', 'info');
     } else {
       if (window.pywebview && window.pywebview.api && window.pywebview.api.open_live_broadcast_monitor) {
         window.pywebview.api.open_live_broadcast_monitor();
@@ -551,7 +551,7 @@ export default function LiveFeedTab({
       }
       setIsExtBroadcastOpen(true);
       isExtBroadcastOpenRef.current = true;
-      if (onNotify) onNotify('Live Broadcast Monitor opened (Press ESC or click ✕ to close)', 'success');
+      if (onNotify) onNotify('External Monitor opened (Press ESC or click ✕ to close)', 'success');
     }
   };
 
@@ -788,10 +788,10 @@ export default function LiveFeedTab({
               color: isExtBroadcastOpen ? '#38bdf8' : '#9ca3af',
               border: isExtBroadcastOpen ? '1px solid #38bdf8' : '1px solid rgba(255,255,255,0.1)'
             }}
-            title="Open Clean Fullscreen Live Broadcast Feed on Secondary Monitor (HDMI/DisplayPort)"
+            title="Open Clean Fullscreen Live Feed on Secondary Computer Display (HDMI/DisplayPort)"
           >
             <Monitor size={14} />
-            {isExtBroadcastOpen ? 'BROADCAST ACTIVE' : '🖥️ BROADCAST MONITOR'}
+            {isExtBroadcastOpen ? 'EXT MONITOR ACTIVE' : 'EXTERNAL MONITOR'}
           </button>
 
           <button 

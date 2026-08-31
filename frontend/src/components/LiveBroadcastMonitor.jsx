@@ -100,7 +100,7 @@ export default function LiveBroadcastMonitor() {
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.75rem', color: '#4b5563' }}>
           <div style={{ width: '12px', height: '12px', borderRadius: '50%', background: '#ef4444', animation: 'pulse 1.5s infinite' }} />
           <span style={{ fontSize: '1rem', fontFamily: 'Inter, sans-serif', fontWeight: 600, letterSpacing: '1px' }}>
-            WAITING FOR LIVE BROADCAST SIGNAL...
+            WAITING FOR EXTERNAL MONITOR SIGNAL...
           </span>
           <span style={{ fontSize: '0.75rem', opacity: 0.6 }}>
             Press "START LIVE FEED" on the main LoaderFlow Studio console
@@ -126,7 +126,7 @@ export default function LiveBroadcastMonitor() {
           }}>
             <span style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', background: '#22c55e' }} />
             <span style={{ color: '#fff', fontSize: '0.85rem', fontWeight: 800, fontFamily: '"JetBrains Mono", monospace' }}>
-              LIVE BROADCAST • {hudData.camera}
+              EXTERNAL MONITOR • {hudData.camera}
             </span>
             <span style={{ color: '#9ca3af', fontSize: '0.8rem', fontFamily: '"JetBrains Mono", monospace' }}>
               SC {hudData.scene} | SH {hudData.shot} | TK {hudData.take}
