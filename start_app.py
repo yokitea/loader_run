@@ -435,6 +435,31 @@ def main():
                 frameless=True
             )
 
+        def open_live_broadcast_monitor(self):
+            import webview
+            v = int(_time.time())
+            url = f"http://127.0.0.1:8000/?live_monitor=true&v={v}"
+            
+            if self.ext_window is not None:
+                try:
+                    self.ext_window.load_url(url)
+                    self.ext_window.show()
+                    return
+                except Exception:
+                    self.ext_window = None
+
+            screens = webview.screens
+            target_screen = screens[1] if len(screens) > 1 else screens[0]
+            
+            self.ext_window = webview.create_window(
+                "LoaderFlow Studio — Live Broadcast Monitor", 
+                url, 
+                screen=target_screen, 
+                fullscreen=True,
+                background_color='#000000',
+                frameless=True
+            )
+
         def open_gallery_external(self, url):
             import webview
             

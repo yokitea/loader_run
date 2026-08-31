@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   Camera, Play, Square, Eye, Sliders, RefreshCw, 
   Folder, Trash2, Check, Download, Layers, Activity, 
-  Tv, Sparkles, Shield, AlertCircle
+  Tv, Sparkles, Shield, AlertCircle, Monitor
 } from 'lucide-react';
 
 export default function LiveFeedTab({ 
@@ -17,6 +17,7 @@ export default function LiveFeedTab({
   const [outputDevice, setOutputDevice] = useState(-1); // -1 = None (Preview only)
   const [displayMode, setDisplayMode] = useState('1080p25');
   const [isLiveActive, setIsLiveActive] = useState(false);
+  const [isExtBroadcastOpen, setIsExtBroadcastOpen] = useState(false);
   const [isLoadingDevices, setIsLoadingDevices] = useState(false);
 
   // ─── Camera & Slate Metadata ───
@@ -61,6 +62,19 @@ export default function LiveFeedTab({
   const previewCanvasRef = useRef(null);
   const webcamVideoRef = useRef(null);
   const animationFrameRef = useRef(null);
+  const broadcastChannelRef = useRef(null);
+  const isExtBroadcastOpenRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      broadcastChannelRef.current = new BroadcastChannel('loaderflow_live_feed_ext');
+    } catch (e) {}
+    return () => {
+      if (broadcastChannelRef.current) {
+        try { broadcastChannelRef.current.close(); } catch (e) {}
+      }
+    };
+  }, []);
 
   // 1. Fetch available DeckLink devices & Webcams / Virtual Dummies on mount
   const fetchDevices = async () => {
@@ -271,7 +285,23 @@ export default function LiveFeedTab({
         ctx.fillText(customLut ? `LUT: ${customLut.slice(0, 16)}` : 'LOOK: CLEAN REC.709', w - 28, 36);
         ctx.font = '10px Inter, sans-serif';
         ctx.fillStyle = '#9ca3af';
-        ctx.fillText(`CST: ${logFormat.toUpperCase()}`, w - 28, 52);
+        // Broadcast live graded frame to secondary external broadcast monitor window
+        if (isLiveActive && isExtBroadcastOpenRef.current && broadcastChannelRef.current) {
+          try {
+            broadcastChannelRef.current.postMessage({
+              type: 'LIVE_FRAME',
+              image: canvas.toDataURL('image/jpeg', 0.8),
+              hud: {
+                camera: cameraLabel,
+                scene,
+                shot,
+                take,
+                look: customLut ? `LUT: ${customLut.split(/[\\/]/).pop().slice(0, 16)}` : 'LOOK: CLEAN REC.709',
+                cst: `CST: ${logFormat.toUpperCase()}`
+              }
+            });
+          } catch (e) {}
+        }
       }
 
       animationFrameRef.current = requestAnimationFrame(render);
@@ -379,6 +409,24 @@ export default function LiveFeedTab({
           if (onNotify) onNotify('Failed to communicate with DeckLink engine', 'error');
         }
       }
+    }
+  };
+
+  // 4b. Toggle External Broadcast Monitor Window (Secondary Screen)
+  const handleToggleExtBroadcast = () => {
+    if (isExtBroadcastOpen) {
+      setIsExtBroadcastOpen(false);
+      isExtBroadcastOpenRef.current = false;
+      if (onNotify) onNotify('Live Broadcast Monitor disconnected', 'info');
+    } else {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.open_live_broadcast_monitor) {
+        window.pywebview.api.open_live_broadcast_monitor();
+      } else {
+        window.open('/?live_monitor=true', '_blank', 'width=1920,height=1080');
+      }
+      setIsExtBroadcastOpen(true);
+      isExtBroadcastOpenRef.current = true;
+      if (onNotify) onNotify('Live Broadcast Monitor opened on Secondary Screen', 'success');
     }
   };
 
@@ -598,8 +646,29 @@ export default function LiveFeedTab({
           />
         </div>
 
-        {/* Right: Master Live Toggle Button */}
+        {/* Right: Master Live Toggle & Broadcast Output Buttons */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+          <button
+            onClick={handleToggleExtBroadcast}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.4rem',
+              padding: '5px 12px',
+              borderRadius: '5px',
+              fontWeight: 700,
+              fontSize: '0.75rem',
+              cursor: 'pointer',
+              background: isExtBroadcastOpen ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255,255,255,0.06)',
+              color: isExtBroadcastOpen ? '#38bdf8' : '#9ca3af',
+              border: isExtBroadcastOpen ? '1px solid #38bdf8' : '1px solid rgba(255,255,255,0.1)'
+            }}
+            title="Open Clean Fullscreen Live Broadcast Feed on Secondary Monitor (HDMI/DisplayPort)"
+          >
+            <Monitor size={14} />
+            {isExtBroadcastOpen ? 'BROADCAST ACTIVE' : '🖥️ BROADCAST MONITOR'}
+          </button>
+
           <button 
             onClick={handleToggleLiveFeed}
             style={{

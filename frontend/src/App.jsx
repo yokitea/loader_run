@@ -8,6 +8,7 @@ import QuickCDLModal from './components/QuickCDLModal'
 import ProjectMergeModal from './components/ProjectMergeModal'
 import PDFCoverModal from './components/PDFCoverModal'
 import LiveFeedTab from './components/LiveFeedTab'
+import LiveBroadcastMonitor from './components/LiveBroadcastMonitor'
 
 // ─── Modal Error Boundary Guard (Zero Blank Screen) ───
 class ModalErrorBoundary extends React.Component {
@@ -495,7 +496,12 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
 function App() {
   const urlParams = new URLSearchParams(window.location.search)
   const isPlayer = urlParams.get('player') === 'true'
+  const isLiveMonitor = urlParams.get('live_monitor') === 'true'
   const videoUrl = urlParams.get('videoUrl')
+
+  if (isLiveMonitor) {
+    return <LiveBroadcastMonitor />
+  }
 
   if (isPlayer) {
     return (
