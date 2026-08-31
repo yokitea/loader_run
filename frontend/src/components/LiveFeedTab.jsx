@@ -47,6 +47,7 @@ export default function LiveFeedTab({
   const [powerG, setPowerG] = useState(1.0);
   const [powerB, setPowerB] = useState(1.0);
   const [saturation, setSaturation] = useState(1.0);
+  const [cdlSubMode, setCdlSubMode] = useState('slope'); // 'slope' | 'offset' | 'power'
   const [customLut, setCustomLut] = useState('');
   const [customLutMix, setCustomLutMix] = useState(1.0);
   const [lutsList, setLutsList] = useState([]);
@@ -718,23 +719,89 @@ export default function LiveFeedTab({
 
             {/* 5. ASC CDL SOP Sliders */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', background: 'rgba(0,0,0,0.2)', padding: '8px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.04)' }}>
-              <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#a855f7' }}>ASC CDL (Slope / Offset / Power)</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#a855f7' }}>ASC CDL (SOP)</span>
+                <div style={{ display: 'flex', gap: '2px', background: 'rgba(0,0,0,0.3)', padding: '2px', borderRadius: '4px' }}>
+                  {['slope', 'offset', 'power'].map(m => (
+                    <button
+                      key={m}
+                      onClick={() => setCdlSubMode(m)}
+                      style={{
+                        padding: '2px 6px',
+                        fontSize: '0.65rem',
+                        fontWeight: 700,
+                        borderRadius: '3px',
+                        border: 'none',
+                        cursor: 'pointer',
+                        background: cdlSubMode === m ? '#a855f7' : 'transparent',
+                        color: cdlSubMode === m ? '#fff' : '#9ca3af'
+                      }}
+                    >
+                      {m.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              </div>
               
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span style={{ fontSize: '0.65rem', width: '45px', color: '#ef4444' }}>Slope R:</span>
-                <input type="range" min="0" max="2" step="0.02" value={slopeR} onChange={e => setSlopeR(parseFloat(e.target.value))} style={{ flex: 1 }} />
-                <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{slopeR.toFixed(2)}</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span style={{ fontSize: '0.65rem', width: '45px', color: '#22c55e' }}>Slope G:</span>
-                <input type="range" min="0" max="2" step="0.02" value={slopeG} onChange={e => setSlopeG(parseFloat(e.target.value))} style={{ flex: 1 }} />
-                <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{slopeG.toFixed(2)}</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span style={{ fontSize: '0.65rem', width: '45px', color: '#3b82f6' }}>Slope B:</span>
-                <input type="range" min="0" max="2" step="0.02" value={slopeB} onChange={e => setSlopeB(parseFloat(e.target.value))} style={{ flex: 1 }} />
-                <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{slopeB.toFixed(2)}</span>
-              </div>
+              {cdlSubMode === 'slope' && (
+                <>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#ef4444' }}>Slope R:</span>
+                    <input type="range" min="0" max="2" step="0.02" value={slopeR} onChange={e => setSlopeR(parseFloat(e.target.value))} style={{ flex: 1 }} />
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{slopeR.toFixed(2)}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#22c55e' }}>Slope G:</span>
+                    <input type="range" min="0" max="2" step="0.02" value={slopeG} onChange={e => setSlopeG(parseFloat(e.target.value))} style={{ flex: 1 }} />
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{slopeG.toFixed(2)}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#3b82f6' }}>Slope B:</span>
+                    <input type="range" min="0" max="2" step="0.02" value={slopeB} onChange={e => setSlopeB(parseFloat(e.target.value))} style={{ flex: 1 }} />
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{slopeB.toFixed(2)}</span>
+                  </div>
+                </>
+              )}
+
+              {cdlSubMode === 'offset' && (
+                <>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#ef4444' }}>Offset R:</span>
+                    <input type="range" min="-0.5" max="0.5" step="0.01" value={offsetR} onChange={e => setOffsetR(parseFloat(e.target.value))} style={{ flex: 1 }} />
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{offsetR > 0 ? `+${offsetR.toFixed(2)}` : offsetR.toFixed(2)}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#22c55e' }}>Offset G:</span>
+                    <input type="range" min="-0.5" max="0.5" step="0.01" value={offsetG} onChange={e => setOffsetG(parseFloat(e.target.value))} style={{ flex: 1 }} />
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{offsetG > 0 ? `+${offsetG.toFixed(2)}` : offsetG.toFixed(2)}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#3b82f6' }}>Offset B:</span>
+                    <input type="range" min="-0.5" max="0.5" step="0.01" value={offsetB} onChange={e => setOffsetB(parseFloat(e.target.value))} style={{ flex: 1 }} />
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{offsetB > 0 ? `+${offsetB.toFixed(2)}` : offsetB.toFixed(2)}</span>
+                  </div>
+                </>
+              )}
+
+              {cdlSubMode === 'power' && (
+                <>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#ef4444' }}>Power R:</span>
+                    <input type="range" min="0.2" max="2.0" step="0.02" value={powerR} onChange={e => setPowerR(parseFloat(e.target.value))} style={{ flex: 1 }} />
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{powerR.toFixed(2)}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#22c55e' }}>Power G:</span>
+                    <input type="range" min="0.2" max="2.0" step="0.02" value={powerG} onChange={e => setPowerG(parseFloat(e.target.value))} style={{ flex: 1 }} />
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{powerG.toFixed(2)}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#3b82f6' }}>Power B:</span>
+                    <input type="range" min="0.2" max="2.0" step="0.02" value={powerB} onChange={e => setPowerB(parseFloat(e.target.value))} style={{ flex: 1 }} />
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{powerB.toFixed(2)}</span>
+                  </div>
+                </>
+              )}
             </div>
 
           </div>
