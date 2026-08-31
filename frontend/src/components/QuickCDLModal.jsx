@@ -1545,6 +1545,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   // ─── 3D LUT (.cube) Import & Blend Layer ───
   const [availableLuts, setAvailableLuts] = useState([]);
+  const [lutLibraryDir, setLutLibraryDir] = useState('');
+  const [isLutRefreshing, setIsLutRefreshing] = useState(false);
   const [customLutMode, setCustomLutMode] = useState('none'); // 'none' | 'selected' | 'custom'
   const [customLutName, setCustomLutName] = useState(null);
   const [customLutPath, setCustomLutPath] = useState(null);
@@ -2025,6 +2027,31 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
   };
 
+  const fetchLuts = async (showSpin = false) => {
+    if (showSpin) setIsLutRefreshing(true);
+    try {
+      const r = await fetch(`${API}/api/luts`);
+      if (r.ok) {
+        const d = await r.json();
+        if (d.luts) setAvailableLuts(d.luts);
+        if (d.path) setLutLibraryDir(d.path);
+      }
+    } catch (err) {
+      console.error("Failed to refresh LUTs in QuickCDLModal", err);
+    } finally {
+      if (showSpin) setTimeout(() => setIsLutRefreshing(false), 500);
+    }
+  };
+
+  const handleOpenLutFolder = async () => {
+    try {
+      await fetch(`${API}/api/luts/open_folder`, { method: "POST" });
+      setTimeout(() => fetchLuts(true), 1500);
+    } catch (err) {
+      console.error("Failed to open LUT folder", err);
+    }
+  };
+
   // ─── Initial Load & Auto-Detect ───
   useEffect(() => {
     fetch(`${API}/api/color/formats`)
@@ -2032,12 +2059,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       .then(d => { if (d.formats) setFormats(d.formats); })
       .catch(() => {});
 
-    // Fetch LUT Library from ~/Movies/LoaderFlow_LUTs
-    fetch(`${API}/api/luts`)
-      .then(r => r.json())
-      .then(d => { if (d.luts) setAvailableLuts(d.luts); })
-      .catch(() => {});
+    // Fetch LUT Library & setup window focus listener
+    fetchLuts();
 
+    const handleFocus = () => {
+      fetchLuts();
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleFocus);
+
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleFocus);
+    };
+  }, []);
+
+  useEffect(() => {
     const fileName = (clip.ingested_path || clip.name || '').toLowerCase();
     const ext = fileName.split('.').pop();
     const camStr = `${clip.camera_brand || ''} ${clip.camera_model || ''} ${clip.log_profile || ''} ${clip.card || ''} ${clip.name || ''}`.toUpperCase();
@@ -5168,7 +5205,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             flexDirection: 'column',
             gap: '8px'
           }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <span style={{ fontSize: '0.7rem', fontWeight: 800, color: customLutEnabled ? '#38bdf8' : '#94a3b8', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
                   🎞️ 3D LUT LOOK (.CUBE)
@@ -5180,30 +5217,76 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                 )}
               </div>
 
-              {customLutEnabled && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                 <button
-                  onClick={handleUnloadCube}
+                  type="button"
+                  onClick={handleOpenLutFolder}
                   style={{
-                    fontSize: '0.68rem',
-                    padding: '2px 8px',
-                    background: 'rgba(239, 68, 68, 0.15)',
-                    border: '1px solid rgba(239, 68, 68, 0.4)',
+                    fontSize: '0.62rem',
+                    padding: '2px 6px',
+                    background: 'rgba(56, 189, 248, 0.1)',
+                    border: '1px solid rgba(56, 189, 248, 0.3)',
                     borderRadius: '4px',
-                    color: '#f87171',
+                    color: '#38bdf8',
                     cursor: 'pointer',
-                    fontWeight: 700,
-                    transition: 'all 0.15s'
+                    fontWeight: 600,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '3px'
                   }}
-                  title="Unload / remove active 3D LUT"
+                  title={`Open default LUT folder (${lutLibraryDir || (navigator.userAgent.indexOf('Mac') > -1 ? '~/Movies/LoaderFlow_LUTs' : '~/Videos/LoaderFlow_LUTs')})`}
                 >
-                  ✕ Unload LUT
+                  📁 Open Folder
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => fetchLuts(true)}
+                  disabled={isLutRefreshing}
+                  style={{
+                    fontSize: '0.62rem',
+                    padding: '2px 6px',
+                    background: 'rgba(255, 255, 255, 0.06)',
+                    border: '1px solid #334155',
+                    borderRadius: '4px',
+                    color: '#cbd5e1',
+                    cursor: 'pointer',
+                    fontWeight: 600,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '3px'
+                  }}
+                  title="Rescan LUT folder immediately"
+                >
+                  <span style={{ display: 'inline-block', transform: isLutRefreshing ? 'rotate(360deg)' : 'none', transition: 'transform 0.5s ease' }}>🔄</span>
+                  {isLutRefreshing ? 'Rescanning...' : 'Rescan'}
+                </button>
+                {customLutEnabled && (
+                  <button
+                    onClick={handleUnloadCube}
+                    style={{
+                      fontSize: '0.62rem',
+                      padding: '2px 6px',
+                      background: 'rgba(239, 68, 68, 0.15)',
+                      border: '1px solid rgba(239, 68, 68, 0.4)',
+                      borderRadius: '4px',
+                      color: '#f87171',
+                      cursor: 'pointer',
+                      fontWeight: 700,
+                      transition: 'all 0.15s'
+                    }}
+                    title="Unload / remove active 3D LUT"
+                  >
+                    ✕ Unload
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* LUT Dropdown & FilePicker Controls (Identical to Stills / Transcode template) */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <select
+                onFocus={() => fetchLuts()}
+                onMouseDown={() => fetchLuts()}
                 value={customLutPath && !availableLuts.find(l => l.path === customLutPath) ? 'custom_file' : (customLutEnabled ? (customLutPath || 'none') : 'none')}
                 onChange={e => {
                   const val = e.target.value;

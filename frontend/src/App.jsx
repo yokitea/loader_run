@@ -730,6 +730,8 @@ function App() {
   const [progressState, setProgressState] = useState(null)
   const [isSyncing, setIsSyncing] = useState(false)
   const [availableLuts, setAvailableLuts] = useState([])
+  const [lutLibraryPath, setLutLibraryPath] = useState('')
+  const [isLutRefreshing, setIsLutRefreshing] = useState(false)
   
   const [clips, setClips] = useState([])
   const [loadingClips, setLoadingClips] = useState(false)
@@ -2142,17 +2144,46 @@ function App() {
     }
   }, [srcDir, srcDir2, destDir, additionalDestDirs, cardBackupDirs])
 
-  // Load initial metadata if destDir exists in localStorage on startup
+  const fetchLuts = async (showSpin = false) => {
+    if (showSpin) setIsLutRefreshing(true);
+    try {
+      const res = await fetch("http://127.0.0.1:8000/api/luts");
+      if (res.ok) {
+        const data = await res.json();
+        setAvailableLuts(data.luts || []);
+        if (data.path) setLutLibraryPath(data.path);
+      }
+    } catch (err) {
+      console.error("Failed to fetch LUTs", err);
+    } finally {
+      if (showSpin) setTimeout(() => setIsLutRefreshing(false), 500);
+    }
+  };
+
+  const handleOpenLutFolder = async () => {
+    try {
+      await fetch("http://127.0.0.1:8000/api/luts/open_folder", { method: "POST" });
+      setTimeout(() => fetchLuts(true), 1500);
+    } catch (err) {
+      console.error("Failed to open LUT folder", err);
+    }
+  };
+
+  // Load initial metadata if destDir exists in localStorage on startup & setup auto-refresh listeners
   useEffect(() => {
     if (destDir) {
-      loadMetadata(destDir)
+      loadMetadata(destDir);
     }
     
-    // Fetch available LUTs
-    fetch("http://127.0.0.1:8000/api/luts")
-      .then(res => res.json())
-      .then(data => setAvailableLuts(data.luts || []))
-      .catch(err => console.error("Failed to fetch LUTs", err))
+    // Fetch available LUTs immediately
+    fetchLuts();
+
+    // Auto-refresh LUT list whenever window receives focus or becomes visible
+    const onWindowFocus = () => {
+      fetchLuts();
+    };
+    window.addEventListener('focus', onWindowFocus);
+    document.addEventListener('visibilitychange', onWindowFocus);
 
     // Fetch license status
     fetch("http://127.0.0.1:8000/api/license/status")
@@ -2172,7 +2203,18 @@ function App() {
       .then(data => setSystemEdition(data))
       .catch(() => {})
 
+    return () => {
+      window.removeEventListener('focus', onWindowFocus);
+      document.removeEventListener('visibilitychange', onWindowFocus);
+    };
   }, [])
+
+  // Auto-refresh LUTs whenever user switches to transcode tab
+  useEffect(() => {
+    if (activeTab === 'transcode') {
+      fetchLuts();
+    }
+  }, [activeTab])
 
   // Auto-select LUT based on camera brand of selected card
   useEffect(() => {
@@ -4805,6 +4847,37 @@ function App() {
                   </div>
                 </div>
 
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '0.4rem' }}>
+                  <div style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span>🎨 3D LUT Library</span>
+                    <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 500 }}>
+                      ({availableLuts.length} .cube files loaded)
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={handleOpenLutFolder}
+                      style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                      title={`Open default LUT folder (${lutLibraryPath || (navigator.userAgent.indexOf('Mac') > -1 ? '~/Movies/LoaderFlow_LUTs' : '~/Videos/LoaderFlow_LUTs')})`}
+                    >
+                      📁 Open LUT Folder
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => fetchLuts(true)}
+                      disabled={isLutRefreshing}
+                      style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                      title="Rescan LUT folder immediately"
+                    >
+                      <span style={{ display: 'inline-block', transform: isLutRefreshing ? 'rotate(360deg)' : 'none', transition: 'transform 0.5s ease' }}>🔄</span>
+                      {isLutRefreshing ? 'Rescanning...' : 'Rescan'}
+                    </button>
+                  </div>
+                </div>
+
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
                   <div className="form-group">
                     <label>
@@ -4813,6 +4886,8 @@ function App() {
                     <div className="input-row" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
                       <select 
                         className="form-control"
+                        onFocus={() => fetchLuts()}
+                        onMouseDown={() => fetchLuts()}
                         value={lutDir && !availableLuts.find(l => l.path === lutDir) ? 'custom_file' : lutDir} 
                         onChange={(e) => {
                           const val = e.target.value;
@@ -4841,6 +4916,8 @@ function App() {
                     <div className="input-row" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
                       <select 
                         className="form-control"
+                        onFocus={() => fetchLuts()}
+                        onMouseDown={() => fetchLuts()}
                         value={lut2Dir && !availableLuts.find(l => l.path === lut2Dir) ? 'custom_file' : lut2Dir} 
                         onChange={(e) => {
                           const val = e.target.value;
@@ -4923,6 +5000,8 @@ function App() {
                     <div>
                       <label>Embedded LUT</label>
                       <select 
+                        onFocus={() => fetchLuts()}
+                        onMouseDown={() => fetchLuts()}
                         value={standaloneLut === 'custom_file' ? 'custom_file' : standaloneLut}
                         onChange={(e) => {
                           const val = e.target.value;
@@ -5191,6 +5270,8 @@ function App() {
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', flex: 1, justifyContent: 'flex-end' }}>
                               <span style={{ color: 'var(--text-muted)' }}>Embedded LUT:</span>
                               <select 
+                                onFocus={() => fetchLuts()}
+                                onMouseDown={() => fetchLuts()}
                                 value={cardLut.mode === 'selected' ? cardLut.path : cardLut.mode} 
                                 onChange={(e) => {
                                   const val = e.target.value;

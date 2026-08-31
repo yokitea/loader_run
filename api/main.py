@@ -1673,7 +1673,7 @@ def list_luts():
     if os.path.exists(lut_dir):
         for root, _, files in os.walk(lut_dir):
             for file in files:
-                if file.lower().endswith(".cube"):
+                if file.lower().endswith((".cube", ".dat", ".3dl")):
                     full_path = os.path.join(root, file)
                     rel_path = os.path.relpath(full_path, lut_dir).replace('\\', '/')
                     brand = "Custom"
@@ -1692,7 +1692,7 @@ def list_luts():
             return (0, nl)
         return (1, nl)
 
-    return {"luts": sorted(luts, key=_lut_sort_key)}
+    return {"luts": sorted(luts, key=_lut_sort_key), "path": lut_dir}
 
 # ─── Live Video Scopes WebSocket Streamer (2nd Monitor Hub) ─────────────────
 _scope_clients = set()

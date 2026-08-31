@@ -62,25 +62,44 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
     }
   };
 
-  const fetchLuts = async () => {
+  const [isLutRefreshing, setIsLutRefreshing] = useState(false);
+
+  const fetchLuts = async (showSpin = false) => {
+    if (showSpin) setIsLutRefreshing(true);
     try {
       const res = await fetch("http://127.0.0.1:8000/api/luts/status");
       const data = await res.json();
       setLutStatus(data);
     } catch (err) {
       console.error("Failed to fetch LUT status", err);
+    } finally {
+      if (showSpin) setTimeout(() => setIsLutRefreshing(false), 500);
     }
   };
 
   useEffect(() => {
     fetchEngines();
     fetchLuts();
+
+    const handleFocus = () => {
+      fetchLuts();
+      fetchEngines();
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleFocus);
+
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleFocus);
+    };
   }, []);
 
   const handleOpenLutFolder = async () => {
     try {
       await fetch("http://127.0.0.1:8000/api/luts/open_folder", { method: "POST" });
-      setTimeout(fetchLuts, 2000); // refresh status after 2 seconds
+      setTimeout(() => fetchLuts(true), 1500);
+      setTimeout(fetchLuts, 3500);
+      setTimeout(fetchLuts, 6000);
     } catch (err) {
       console.error("Failed to open LUT folder", err);
     }
@@ -311,7 +330,16 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
                 )) : 'Loading...'}
               </div>
             </div>
-            <div style={styles.engineAction}>
+            <div style={{...styles.engineAction, gap: '8px', display: 'flex'}}>
+              <button 
+                style={styles.btnSecondary} 
+                onClick={() => fetchLuts(true)}
+                disabled={isLutRefreshing}
+                title="Rescan LUT folder immediately"
+              >
+                <span style={{ display: 'inline-block', transform: isLutRefreshing ? 'rotate(360deg)' : 'none', transition: 'transform 0.5s ease', marginRight: '4px' }}>🔄</span>
+                {isLutRefreshing ? 'Rescanning...' : 'Rescan'}
+              </button>
               <button style={styles.btnSecondary} onClick={handleOpenLutFolder}>
                 📂 Manage LUTs
               </button>
