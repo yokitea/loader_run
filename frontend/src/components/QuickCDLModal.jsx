@@ -81,7 +81,7 @@ function formatTimecode(seconds, startTc = '00:00:00:00', fps = 24) {
     }
   }
   const secNum = (typeof seconds === 'number' && !isNaN(seconds) && isFinite(seconds)) ? Math.max(0, seconds) : 0;
-  const currentFrames = Math.floor(secNum * safeFps);
+  const currentFrames = Math.round(secNum * safeFps);
   const totalFrames = baseFrames + currentFrames;
 
   const ff = totalFrames % safeFps;
@@ -1594,6 +1594,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   // ─── Mark 3-Point State (Mark In, Mark Out, Set Thumbnail Poster) ───
   const [markIn, setMarkIn] = useState(clip?.mark_in !== undefined && clip?.mark_in !== null ? Number(clip.mark_in) : null);
   const [markOut, setMarkOut] = useState(clip?.mark_out !== undefined && clip?.mark_out !== null ? Number(clip.mark_out) : null);
+  const [thumbnailTime, setThumbnailTime] = useState(clip?.thumbnail_time !== undefined && clip?.thumbnail_time !== null ? Number(clip.thumbnail_time) : null);
   const [isUpdatingMarks, setIsUpdatingMarks] = useState(false);
   const [isSettingThumb, setIsSettingThumb] = useState(false);
   const markInRef = useRef(markIn);
@@ -2870,7 +2871,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   const handleSetMarkIn = useCallback(() => {
     const time = videoRef.current ? videoRef.current.currentTime : currentTime;
-    const safeIn = Math.max(0, Math.min(duration || 100, time));
+    const snappedTime = Math.round(time * clipFps) / clipFps;
+    const safeIn = Math.max(0, Math.min(duration || 100, snappedTime));
     let newOut = markOut;
     if (newOut !== null && safeIn >= newOut) {
       newOut = null;
@@ -2884,7 +2886,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   const handleSetMarkOut = useCallback(() => {
     const time = videoRef.current ? videoRef.current.currentTime : currentTime;
-    const safeOut = Math.max(0, Math.min(duration || 100, time));
+    const snappedTime = Math.round(time * clipFps) / clipFps;
+    const safeOut = Math.max(0, Math.min(duration || 100, snappedTime));
     let newIn = markIn;
     if (newIn !== null && safeOut <= newIn) {
       newIn = null;
@@ -2929,9 +2932,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const handleSetThumbnailPoster = useCallback(async () => {
     if (isSettingThumb) return;
     setIsSettingThumb(true);
-    const time = videoRef.current ? videoRef.current.currentTime : currentTime;
-    const timeTc = formatTimecode(time, clip?.start_tc, clipFps);
+    const video = videoRef.current;
+    const time = video ? video.currentTime : currentTime;
+    const snappedTime = Math.round(time * clipFps) / clipFps;
+    const timeTc = formatTimecode(snappedTime, clip?.start_tc, clipFps);
     
+    // Ensure WebGL rendered current graded frame
+    if (renderWebGL) {
+      renderWebGL();
+    }
+
     let imageBase64 = null;
     const canvas = canvasRef.current;
     if (canvas) {
@@ -2949,15 +2959,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         body: JSON.stringify({
           dest_dir: destDir,
           clip_id: clipId,
-          time_pos: time,
+          time_pos: snappedTime,
           image_base64: imageBase64,
         })
       });
       const data = await res.json();
       if (data.ok) {
+        setThumbnailTime(snappedTime);
         setPlaybackToast(`📌 Thumbnail updated to frame ${timeTc}!`);
         if (clip) {
-          clip.thumbnail_time = time;
+          clip.thumbnail_time = snappedTime;
           clip.thumbnail_updated_at = new Date().toISOString();
         }
         if (onLookSaved) {
@@ -2972,7 +2983,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setIsSettingThumb(false);
       setTimeout(() => setPlaybackToast(null), 3000);
     }
-  }, [isSettingThumb, currentTime, clip?.start_tc, clipFps, destDir, clipId, clip, onLookSaved]);
+  }, [isSettingThumb, currentTime, clip?.start_tc, clipFps, destDir, clipId, clip, onLookSaved, renderWebGL]);
 
   // ─── Keyboard Navigation ───
   useEffect(() => {
@@ -4509,7 +4520,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                   </button>
                 </div>
 
-                {/* Scrubber Progress Track with Visual In-to-Out Region */}
+                {/* Scrubber Progress Track with Visual In-to-Out Region & Thumbnail Marker */}
                 <div style={{ flex: 1, position: 'relative', display: 'flex', alignItems: 'center' }}>
                   {/* Visual In-to-Out Highlight Band */}
                   {duration > 0 && (
@@ -4538,6 +4549,33 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
                           boxShadow: '0 0 8px rgba(56, 189, 248, 0.4)'
                         }} />
                       )}
+                    </div>
+                  )}
+
+                  {/* Visual Thumbnail Pin Marker on Track (interactive) */}
+                  {duration > 0 && thumbnailTime !== null && thumbnailTime >= 0 && thumbnailTime <= duration && (
+                    <div 
+                      style={{
+                        position: 'absolute',
+                        left: `${(thumbnailTime / duration) * 100}%`,
+                        top: '-12px',
+                        transform: 'translateX(-50%)',
+                        zIndex: 4,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center'
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        seekTo(thumbnailTime);
+                        setPlaybackToast(`Go to 📌 Poster Thumbnail (${formatTimecode(thumbnailTime, clip?.start_tc, clipFps)})`);
+                        setTimeout(() => setPlaybackToast(null), 2000);
+                      }}
+                      title={`📌 Poster Thumbnail at ${formatTimecode(thumbnailTime, clip?.start_tc, clipFps)} (Click to jump)`}
+                    >
+                      <span style={{ fontSize: '10px', filter: 'drop-shadow(0 0 4px rgba(234, 179, 8, 0.9))' }}>📌</span>
+                      <div style={{ width: '2px', height: '14px', background: '#eab308', borderRadius: '1px' }} />
                     </div>
                   )}
 

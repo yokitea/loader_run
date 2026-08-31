@@ -453,7 +453,7 @@ async def clip_set_thumbnail_frame(body: SetThumbnailFrameRequest):
         target_clip["still_path"] = primary_still
         target_clip["proxy_still_path"] = primary_still
         
-    save_metadata_atomic(dest_dir, "metadata.json", meta)
+    save_metadata_atomic(dest_dir, meta, "metadata.json")
     
     # Auto-regenerate reports and gallery if reports directory exists
     reports_dir = os.path.join(dest_dir, "reports")
@@ -570,7 +570,7 @@ async def color_cdl_save(body: CDLSaveRequest):
                         c.pop("cdl_look", None)
                     else:
                         c["cdl_data"] = cdl.to_dict()
-            save_metadata_atomic(body.dest_dir, "metadata.json", meta)
+            save_metadata_atomic(body.dest_dir, meta, "metadata.json")
         except Exception as err:
             logger.debug(f"[ColorEngine] metadata sync notice: {err}")
 
@@ -1035,6 +1035,8 @@ def save_metadata_atomic(dest_dir: str, data: dict, filename: str = "metadata.js
     Thread-safe, crash-resilient atomic writer for metadata.json and audio_metadata.json.
     Writes to a unique .tmp file, flushes/syncs, and atomically replaces the target file.
     """
+    if isinstance(data, str) and isinstance(filename, dict):
+        filename, data = data, filename
     if not dest_dir or not isinstance(data, dict):
         return False
     try:
