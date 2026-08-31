@@ -1502,10 +1502,52 @@ function PrimarySlider({ label, value, min, max, step, defaultValue = 0, unit = 
   );
 }
 
-export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
+export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isLiveFeed = false }) {
+  const isLiveMode = Boolean(isLiveFeed || clip?.is_live_feed);
+  const safeClip = useMemo(() => {
+    return clip || {
+      id: 'live_feed',
+      name: 'LIVE CAMERA FEED',
+      scene: '1',
+      shot: '1',
+      take: '1',
+      camera_brand: 'LIVE',
+      camera_model: 'SDI / USB IN',
+      card: 'LIVE',
+      is_live_feed: true,
+      fps: 25.0,
+      duration_seconds: 0
+    };
+  }, [clip]);
 
-  // ─── Close handler: stop DeckLink + close scope monitor sebelum tutup modal ───
+  // ─── Live Camera Video In & On-Set Slate State ───
+  const [inputDevices, setInputDevices] = useState([]);
+  const [selectedInputDeviceId, setSelectedInputDeviceId] = useState('');
+  const [slateCam, setSlateCam] = useState(safeClip.camera_label || 'CAM A');
+  const [slateScene, setSlateScene] = useState(safeClip.scene || '1');
+  const [slateShot, setSlateShot] = useState(safeClip.shot || '1');
+  const [slateTake, setSlateTake] = useState(safeClip.take || '1');
+  const [slateNotes, setSlateNotes] = useState(safeClip.notes || '');
+  const [sessionLooks, setSessionLooks] = useState([]);
+  const [isGrabbingStill, setIsGrabbingStill] = useState(false);
+  const liveStreamRef = useRef(null);
+
+  // ─── Close handler: stop Camera Stream + DeckLink + close scope monitor ───
   const handleClose = useCallback(async () => {
+    // 0. Stop live webcam / capture card tracks
+    if (liveStreamRef.current) {
+      try {
+        liveStreamRef.current.getTracks().forEach(t => t.stop());
+      } catch (e) {}
+      liveStreamRef.current = null;
+    }
+    if (videoRef.current && videoRef.current.srcObject) {
+      try {
+        videoRef.current.srcObject.getTracks().forEach(t => t.stop());
+      } catch (e) {}
+      videoRef.current.srcObject = null;
+    }
+
     // 1. Stop DeckLink engine agar broadcast monitor tidak freeze/linger
     try {
       const status = await fetch(`${API}/api/decklink/status`).then(r => r.json()).catch(() => null);
@@ -1590,18 +1632,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     setExportResult(null);
   }, []);
 
-  const clipFps = useMemo(() => parseClipFps(clip), [clip]);
+  const clipFps = useMemo(() => parseClipFps(safeClip), [safeClip]);
   const displayFps = useMemo(() => formatDisplayFps(clipFps), [clipFps]);
-  const clipDuration = useMemo(() => parseClipDuration(clip, clipFps), [clip, clipFps]);
+  const clipDuration = useMemo(() => parseClipDuration(safeClip, clipFps), [safeClip, clipFps]);
 
   // ─── Video & Playback Engine (Silverstack-Style Live 60fps Grading) ───
   const videoRef = useRef(null);
-  const [isPlaying, setIsPlaying] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(isLiveMode);
   const [currentTime, setCurrentTime] = useState(0);
   // Track mode DeckLink yang aktif: 'ffmpeg_native' atau 'websocket_push'
   const [deckLinkMode, setDeckLinkMode] = useState(null);
-  const [duration, setDuration] = useState(clipDuration);
-  const [isLooping, setIsLooping] = useState(true);
+  const [duration, setDuration] = useState(isLiveMode ? 0 : clipDuration);
+  const [isLooping, setIsLooping] = useState(!isLiveMode);
   const [scopeTrigger, setScopeTrigger] = useState(0);
   const [transcodingProxy, setTranscodingProxy] = useState(false);
   const [transcodeProgress, setTranscodeProgress] = useState({ pct: 0, desc: '' });
@@ -1610,9 +1652,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const animFrameRef = useRef(null);
 
   // ─── Mark 3-Point State (Mark In, Mark Out, Set Thumbnail Poster) ───
-  const [markIn, setMarkIn] = useState(clip?.mark_in !== undefined && clip?.mark_in !== null ? Number(clip.mark_in) : null);
-  const [markOut, setMarkOut] = useState(clip?.mark_out !== undefined && clip?.mark_out !== null ? Number(clip.mark_out) : null);
-  const [thumbnailTime, setThumbnailTime] = useState(clip?.thumbnail_time !== undefined && clip?.thumbnail_time !== null ? Number(clip.thumbnail_time) : null);
+  const [markIn, setMarkIn] = useState(safeClip?.mark_in !== undefined && safeClip?.mark_in !== null ? Number(safeClip.mark_in) : null);
+  const [markOut, setMarkOut] = useState(safeClip?.mark_out !== undefined && safeClip?.mark_out !== null ? Number(safeClip.mark_out) : null);
+  const [thumbnailTime, setThumbnailTime] = useState(safeClip?.thumbnail_time !== undefined && safeClip?.thumbnail_time !== null ? Number(safeClip.thumbnail_time) : null);
   const [isUpdatingMarks, setIsUpdatingMarks] = useState(false);
   const [isSettingThumb, setIsSettingThumb] = useState(false);
   const markInRef = useRef(markIn);
@@ -1791,42 +1833,45 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
 
   // ─── Media path resolution ───
   const getVideoPath = useCallback(() => {
+    if (isLiveMode) return null;
     if (proxyGenerated) return resolveAbsPath(proxyGenerated);
-    if (clip.proxy_path_symlink) return resolveAbsPath(clip.proxy_path_symlink);
-    if (clip.proxy_path) return resolveAbsPath(clip.proxy_path);
-    const master = clip.ingested_path || clip.path || '';
+    if (safeClip.proxy_path_symlink) return resolveAbsPath(safeClip.proxy_path_symlink);
+    if (safeClip.proxy_path) return resolveAbsPath(safeClip.proxy_path);
+    const master = safeClip.ingested_path || safeClip.path || '';
     const absMaster = resolveAbsPath(master);
     if (absMaster && ['.mov', '.mp4', '.m4v'].some(e => absMaster.toLowerCase().endsWith(e))) {
       return absMaster;
     }
     return null;
-  }, [proxyGenerated, clip, resolveAbsPath]);
+  }, [proxyGenerated, safeClip, resolveAbsPath, isLiveMode]);
 
   const videoPath = getVideoPath();
-  const hasVideo = Boolean(videoPath);
-  const videoUrl = hasVideo ? `${API}/api/file?path=${encodeURIComponent(videoPath)}` : null;
+  const hasVideo = isLiveMode || Boolean(videoPath);
+  const videoUrl = (!isLiveMode && hasVideo) ? `${API}/api/file?path=${encodeURIComponent(videoPath)}` : null;
 
   const stillPath = useMemo(() => {
-    const p = (clip.still_paths && (clip.still_paths.log || clip.still_paths.lut1 || clip.still_paths.lut2)) ||
-      (clip.preview_still_paths && (clip.preview_still_paths.log || clip.preview_still_paths.lut1 || clip.preview_still_paths.lut2)) ||
-      clip.log_still ||
-      clip.preview_still_path ||
-      clip.lut1_still ||
-      (clip.stills && (clip.stills.log || clip.stills.lut1)) ||
-      clip.ingest_still_path;
+    if (isLiveMode) return null;
+    const p = (safeClip.still_paths && (safeClip.still_paths.log || safeClip.still_paths.lut1 || safeClip.still_paths.lut2)) ||
+      (safeClip.preview_still_paths && (safeClip.preview_still_paths.log || safeClip.preview_still_paths.lut1 || safeClip.preview_still_paths.lut2)) ||
+      safeClip.log_still ||
+      safeClip.preview_still_path ||
+      safeClip.lut1_still ||
+      (safeClip.stills && (safeClip.stills.log || safeClip.stills.lut1)) ||
+      safeClip.ingest_still_path;
     return p ? resolveAbsPath(p) : null;
-  }, [clip, resolveAbsPath]);
+  }, [safeClip, resolveAbsPath, isLiveMode]);
 
   const logStillPath = useMemo(() => {
-    const p = (clip.still_paths && clip.still_paths.log) ||
-      (clip.preview_still_paths && clip.preview_still_paths.log) ||
-      clip.log_still ||
-      (clip.stills && clip.stills.log);
+    if (isLiveMode) return null;
+    const p = (safeClip.still_paths && safeClip.still_paths.log) ||
+      (safeClip.preview_still_paths && safeClip.preview_still_paths.log) ||
+      safeClip.log_still ||
+      (safeClip.stills && safeClip.stills.log);
     return p ? resolveAbsPath(p) : stillPath;
-  }, [clip, resolveAbsPath, stillPath]);
+  }, [safeClip, resolveAbsPath, stillPath, isLiveMode]);
 
-  const isBraw = (clip.ingested_path || clip.name || '').toLowerCase().endsWith('.braw') || logFormat === 'bmd_gen5' || (clip.camera_model && clip.camera_model.toUpperCase().includes('BLACKMAGIC'));
-  const isRawOrLog = isBraw || Boolean(logFormat) || (clip.camera_model && !['REC709', 'STANDARD'].includes((clip.color_space || '').toUpperCase()));
+  const isBraw = !isLiveMode && ((safeClip.ingested_path || safeClip.name || '').toLowerCase().endsWith('.braw') || logFormat === 'bmd_gen5' || (safeClip.camera_model && safeClip.camera_model.toUpperCase().includes('BLACKMAGIC')));
+  const isRawOrLog = isLiveMode || isBraw || Boolean(logFormat) || (safeClip.camera_model && !['REC709', 'STANDARD'].includes((safeClip.color_space || '').toUpperCase()));
   const activeStillPath = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
 
   const getDisplayStillUrl = () => {
@@ -1842,7 +1887,244 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     return `${API}/api/file?path=${encodeURIComponent(path)}&dest_dir=${encodeURIComponent(destDir || '')}`;
   }, [destDir, viewMode, stillPath, logStillPath, isRawOrLog]);
 
-  const clipId = clip.id || clip.name;
+  const clipId = safeClip.id || safeClip.name;
+
+  // ─── Enumerate Live Video Inputs (Webcams, Capture Cards & SDI In) ───
+  useEffect(() => {
+    if (!isLiveMode) return;
+    const enumerateInputs = async () => {
+      let allInputs = [];
+      if (typeof navigator !== 'undefined' && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+        try {
+          const devs = await navigator.mediaDevices.enumerateDevices();
+          const vInputs = devs.filter(d => d.kind === 'videoinput');
+          vInputs.forEach((d, idx) => {
+            allInputs.push({
+              deviceId: d.deviceId,
+              name: d.label ? `📷 ${d.label}` : `📷 USB Camera / Webcam ${idx + 1}`,
+              is_webcam: true
+            });
+          });
+        } catch (e) {}
+      }
+      try {
+        const res = await fetch(`${API}/api/decklink/devices`);
+        const data = await res.json();
+        if (data.ok && Array.isArray(data.devices)) {
+          const sdiInputs = data.devices.filter(d => d.can_input).map(d => ({
+            deviceId: `decklink_${d.index}`,
+            index: d.index,
+            name: `🎬 ${d.name} (SDI In)`,
+            is_decklink: true
+          }));
+          allInputs = [...allInputs, ...sdiInputs];
+        }
+      } catch (e) {}
+
+      if (allInputs.length === 0) {
+        allInputs.push({
+          deviceId: 'default_dummy',
+          name: '📷 Built-in Webcam (Virtual Dummy)',
+          is_webcam: true
+        });
+      }
+
+      setInputDevices(allInputs);
+      if (allInputs.length > 0 && !selectedInputDeviceId) {
+        setSelectedInputDeviceId(allInputs[0].deviceId);
+      }
+    };
+
+    enumerateInputs();
+  }, [isLiveMode, selectedInputDeviceId]);
+
+  // ─── Attach Live Camera Stream to videoRef ───
+  useEffect(() => {
+    if (!isLiveMode) return;
+    let isDisposed = false;
+    let stream = null;
+
+    const startCamera = async () => {
+      try {
+        const constraints = {
+          video: selectedInputDeviceId && selectedInputDeviceId !== 'default_dummy'
+            ? { deviceId: { exact: selectedInputDeviceId } }
+            : true,
+          audio: false
+        };
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        if (isDisposed) {
+          stream.getTracks().forEach(t => t.stop());
+          return;
+        }
+        liveStreamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.onloadedmetadata = () => {
+            videoRef.current.play().catch(() => {});
+          };
+          try {
+            await videoRef.current.play();
+          } catch (e) {}
+        }
+        setIsPlaying(true);
+        setDuration(0);
+      } catch (err) {
+        console.warn('[LiveFeed] Camera access error:', err);
+        setPlaybackToast(`⚠️ Live Camera In: ${err.message || 'Check camera connection'}`);
+      }
+    };
+
+    startCamera();
+
+    return () => {
+      isDisposed = true;
+      if (stream) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      }
+      if (liveStreamRef.current) {
+        try { liveStreamRef.current.getTracks().forEach(t => t.stop()); } catch (e) {}
+        liveStreamRef.current = null;
+      }
+      if (videoRef.current && videoRef.current.srcObject) {
+        videoRef.current.srcObject = null;
+      }
+    };
+  }, [isLiveMode, selectedInputDeviceId]);
+
+  // ─── Session Look Bank Management (Load / Recall / Delete) ───
+  const fetchSessionBank = useCallback(async () => {
+    if (!destDir) return;
+    try {
+      const res = await fetch(`${API}/api/decklink/live/session_bank?project_path=${encodeURIComponent(destDir)}`);
+      const data = await res.json();
+      if (data.ok && Array.isArray(data.looks)) {
+        setSessionLooks(data.looks);
+      }
+    } catch (e) {}
+  }, [destDir]);
+
+  useEffect(() => {
+    fetchSessionBank();
+  }, [fetchSessionBank]);
+
+  const handleRecallLook = useCallback((look) => {
+    if (!look) return;
+    if (look.exposure !== undefined) setExposure(Number(look.exposure));
+    if (look.contrast !== undefined) setContrast(Number(look.contrast));
+    if (look.pivot !== undefined) setPivot(Number(look.pivot));
+    if (look.temperature !== undefined) setTemperature(Number(look.temperature));
+    if (look.tint !== undefined) setTint(Number(look.tint));
+    if (look.highlights !== undefined) setHighlights(Number(look.highlights));
+    if (look.shadows !== undefined) setShadows(Number(look.shadows));
+    if (look.saturation !== undefined) setSaturation(Number(look.saturation));
+
+    if (look.slope_r !== undefined || look.slope) {
+      const r = look.slope_r !== undefined ? Number(look.slope_r) : (Array.isArray(look.slope) ? look.slope[0] : 1.0);
+      const g = look.slope_g !== undefined ? Number(look.slope_g) : (Array.isArray(look.slope) ? look.slope[1] : 1.0);
+      const b = look.slope_b !== undefined ? Number(look.slope_b) : (Array.isArray(look.slope) ? look.slope[2] : 1.0);
+      setSlope([r, g, b]);
+    }
+    if (look.offset_r !== undefined || look.offset) {
+      const r = look.offset_r !== undefined ? Number(look.offset_r) : (Array.isArray(look.offset) ? look.offset[0] : 0.0);
+      const g = look.offset_g !== undefined ? Number(look.offset_g) : (Array.isArray(look.offset) ? look.offset[1] : 0.0);
+      const b = look.offset_b !== undefined ? Number(look.offset_b) : (Array.isArray(look.offset) ? look.offset[2] : 0.0);
+      setOffset([r, g, b]);
+    }
+    if (look.power_r !== undefined || look.power) {
+      const r = look.power_r !== undefined ? Number(look.power_r) : (Array.isArray(look.power) ? look.power[0] : 1.0);
+      const g = look.power_g !== undefined ? Number(look.power_g) : (Array.isArray(look.power) ? look.power[1] : 1.0);
+      const b = look.power_b !== undefined ? Number(look.power_b) : (Array.isArray(look.power) ? look.power[2] : 1.0);
+      setPower([r, g, b]);
+    }
+
+    if (look.lut_path) {
+      handleSelectLutPath(look.lut_path);
+      if (look.lut_mix !== undefined) setCustomLutMix(Number(look.lut_mix));
+    } else {
+      handleUnloadCube();
+    }
+
+    if (look.log_format) setLogFormat(look.log_format);
+    setBypass(false);
+    markDirty();
+    setPlaybackToast(`🔄 Recalled Look: SC ${look.scene || '-'} / SH ${look.shot || '-'} / TK ${look.take || '-'}`);
+    setTimeout(() => setPlaybackToast(null), 3500);
+  }, [handleSelectLutPath, handleUnloadCube, markDirty]);
+
+  const handleDeleteLook = useCallback(async (lookId) => {
+    if (!destDir || !lookId) return;
+    try {
+      await fetch(`${API}/api/decklink/live/session_bank/${encodeURIComponent(lookId)}?project_path=${encodeURIComponent(destDir)}`, {
+        method: 'DELETE'
+      });
+      fetchSessionBank();
+    } catch (e) {}
+  }, [destDir, fetchSessionBank]);
+
+  const handleGrabLiveLook = useCallback(async () => {
+    setIsGrabbingStill(true);
+    try {
+      const canvas = canvasRef.current;
+      if (!canvas) throw new Error('Canvas not ready');
+      const imageBase64 = canvas.toDataURL('image/jpeg', 0.95);
+
+      const res = await fetch(`${API}/api/decklink/live/grab_still`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_path: destDir,
+          scene: slateScene || '1',
+          shot: slateShot || '1',
+          take: slateTake || '1',
+          camera_label: slateCam || 'CAM_A',
+          notes: slateNotes || '',
+          exposure,
+          contrast,
+          pivot,
+          temperature,
+          tint,
+          highlights,
+          shadows,
+          slope_r: slope[0],
+          slope_g: slope[1],
+          slope_b: slope[2],
+          offset_r: offset[0],
+          offset_g: offset[1],
+          offset_b: offset[2],
+          power_r: power[0],
+          power_g: power[1],
+          power_b: power[2],
+          saturation,
+          lut_name: customLutName || (customLutPath ? customLutPath.split(/[\\/]/).pop() : null),
+          lut_path: customLutPath || null,
+          lut_mix: customLutMix,
+          log_format: logFormat || 'sony_slog3',
+          image_base64: imageBase64
+        })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setPlaybackToast(`📸 Look Saved! SC ${slateScene} / SH ${slateShot} (CDL & Still staged)`);
+        setTimeout(() => setPlaybackToast(null), 4000);
+        fetchSessionBank();
+        if (onLookSaved) onLookSaved('live_feed', data.session_bank);
+        // Auto-increment take number
+        const currentTk = parseInt(slateTake, 10);
+        if (!isNaN(currentTk)) {
+          setSlateTake(String(currentTk + 1));
+        }
+      } else {
+        setPlaybackToast(`⚠️ Failed to save look: ${data.error || 'Unknown error'}`);
+        setTimeout(() => setPlaybackToast(null), 4000);
+      }
+    } catch (err) {
+      setPlaybackToast(`⚠️ Capture error: ${err.message}`);
+      setTimeout(() => setPlaybackToast(null), 4000);
+    } finally {
+      setIsGrabbingStill(false);
+    }
+  }, [destDir, slateScene, slateShot, slateTake, slateCam, slateNotes, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutName, customLutPath, customLutMix, logFormat, fetchSessionBank, onLookSaved]);
 
   // ─── Auto Color Match: current clip → reference clip ───
   const handleMatchShot = useCallback(async () => {
@@ -3596,19 +3878,129 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           minHeight: '44px'
         }}
       >
-        {/* Left: Inspector Brand Badge */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0 }}>
-          <div style={{
-            display: 'inline-flex', alignItems: 'center', gap: '5px',
-            height: '26px', padding: '0 8px', borderRadius: '4px',
-            background: 'rgba(232, 106, 37, 0.12)',
-            border: '1px solid rgba(232, 106, 37, 0.3)',
-            color: '#f97316', fontSize: '0.7rem', fontWeight: 700, letterSpacing: '0.4px',
-            boxSizing: 'border-box'
-          }}>
-            <span>🎨</span>
-            <span>COLOR INSPECTOR</span>
-          </div>
+        {/* Left: Inspector Brand Badge / Live Feed Controls */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0, flexWrap: 'nowrap' }}>
+          {isLiveMode ? (
+            <div style={{
+              display: 'inline-flex', alignItems: 'center', gap: '6px',
+              height: '26px', padding: '0 8px', borderRadius: '4px',
+              background: 'rgba(239, 68, 68, 0.15)',
+              border: '1px solid rgba(239, 68, 68, 0.4)',
+              color: '#ef4444', fontSize: '0.7rem', fontWeight: 800, letterSpacing: '0.4px',
+              boxSizing: 'border-box', flexShrink: 0
+            }}>
+              <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#ef4444', display: 'inline-block', boxShadow: '0 0 6px #ef4444' }}></span>
+              <span>LIVE FEED INSPECTOR</span>
+            </div>
+          ) : (
+            <div style={{
+              display: 'inline-flex', alignItems: 'center', gap: '5px',
+              height: '26px', padding: '0 8px', borderRadius: '4px',
+              background: 'rgba(232, 106, 37, 0.12)',
+              border: '1px solid rgba(232, 106, 37, 0.3)',
+              color: '#f97316', fontSize: '0.7rem', fontWeight: 700, letterSpacing: '0.4px',
+              boxSizing: 'border-box'
+            }}>
+              <span>🎨</span>
+              <span>COLOR INSPECTOR</span>
+            </div>
+          )}
+
+          {/* Video In Source Switcher (Live Mode Only) */}
+          {isLiveMode && inputDevices.length > 0 && (
+            <select
+              value={selectedInputDeviceId}
+              onChange={e => setSelectedInputDeviceId(e.target.value)}
+              style={{
+                height: '24px',
+                maxWidth: '170px',
+                fontSize: '0.68rem',
+                padding: '0 6px',
+                background: '#14171d',
+                color: '#cbd5e1',
+                border: '1px solid rgba(255, 255, 255, 0.15)',
+                borderRadius: '3px',
+                outline: 'none',
+                cursor: 'pointer'
+              }}
+              title="Select Live Video Input (Webcam / USB Capture Card / SDI In)"
+            >
+              {inputDevices.map(d => (
+                <option key={d.deviceId || d.index} value={d.deviceId || d.index}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {/* On-Set Slate Inputs (Live Mode Only) */}
+          {isLiveMode && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#07090c', padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
+              <input
+                type="text"
+                value={slateCam}
+                onChange={e => setSlateCam(e.target.value)}
+                placeholder="CAM"
+                style={{ width: '46px', height: '20px', fontSize: '0.65rem', background: '#14171d', border: '1px solid #334155', borderRadius: '2px', color: 'var(--accent)', fontWeight: 800, padding: '0 3px', textAlign: 'center' }}
+                title="Camera Label (e.g. CAM A)"
+              />
+              <span style={{ fontSize: '0.62rem', color: '#64748b' }}>SC</span>
+              <input
+                type="text"
+                value={slateScene}
+                onChange={e => setSlateScene(e.target.value)}
+                placeholder="1"
+                style={{ width: '28px', height: '20px', fontSize: '0.65rem', background: '#14171d', border: '1px solid #334155', borderRadius: '2px', color: '#f8fafc', fontWeight: 700, padding: '0 2px', textAlign: 'center' }}
+                title="Scene Number"
+              />
+              <span style={{ fontSize: '0.62rem', color: '#64748b' }}>SH</span>
+              <input
+                type="text"
+                value={slateShot}
+                onChange={e => setSlateShot(e.target.value)}
+                placeholder="1"
+                style={{ width: '28px', height: '20px', fontSize: '0.65rem', background: '#14171d', border: '1px solid #334155', borderRadius: '2px', color: '#f8fafc', fontWeight: 700, padding: '0 2px', textAlign: 'center' }}
+                title="Shot Number"
+              />
+              <span style={{ fontSize: '0.62rem', color: '#64748b' }}>TK</span>
+              <input
+                type="text"
+                value={slateTake}
+                onChange={e => setSlateTake(e.target.value)}
+                placeholder="1"
+                style={{ width: '28px', height: '20px', fontSize: '0.65rem', background: '#14171d', border: '1px solid #334155', borderRadius: '2px', color: '#f8fafc', fontWeight: 700, padding: '0 2px', textAlign: 'center' }}
+                title="Take Number"
+              />
+            </div>
+          )}
+
+          {/* 📸 Grab Look Still Action (Live Mode Only) */}
+          {isLiveMode && (
+            <button
+              onClick={handleGrabLiveLook}
+              disabled={isGrabbingStill}
+              style={{
+                height: '24px',
+                padding: '0 8px',
+                borderRadius: '4px',
+                fontWeight: 800,
+                fontSize: '0.68rem',
+                cursor: isGrabbingStill ? 'not-allowed' : 'pointer',
+                background: 'var(--accent)',
+                color: '#000',
+                border: 'none',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '3px',
+                boxShadow: '0 0 8px rgba(232, 106, 37, 0.4)',
+                flexShrink: 0
+              }}
+              title="Capture Live Still JPG + ASC CDL XML + Staged JSON metadata"
+            >
+              <span>📸</span>
+              <span>{isGrabbingStill ? 'CAPTURING...' : 'GRAB LOOK STILL'}</span>
+            </button>
+          )}
         </div>
 
         {/* Center: View Switcher Tabs (Segmented Monitor Controller) */}
@@ -5430,6 +5822,78 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         </div>
       </div>
 
+      {/* ─── SESSION LOOK BANK (Live On-Set Staging & Recall Strip) ─── */}
+      {sessionLooks.length > 0 && (
+        <div style={{
+          background: '#07090c',
+          borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+          padding: '4px 16px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '4px',
+          flexShrink: 0
+        }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span style={{ fontSize: '0.7rem', fontWeight: 800, color: 'var(--accent)', letterSpacing: '0.5px' }}>
+                SESSION LOOK BANK ({sessionLooks.length})
+              </span>
+              <span style={{ fontSize: '0.65rem', color: '#64748b' }}>
+                • Click card to recall look to {isLiveMode ? 'live camera' : 'active clip'}
+              </span>
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', padding: '2px 0 6px 0', alignItems: 'center' }}>
+            {sessionLooks.map(look => (
+              <div
+                key={look.id}
+                onClick={() => handleRecallLook(look)}
+                style={{
+                  minWidth: '120px',
+                  height: '64px',
+                  background: '#12151b',
+                  borderRadius: '4px',
+                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                  cursor: 'pointer',
+                  overflow: 'hidden',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  position: 'relative'
+                }}
+                onMouseEnter={e => { e.currentTarget.style.borderColor = 'var(--accent)'; }}
+                onMouseLeave={e => { e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.1)'; }}
+                title={`Recall look: SC ${look.scene || '-'} / SH ${look.shot || '-'} / TK ${look.take || '-'}`}
+              >
+                <div style={{ flex: 1, background: '#000', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  {look.still_file ? (
+                    <img
+                      src={`${API}/api/proxy_file?path=${encodeURIComponent((destDir || '') + '/session_looks/' + look.still_file)}`}
+                      alt="Still"
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      onError={e => { e.currentTarget.style.display = 'none'; }}
+                    />
+                  ) : (
+                    <span style={{ fontSize: '0.65rem', color: '#64748b' }}>📷 STILL</span>
+                  )}
+                </div>
+                <div style={{ padding: '2px 6px', background: '#0a0d12', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.62rem', fontWeight: 800, color: 'var(--accent)' }}>
+                    SC {look.scene || '1'}/SH {look.shot || '1'}/TK {look.take || '1'}
+                  </span>
+                  <button
+                    onClick={e => { e.stopPropagation(); handleDeleteLook(look.id); }}
+                    style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer', padding: 0, fontSize: '0.65rem' }}
+                    title="Delete look from bank"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* ─── Bottom Action Bar / Footer ─── */}
       <div
         style={{
@@ -5462,13 +5926,41 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           )}
           {!saveResult && !exportResult && !playbackToast && (
             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              Shortcuts: <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>Space</kbd> Play/Pause · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>J</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>K</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>L</kbd> Shuttle · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>I</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>O</kbd> In/Out · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>P</kbd> Set Thumb · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>1..6</kbd> Assists · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>B</kbd> Bypass
+              {isLiveMode ? (
+                <span>🔴 Live Video In Mode · Press <strong>📸 GRAB LOOK STILL</strong> to stage on-set snapshot · CDL XML & session looks sync with Ingest</span>
+              ) : (
+                <span>Shortcuts: <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>Space</kbd> Play/Pause · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>J</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>K</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>L</kbd> Shuttle · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>I</kbd><kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>O</kbd> In/Out · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>P</kbd> Set Thumb · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>1..6</kbd> Assists · <kbd style={{ background: '#1e2430', padding: '2px 5px', borderRadius: '3px', color: '#f8fafc' }}>B</kbd> Bypass</span>
+              )}
             </span>
           )}
         </div>
 
         {/* Right: Export & Save Buttons */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {isLiveMode && (
+            <button
+              onClick={handleGrabLiveLook}
+              disabled={isGrabbingStill}
+              style={{
+                padding: '0.5rem 1rem',
+                fontSize: '0.8rem',
+                fontWeight: 800,
+                borderRadius: '6px',
+                border: 'none',
+                background: 'var(--accent)',
+                color: '#000',
+                cursor: isGrabbingStill ? 'not-allowed' : 'pointer',
+                boxShadow: '0 0 14px rgba(232, 106, 37, 0.4)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px'
+              }}
+            >
+              <span>📸</span>
+              <span>{isGrabbingStill ? 'CAPTURING...' : 'GRAB LOOK STILL'}</span>
+            </button>
+          )}
+
           {isBraw && (
             <button
               onClick={handleExportSidecar}

@@ -7,7 +7,6 @@ import { translations } from './i18n'
 import QuickCDLModal from './components/QuickCDLModal'
 import ProjectMergeModal from './components/ProjectMergeModal'
 import PDFCoverModal from './components/PDFCoverModal'
-import LiveFeedTab from './components/LiveFeedTab'
 import LiveBroadcastMonitor from './components/LiveBroadcastMonitor'
 
 // ─── Modal Error Boundary Guard (Zero Blank Screen) ───
@@ -4414,22 +4413,38 @@ function App() {
               <div style={{ display: 'flex', gap: '0.5rem' }}>
                 {systemEdition?.is_studio && (
                   <button 
-                    onClick={() => setWorkspaceSubTab('live_feed')} 
+                    onClick={() => {
+                      setColorInspectorClip({
+                        id: 'live_feed',
+                        name: 'LIVE CAMERA FEED',
+                        is_live_feed: true,
+                        camera_brand: 'LIVE',
+                        camera_model: 'SDI / USB IN',
+                        card: 'LIVE',
+                        scene: '1',
+                        shot: '1',
+                        take: '1',
+                        fps: 25.0,
+                        duration_seconds: 0
+                      });
+                    }} 
                     style={{ 
                       padding: '1rem 1.5rem', 
-                      background: workspaceSubTab === 'live_feed' ? 'rgba(232, 106, 37, 0.12)' : 'transparent', 
+                      background: 'rgba(239, 68, 68, 0.08)', 
                       border: 'none', 
-                      color: workspaceSubTab === 'live_feed' ? 'var(--accent)' : 'var(--text-muted)', 
-                      borderBottom: workspaceSubTab === 'live_feed' ? '2px solid var(--accent)' : '2px solid transparent', 
+                      color: '#ef4444', 
+                      borderBottom: '2px solid transparent', 
                       cursor: 'pointer', 
                       fontWeight: 800, 
                       fontSize: '0.85rem',
                       display: 'flex',
                       alignItems: 'center',
-                      gap: '0.4rem'
+                      gap: '0.4rem',
+                      transition: 'all 0.15s ease'
                     }}
+                    title="Open Live Camera Feed & On-Set Look Grading Console"
                   >
-                    <span style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', background: 'var(--accent)' }}></span>
+                    <span style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', background: '#ef4444', boxShadow: '0 0 6px #ef4444' }}></span>
                     LIVE FEED
                   </button>
                 )}
@@ -4450,16 +4465,6 @@ function App() {
             </div>
             
             <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-              {workspaceSubTab === 'live_feed' && (
-                <ModalErrorBoundary>
-                  <LiveFeedTab 
-                    projectPath={destDir} 
-                    projectTitle={projectTitle} 
-                    onNotify={showNotification} 
-                    isStudio={Boolean(systemEdition?.is_studio)} 
-                  />
-                </ModalErrorBoundary>
-              )}
               {workspaceSubTab === 'ingest' && (
                 <div style={{ flex: 1, overflowY: 'auto', padding: '2rem 2.5rem' }}>
                   <div className="panel" style={{ borderTop: 'none', borderRadius: 0, minHeight: '100%', marginBottom: 0 }}>
@@ -7779,11 +7784,12 @@ function App() {
       )}
       {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} lang={lang} toggleLanguage={toggleLanguage} destDir={destDir} currentTheme={currentTheme} setCurrentTheme={setCurrentTheme} themesList={themesList} isStudio={systemEdition?.is_studio} />}
 
-      {/* ─── Quick CDL & Stop False Color Modal (Studio Edition only) ─── */}
+      {/* ─── Quick CDL & Live Feed Color Inspector Modal (Studio Edition only) ─── */}
       {colorInspectorClip && destDir && systemEdition?.is_studio && (
         <ModalErrorBoundary onClose={() => setColorInspectorClip(null)}>
           <QuickCDLModal
             clip={colorInspectorClip}
+            isLiveFeed={Boolean(colorInspectorClip?.is_live_feed)}
             destDir={destDir}
             onClose={() => setColorInspectorClip(null)}
             onLookSaved={(clipId, updatedLooks) => {
