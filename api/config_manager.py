@@ -53,12 +53,19 @@ def get_ffmpeg_path() -> str:
         # macOS .app bundle: ../Resources/ffmpeg/bin/ffmpeg
         os.path.join(os.path.dirname(base), "Resources", "ffmpeg", "bin", exe),
         os.path.join(os.path.dirname(base), "Resources", "ffmpeg", exe),
+        f"/usr/local/bin/{exe}",
+        f"/opt/homebrew/bin/{exe}",
+        f"/usr/local/Cellar/ffmpeg/8.1.2_1/bin/{exe}",
+        f"/usr/local/Cellar/ffmpeg@7/7.1.5_1/bin/{exe}",
     ]
     for c in candidates:
         if os.path.exists(c):
             return c
 
     # 3. System PATH (last resort)
+    which_p = shutil.which(exe)
+    if which_p and os.path.exists(which_p):
+        return which_p
     return exe  # 'ffmpeg' or 'ffmpeg.exe'
 
 def get_ffprobe_path() -> str:
@@ -82,11 +89,18 @@ def get_ffprobe_path() -> str:
         os.path.join(base, "ffmpeg", exe),
         os.path.join(os.path.dirname(base), "Resources", "ffmpeg", "bin", exe),
         os.path.join(os.path.dirname(base), "Resources", "ffmpeg", exe),
+        f"/usr/local/bin/{exe}",
+        f"/opt/homebrew/bin/{exe}",
+        f"/usr/local/Cellar/ffmpeg/8.1.2_1/bin/{exe}",
+        f"/usr/local/Cellar/ffmpeg@7/7.1.5_1/bin/{exe}",
     ]
     for c in candidates:
         if os.path.exists(c):
             return c
 
+    which_p = shutil.which(exe)
+    if which_p and os.path.exists(which_p):
+        return which_p
     return exe
 
 def get_app_dir():
