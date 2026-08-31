@@ -28,7 +28,49 @@ const LOG_FORMAT_INDEX = {
   'fuji_flog':      10,
 };
 
-// ─── Timecode Math Helper ───
+// ─── Timecode & Duration Math Helpers ───
+function parseClipDuration(clip, fps = 24) {
+  if (!clip) return 0;
+  if (clip.duration_seconds !== undefined && clip.duration_seconds !== null) {
+    const d = parseFloat(clip.duration_seconds);
+    if (!isNaN(d) && isFinite(d) && d > 0) return d;
+  }
+  if (clip.duration !== undefined && clip.duration !== null) {
+    if (typeof clip.duration === 'number' && !isNaN(clip.duration) && isFinite(clip.duration) && clip.duration > 0) {
+      return clip.duration;
+    }
+    if (typeof clip.duration === 'string') {
+      if (clip.duration.includes(':')) {
+        const parts = clip.duration.split(':').map(Number);
+        if (parts.length === 4 && !parts.some(isNaN)) {
+          const safeFps = Math.max(1, Math.round(fps) || 24);
+          const totalFrames = parts[0] * 3600 * safeFps + parts[1] * 60 * safeFps + parts[2] * safeFps + parts[3];
+          return totalFrames / safeFps;
+        } else if (parts.length === 3 && !parts.some(isNaN)) {
+          return parts[0] * 3600 + parts[1] * 60 + parts[2];
+        } else if (parts.length === 2 && !parts.some(isNaN)) {
+          return parts[0] * 60 + parts[1];
+        }
+      }
+      const d = parseFloat(clip.duration);
+      if (!isNaN(d) && isFinite(d) && d > 0) return d;
+    }
+  }
+  if (clip.start_tc && clip.end_tc && typeof clip.start_tc === 'string' && typeof clip.end_tc === 'string') {
+    const sParts = clip.start_tc.split(':').map(Number);
+    const eParts = clip.end_tc.split(':').map(Number);
+    if (sParts.length === 4 && eParts.length === 4 && !sParts.some(isNaN) && !eParts.some(isNaN)) {
+      const safeFps = Math.max(1, Math.round(fps) || 24);
+      const sFrames = sParts[0] * 3600 * safeFps + sParts[1] * 60 * safeFps + sParts[2] * safeFps + sParts[3];
+      const eFrames = eParts[0] * 3600 * safeFps + eParts[1] * 60 * safeFps + eParts[2] * safeFps + eParts[3];
+      if (eFrames > sFrames) {
+        return (eFrames - sFrames) / safeFps;
+      }
+    }
+  }
+  return 0;
+}
+
 function formatTimecode(seconds, startTc = '00:00:00:00', fps = 24) {
   const safeFps = Math.max(1, Math.round(fps) || 24);
   let baseFrames = 0;
@@ -38,7 +80,8 @@ function formatTimecode(seconds, startTc = '00:00:00:00', fps = 24) {
       baseFrames = parts[0] * 3600 * safeFps + parts[1] * 60 * safeFps + parts[2] * safeFps + parts[3];
     }
   }
-  const currentFrames = Math.floor(seconds * safeFps);
+  const secNum = (typeof seconds === 'number' && !isNaN(seconds) && isFinite(seconds)) ? Math.max(0, seconds) : 0;
+  const currentFrames = Math.floor(secNum * safeFps);
   const totalFrames = baseFrames + currentFrames;
 
   const ff = totalFrames % safeFps;
@@ -52,10 +95,27 @@ function formatTimecode(seconds, startTc = '00:00:00:00', fps = 24) {
 }
 
 function formatDuration(seconds) {
-  const totalSec = Math.floor(seconds || 0);
+  let num = typeof seconds === 'number' ? seconds : parseFloat(seconds);
+  if (typeof seconds === 'string' && seconds.includes(':')) {
+    const parts = seconds.split(':').map(Number);
+    if (parts.length === 2 && !parts.some(isNaN)) {
+      return `${String(parts[0]).padStart(2, '0')}:${String(parts[1]).padStart(2, '0')}`;
+    }
+    if (parts.length >= 3 && !parts.some(isNaN)) {
+      num = parts[0] * 3600 + parts[1] * 60 + parts[2];
+    }
+  }
+  if (isNaN(num) || !isFinite(num) || num < 0) {
+    return '00:00';
+  }
+  const totalSec = Math.floor(num);
   const ss = totalSec % 60;
   const mm = Math.floor(totalSec / 60) % 60;
+  const hh = Math.floor(totalSec / 3600);
   const pad = (n) => String(n).padStart(2, '0');
+  if (hh > 0) {
+    return `${pad(hh)}:${pad(mm)}:${pad(ss)}`;
+  }
   return `${pad(mm)}:${pad(ss)}`;
 }
 
@@ -1487,13 +1547,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     setExportResult(null);
   }, []);
 
+  const clipFps = useMemo(() => parseClipFps(clip), [clip]);
+  const displayFps = useMemo(() => formatDisplayFps(clipFps), [clipFps]);
+  const clipDuration = useMemo(() => parseClipDuration(clip, clipFps), [clip, clipFps]);
+
   // ─── Video & Playback Engine (Silverstack-Style Live 60fps Grading) ───
   const videoRef = useRef(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   // Track mode DeckLink yang aktif: 'ffmpeg_native' atau 'websocket_push'
   const [deckLinkMode, setDeckLinkMode] = useState(null);
-  const [duration, setDuration] = useState(0);
+  const [duration, setDuration] = useState(clipDuration);
   const [isLooping, setIsLooping] = useState(true);
   const [scopeTrigger, setScopeTrigger] = useState(0);
   const [transcodingProxy, setTranscodingProxy] = useState(false);
@@ -1532,12 +1596,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const lastDeckLinkPushTimeRef = useRef(0); // Cadence throttle for 24/25/60 fps playback
   const gradeDebounceRef = useRef(null); // Debounce for real-time grade updates during video playback
 
-  // ─── Auto-Match DeckLink Output Framerate to Active Clip FPS ───
+  // ─── Auto-Match DeckLink Output Framerate & Sync Duration to Active Clip ───
   useEffect(() => {
     const fps = parseClipFps(clip);
-    if (!fps) return;
-    const bestMode = getBestDeckLinkMode(fps);
-    setSelectedDeckLinkMode(bestMode);
+    if (fps) {
+      const bestMode = getBestDeckLinkMode(fps);
+      setSelectedDeckLinkMode(bestMode);
+    }
+    const dur = parseClipDuration(clip, fps || 24);
+    if (dur > 0) {
+      setDuration(dur);
+    }
   }, [clip]);
 
   // Maintain persistent low-latency WebSocket connection for DeckLink SDI stream
@@ -1730,8 +1799,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   }, [destDir, viewMode, stillPath, logStillPath, isRawOrLog]);
 
   const clipId = clip.id || clip.name;
-  const clipFps = useMemo(() => parseClipFps(clip), [clip]);
-  const displayFps = useMemo(() => formatDisplayFps(clipFps), [clipFps]);
 
   // ─── Auto Color Match: current clip → reference clip ───
   const handleMatchShot = useCallback(async () => {
@@ -2587,7 +2654,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
   const seekTo = useCallback((seconds) => {
     const video = videoRef.current;
     if (!hasVideo || !video) return;
-    const safeTime = Math.max(0, Math.min(video.duration || 100, seconds));
+    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (video.duration || 100);
+    const safeTime = Math.max(0, Math.min(maxDur, seconds));
     video.currentTime = safeTime;
     setCurrentTime(safeTime);
 
@@ -2618,7 +2686,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
         }
       }
     }
-  }, [hasVideo, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
+  }, [hasVideo, renderWebGL, deckLinkActive, pushFrameToDeckLink, duration]);
 
   const stepFrame = useCallback((frames) => {
     const video = videoRef.current;
@@ -2629,7 +2697,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
     }
     video.pause();
     setIsPlaying(false);
-    const newTime = Math.max(0, Math.min(video.duration || 100, video.currentTime + (frames / (clipFps || 24))));
+    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (video.duration || 100);
+    const newTime = Math.max(0, Math.min(maxDur, video.currentTime + (frames / (clipFps || 24))));
     video.currentTime = newTime;
     setCurrentTime(newTime);
 
@@ -2650,7 +2719,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       setScopeTrigger(prev => prev + 1);
       if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') pushFrameToDeckLink(true);
     }
-  }, [hasVideo, clipFps, deckLinkActive, renderWebGL, pushFrameToDeckLink]);
+  }, [hasVideo, clipFps, deckLinkActive, renderWebGL, pushFrameToDeckLink, duration]);
 
   const togglePlayPause = useCallback(async () => {
     const video = videoRef.current;
@@ -3313,6 +3382,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
             setScopeTrigger(prev => prev + 1);
           }}
           onCanPlay={() => {
+            if (videoRef.current && (!duration || isNaN(duration) || duration <= 0)) {
+              const vDur = videoRef.current.duration;
+              if (typeof vDur === 'number' && isFinite(vDur) && !isNaN(vDur) && vDur > 0) {
+                setDuration(vDur);
+              } else {
+                const fallbackDur = parseClipDuration(clip, clipFps);
+                if (fallbackDur > 0) setDuration(fallbackDur);
+              }
+            }
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
               const gl = glContextRef.current;
               gl.activeTexture(gl.TEXTURE0);
@@ -3324,11 +3402,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
           }}
           onLoadedMetadata={e => {
             const v = e.target;
-            setDuration(v.duration || 0);
+            const vDur = v.duration;
+            if (typeof vDur === 'number' && isFinite(vDur) && !isNaN(vDur) && vDur > 0) {
+              setDuration(vDur);
+            } else {
+              const fallbackDur = parseClipDuration(clip, clipFps);
+              if (fallbackDur > 0) setDuration(fallbackDur);
+            }
             if (v.currentTime === 0) {
               try { v.currentTime = 0.001; } catch (err) {}
             }
             setScopeTrigger(prev => prev + 1);
+          }}
+          onDurationChange={e => {
+            const v = e.target;
+            const vDur = v.duration;
+            if (typeof vDur === 'number' && isFinite(vDur) && !isNaN(vDur) && vDur > 0) {
+              setDuration(vDur);
+            }
           }}
           onSeeked={() => {
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
