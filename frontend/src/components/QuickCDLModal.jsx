@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import FilePicker from './FilePicker';
 
-const API = 'http://127.0.0.1:8000';
+const API = 'http://localhost:8000';
 
 // ─── Supported log formats (fetched from /api/color/formats) ───
 const FALLBACK_FORMATS = [
@@ -491,7 +491,7 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
     const connectWs = () => {
       if (isUnmounted) return;
       try {
-        ws = new WebSocket('ws://127.0.0.1:8000/ws/scopes');
+        ws = new WebSocket('ws://localhost:8000/ws/scopes');
         scopesSocketRef.current = ws;
         ws.onopen = () => {
           console.log('[QuickCDL] Connected to /ws/scopes WebSocket hub');
@@ -539,7 +539,7 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
       if (window.pywebview && window.pywebview.api && window.pywebview.api.open_scopes_external) {
         window.pywebview.api.open_scopes_external();
       } else {
-        window.open('http://127.0.0.1:8000/scopes.html', 'LoaderFlowScopes', 'width=1100,height=750,left=1920,top=0');
+        window.open('http://localhost:8000/scopes.html', 'LoaderFlowScopes', 'width=1100,height=750,left=1920,top=0');
       }
       setIsExtMonitorOpen(true);
       isExtMonitorOpenRef.current = true;
@@ -1791,7 +1791,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const connectDeckLinkWs = () => {
       if (isDisposed || !deckLinkActive) return;
       try {
-        ws = new WebSocket('ws://127.0.0.1:8000/api/decklink/ws');
+        ws = new WebSocket('ws://localhost:8000/api/decklink/ws');
         ws.binaryType = 'arraybuffer';
         deckLinkWsRef.current = ws;
         ws.onopen = () => {
@@ -2044,16 +2044,31 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       let allInputs = [];
       if (typeof navigator !== 'undefined' && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
         try {
-          const devs = await navigator.mediaDevices.enumerateDevices();
+          // Attempt to unlock device labels by requesting a stream if needed
+          let devs = await navigator.mediaDevices.enumerateDevices();
+          let needsPermission = devs.some(d => d.kind === 'videoinput' && !d.label);
+          
+          if (needsPermission && navigator.mediaDevices.getUserMedia) {
+            try {
+              const pingStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+              pingStream.getTracks().forEach(t => t.stop());
+              devs = await navigator.mediaDevices.enumerateDevices();
+            } catch (e) {
+              console.warn('[LiveFeed] Failed to ping getUserMedia for labels', e);
+            }
+          }
+
           const vInputs = devs.filter(d => d.kind === 'videoinput');
           vInputs.forEach((d, idx) => {
             allInputs.push({
-              deviceId: d.deviceId,
+              deviceId: d.deviceId || `cam_${idx}`,
               name: d.label ? `📷 ${d.label}` : `📷 Camera ${idx + 1}`,
               is_webcam: true
             });
           });
-        } catch (e) {}
+        } catch (e) {
+          console.error('[LiveFeed] enumerateDevices error', e);
+        }
       }
       try {
         const res = await fetch(`${API}/api/decklink/devices`);
@@ -2077,6 +2092,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       if (!isDisposed) {
         setInputDevices(allInputs);
+        setSelectedInputDeviceId(prev => {
+          const exists = allInputs.some(d => d.deviceId === prev);
+          if (exists && prev) return prev;
+          const firstCam = allInputs.find(d => d.is_webcam);
+          return firstCam ? firstCam.deviceId : allInputs[0].deviceId;
+        });
       }
     };
 
@@ -2094,10 +2115,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     let stream = null;
 
     const startCamera = async () => {
-      if (selectedInputDeviceId === 'default_dummy') {
+      if (!selectedInputDeviceId || selectedInputDeviceId === 'default_dummy' || String(selectedInputDeviceId).startsWith('decklink_')) {
         liveStreamRef.current = null;
         if (videoRef.current) videoRef.current.srcObject = null;
         if (renderWebGLRef.current) renderWebGLRef.current();
+        return;
+      }
+
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        console.warn('[LiveFeed] navigator.mediaDevices.getUserMedia not supported in this environment');
         return;
       }
 

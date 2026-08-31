@@ -411,9 +411,9 @@ def main():
             import urllib.parse
             v = int(_time.time())
             
-            api_url = f"http://127.0.0.1:8000/api/file?path={urllib.parse.quote(video_path)}"
+            api_url = f"http://localhost:8000/api/file?path={urllib.parse.quote(video_path)}"
             enc_url = urllib.parse.quote(api_url)
-            url = f"http://127.0.0.1:8000/?player=true&videoUrl={enc_url}&v={v}"
+            url = f"http://localhost:8000/?player=true&videoUrl={enc_url}&v={v}"
             
             if self.ext_window is not None:
                 try:
@@ -438,7 +438,7 @@ def main():
         def open_live_broadcast_monitor(self):
             import webview
             v = int(_time.time())
-            url = f"http://127.0.0.1:8000/?live_monitor=true&v={v}"
+            url = f"http://localhost:8000/?live_monitor=true&v={v}"
             
             if self.ext_window is not None:
                 try:
@@ -517,7 +517,7 @@ def main():
                 screens = webview.screens
                 target_screen = screens[1] if len(screens) > 1 else screens[0]
                 
-                url = "http://127.0.0.1:8000/scopes.html"
+                url = "http://localhost:8000/scopes.html"
                 self.scopes_window = webview.create_window(
                     "LoaderFlow Studio — Broadcast Scopes Suite", 
                     url, 
@@ -566,43 +566,39 @@ def main():
     if sys.platform == "darwin":
         try:
             from webview.platforms import cocoa
-            import objc
-            
-            class LoaderFlowBrowserDelegate(cocoa.BrowserView.BrowserDelegate):
-                @objc.typedSelector(b'v@:@@@q@?')
-                def webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_(
-                    self, webview, origin, frame, capture_type, decision_handler
-                ):
-                    if decision_handler:
-                        decision_handler(1)  # 1 = WKPermissionDecisionGrant
+            import WebKit
             
             orig_init = cocoa.BrowserView.__init__
             def patched_init(self, window):
                 orig_init(self, window)
                 try:
-                    # Replace delegate with subclass that handles media capture permission
-                    self._browserDelegate = LoaderFlowBrowserDelegate.alloc().init()
-                    self.webview.setUIDelegate_(self._browserDelegate)
-                    
                     cfg = self.webview.configuration()
+                    if hasattr(cfg, '_setMediaCaptureEnabled_'):
+                        cfg._setMediaCaptureEnabled_(True)
                     if hasattr(cfg, 'setAllowsInlineMediaPlayback_'):
                         cfg.setAllowsInlineMediaPlayback_(True)
                     if hasattr(cfg, 'setMediaTypesRequiringUserActionForPlayback_'):
                         cfg.setMediaTypesRequiringUserActionForPlayback_(0)
                     prefs = cfg.preferences()
-                    if hasattr(prefs, '_setMediaCaptureEnabled_'):
-                        prefs._setMediaCaptureEnabled_(True)
+                    if hasattr(prefs, '_setMediaDevicesEnabled_'):
+                        prefs._setMediaDevicesEnabled_(True)
+                    if hasattr(prefs, '_setMediaStreamEnabled_'):
+                        prefs._setMediaStreamEnabled_(True)
+                    if hasattr(prefs, '_setMediaCaptureRequiresSecureConnection_'):
+                        prefs._setMediaCaptureRequiresSecureConnection_(False)
+                    if hasattr(prefs, '_setGetUserMediaRequiresFocus_'):
+                        prefs._setGetUserMediaRequiresFocus_(False)
                 except Exception as ex:
                     print(f"[MediaCapture] Preferences setup note: {ex}")
             cocoa.BrowserView.__init__ = patched_init
-            print("[MediaCapture] macOS Cocoa WKWebView Camera Media Capture Delegate ACTIVE")
+            print("[MediaCapture] macOS Cocoa WKWebView Camera Media Capture ACTIVE")
         except Exception as e:
             print(f"[MediaCapture] Cocoa delegate patch note: {e}")
 
     api = AppAPI()
     window = webview.create_window(
         _app_name,
-        f'http://127.0.0.1:8000?v={_v}', 
+        f'http://localhost:8000?v={_v}', 
         width=1920, 
         height=1080,
         background_color='#12151b',
