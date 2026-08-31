@@ -588,6 +588,16 @@ def main():
                         prefs._setMediaCaptureRequiresSecureConnection_(False)
                     if hasattr(prefs, '_setGetUserMediaRequiresFocus_'):
                         prefs._setGetUserMediaRequiresFocus_(False)
+                    # Prevent WebKit from killing stream after inactivity (default 10 min → 0 = never re-prompt)
+                    if hasattr(prefs, '_setInactiveMediaCaptureSteamRepromptIntervalInMinutes_'):
+                        prefs._setInactiveMediaCaptureSteamRepromptIntervalInMinutes_(0)
+                    # Allow media capabilities grants (helps on newer macOS)
+                    if hasattr(prefs, '_setMediaCapabilityGrantsEnabled_'):
+                        prefs._setMediaCapabilityGrantsEnabled_(True)
+                    # Allow invisible media autoplay (needed when canvas/WebGL composites the feed)
+                    if hasattr(prefs, '_setInvisibleMediaAutoplayNotPermitted_'):
+                        prefs._setInvisibleMediaAutoplayNotPermitted_(False)
+                    print("[MediaCapture] WKWebView media prefs: all enabled ✓")
                 except Exception as ex:
                     print(f"[MediaCapture] Preferences setup note: {ex}")
             cocoa.BrowserView.__init__ = patched_init

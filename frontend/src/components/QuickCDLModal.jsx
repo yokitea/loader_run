@@ -2131,24 +2131,37 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
         liveStreamRef.current = stream;
 
+        // Monitor if WebKit unexpectedly kills the track (capture failure)
+        // and log it for debugging. Do NOT auto-reconnect here as it would
+        // create infinite loops; the user can re-select the device.
+        stream.getVideoTracks().forEach(track => {
+          track.onended = () => {
+            console.warn('[LiveFeed] Track ended unexpectedly. readyState:', track.readyState, '— WebKit may have revoked capture permission.');
+          };
+        });
+
         // With stream actively granted, refresh device labels so "PC Camera" shows up accurately in dropdown
-        try {
-          const devs = await navigator.mediaDevices.enumerateDevices();
-          const vInputs = devs.filter(d => d.kind === 'videoinput');
-          if (vInputs.some(d => d.label)) {
-            setInputDevices(prev => {
-              return prev.map(item => {
-                if (item.is_webcam) {
-                  const match = vInputs.find(v => v.deviceId === item.deviceId) || vInputs[0];
-                  if (match && match.label) {
-                    return { ...item, deviceId: match.deviceId || item.deviceId, name: `📷 ${match.label}` };
+        if (!isDisposed) {
+          try {
+            const devs = await navigator.mediaDevices.enumerateDevices();
+            const vInputs = devs.filter(d => d.kind === 'videoinput');
+            if (!isDisposed && vInputs.some(d => d.label)) {
+              setInputDevices(prev => {
+                return prev.map(item => {
+                  if (item.is_webcam) {
+                    const match = vInputs.find(v => v.deviceId === item.deviceId) || vInputs[0];
+                    if (match && match.label) {
+                      return { ...item, deviceId: match.deviceId || item.deviceId, name: `📷 ${match.label}` };
+                    }
                   }
-                }
-                return item;
+                  return item;
+                });
               });
-            });
-          }
-        } catch (errLabels) {}
+            }
+          } catch (errLabels) {}
+        }
+
+        if (isDisposed) return;
 
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
@@ -2179,14 +2192,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     return () => {
       isDisposed = true;
+      // Only stop the stream captured in THIS effect closure.
+      // Do NOT stop liveStreamRef.current — it may already point to a newer stream
+      // opened by the next effect run (when selectedInputDeviceId changes).
       if (stream) {
         try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
       }
-      if (liveStreamRef.current) {
-        try { liveStreamRef.current.getTracks().forEach(t => t.stop()); } catch (e) {}
-        liveStreamRef.current = null;
-      }
-      if (videoRef.current && videoRef.current.srcObject) {
+      if (videoRef.current && videoRef.current.srcObject === stream) {
         videoRef.current.srcObject = null;
       }
     };
