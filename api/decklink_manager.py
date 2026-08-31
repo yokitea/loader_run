@@ -1215,8 +1215,8 @@ def decklink_update_grade(body: dict):
 
         _sync_decklink_grade()
 
-        # If media changed explicitly (e.g. split mode toggle or new still image), re-render frame to SDI
-        if has_media_change and (state.still_path or state.video_path or (state.split_mode and state.split_left_path and state.split_right_path)):
+        # If media changed explicitly and stream is PAUSED / in still mode, re-render single frame to SDI
+        if state.is_paused and has_media_change and (state.still_path or state.video_path or (state.split_mode and state.split_left_path and state.split_right_path)):
             _send_single_frame_to_engine(state.last_known_time)
 
         return {"ok": True, "applied": True, "mode": "udp_live_ipc"}

@@ -392,6 +392,7 @@ public:
     }
 
     void RunParallel(std::function<void(size_t, size_t)> fn) {
+        std::lock_guard<std::mutex> run_lock(run_mutex_);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             task_fn_ = fn;
@@ -410,6 +411,7 @@ private:
     size_t num_threads_;
     std::vector<std::thread> workers_;
     std::mutex mutex_;
+    std::mutex run_mutex_;
     std::condition_variable cv_start_;
     std::condition_variable cv_done_;
     std::function<void(size_t, size_t)> task_fn_;
@@ -1208,6 +1210,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     }
 
     std::atomic<bool> flushPipeRequested{false};
+    std::atomic<uint64_t> lastFrameReceivedTimeMs{0};
 
     std::thread udpThread([&]() {
         if (udpSock == INVALID_SOCKET) return;
@@ -1253,7 +1256,15 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
                 }
 
-                if (hasHeldRawFrame.load(std::memory_order_acquire)) {
+                auto nowMs = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                uint64_t lastMs = lastFrameReceivedTimeMs.load(std::memory_order_acquire);
+                bool isStreamPlaying = (lastMs > 0 && nowMs >= lastMs && (nowMs - lastMs) < 200);
+
+                // Only re-render held frame if playback is PAUSED / in still mode.
+                // If playback is actively running (isStreamPlaying == true), the main streaming loop
+                // automatically picks up newParams and renders each frame in real-time at 25/60 fps with zero latency.
+                if (!isStreamPlaying && hasHeldRawFrame.load(std::memory_order_acquire)) {
                     int currentlyDisplayed = displayedIndex.load(std::memory_order_acquire);
                     if (currentlyDisplayed >= 0 && currentlyDisplayed < NUM_BUFFERS) {
                         std::lock_guard<std::mutex> lk(heldRawMutex);
@@ -1349,6 +1360,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             }
 
             {
+                auto nowMs = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                lastFrameReceivedTimeMs.store(nowMs, std::memory_order_release);
                 std::lock_guard<std::mutex> lk(heldRawMutex);
                 std::memcpy(heldRawFrame.data(), rawReadBuf.data(), frameSize);
                 hasHeldRawFrame.store(true, std::memory_order_release);
