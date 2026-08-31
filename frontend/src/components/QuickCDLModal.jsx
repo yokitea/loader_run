@@ -2740,34 +2740,42 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved }) {
       const currentPos = video.currentTime;
 
       if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-        // Fire DeckLink play and GUI play simultaneously for sub-frame synchronization
-        fetch(`${API}/api/decklink/play`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            time: currentPos,
-            video_path: videoPath,
-            still_path: null,
-            loop: false,
-            view_mode: viewMode,
-            bypass: bypass,
-            zebra_mode: zebraMode,
-            log_format: logFormat,
-            exposure: exposure,
-            contrast: contrast,
-            pivot: pivot,
-            temperature: temperature,
-            tint: tint,
-            highlights: highlights,
-            shadows: shadows,
-            cdl_slope: slope,
-            cdl_offset: offset,
-            cdl_power: power,
-            cdl_saturation: saturation,
-            lut_path: absLut,
-            lut_mix: customLutMix,
-          })
-        }).catch(() => {});
+        // Wait for DeckLink backend to prime FFmpeg pipeline before unpausing GUI video
+        try {
+          await fetch(`${API}/api/decklink/play`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              time: currentPos,
+              video_path: videoPath,
+              still_path: null,
+              loop: false,
+              view_mode: viewMode,
+              bypass: bypass,
+              zebra_mode: zebraMode,
+              log_format: logFormat,
+              exposure: exposure,
+              contrast: contrast,
+              pivot: pivot,
+              temperature: temperature,
+              tint: tint,
+              highlights: highlights,
+              shadows: shadows,
+              cdl_slope: slope,
+              cdl_offset: offset,
+              cdl_power: power,
+              cdl_saturation: saturation,
+              lut_path: absLut,
+              lut_mix: customLutMix,
+            })
+          });
+        } catch (err) {
+          console.warn('[DeckLink] Play request error:', err);
+        }
+
+        // Calibrated tiny buffer (40ms) to ensure FFmpeg initial decoded frames reach hardware queue
+        // so the GUI video unpauses at the EXACT same frame that DeckLink SDI starts rolling.
+        await new Promise(r => setTimeout(r, 40));
 
         if (videoRef.current) {
           videoRef.current.currentTime = currentPos;
