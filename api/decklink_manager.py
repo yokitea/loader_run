@@ -1362,3 +1362,310 @@ def get_decklink_status():
             "fps": state.fps,
             "is_paused": state.is_paused
         }
+
+
+# ─── Live Feed & On-Set Look Bank Architecture (V2 Studio Milestone) ─────────
+
+class StartLiveFeedRequest(BaseModel):
+    input_device_index: int = 0
+    output_device_index: Optional[int] = -1
+    display_mode: str = "1080p25"
+    log_format: Optional[str] = "sony_slog3"
+    view_mode: Optional[str] = "lut1"
+    custom_lut_path: Optional[str] = None
+    custom_lut_mix: Optional[float] = 1.0
+
+
+class GrabLiveLookRequest(BaseModel):
+    project_path: Optional[str] = None
+    scene: Optional[str] = "1"
+    shot: Optional[str] = "1"
+    take: Optional[str] = "1"
+    camera_label: Optional[str] = "CAM A"
+    notes: Optional[str] = ""
+    # Color Grading Parameters
+    exposure: Optional[float] = 0.0
+    contrast: Optional[float] = 1.0
+    pivot: Optional[float] = 0.18
+    temperature: Optional[float] = 0.0
+    tint: Optional[float] = 0.0
+    highlights: Optional[float] = 0.0
+    shadows: Optional[float] = 0.0
+    slope_r: Optional[float] = 1.0
+    slope_g: Optional[float] = 1.0
+    slope_b: Optional[float] = 1.0
+    offset_r: Optional[float] = 0.0
+    offset_g: Optional[float] = 0.0
+    offset_b: Optional[float] = 0.0
+    power_r: Optional[float] = 1.0
+    power_g: Optional[float] = 1.0
+    power_b: Optional[float] = 1.0
+    saturation: Optional[float] = 1.0
+    lut_name: Optional[str] = None
+    lut_path: Optional[str] = None
+    lut_mix: Optional[float] = 1.0
+    log_format: Optional[str] = "sony_slog3"
+    image_base64: Optional[str] = None
+
+
+def generate_cdl_xml(look_id: str, scene: str, shot: str, take: str, cdl_data: dict) -> str:
+    """Generate standard ASC CDL XML string (v1.2 conformant with DaVinci Resolve)."""
+    slope_r = cdl_data.get("slope_r", 1.0)
+    slope_g = cdl_data.get("slope_g", 1.0)
+    slope_b = cdl_data.get("slope_b", 1.0)
+    offset_r = cdl_data.get("offset_r", 0.0)
+    offset_g = cdl_data.get("offset_g", 0.0)
+    offset_b = cdl_data.get("offset_b", 0.0)
+    power_r = cdl_data.get("power_r", 1.0)
+    power_g = cdl_data.get("power_g", 1.0)
+    power_b = cdl_data.get("power_b", 1.0)
+    sat = cdl_data.get("saturation", 1.0)
+
+    xml_lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<ColorCorrectionCollection xmlns="urn:ASC:CDL:v1.2">',
+        f'  <ColorCorrection id="{look_id}">',
+        '    <SOPNode>',
+        f'      <Slope>{slope_r:.6f} {slope_g:.6f} {slope_b:.6f}</Slope>',
+        f'      <Offset>{offset_r:.6f} {offset_g:.6f} {offset_b:.6f}</Offset>',
+        f'      <Power>{power_r:.6f} {power_g:.6f} {power_b:.6f}</Power>',
+        '    </SOPNode>',
+        '    <SatNode>',
+        f'      <Saturation>{sat:.6f}</Saturation>',
+        '    </SatNode>',
+        '    <Description>',
+        f'      Scene: {scene} | Shot: {shot} | Take: {take}',
+        '    </Description>',
+        '  </ColorCorrection>',
+        '</ColorCorrectionCollection>'
+    ]
+    return '\n'.join(xml_lines)
+
+
+@router.post("/live/start")
+def start_live_feed(req: StartLiveFeedRequest):
+    """
+    Start DeckLink SDI Live Feed session.
+    If output_device_index >= 0, enables simultaneous real-time SDI output monitor playout.
+    """
+    with state.lock:
+        _stop_all_procs()
+        state.is_streaming = True
+        state.active_device_index = req.output_device_index if req.output_device_index is not None and req.output_device_index >= 0 else None
+        state.active_mode = req.display_mode
+        state.view_mode = req.view_mode or "lut1"
+        state.log_format = req.log_format or "sony_slog3"
+        state.custom_lut_path = req.custom_lut_path
+        state.custom_lut_mix = req.custom_lut_mix if req.custom_lut_mix is not None else 1.0
+
+        # Start DeckLink engine if output device is selected
+        bin_path = get_engine_binary()
+        if os.path.exists(bin_path) and req.output_device_index is not None and req.output_device_index >= 0:
+            cmd = [bin_path, "--stream", str(req.output_device_index), req.display_mode]
+            try:
+                state.engine_proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL
+                )
+            except Exception as e:
+                logger.error(f"[DeckLink Live] Failed to spawn engine proc: {e}")
+
+        return {
+            "ok": True,
+            "status": "live_feed_started",
+            "input_device_index": req.input_device_index,
+            "output_device_index": req.output_device_index,
+            "display_mode": req.display_mode
+        }
+
+
+@router.post("/live/stop")
+def stop_live_feed():
+    """Stop active Live Feed session."""
+    with state.lock:
+        _stop_all_procs()
+        state.active_device_index = None
+        state.active_mode = None
+        return {"ok": True, "status": "live_feed_stopped"}
+
+
+@router.post("/live/grab_still")
+def grab_live_look(req: GrabLiveLookRequest):
+    """
+    Save current on-set look snapshot (still frame image + ASC CDL XML + JSON metadata)
+    into the project's session_looks/ bank.
+    """
+    import base64
+    import datetime
+
+    proj_path = req.project_path
+    if not proj_path or not os.path.exists(proj_path):
+        # Fallback to TEMP folder if no project is active
+        proj_path = os.environ.get("TEMP", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+    session_dir = os.path.join(proj_path, "session_looks")
+    os.makedirs(session_dir, exist_ok=True)
+
+    timestamp_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    safe_scene = "".join(c for c in (req.scene or "1") if c.isalnum() or c in ("-", "_"))
+    safe_shot = "".join(c for c in (req.shot or "1") if c.isalnum() or c in ("-", "_"))
+    safe_take = "".join(c for c in (req.take or "1") if c.isalnum() or c in ("-", "_"))
+    safe_cam = "".join(c for c in (req.camera_label or "CAM_A") if c.isalnum() or c in ("-", "_"))
+
+    look_id = f"LOOK_{timestamp_str}_SC{safe_scene}_SH{safe_shot}_TK{safe_take}"
+    base_name = f"{timestamp_str}_SC{safe_scene}_SH{safe_shot}_TK{safe_take}_{safe_cam}"
+
+    # 1. Save Still Frame JPG
+    still_filename = f"{base_name}.jpg"
+    still_path = os.path.join(session_dir, still_filename)
+    if req.image_base64:
+        try:
+            clean_b64 = req.image_base64
+            if "," in clean_b64:
+                clean_b64 = clean_b64.split(",", 1)[1]
+            img_bytes = base64.b64decode(clean_b64)
+            with open(still_path, "wb") as f:
+                f.write(img_bytes)
+        except Exception as e:
+            logger.error(f"[DeckLink Live] Failed to write still image: {e}")
+
+    # 2. Save ASC CDL XML file
+    cdl_filename = f"{base_name}.cdl"
+    cdl_path = os.path.join(session_dir, cdl_filename)
+    cdl_data = {
+        "exposure": req.exposure or 0.0,
+        "contrast": req.contrast or 1.0,
+        "pivot": req.pivot or 0.18,
+        "temperature": req.temperature or 0.0,
+        "tint": req.tint or 0.0,
+        "highlights": req.highlights or 0.0,
+        "shadows": req.shadows or 0.0,
+        "slope_r": req.slope_r or 1.0,
+        "slope_g": req.slope_g or 1.0,
+        "slope_b": req.slope_b or 1.0,
+        "offset_r": req.offset_r or 0.0,
+        "offset_g": req.offset_g or 0.0,
+        "offset_b": req.offset_b or 0.0,
+        "power_r": req.power_r or 1.0,
+        "power_g": req.power_g or 1.0,
+        "power_b": req.power_b or 1.0,
+        "saturation": req.saturation or 1.0,
+    }
+    cdl_xml = generate_cdl_xml(look_id, req.scene or "1", req.shot or "1", req.take or "1", cdl_data)
+    try:
+        with open(cdl_path, "w", encoding="utf-8") as f:
+            f.write(cdl_xml)
+    except Exception as e:
+        logger.error(f"[DeckLink Live] Failed to write CDL XML: {e}")
+
+    # 3. Update session_looks.json database
+    db_path = os.path.join(session_dir, "session_looks.json")
+    looks_list = []
+    if os.path.exists(db_path):
+        try:
+            with open(db_path, "r", encoding="utf-8") as f:
+                looks_list = json.load(f)
+        except Exception:
+            looks_list = []
+
+    new_look_entry = {
+        "id": look_id,
+        "timestamp": datetime.datetime.now().isoformat(),
+        "scene": req.scene or "1",
+        "shot": req.shot or "1",
+        "take": req.take or "1",
+        "camera_label": req.camera_label or "CAM A",
+        "notes": req.notes or "",
+        "still_file": still_filename,
+        "cdl_file": cdl_filename,
+        "lut_name": req.lut_name or "",
+        "lut_path": req.lut_path or "",
+        "lut_mix": req.lut_mix if req.lut_mix is not None else 1.0,
+        "log_format": req.log_format or "sony_slog3",
+        "cdl": cdl_data
+    }
+
+    # Prepend newest look at the beginning of the bank
+    looks_list.insert(0, new_look_entry)
+
+    try:
+        with open(db_path, "w", encoding="utf-8") as f:
+            json.dump(looks_list, f, indent=2)
+    except Exception as e:
+        logger.error(f"[DeckLink Live] Failed to update session_looks.json: {e}")
+
+    return {
+        "ok": True,
+        "look": new_look_entry,
+        "message": f"Saved look {look_id} to Session Look Bank."
+    }
+
+
+@router.get("/live/session_bank")
+def get_session_bank(project_path: Optional[str] = None):
+    """Retrieve all looks captured in the Session Look Bank."""
+    proj_path = project_path
+    if not proj_path or not os.path.exists(proj_path):
+        proj_path = os.environ.get("TEMP", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+    session_dir = os.path.join(proj_path, "session_looks")
+    db_path = os.path.join(session_dir, "session_looks.json")
+
+    if not os.path.exists(db_path):
+        return {"ok": True, "looks": []}
+
+    try:
+        with open(db_path, "r", encoding="utf-8") as f:
+            looks = json.load(f)
+            return {"ok": True, "looks": looks}
+    except Exception as e:
+        logger.error(f"[DeckLink Live] Error reading session_looks.json: {e}")
+        return {"ok": False, "error": str(e), "looks": []}
+
+
+@router.delete("/live/session_bank/{look_id}")
+def delete_session_look(look_id: str, project_path: Optional[str] = None):
+    """Delete a look from the Session Look Bank."""
+    proj_path = project_path
+    if not proj_path or not os.path.exists(proj_path):
+        proj_path = os.environ.get("TEMP", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+    session_dir = os.path.join(proj_path, "session_looks")
+    db_path = os.path.join(session_dir, "session_looks.json")
+
+    if not os.path.exists(db_path):
+        return {"ok": False, "error": "Session bank not found."}
+
+    try:
+        with open(db_path, "r", encoding="utf-8") as f:
+            looks = json.load(f)
+
+        target = next((l for l in looks if l.get("id") == look_id), None)
+        if not target:
+            return {"ok": False, "error": f"Look ID '{look_id}' not found."}
+
+        looks = [l for l in looks if l.get("id") != look_id]
+
+        # Clean up files
+        if target.get("still_file"):
+            sf = os.path.join(session_dir, target["still_file"])
+            if os.path.exists(sf):
+                try: os.remove(sf)
+                except Exception: pass
+
+        if target.get("cdl_file"):
+            cf = os.path.join(session_dir, target["cdl_file"])
+            if os.path.exists(cf):
+                try: os.remove(cf)
+                except Exception: pass
+
+        with open(db_path, "w", encoding="utf-8") as f:
+            json.dump(looks, f, indent=2)
+
+        return {"ok": True, "message": f"Deleted look '{look_id}'."}
+    except Exception as e:
+        logger.error(f"[DeckLink Live] Error deleting look from session bank: {e}")
+        return {"ok": False, "error": str(e)}
+

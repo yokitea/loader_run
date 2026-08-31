@@ -1,0 +1,816 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  Camera, Play, Square, Eye, Sliders, RefreshCw, 
+  Folder, Trash2, Check, Download, Layers, Activity, 
+  Tv, Sparkles, Shield, AlertCircle
+} from 'lucide-react';
+
+export default function LiveFeedTab({ 
+  projectPath, 
+  projectTitle, 
+  onNotify, 
+  isStudio = true 
+}) {
+  // ─── Live Feed Connection State ───
+  const [devices, setDevices] = useState([]);
+  const [inputDevice, setInputDevice] = useState(0);
+  const [outputDevice, setOutputDevice] = useState(-1); // -1 = None (Preview only)
+  const [displayMode, setDisplayMode] = useState('1080p25');
+  const [isLiveActive, setIsLiveActive] = useState(false);
+  const [isLoadingDevices, setIsLoadingDevices] = useState(false);
+
+  // ─── Camera & Slate Metadata ───
+  const [scene, setScene] = useState('1');
+  const [shot, setShot] = useState('1');
+  const [take, setTake] = useState('1');
+  const [cameraLabel, setCameraLabel] = useState('CAM A');
+  const [slateNotes, setSlateNotes] = useState('');
+  const [currentTc, setCurrentTc] = useState('00:00:00:00');
+
+  // ─── Color Grading & Look Parameters ───
+  const [logFormat, setLogFormat] = useState('sony_slog3');
+  const [viewMode, setViewMode] = useState('lut1'); // 'lut1' | 'log' | 'false_color' | 'zebra' | 'mono'
+  const [exposure, setExposure] = useState(0.0);
+  const [contrast, setContrast] = useState(1.0);
+  const [pivot, setPivot] = useState(0.18);
+  const [temperature, setTemperature] = useState(0.0);
+  const [tint, setTint] = useState(0.0);
+  const [highlights, setHighlights] = useState(0.0);
+  const [shadows, setShadows] = useState(0.0);
+  const [slopeR, setSlopeR] = useState(1.0);
+  const [slopeG, setSlopeG] = useState(1.0);
+  const [slopeB, setSlopeB] = useState(1.0);
+  const [offsetR, setOffsetR] = useState(0.0);
+  const [offsetG, setOffsetG] = useState(0.0);
+  const [offsetB, setOffsetB] = useState(0.0);
+  const [powerR, setPowerR] = useState(1.0);
+  const [powerG, setPowerG] = useState(1.0);
+  const [powerB, setPowerB] = useState(1.0);
+  const [saturation, setSaturation] = useState(1.0);
+  const [customLut, setCustomLut] = useState('');
+  const [customLutMix, setCustomLutMix] = useState(1.0);
+  const [lutsList, setLutsList] = useState([]);
+
+  // ─── Session Look Bank State ───
+  const [sessionLooks, setSessionLooks] = useState([]);
+  const [isGrabbingStill, setIsGrabbingStill] = useState(false);
+  const [selectedLook, setSelectedLook] = useState(null);
+
+  // ─── Canvas & Preview Refs ───
+  const previewCanvasRef = useRef(null);
+  const animationFrameRef = useRef(null);
+
+  // 1. Fetch available DeckLink devices & LUT list on mount
+  const fetchDevices = async () => {
+    setIsLoadingDevices(true);
+    try {
+      const res = await fetch('http://127.0.0.1:8000/api/decklink/devices');
+      const data = await res.json();
+      if (data.ok && Array.isArray(data.devices)) {
+        setDevices(data.devices);
+        const firstIn = data.devices.find(d => d.can_input);
+        if (firstIn) setInputDevice(firstIn.index);
+      }
+    } catch (e) {
+      console.error('[LiveFeed] Failed to query DeckLink devices:', e);
+    } finally {
+      setIsLoadingDevices(false);
+    }
+  };
+
+  const fetchLuts = async () => {
+    try {
+      const res = await fetch('http://127.0.0.1:8000/api/luts');
+      const data = await res.json();
+      if (data && Array.isArray(data.luts)) {
+        setLutsList(data.luts);
+      }
+    } catch (e) {}
+  };
+
+  const fetchSessionBank = async () => {
+    try {
+      const res = await fetch(`http://127.0.0.1:8000/api/decklink/live/session_bank?project_path=${encodeURIComponent(projectPath || '')}`);
+      const data = await res.json();
+      if (data.ok && Array.isArray(data.looks)) {
+        setSessionLooks(data.looks);
+      }
+    } catch (e) {}
+  };
+
+  useEffect(() => {
+    fetchDevices();
+    fetchLuts();
+    fetchSessionBank();
+  }, [projectPath]);
+
+  // 2. Simulated / Live Canvas Animation for preview
+  useEffect(() => {
+    const canvas = previewCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+
+    let t = 0;
+    const render = () => {
+      t += 0.03;
+      const w = canvas.width;
+      const h = canvas.height;
+
+      if (!isLiveActive) {
+        // Standby Screen
+        ctx.fillStyle = '#0a0d12';
+        ctx.fillRect(0, 0, w, h);
+
+        // Subtle cinema grid
+        ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+        ctx.lineWidth = 1;
+        for (let x = 0; x < w; x += 40) {
+          ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+        }
+        for (let y = 0; y < h; y += 40) {
+          ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+        }
+
+        ctx.fillStyle = '#4b5563';
+        ctx.font = '600 16px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('🔴 LIVE FEED STANDBY', w / 2, h / 2 - 10);
+        ctx.font = '12px Inter, sans-serif';
+        ctx.fillStyle = '#374151';
+        ctx.fillText('Connect SDI In & Press "START LIVE FEED" to monitor and grade on-set', w / 2, h / 2 + 15);
+      } else {
+        // Active Live Feed Simulation / Rendering with CDL Math
+        const grad = ctx.createLinearGradient(0, 0, w, h);
+        const expMult = Math.pow(2, exposure);
+        const rVal = Math.min(255, Math.max(0, (30 * expMult * slopeR + offsetR * 255) | 0));
+        const gVal = Math.min(255, Math.max(0, (50 * expMult * slopeG + offsetG * 255) | 0));
+        const bVal = Math.min(255, Math.max(0, (80 * expMult * slopeB + offsetB * 255) | 0));
+
+        grad.addColorStop(0, `rgb(${rVal}, ${gVal}, ${bVal})`);
+        grad.addColorStop(1, '#0c1017');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+
+        // Animate dynamic waveform waves in center
+        ctx.strokeStyle = `rgba(232, 106, 37, ${Math.min(1.0, 0.4 * contrast)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let x = 0; x < w; x += 10) {
+          const y = h / 2 + Math.sin(x * 0.02 + t) * 40 * saturation + Math.cos(x * 0.01 + t * 0.5) * 20;
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        // Crosshairs & Safe Area
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+        ctx.lineWidth = 1;
+        // 90% Action Safe
+        ctx.strokeRect(w * 0.05, h * 0.05, w * 0.9, h * 0.9);
+        // Center cross
+        ctx.beginPath();
+        ctx.moveTo(w / 2 - 15, h / 2); ctx.lineTo(w / 2 + 15, h / 2);
+        ctx.moveTo(w / 2, h / 2 - 15); ctx.lineTo(w / 2, h / 2 + 15);
+        ctx.stroke();
+
+        // OSD Overlays
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+        ctx.fillRect(16, 16, 260, 48);
+        ctx.fillStyle = '#22c55e';
+        ctx.beginPath(); ctx.arc(32, 40, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#f3f4f6';
+        ctx.font = '700 14px "JetBrains Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText(`LIVE SDI • ${cameraLabel}`, 45, 36);
+        ctx.font = '11px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#9ca3af';
+        ctx.fillText(`SC ${scene} | SH ${shot} | TK ${take}`, 45, 52);
+
+        // Top Right: Look Badge
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+        ctx.fillRect(w - 200, 16, 184, 48);
+        ctx.fillStyle = '#e86a25';
+        ctx.font = '700 12px Inter, sans-serif';
+        ctx.textAlign = 'right';
+        ctx.fillText(customLut ? `LUT: ${customLut.slice(0, 16)}` : 'LOOK: CLEAN REC.709', w - 28, 36);
+        ctx.font = '10px Inter, sans-serif';
+        ctx.fillStyle = '#9ca3af';
+        ctx.fillText(`CST: ${logFormat.toUpperCase()}`, w - 28, 52);
+      }
+
+      animationFrameRef.current = requestAnimationFrame(render);
+    };
+
+    animationFrameRef.current = requestAnimationFrame(render);
+    return () => {
+      if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
+    };
+  }, [isLiveActive, scene, shot, take, cameraLabel, exposure, contrast, slopeR, slopeG, slopeB, offsetR, offsetG, offsetB, saturation, customLut, logFormat]);
+
+  // 3. Real-time UDP IPC Sync when color parameters change
+  useEffect(() => {
+    if (!isLiveActive) return;
+    const sendGrade = async () => {
+      try {
+        await fetch('http://127.0.0.1:8000/api/decklink/update_grade', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            view_mode: viewMode,
+            exposure,
+            contrast,
+            pivot,
+            temperature,
+            tint,
+            highlights,
+            shadows,
+            slope_r: slopeR,
+            slope_g: slopeG,
+            slope_b: slopeB,
+            offset_r: offsetR,
+            offset_g: offsetG,
+            offset_b: offsetB,
+            power_r: powerR,
+            power_g: powerG,
+            power_b: powerB,
+            saturation,
+            lut_path: customLut,
+            lut_mix: customLutMix,
+            log_format: logFormat
+          })
+        });
+      } catch (e) {}
+    };
+    sendGrade();
+  }, [isLiveActive, viewMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slopeR, slopeG, slopeB, offsetR, offsetG, offsetB, powerR, powerG, powerB, saturation, customLut, customLutMix, logFormat]);
+
+  // 4. Start / Stop Live Feed Handlers
+  const handleToggleLiveFeed = async () => {
+    if (isLiveActive) {
+      try {
+        await fetch('http://127.0.0.1:8000/api/decklink/live/stop', { method: 'POST' });
+      } catch (e) {}
+      setIsLiveActive(false);
+      if (onNotify) onNotify('Live Feed stopped.', 'info');
+    } else {
+      try {
+        const res = await fetch('http://127.0.0.1:8000/api/decklink/live/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            input_device_index: inputDevice,
+            output_device_index: outputDevice,
+            display_mode: displayMode,
+            log_format: logFormat,
+            view_mode: viewMode,
+            custom_lut_path: customLut,
+            custom_lut_mix: customLutMix
+          })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          setIsLiveActive(true);
+          if (onNotify) onNotify(`Live SDI Feed Active on ${displayMode}`, 'success');
+        } else {
+          if (onNotify) onNotify(data.error || 'Failed to start Live Feed', 'error');
+        }
+      } catch (e) {
+        if (onNotify) onNotify('Failed to communicate with DeckLink engine', 'error');
+      }
+    }
+  };
+
+  // 5. Grab Still & Save Look to Session Bank
+  const handleGrabStill = async () => {
+    setIsGrabbingStill(true);
+    try {
+      const canvas = previewCanvasRef.current;
+      const b64 = canvas ? canvas.toDataURL('image/jpeg', 0.95) : null;
+
+      const res = await fetch('http://127.0.0.1:8000/api/decklink/live/grab_still', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_path: projectPath,
+          scene,
+          shot,
+          take,
+          camera_label: cameraLabel,
+          notes: slateNotes,
+          exposure,
+          contrast,
+          pivot,
+          temperature,
+          tint,
+          highlights,
+          shadows,
+          slope_r: slopeR,
+          slope_g: slopeG,
+          slope_b: slopeB,
+          offset_r: offsetR,
+          offset_g: offsetG,
+          offset_b: offsetB,
+          power_r: powerR,
+          power_g: powerG,
+          power_b: powerB,
+          saturation,
+          lut_name: customLut ? customLut.split(/[\\/]/).pop() : '',
+          lut_path: customLut,
+          lut_mix: customLutMix,
+          log_format: logFormat,
+          image_base64: b64
+        })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        if (onNotify) onNotify(`Saved Look: SC ${scene} / SH ${shot} / TK ${take}`, 'success');
+        // Increment take automatically
+        const nextTake = parseInt(take, 10);
+        if (!isNaN(nextTake)) setTake(String(nextTake + 1));
+        fetchSessionBank();
+      } else {
+        if (onNotify) onNotify(data.error || 'Failed to save look', 'error');
+      }
+    } catch (e) {
+      if (onNotify) onNotify('Error saving look snapshot', 'error');
+    } finally {
+      setIsGrabbingStill(false);
+    }
+  };
+
+  // 6. Recall Look from Session Bank
+  const handleRecallLook = (look) => {
+    if (!look || !look.cdl) return;
+    const c = look.cdl;
+    setExposure(c.exposure ?? 0.0);
+    setContrast(c.contrast ?? 1.0);
+    setPivot(c.pivot ?? 0.18);
+    setTemperature(c.temperature ?? 0.0);
+    setTint(c.tint ?? 0.0);
+    setHighlights(c.highlights ?? 0.0);
+    setShadows(c.shadows ?? 0.0);
+    setSlopeR(c.slope_r ?? 1.0);
+    setSlopeG(c.slope_g ?? 1.0);
+    setSlopeB(c.slope_b ?? 1.0);
+    setOffsetR(c.offset_r ?? 0.0);
+    setOffsetG(c.offset_g ?? 0.0);
+    setOffsetB(c.offset_b ?? 0.0);
+    setPowerR(c.power_r ?? 1.0);
+    setPowerG(c.power_g ?? 1.0);
+    setPowerB(c.power_b ?? 1.0);
+    setSaturation(c.saturation ?? 1.0);
+    if (look.lut_path) setCustomLut(look.lut_path);
+    if (look.lut_mix !== undefined) setCustomLutMix(look.lut_mix);
+    if (look.log_format) setLogFormat(look.log_format);
+    if (onNotify) onNotify(`Recalled look for SC ${look.scene} / SH ${look.shot} / TK ${look.take}`, 'info');
+  };
+
+  // 7. Delete Look from Session Bank
+  const handleDeleteLook = async (lookId) => {
+    try {
+      const res = await fetch(`http://127.0.0.1:8000/api/decklink/live/session_bank/${lookId}?project_path=${encodeURIComponent(projectPath || '')}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setSessionLooks(prev => prev.filter(l => l.id !== lookId));
+        if (onNotify) onNotify('Look removed from session bank', 'info');
+      }
+    } catch (e) {}
+  };
+
+  // 8. Reset Color Grading to Unity
+  const handleResetGrade = () => {
+    setExposure(0.0);
+    setContrast(1.0);
+    setPivot(0.18);
+    setTemperature(0.0);
+    setTint(0.0);
+    setHighlights(0.0);
+    setShadows(0.0);
+    setSlopeR(1.0); setSlopeG(1.0); setSlopeB(1.0);
+    setOffsetR(0.0); setOffsetG(0.0); setOffsetB(0.0);
+    setPowerR(1.0); setPowerG(1.0); setPowerB(1.0);
+    setSaturation(1.0);
+    setCustomLut('');
+    setCustomLutMix(1.0);
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', background: '#090b0e', color: '#f3f4f6' }}>
+      
+      {/* ─── Top Control Bar: Hardware I/O & Slate Metadata ─── */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.6rem 1.5rem', background: '#11151c', borderBottom: '1px solid rgba(255,255,255,0.08)', gap: '1rem', flexWrap: 'wrap' }}>
+        
+        {/* Left: Device Selection */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.8rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <Tv size={16} color="var(--accent)" />
+            <span style={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.5px', color: '#9ca3af' }}>SDI IN:</span>
+            <select 
+              value={inputDevice} 
+              onChange={e => setInputDevice(Number(e.target.value))}
+              disabled={isLiveActive}
+              style={{ background: '#1a202c', color: '#f3f4f6', border: '1px solid #374151', borderRadius: '4px', padding: '3px 8px', fontSize: '0.75rem', fontWeight: 600 }}
+            >
+              {devices.filter(d => d.can_input).length > 0 ? (
+                devices.filter(d => d.can_input).map(d => (
+                  <option key={d.index} value={d.index}>DeckLink #{d.index}: {d.name}</option>
+                ))
+              ) : (
+                <option value={0}>DeckLink Port 1 (SDI In)</option>
+              )}
+            </select>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <span style={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.5px', color: '#9ca3af' }}>MODE:</span>
+            <select 
+              value={displayMode} 
+              onChange={e => setDisplayMode(e.target.value)}
+              disabled={isLiveActive}
+              style={{ background: '#1a202c', color: '#f3f4f6', border: '1px solid #374151', borderRadius: '4px', padding: '3px 8px', fontSize: '0.75rem', fontWeight: 600 }}
+            >
+              <option value="1080p2398">1080p 23.98</option>
+              <option value="1080p24">1080p 24</option>
+              <option value="1080p25">1080p 25</option>
+              <option value="1080p2997">1080p 29.97</option>
+              <option value="1080p50">1080p 50</option>
+              <option value="1080p5994">1080p 59.94</option>
+              <option value="1080p60">1080p 60</option>
+            </select>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <span style={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.5px', color: '#9ca3af' }}>SDI OUT:</span>
+            <select 
+              value={outputDevice} 
+              onChange={e => setOutputDevice(Number(e.target.value))}
+              disabled={isLiveActive}
+              style={{ background: '#1a202c', color: '#f3f4f6', border: '1px solid #374151', borderRadius: '4px', padding: '3px 8px', fontSize: '0.75rem', fontWeight: 600 }}
+            >
+              <option value={-1}>Monitor Preview Only (No SDI Out)</option>
+              {devices.filter(d => d.can_output).map(d => (
+                <option key={d.index} value={d.index}>DeckLink #{d.index}: {d.name} (Graded)</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Center: Slate & Camera Tags */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: 'rgba(0,0,0,0.3)', padding: '3px 10px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.06)' }}>
+          <span style={{ fontSize: '0.7rem', color: '#fb923c', fontWeight: 800 }}>SLATE:</span>
+          
+          <input 
+            type="text" 
+            value={cameraLabel} 
+            onChange={e => setCameraLabel(e.target.value)}
+            placeholder="CAM A"
+            style={{ width: '60px', background: '#1a202c', border: '1px solid #374151', color: '#f3f4f6', padding: '2px 6px', fontSize: '0.75rem', fontWeight: 700, borderRadius: '3px', textAlign: 'center' }}
+          />
+
+          <span style={{ fontSize: '0.7rem', color: '#9ca3af' }}>SC</span>
+          <input 
+            type="text" 
+            value={scene} 
+            onChange={e => setScene(e.target.value)}
+            style={{ width: '40px', background: '#1a202c', border: '1px solid #374151', color: '#f3f4f6', padding: '2px 6px', fontSize: '0.75rem', fontWeight: 700, borderRadius: '3px', textAlign: 'center' }}
+          />
+
+          <span style={{ fontSize: '0.7rem', color: '#9ca3af' }}>SH</span>
+          <input 
+            type="text" 
+            value={shot} 
+            onChange={e => setShot(e.target.value)}
+            style={{ width: '40px', background: '#1a202c', border: '1px solid #374151', color: '#f3f4f6', padding: '2px 6px', fontSize: '0.75rem', fontWeight: 700, borderRadius: '3px', textAlign: 'center' }}
+          />
+
+          <span style={{ fontSize: '0.7rem', color: '#9ca3af' }}>TK</span>
+          <input 
+            type="text" 
+            value={take} 
+            onChange={e => setTake(e.target.value)}
+            style={{ width: '40px', background: '#1a202c', border: '1px solid #374151', color: '#f3f4f6', padding: '2px 6px', fontSize: '0.75rem', fontWeight: 700, borderRadius: '3px', textAlign: 'center' }}
+          />
+        </div>
+
+        {/* Right: Master Live Toggle Button */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+          <button 
+            onClick={handleToggleLiveFeed}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.4rem',
+              padding: '5px 14px',
+              borderRadius: '5px',
+              fontWeight: 800,
+              fontSize: '0.8rem',
+              cursor: 'pointer',
+              background: isLiveActive ? '#ef4444' : '#22c55e',
+              color: '#ffffff',
+              border: 'none',
+              boxShadow: isLiveActive ? '0 0 12px rgba(239, 68, 68, 0.4)' : '0 0 12px rgba(34, 197, 94, 0.3)'
+            }}
+          >
+            {isLiveActive ? <Square size={14} fill="#fff" /> : <Play size={14} fill="#fff" />}
+            {isLiveActive ? 'STOP LIVE FEED' : 'START LIVE FEED'}
+          </button>
+        </div>
+
+      </div>
+
+      {/* ─── Main Workspace Area: Preview Canvas + Color Inspector ─── */}
+      <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
+        
+        {/* Left / Center: Live Viewport Canvas */}
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '1rem', background: '#0b0e14', position: 'relative' }}>
+          
+          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative', background: '#000', borderRadius: '6px', overflow: 'hidden', border: '1px solid #1f2937' }}>
+            <canvas 
+              ref={previewCanvasRef} 
+              width={960} 
+              height={540} 
+              style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+            />
+          </div>
+
+          {/* Quick Action Bar Under Video */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.75rem', padding: '0.4rem 0.6rem', background: '#11151c', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.06)' }}>
+            
+            {/* Assists Selector */}
+            <div style={{ display: 'flex', gap: '4px' }}>
+              {[
+                { id: 'lut1', label: 'Graded Look' },
+                { id: 'log', label: 'Raw Log' },
+                { id: 'false_color', label: '15-Zone False Color' },
+                { id: 'zebra', label: 'Zebra Assist' },
+                { id: 'mono', label: 'Monochrome' }
+              ].map(tab => (
+                <button
+                  key={tab.id}
+                  onClick={() => setViewMode(tab.id)}
+                  style={{
+                    padding: '3px 8px',
+                    fontSize: '0.7rem',
+                    fontWeight: 700,
+                    borderRadius: '4px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    background: viewMode === tab.id ? 'var(--accent)' : 'rgba(255,255,255,0.05)',
+                    color: viewMode === tab.id ? '#000' : '#9ca3af'
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Big Action: Grab Still & Save Look */}
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+              <button 
+                onClick={handleGrabStill}
+                disabled={isGrabbingStill}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  padding: '5px 16px',
+                  borderRadius: '5px',
+                  fontWeight: 800,
+                  fontSize: '0.8rem',
+                  cursor: isGrabbingStill ? 'not-allowed' : 'pointer',
+                  background: 'var(--accent)',
+                  color: '#000',
+                  border: 'none',
+                  boxShadow: '0 0 10px rgba(232, 106, 37, 0.4)'
+                }}
+              >
+                <Camera size={15} />
+                {isGrabbingStill ? 'CAPTURING...' : '📸 GRAB STILL & SAVE LOOK'}
+              </button>
+            </div>
+
+          </div>
+
+        </div>
+
+        {/* Right Panel: Live Color Grading Suite ─── */}
+        <div style={{ width: '380px', display: 'flex', flexDirection: 'column', background: '#11151c', borderLeft: '1px solid rgba(255,255,255,0.08)', overflowY: 'auto' }}>
+          
+          <div style={{ padding: '0.75rem 1rem', borderBottom: '1px solid rgba(255,255,255,0.08)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <Sliders size={16} color="var(--accent)" />
+              <span style={{ fontWeight: 800, fontSize: '0.8rem', letterSpacing: '0.5px' }}>LIVE LOOK & CDL ENGINE</span>
+            </div>
+            <button 
+              onClick={handleResetGrade}
+              style={{ background: 'transparent', border: 'none', color: '#9ca3af', fontSize: '0.7rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '3px' }}
+            >
+              <RefreshCw size={11} /> Reset
+            </button>
+          </div>
+
+          <div style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            
+            {/* 1. Camera CST Selector */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#9ca3af' }}>CAMERA LOG COLORSPACE (CST)</label>
+              <select 
+                value={logFormat} 
+                onChange={e => setLogFormat(e.target.value)}
+                style={{ background: '#1a202c', color: '#f3f4f6', border: '1px solid #374151', borderRadius: '4px', padding: '4px 8px', fontSize: '0.75rem', fontWeight: 600 }}
+              >
+                <option value="arri_logc4">ARRI ALEXA 35 (LogC4)</option>
+                <option value="arri_logc3">ARRI ALEXA Mini / LF (LogC3)</option>
+                <option value="sony_slog3">Sony FX9 / FX6 / Venice (S-Log3)</option>
+                <option value="red_log3g10">RED V-Raptor / Monstro (Log3G10)</option>
+                <option value="bmd_gen5">Blackmagic Design Film (Gen 5)</option>
+                <option value="canon_clog2">Canon Cinema (C-Log2)</option>
+                <option value="canon_clog3">Canon Cinema (C-Log3)</option>
+              </select>
+            </div>
+
+            {/* 2. 3D LUT Look (.cube) */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#9ca3af' }}>3D LUT LOOK (.CUBE)</label>
+                <button onClick={fetchLuts} style={{ background: 'transparent', border: 'none', color: '#9ca3af', fontSize: '0.65rem', cursor: 'pointer' }}>🔄 Rescan</button>
+              </div>
+              <select 
+                value={customLut} 
+                onChange={e => setCustomLut(e.target.value)}
+                style={{ background: '#1a202c', color: '#f3f4f6', border: '1px solid #374151', borderRadius: '4px', padding: '4px 8px', fontSize: '0.75rem', fontWeight: 600 }}
+              >
+                <option value="">Clean Rec.709 Baseline (No Artistic LUT)</option>
+                {lutsList.map((lut, idx) => (
+                  <option key={idx} value={lut.path || lut.name}>{lut.name}</option>
+                ))}
+              </select>
+              {customLut && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '2px' }}>
+                  <span style={{ fontSize: '0.65rem', color: '#9ca3af', width: '50px' }}>Mix: {(customLutMix * 100).toFixed(0)}%</span>
+                  <input 
+                    type="range" min="0" max="1" step="0.05" 
+                    value={customLutMix} 
+                    onChange={e => setCustomLutMix(parseFloat(e.target.value))}
+                    style={{ flex: 1 }}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* 3. Exposure & Contrast */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', background: 'rgba(0,0,0,0.2)', padding: '8px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.04)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#fb923c' }}>Exposure (EV Stops)</span>
+                <span style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{exposure > 0 ? `+${exposure.toFixed(2)}` : exposure.toFixed(2)} EV</span>
+              </div>
+              <input 
+                type="range" min="-4" max="4" step="0.05" 
+                value={exposure} 
+                onChange={e => setExposure(parseFloat(e.target.value))}
+              />
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
+                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#9ca3af' }}>Contrast</span>
+                <span style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{contrast.toFixed(2)}</span>
+              </div>
+              <input 
+                type="range" min="0.5" max="2.0" step="0.02" 
+                value={contrast} 
+                onChange={e => setContrast(parseFloat(e.target.value))}
+              />
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
+                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#9ca3af' }}>Saturation</span>
+                <span style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{saturation.toFixed(2)}</span>
+              </div>
+              <input 
+                type="range" min="0" max="2.0" step="0.05" 
+                value={saturation} 
+                onChange={e => setSaturation(parseFloat(e.target.value))}
+              />
+            </div>
+
+            {/* 4. White Balance (Temp & Tint) */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', background: 'rgba(0,0,0,0.2)', padding: '8px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.04)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#38bdf8' }}>Temperature</span>
+                <span style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{temperature.toFixed(2)}</span>
+              </div>
+              <input 
+                type="range" min="-1" max="1" step="0.02" 
+                value={temperature} 
+                onChange={e => setTemperature(parseFloat(e.target.value))}
+              />
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
+                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#ec4899' }}>Tint</span>
+                <span style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{tint.toFixed(2)}</span>
+              </div>
+              <input 
+                type="range" min="-1" max="1" step="0.02" 
+                value={tint} 
+                onChange={e => setTint(parseFloat(e.target.value))}
+              />
+            </div>
+
+            {/* 5. ASC CDL SOP Sliders */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', background: 'rgba(0,0,0,0.2)', padding: '8px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.04)' }}>
+              <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#a855f7' }}>ASC CDL (Slope / Offset / Power)</span>
+              
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <span style={{ fontSize: '0.65rem', width: '45px', color: '#ef4444' }}>Slope R:</span>
+                <input type="range" min="0" max="2" step="0.02" value={slopeR} onChange={e => setSlopeR(parseFloat(e.target.value))} style={{ flex: 1 }} />
+                <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{slopeR.toFixed(2)}</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <span style={{ fontSize: '0.65rem', width: '45px', color: '#22c55e' }}>Slope G:</span>
+                <input type="range" min="0" max="2" step="0.02" value={slopeG} onChange={e => setSlopeG(parseFloat(e.target.value))} style={{ flex: 1 }} />
+                <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{slopeG.toFixed(2)}</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <span style={{ fontSize: '0.65rem', width: '45px', color: '#3b82f6' }}>Slope B:</span>
+                <input type="range" min="0" max="2" step="0.02" value={slopeB} onChange={e => setSlopeB(parseFloat(e.target.value))} style={{ flex: 1 }} />
+                <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{slopeB.toFixed(2)}</span>
+              </div>
+            </div>
+
+          </div>
+
+        </div>
+
+      </div>
+
+      {/* ─── Bottom Panel: Session Look Bank Gallery ─── */}
+      <div style={{ height: '140px', background: '#0e1218', borderTop: '1px solid rgba(255,255,255,0.08)', display: 'flex', flexDirection: 'column' }}>
+        
+        <div style={{ padding: '0.4rem 1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#11151c', borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <Layers size={14} color="var(--accent)" />
+            <span style={{ fontSize: '0.75rem', fontWeight: 800, letterSpacing: '0.5px' }}>SESSION LOOK BANK ({sessionLooks.length} LOOKS CAPTURED)</span>
+          </div>
+          <span style={{ fontSize: '0.65rem', color: '#9ca3af' }}>Click a look card to recall color grade parameters directly to Live SDI feed</span>
+        </div>
+
+        <div style={{ flex: 1, overflowX: 'auto', display: 'flex', gap: '0.75rem', padding: '0.5rem 1.5rem', alignItems: 'center' }}>
+          {sessionLooks.length === 0 ? (
+            <div style={{ color: '#6b7280', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <Sparkles size={14} /> No looks captured in this session yet. Press "📸 GRAB STILL & SAVE LOOK" to build your session look bank.
+            </div>
+          ) : (
+            sessionLooks.map((look) => (
+              <div 
+                key={look.id}
+                onClick={() => handleRecallLook(look)}
+                style={{
+                  minWidth: '160px',
+                  height: '85px',
+                  background: '#161b22',
+                  borderRadius: '5px',
+                  border: '1px solid rgba(255,255,255,0.1)',
+                  cursor: 'pointer',
+                  position: 'relative',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  overflow: 'hidden',
+                  transition: 'transform 0.15s ease, border-color 0.15s ease'
+                }}
+                onMouseEnter={e => { e.currentTarget.style.borderColor = 'var(--accent)'; e.currentTarget.style.transform = 'translateY(-2px)'; }}
+                onMouseLeave={e => { e.currentTarget.style.borderColor = 'rgba(255,255,255,0.1)'; e.currentTarget.style.transform = 'translateY(0)'; }}
+              >
+                <div style={{ flex: 1, background: '#0a0d12', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  {look.still_file ? (
+                    <img 
+                      src={`http://127.0.0.1:8000/api/proxy_file?path=${encodeURIComponent((projectPath || '') + '/session_looks/' + look.still_file)}`} 
+                      alt="Still" 
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      onError={e => { e.currentTarget.style.display = 'none'; }}
+                    />
+                  ) : (
+                    <Camera size={20} color="#4b5563" />
+                  )}
+                </div>
+                
+                <div style={{ padding: '2px 6px', background: '#11151c', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.65rem', fontWeight: 800, color: 'var(--accent)' }}>
+                    SC {look.scene} / SH {look.shot} / TK {look.take}
+                  </span>
+                  <button 
+                    onClick={(e) => { e.stopPropagation(); handleDeleteLook(look.id); }}
+                    style={{ background: 'transparent', border: 'none', color: '#6b7280', cursor: 'pointer', padding: 0 }}
+                  >
+                    <Trash2 size={10} />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+      </div>
+
+    </div>
+  );
+}

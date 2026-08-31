@@ -693,7 +693,7 @@ def main():
         if sys.platform.startswith("darwin"):
             start_kwargs['menu'] = menu_items
         else:
-            icon_path = os.path.join(get_base_path(), 'Icon', 'ICON_LOADERFLOW_FINAL.png')
+            icon_path = os.path.join(get_base_path(), 'Icon', 'loaderflow_final.ico')
             if os.path.exists(icon_path):
                 start_kwargs['icon'] = icon_path
                 

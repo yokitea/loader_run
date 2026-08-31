@@ -459,6 +459,7 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
   const [isExpanded, setIsExpanded] = useState(false); // false (140px) | true (260px)
   const [isFloating, setIsFloating] = useState(false); // floating detached window
   const [isExtMonitorOpen, setIsExtMonitorOpen] = useState(false); // external OS window on 2nd monitor
+  const isExtMonitorOpenRef = useRef(false);
   const [floatSize, setFloatSize]   = useState({ w: 400, h: 400 }); // float window canvas size
   const [floatPos, setFloatPos]     = useState({ x: null, y: null }); // null = auto-center on first open
   const scopeCanvasRef  = useRef(null);
@@ -469,6 +470,11 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
   const scopesChannelRef = useRef(null);
   const scopesSocketRef  = useRef(null);
   const lastScopeBroadcastRef = useRef(0);
+  const drawRef = useRef(null);
+
+  useEffect(() => {
+    isExtMonitorOpenRef.current = isExtMonitorOpen;
+  }, [isExtMonitorOpen]);
 
   // Initialize WebSocket & BroadcastChannel for 2nd monitor window
   useEffect(() => {
@@ -489,6 +495,7 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
         scopesSocketRef.current = ws;
         ws.onopen = () => {
           console.log('[QuickCDL] Connected to /ws/scopes WebSocket hub');
+          if (drawRef.current) drawRef.current();
         };
         ws.onclose = () => {
           scopesSocketRef.current = null;
@@ -527,6 +534,7 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
         window.pywebview.api.close_scopes_external();
       }
       setIsExtMonitorOpen(false);
+      isExtMonitorOpenRef.current = false;
     } else {
       if (window.pywebview && window.pywebview.api && window.pywebview.api.open_scopes_external) {
         window.pywebview.api.open_scopes_external();
@@ -534,6 +542,10 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
         window.open('http://127.0.0.1:8000/scopes.html', 'LoaderFlowScopes', 'width=1100,height=750,left=1920,top=0');
       }
       setIsExtMonitorOpen(true);
+      isExtMonitorOpenRef.current = true;
+      setTimeout(() => { if (drawRef.current) drawRef.current(); }, 50);
+      setTimeout(() => { if (drawRef.current) drawRef.current(); }, 250);
+      setTimeout(() => { if (drawRef.current) drawRef.current(); }, 600);
     }
   };
 
@@ -718,10 +730,12 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
       gradedB[i] = b;
     }
 
-    // Broadcast frame data to external monitor scopes window ONLY if external monitor is active (throttled to ~30fps max)
-    if (isExtMonitorOpen) {
+    // Broadcast frame data to external monitor scopes window via BroadcastChannel & WebSocket
+    const shouldBroadcast = isExtMonitorOpenRef.current || (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN);
+    if (shouldBroadcast) {
       const now = performance.now();
-      if (now - lastScopeBroadcastRef.current >= 33) {
+      // Throttle only during active video playback (30fps); send immediately for stills/paused/scrubbing/grading
+      if (!isPlaying || (now - lastScopeBroadcastRef.current >= 33)) {
         lastScopeBroadcastRef.current = now;
 
         // 1. BroadcastChannel (Ultra-fast structured clone with TypedArray, < 0.05ms overhead)
@@ -991,12 +1005,14 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
     }
     }; // end draw()
 
+    drawRef.current = draw;
+
     animId = requestAnimationFrame(renderLoop);
     return () => {
       isDisposed = true;
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying]);
+  }, [renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip]);
 
   // ─── Canvas height: float uses floatSize, else compact/expanded ───
   const effectiveH = isFloating ? floatSize.h : (isExpanded ? 260 : 140);

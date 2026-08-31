@@ -7,6 +7,7 @@ import { translations } from './i18n'
 import QuickCDLModal from './components/QuickCDLModal'
 import ProjectMergeModal from './components/ProjectMergeModal'
 import PDFCoverModal from './components/PDFCoverModal'
+import LiveFeedTab from './components/LiveFeedTab'
 
 // ─── Modal Error Boundary Guard (Zero Blank Screen) ───
 class ModalErrorBoundary extends React.Component {
@@ -4401,6 +4402,27 @@ function App() {
             {/* Sticky Workspace Header */}
             <div style={{ flexShrink: 0, background: 'var(--panel-bg)', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 2.5rem', zIndex: 60 }}>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
+                {systemEdition?.is_studio && (
+                  <button 
+                    onClick={() => setWorkspaceSubTab('live_feed')} 
+                    style={{ 
+                      padding: '1rem 1.5rem', 
+                      background: workspaceSubTab === 'live_feed' ? 'rgba(232, 106, 37, 0.12)' : 'transparent', 
+                      border: 'none', 
+                      color: workspaceSubTab === 'live_feed' ? 'var(--accent)' : 'var(--text-muted)', 
+                      borderBottom: workspaceSubTab === 'live_feed' ? '2px solid var(--accent)' : '2px solid transparent', 
+                      cursor: 'pointer', 
+                      fontWeight: 800, 
+                      fontSize: '0.85rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.4rem'
+                    }}
+                  >
+                    <span style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', background: 'var(--accent)' }}></span>
+                    LIVE FEED
+                  </button>
+                )}
                 <button onClick={() => setWorkspaceSubTab('ingest')} style={{ padding: '1rem 1.5rem', background: workspaceSubTab === 'ingest' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: workspaceSubTab === 'ingest' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: workspaceSubTab === 'ingest' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>≡ INGEST</button>
                 <button onClick={() => setWorkspaceSubTab('shoot_list')} style={{ padding: '1rem 1.5rem', background: workspaceSubTab === 'shoot_list' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: workspaceSubTab === 'shoot_list' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: workspaceSubTab === 'shoot_list' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>≡ SHOOT LIST</button>
                 <button onClick={() => setWorkspaceSubTab('transcode')} style={{ padding: '1rem 1.5rem', background: workspaceSubTab === 'transcode' ? 'rgba(255,255,255,0.05)' : 'transparent', border: 'none', color: workspaceSubTab === 'transcode' ? 'var(--text-main)' : 'var(--text-muted)', borderBottom: workspaceSubTab === 'transcode' ? '2px solid var(--accent)' : '2px solid transparent', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>TRANSCODE</button>
@@ -4418,6 +4440,14 @@ function App() {
             </div>
             
             <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+              {workspaceSubTab === 'live_feed' && systemEdition?.is_studio && (
+                <LiveFeedTab 
+                  projectPath={projectPath} 
+                  projectTitle={projectTitle} 
+                  onNotify={showNotification} 
+                  isStudio={Boolean(systemEdition?.is_studio)} 
+                />
+              )}
               {workspaceSubTab === 'ingest' && (
                 <div style={{ flex: 1, overflowY: 'auto', padding: '2rem 2.5rem' }}>
                   <div className="panel" style={{ borderTop: 'none', borderRadius: 0, minHeight: '100%', marginBottom: 0 }}>
