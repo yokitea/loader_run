@@ -380,9 +380,11 @@
       renderAllScopes();
     });
 
+    let hasPendingFrame = false;
+
     // ─── Unified Frame Handler (from WebSocket or BroadcastChannel) ───
     function handleIncomingFrame(data) {
-      if (!data || data.type !== 'FRAME_DATA') return;
+      if (!data || (data.type !== 'FRAME_DATA' && data.type !== 'FRAME_DATA_COMPACT')) return;
 
       // Hide offline overlay permanently once frame is received
       const overlay = document.getElementById('offline-overlay');
@@ -392,13 +394,30 @@
         document.getElementById('clip-info').innerText = `${data.clipName} — ${data.resolution || 'ProRes'} (${data.timecode || '00:00:00:00'})`;
       }
 
-      frameW = data.width;
-      frameH = data.height;
-      gradedR = new Float32Array(data.r);
-      gradedG = new Float32Array(data.g);
-      gradedB = new Float32Array(data.b);
+      if (data.type === 'FRAME_DATA_COMPACT' && data.raw) {
+        frameW = data.width;
+        frameH = data.height;
+        const len = frameW * frameH;
+        const binaryStr = atob(data.raw);
+        if (!gradedR || gradedR.length !== len) {
+          gradedR = new Float32Array(len);
+          gradedG = new Float32Array(len);
+          gradedB = new Float32Array(len);
+        }
+        for (let i = 0; i < len; i++) {
+          gradedR[i] = binaryStr.charCodeAt(i * 3) / 255.0;
+          gradedG[i] = binaryStr.charCodeAt(i * 3 + 1) / 255.0;
+          gradedB[i] = binaryStr.charCodeAt(i * 3 + 2) / 255.0;
+        }
+      } else if (data.type === 'FRAME_DATA') {
+        frameW = data.width;
+        frameH = data.height;
+        gradedR = data.r instanceof Float32Array ? data.r : new Float32Array(data.r);
+        gradedG = data.g instanceof Float32Array ? data.g : new Float32Array(data.g);
+        gradedB = data.b instanceof Float32Array ? data.b : new Float32Array(data.b);
+      }
 
-      renderAllScopes();
+      hasPendingFrame = true;
 
       // FPS meter
       frameCount++;
@@ -451,6 +470,16 @@
     }
     initWebSocket();
 
+    // ─── Decoupled 60fps RequestAnimationFrame Render Loop ───
+    function renderLoop() {
+      if (hasPendingFrame) {
+        renderAllScopes();
+        hasPendingFrame = false;
+      }
+      requestAnimationFrame(renderLoop);
+    }
+    requestAnimationFrame(renderLoop);
+
     // ─── Render Scopes ───
     function renderAllScopes() {
       if (!gradedR || frameW === 0 || frameH === 0) return;
@@ -492,9 +521,12 @@
 
       ctx.fillStyle = 'rgba(56, 189, 248, 0.38)';
       const plotW = cW - 44;
-      for (let x = 0; x < frameW; x++) {
+      const xStep = frameW > 80 ? 2 : 1;
+      const yStep = frameH > 45 ? 2 : 1;
+
+      for (let x = 0; x < frameW; x += xStep) {
         const screenX = 34 + (x / frameW) * plotW;
-        for (let y = 0; y < frameH; y++) {
+        for (let y = 0; y < frameH; y += yStep) {
           const idx = y * frameW + x;
           const luma = 0.2126 * gradedR[idx] + 0.7152 * gradedG[idx] + 0.0722 * gradedB[idx];
           const screenY = cH - 14 - Math.max(0, Math.min(1, luma)) * (cH - 28);
@@ -540,22 +572,27 @@
       ctx.fillStyle = '#60a5fa';
       ctx.fillText('BLUE', 10 + colW * 2.4, 16);
 
-      for (let x = 0; x < frameW; x++) {
-        for (let y = 0; y < frameH; y++) {
+      const xStep = frameW > 80 ? 2 : 1;
+      const yStep = frameH > 45 ? 2 : 1;
+
+      for (let x = 0; x < frameW; x += xStep) {
+        const xFrac = x / frameW;
+        const rx = 10 + xFrac * (colW - 8);
+        const gx = 10 + colW + xFrac * (colW - 8);
+        const bx = 10 + colW * 2 + xFrac * (colW - 8);
+
+        for (let y = 0; y < frameH; y += yStep) {
           const idx = y * frameW + x;
 
           ctx.fillStyle = 'rgba(248, 113, 113, 0.35)';
-          const rx = 10 + (x / frameW) * (colW - 8);
           const ry = cH - 14 - Math.max(0, Math.min(1, gradedR[idx])) * (cH - 32);
           ctx.fillRect(rx, ry, 1.6, 1.6);
 
           ctx.fillStyle = 'rgba(74, 222, 128, 0.35)';
-          const gx = 10 + colW + (x / frameW) * (colW - 8);
           const gy = cH - 14 - Math.max(0, Math.min(1, gradedG[idx])) * (cH - 32);
           ctx.fillRect(gx, gy, 1.6, 1.6);
 
           ctx.fillStyle = 'rgba(96, 165, 250, 0.35)';
-          const bx = 10 + colW * 2 + (x / frameW) * (colW - 8);
           const by = cH - 14 - Math.max(0, Math.min(1, gradedB[idx])) * (cH - 32);
           ctx.fillRect(bx, by, 1.6, 1.6);
         }
@@ -635,7 +672,8 @@
       });
 
       const len = frameW * frameH;
-      for (let i = 0; i < len; i += 2) {
+      const sampleStep = len > 7200 ? 3 : 2;
+      for (let i = 0; i < len; i += sampleStep) {
         const r = gradedR[i];
         const g = gradedG[i];
         const b = gradedB[i];

@@ -1694,7 +1694,7 @@ def list_luts():
 
 # ─── Live Video Scopes WebSocket Streamer (2nd Monitor Hub) ─────────────────
 _scope_clients = set()
-_latest_scope_frame = {}
+_latest_scope_frame = None
 
 @app.websocket("/ws/scopes")
 async def websocket_scopes(websocket: WebSocket):
@@ -1702,21 +1702,35 @@ async def websocket_scopes(websocket: WebSocket):
     _scope_clients.add(websocket)
     # Send latest frame immediately on connection if available
     global _latest_scope_frame
-    if _latest_scope_frame:
+    if _latest_scope_frame is not None:
         try:
-            await websocket.send_json(_latest_scope_frame)
+            if isinstance(_latest_scope_frame, str):
+                await websocket.send_text(_latest_scope_frame)
+            elif isinstance(_latest_scope_frame, bytes):
+                await websocket.send_bytes(_latest_scope_frame)
+            else:
+                await websocket.send_json(_latest_scope_frame)
         except Exception:
             pass
     try:
         while True:
-            data = await websocket.receive_json()
-            if data and data.get("type") == "FRAME_DATA":
-                _latest_scope_frame = data
-                # Broadcast to all other connected scope windows
+            msg = await websocket.receive()
+            if "text" in msg and msg["text"]:
+                raw_text = msg["text"]
+                _latest_scope_frame = raw_text
                 for client in list(_scope_clients):
                     if client != websocket:
                         try:
-                            await client.send_json(data)
+                            await client.send_text(raw_text)
+                        except Exception:
+                            _scope_clients.discard(client)
+            elif "bytes" in msg and msg["bytes"]:
+                raw_bytes = msg["bytes"]
+                _latest_scope_frame = raw_bytes
+                for client in list(_scope_clients):
+                    if client != websocket:
+                        try:
+                            await client.send_bytes(raw_bytes)
                         except Exception:
                             _scope_clients.discard(client)
     except (WebSocketDisconnect, Exception):
@@ -7043,6 +7057,15 @@ if os.path.exists(frontend_dist):
 
     @app.get("/")
     async def serve_index():
+        return FileResponse(os.path.join(frontend_dist, "index.html"), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+    
+    @app.get("/scopes.html")
+    async def serve_scopes():
+        scopes_path = os.path.join(frontend_dist, "scopes.html")
+        if not os.path.exists(scopes_path):
+            scopes_path = os.path.join(get_base_path(), "frontend", "public", "scopes.html")
+        if os.path.exists(scopes_path):
+            return FileResponse(scopes_path, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
         return FileResponse(os.path.join(frontend_dist, "index.html"), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
     
     app.mount("/", StaticFiles(directory=frontend_dist, html=False), name="static")

@@ -468,6 +468,7 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
   const floatWindowRef  = useRef(null);
   const scopesChannelRef = useRef(null);
   const scopesSocketRef  = useRef(null);
+  const lastScopeBroadcastRef = useRef(0);
 
   // Initialize WebSocket & BroadcastChannel for 2nd monitor window
   useEffect(() => {
@@ -717,30 +718,54 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
       gradedB[i] = b;
     }
 
-    // Broadcast frame data to external monitor scopes window ONLY if external monitor is active
+    // Broadcast frame data to external monitor scopes window ONLY if external monitor is active (throttled to ~30fps max)
     if (isExtMonitorOpen) {
-      const framePayload = {
-        type: 'FRAME_DATA',
-        clipName: clip?.name || '',
-        timecode: clip?.start_tc || '',
-        resolution: clip?.resolution || '',
-        width: w,
-        height: h,
-        r: Array.from(gradedR),
-        g: Array.from(gradedG),
-        b: Array.from(gradedB)
-      };
+      const now = performance.now();
+      if (now - lastScopeBroadcastRef.current >= 33) {
+        lastScopeBroadcastRef.current = now;
 
-      if (scopesChannelRef.current) {
-        try {
-          scopesChannelRef.current.postMessage(framePayload);
-        } catch (err) {}
-      }
+        // 1. BroadcastChannel (Ultra-fast structured clone with TypedArray, < 0.05ms overhead)
+        if (scopesChannelRef.current) {
+          try {
+            scopesChannelRef.current.postMessage({
+              type: 'FRAME_DATA',
+              clipName: clip?.name || '',
+              timecode: clip?.start_tc || '',
+              resolution: clip?.resolution || '',
+              width: w,
+              height: h,
+              r: gradedR,
+              g: gradedG,
+              b: gradedB
+            });
+          } catch (err) {}
+        }
 
-      if (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN) {
-        try {
-          scopesSocketRef.current.send(JSON.stringify(framePayload));
-        } catch (err) {}
+        // 2. WebSocket (Compact binary RGB stream via Base64)
+        if (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN) {
+          try {
+            const rgbBytes = new Uint8Array(len * 3);
+            for (let i = 0; i < len; i++) {
+              rgbBytes[i * 3]     = Math.min(255, Math.max(0, (gradedR[i] * 255) | 0));
+              rgbBytes[i * 3 + 1] = Math.min(255, Math.max(0, (gradedG[i] * 255) | 0));
+              rgbBytes[i * 3 + 2] = Math.min(255, Math.max(0, (gradedB[i] * 255) | 0));
+            }
+            let binStr = '';
+            const chunk = 8192;
+            for (let i = 0; i < rgbBytes.length; i += chunk) {
+              binStr += String.fromCharCode.apply(null, rgbBytes.subarray(i, i + chunk));
+            }
+            scopesSocketRef.current.send(JSON.stringify({
+              type: 'FRAME_DATA_COMPACT',
+              clipName: clip?.name || '',
+              timecode: clip?.start_tc || '',
+              resolution: clip?.resolution || '',
+              width: w,
+              height: h,
+              raw: btoa(binStr)
+            }));
+          } catch (err) {}
+        }
       }
     }
 

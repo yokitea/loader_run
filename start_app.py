@@ -469,19 +469,21 @@ def main():
                 except Exception:
                     self.scopes_window = None
 
-            screens = webview.screens
-            target_screen = screens[1] if len(screens) > 1 else screens[0]
-            
-            url = "http://127.0.0.1:8000/scopes.html"
-            self.scopes_window = webview.create_window(
-                "LoaderFlow Studio — Broadcast Scopes Suite", 
-                url, 
-                screen=target_screen, 
-                width=1100,
-                height=750,
-                background_color='#07090e',
-                js_api=self
-            )
+            try:
+                screens = webview.screens
+                target_screen = screens[1] if len(screens) > 1 else screens[0]
+                
+                url = "http://127.0.0.1:8000/scopes.html"
+                self.scopes_window = webview.create_window(
+                    "LoaderFlow Studio — Broadcast Scopes Suite", 
+                    url, 
+                    screen=target_screen, 
+                    width=1100,
+                    height=750,
+                    background_color='#07090e'
+                )
+            except Exception as e:
+                print(f"[LoaderFlow] open_scopes_external error: {e}")
 
         def close_scopes_external(self):
             if hasattr(self, 'scopes_window') and self.scopes_window is not None:
