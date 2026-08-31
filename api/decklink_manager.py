@@ -527,14 +527,54 @@ def _stop_ffmpeg_only():
         state.ffmpeg_proc = None
         logger.info("[DeckLink] FFmpeg process stopped (engine stays alive holding last frame)")
 
+def resolve_decklink_media_path(path: Optional[str], dest_dir: Optional[str] = None) -> Optional[str]:
+    """
+    Resolve still image or video path to an absolute path.
+    Supports absolute paths, relative paths (e.g. 'stills/...', 'ingested_raw/...', 'proxies/...'),
+    and resolving via cli.exporters.resolve_still.
+    """
+    if not path or not isinstance(path, str):
+        return None
+    
+    clean_path = path.strip()
+    if not clean_path:
+        return None
+        
+    if os.path.exists(clean_path):
+        return os.path.abspath(clean_path)
+        
+    if dest_dir and os.path.exists(os.path.join(dest_dir, clean_path)):
+        return os.path.abspath(os.path.join(dest_dir, clean_path))
+        
+    try:
+        from cli.exporters import resolve_still
+        path_fwd = clean_path.replace("\\", "/")
+        project_dir = dest_dir
+        if not project_dir:
+            for marker in ["/stills/", "/ingested_raw/", "/proxies/", "/ingested_audio/"]:
+                if marker in path_fwd:
+                    project_dir = path_fwd.split(marker)[0]
+                    break
+        resolved = resolve_still(clean_path, project_dir=project_dir)
+        if resolved and os.path.exists(resolved):
+            return os.path.abspath(resolved)
+    except Exception as e:
+        logger.debug(f"[DeckLink] resolve_still error for '{clean_path}': {e}")
+        
+    return clean_path
+
 def _render_and_send_still_to_socket(still_path: str = None, left_path: str = None, right_path: str = None, split_pos: float = 50.0) -> bool:
     """
-    Kirim raw BGRA frame 1920x1080 (8,294,400 bytes) langsung ke /tmp/loaderflow_decklink.sock.
+    Kirim raw BGRA frame 1920x1080 (8,294,400 bytes) langsung ke /tmp/loaderflow_decklink.sock (atau 127.0.0.1:9098 di Windows).
     Zero subprocess, zero FFmpeg start overhead, 100% instan (< 4ms) dan ZERO kedip!
     """
     sock_path = "/tmp/loaderflow_decklink.sock"
     if sys.platform != "win32" and not os.path.exists(sock_path):
         return False
+
+    still_path = resolve_decklink_media_path(still_path)
+    left_path = resolve_decklink_media_path(left_path)
+    right_path = resolve_decklink_media_path(right_path)
 
     try:
         raw_bytes = None
@@ -574,15 +614,17 @@ def _render_and_send_still_to_socket(still_path: str = None, left_path: str = No
 
         if sys.platform == "win32":
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(1.0)
+            s.settimeout(2.0)
             s.connect(("127.0.0.1", 9098))
             s.sendall(raw_bytes)
+            time.sleep(0.02)
             s.close()
         else:
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.settimeout(1.0)
+            s.settimeout(2.0)
             s.connect(sock_path)
             s.sendall(raw_bytes)
+            time.sleep(0.02)
             s.close()
         return True
     except Exception as e:
@@ -597,6 +639,11 @@ def _send_single_frame_to_engine(seek_time: float):
     """
     if not state.engine_proc:
         return
+
+    state.still_path = resolve_decklink_media_path(state.still_path)
+    state.video_path = resolve_decklink_media_path(state.video_path)
+    state.split_left_path = resolve_decklink_media_path(state.split_left_path)
+    state.split_right_path = resolve_decklink_media_path(state.split_right_path)
 
     # 1. Split Screen Still Frame: Direct memory stream (super cepat & aman dari kedip)
     if state.split_mode and state.split_left_path and state.split_right_path and os.path.exists(state.split_left_path) and os.path.exists(state.split_right_path):
@@ -821,6 +868,72 @@ def start_decklink_output(req: StartDeckLinkRequest):
     Start DeckLink SDI output.
     """
     with state.lock:
+        # Resolve all input media paths (handles relative paths, stills, proxies)
+        req.still_path = resolve_decklink_media_path(req.still_path)
+        req.video_path = resolve_decklink_media_path(req.video_path)
+        req.split_left_path = resolve_decklink_media_path(req.split_left_path)
+        req.split_right_path = resolve_decklink_media_path(req.split_right_path)
+
+        is_ffmpeg_native = bool(
+            (req.video_path and os.path.exists(req.video_path)) or 
+            (req.still_path and os.path.exists(req.still_path)) or 
+            (req.split_mode and req.split_left_path and req.split_right_path and os.path.exists(req.split_left_path) and os.path.exists(req.split_right_path))
+        )
+
+        # FAST PATH: If engine is ALREADY running on the requested device and display mode,
+        # update stream/still parameters instantly WITHOUT killing the engine (zero flicker / < 3ms)
+        if (state.is_streaming and state.engine_proc and state.engine_proc.poll() is None
+            and state.active_device_index == req.device_index
+            and state.active_mode == req.display_mode):
+
+            state.video_path = req.video_path
+            state.still_path = req.still_path
+            state.split_mode = bool(req.split_mode)
+            state.split_left_path = req.split_left_path
+            state.split_right_path = req.split_right_path
+            state.split_pos = req.split_pos if req.split_pos is not None else 50.0
+            state.loop = req.loop
+            state.bgra_native = req.bgra_native
+            state.view_mode = req.view_mode or "lut1"
+            state.bypass = bool(req.bypass)
+            state.zebra_mode = req.zebra_mode or "highlights"
+            state.log_format = req.log_format or "sony_slog3"
+            if req.exposure is not None: state.exposure = req.exposure
+            if req.contrast is not None: state.contrast = req.contrast
+            if req.pivot is not None: state.pivot = req.pivot
+            if req.temperature is not None: state.temperature = req.temperature
+            if req.tint is not None: state.tint = req.tint
+            if req.highlights is not None: state.highlights = req.highlights
+            if req.shadows is not None: state.shadows = req.shadows
+            if req.cdl_slope: state.cdl_slope = req.cdl_slope
+            if req.cdl_offset: state.cdl_offset = req.cdl_offset
+            if req.cdl_power: state.cdl_power = req.cdl_power
+            if req.cdl_saturation is not None: state.cdl_saturation = req.cdl_saturation
+            if req.lut_path: state.lut_path = req.lut_path
+            if req.lut_mix is not None: state.lut_mix = req.lut_mix
+            state.last_known_time = req.start_time
+            state.is_paused = req.is_paused
+
+            _sync_decklink_grade()
+
+            if req.is_paused or not req.video_path:
+                _send_single_frame_to_engine(req.start_time)
+                logger.info(f"[DeckLink] Fast-path still/split updated at pos={state.split_pos}% (mode={state.view_mode})")
+            else:
+                _restart_ffmpeg_only(req.start_time)
+                logger.info(f"[DeckLink] Fast-path video stream restarted at t={req.start_time:.3f}s")
+
+            return {
+                "ok": True,
+                "status": "active",
+                "mode": "ffmpeg_native" if is_ffmpeg_native else "websocket_push",
+                "is_paused": state.is_paused,
+                "device_index": req.device_index,
+                "display_mode": req.display_mode,
+                "video_path": req.video_path,
+                "fps": _display_mode_to_fps(req.display_mode)
+            }
+
         if state.is_streaming:
             _stop_all_procs()
             time.sleep(0.15)
@@ -828,8 +941,6 @@ def start_decklink_output(req: StartDeckLinkRequest):
         bin_path = get_engine_binary()
         if not os.path.exists(bin_path):
             raise HTTPException(status_code=500, detail=f"DeckLink output engine binary not found: {bin_path}")
-
-        is_ffmpeg_native = bool((req.video_path and os.path.exists(req.video_path)) or (req.still_path and os.path.exists(req.still_path)) or (req.split_mode and req.split_left_path and req.split_right_path))
 
         cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode]
         if is_ffmpeg_native:

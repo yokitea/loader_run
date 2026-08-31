@@ -1381,20 +1381,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             closesocket(clientSock);
             clientSock = INVALID_SOCKET;
         }
-
-        // Reclaim unheld slots from readyQueue so freeSlots is full for the next connection
-        {
-            std::lock_guard<std::mutex> lock(queueMutex);
-            while (!readyQueue.empty()) {
-                int s = readyQueue.front();
-                readyQueue.pop();
-                int held = displayedIndex.load(std::memory_order_relaxed);
-                if (s != held && inFlight[s] == 0) {
-                    freeSlots.push(s);
-                }
-            }
-            queueCv.notify_all();
-        }
     }
 
     if (tcpServerSock != INVALID_SOCKET) {
