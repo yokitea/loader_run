@@ -566,10 +566,14 @@ def main():
     if sys.platform == "darwin":
         try:
             from webview.platforms import cocoa
+            import objc
+            
+            @objc.typedSelector(b'v@:@@@q@?')
             def webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_(
                 self, webview, origin, frame, capture_type, decision_handler
             ):
-                decision_handler(1)  # 1 = WKPermissionDecisionGrant
+                if decision_handler:
+                    decision_handler(1)  # 1 = WKPermissionDecisionGrant
             
             cocoa.BrowserView.BrowserDelegate.webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_ = (
                 webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_

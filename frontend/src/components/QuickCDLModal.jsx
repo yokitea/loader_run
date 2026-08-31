@@ -2120,6 +2120,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           };
         });
 
+        // Re-probe device labels after camera permission is active
+        try {
+          const freshDevs = await navigator.mediaDevices.enumerateDevices();
+          const freshVInputs = freshDevs.filter(d => d.kind === 'videoinput');
+          if (freshVInputs.some(d => d.label)) {
+            setInputDevices(prev => prev.map(item => {
+              const match = freshVInputs.find(v => v.deviceId === item.deviceId);
+              return (match && match.label) ? { ...item, name: `📷 ${match.label}` } : item;
+            }));
+          }
+        } catch (e) {}
+
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           videoRef.current.onloadedmetadata = () => {
