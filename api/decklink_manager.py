@@ -1463,7 +1463,7 @@ def start_live_feed(req: StartLiveFeedRequest):
         # Start DeckLink engine if output device is selected
         bin_path = get_engine_binary()
         if os.path.exists(bin_path) and req.output_device_index is not None and req.output_device_index >= 0:
-            cmd = [bin_path, "--stream", str(req.output_device_index), req.display_mode, "--noflip"]
+            cmd = [bin_path, "--stream", str(req.output_device_index), req.display_mode]
             logger.info(f"[DeckLink Live] Spawning SDI output engine: {' '.join(cmd)}")
             try:
                 engine_proc = subprocess.Popen(

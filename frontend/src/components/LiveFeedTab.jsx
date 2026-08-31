@@ -376,7 +376,13 @@ export default function LiveFeedTab({
             const outCanvas = outCanvasRef.current;
             if (outCanvas) {
               const outCtx = outCanvas.getContext('2d');
+              // Vertically invert so the raw buffer matches standard bottom-up raster expected by DeckLink engine
+              outCtx.save();
+              outCtx.translate(0, 1080);
+              outCtx.scale(1, -1);
               outCtx.drawImage(canvas, 0, 0, 1920, 1080);
+              outCtx.restore();
+
               const imgData = outCtx.getImageData(0, 0, 1920, 1080);
               const u32 = new Uint32Array(imgData.data.buffer);
               // Fast in-place RGBA -> BGRA byte swap for DeckLink Hardware (bmdFormat8BitBGRA)
