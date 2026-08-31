@@ -2044,20 +2044,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       let allInputs = [];
       if (typeof navigator !== 'undefined' && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
         try {
-          // Attempt to unlock device labels by requesting a stream if needed
-          let devs = await navigator.mediaDevices.enumerateDevices();
-          let needsPermission = devs.some(d => d.kind === 'videoinput' && !d.label);
-          
-          if (needsPermission && navigator.mediaDevices.getUserMedia) {
-            try {
-              const pingStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-              pingStream.getTracks().forEach(t => t.stop());
-              devs = await navigator.mediaDevices.enumerateDevices();
-            } catch (e) {
-              console.warn('[LiveFeed] Failed to ping getUserMedia for labels', e);
-            }
-          }
-
+          const devs = await navigator.mediaDevices.enumerateDevices();
           const vInputs = devs.filter(d => d.kind === 'videoinput');
           vInputs.forEach((d, idx) => {
             allInputs.push({
@@ -2128,7 +2115,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
 
       try {
-        const constraints = (selectedInputDeviceId && selectedInputDeviceId !== 'default_dummy')
+        const constraints = (selectedInputDeviceId && !selectedInputDeviceId.startsWith('cam_'))
           ? { video: { deviceId: { ideal: selectedInputDeviceId } }, audio: false }
           : { video: true, audio: false };
 
@@ -2143,6 +2130,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           return;
         }
         liveStreamRef.current = stream;
+
+        // With stream actively granted, refresh device labels so "PC Camera" shows up accurately in dropdown
+        try {
+          const devs = await navigator.mediaDevices.enumerateDevices();
+          const vInputs = devs.filter(d => d.kind === 'videoinput');
+          if (vInputs.some(d => d.label)) {
+            setInputDevices(prev => {
+              return prev.map(item => {
+                if (item.is_webcam) {
+                  const match = vInputs.find(v => v.deviceId === item.deviceId) || vInputs[0];
+                  if (match && match.label) {
+                    return { ...item, deviceId: match.deviceId || item.deviceId, name: `📷 ${match.label}` };
+                  }
+                }
+                return item;
+              });
+            });
+          }
+        } catch (errLabels) {}
 
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
