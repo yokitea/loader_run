@@ -1229,7 +1229,7 @@ async def decklink_websocket_stream(websocket: WebSocket):
     """
     await websocket.accept()
     expected_size = 1920 * 1080 * 4
-    frame_q = queue.Queue(maxsize=3)
+    frame_q = queue.Queue(maxsize=1)
     stop_event = threading.Event()
 
     # ── FPS Diagnostics ─────────────────────────────────────────────────────
@@ -1244,7 +1244,7 @@ async def decklink_websocket_stream(websocket: WebSocket):
         nonlocal _diag_written, _diag_last_log
         while not stop_event.is_set():
             try:
-                data = frame_q.get(timeout=0.1)
+                data = frame_q.get(timeout=0.05)
             except queue.Empty:
                 continue
             if data is None:
@@ -1285,12 +1285,13 @@ async def decklink_websocket_stream(websocket: WebSocket):
                 continue
 
             if len(data) == expected_size and state.is_streaming and state.engine_proc:
-                if frame_q.full():
+                # Always discard any stale frame in queue so only the absolute freshest frame is written
+                while not frame_q.empty():
                     try:
                         frame_q.get_nowait()
                         _diag_dropped += 1
                     except queue.Empty:
-                        pass
+                        break
                 frame_q.put_nowait(data)
     except (WebSocketDisconnect, Exception):
         pass

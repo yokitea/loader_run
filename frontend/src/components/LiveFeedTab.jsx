@@ -368,8 +368,8 @@ export default function LiveFeedTab({
           }
         }
 
-        // ── Push Raw 1920x1080 Graded Frame to DeckLink SDI Hardware Output via WebSocket (Cadence Throttled) ──
-        if (isLiveActive && outputDevice >= 0 && deckLinkWsRef.current && deckLinkWsRef.current.readyState === WebSocket.OPEN) {
+        // ── Push Raw 1920x1080 Graded Frame to DeckLink SDI Hardware Output via WebSocket (Zero Latency / No Backlog) ──
+        if (isLiveActive && outputDevice >= 0 && deckLinkWsRef.current && deckLinkWsRef.current.readyState === WebSocket.OPEN && deckLinkWsRef.current.bufferedAmount === 0) {
           if (now - lastDeckLinkPushTimeRef.current >= 38) {
             lastDeckLinkPushTimeRef.current = now;
             try {
