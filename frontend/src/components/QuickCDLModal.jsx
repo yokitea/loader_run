@@ -1502,6 +1502,79 @@ function PrimarySlider({ label, value, min, max, step, defaultValue = 0, unit = 
   );
 }
 
+// ─── SMPTE Cinema Test Pattern Generator for On-Set Fallback / Demo Mode ───
+const drawCinemaTestPattern = (ctx, width, height, slateInfo) => {
+  if (!ctx) return;
+  ctx.fillStyle = '#0a0d14';
+  ctx.fillRect(0, 0, width, height);
+
+  // SMPTE 75% Color Bars on top 55%
+  const barH = height * 0.55;
+  const colors = [
+    '#c0c0c0', // 75% White
+    '#c0c000', // Yellow
+    '#00c0c0', // Cyan
+    '#00c000', // Green
+    '#c000c0', // Magenta
+    '#c00000', // Red
+    '#0000c0', // Blue
+  ];
+  const barW = width / colors.length;
+  colors.forEach((col, i) => {
+    ctx.fillStyle = col;
+    ctx.fillRect(i * barW, 0, barW, barH);
+  });
+
+  // Middle Strip (Skin Tone reference & gradient)
+  const midY = barH;
+  const midH = height * 0.15;
+  const grad = ctx.createLinearGradient(0, 0, width, 0);
+  grad.addColorStop(0, '#000000');
+  grad.addColorStop(0.3, '#332018'); // Shadow
+  grad.addColorStop(0.5, '#c58c65'); // Caucasian skin
+  grad.addColorStop(0.7, '#8d5524'); // Darker skin
+  grad.addColorStop(1, '#ffffff'); // White
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, midY, width, midH);
+
+  // Bottom Area: Grayscale Steps & Slate Info
+  const botY = midY + midH;
+  const botH = height - botY;
+  ctx.fillStyle = '#12151b';
+  ctx.fillRect(0, botY, width, botH);
+
+  // 10-step grayscale ramp
+  const stepCount = 10;
+  const stepW = (width * 0.5) / stepCount;
+  for (let s = 0; s < stepCount; s++) {
+    const val = Math.round((s / (stepCount - 1)) * 255);
+    ctx.fillStyle = `rgb(${val},${val},${val})`;
+    ctx.fillRect(s * stepW, botY, stepW, botH * 0.45);
+  }
+
+  // Slate Info & Dynamic Running Timecode
+  const now = new Date();
+  const tcHours = String(now.getHours()).padStart(2, '0');
+  const tcMins = String(now.getMinutes()).padStart(2, '0');
+  const tcSecs = String(now.getSeconds()).padStart(2, '0');
+  const tcFrames = String(Math.floor((now.getMilliseconds() / 1000) * 25)).padStart(2, '0');
+  const timecode = `${tcHours}:${tcMins}:${tcSecs}:${tcFrames}`;
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 34px monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(`LIVE ${timecode}`, width - 40, botY + 50);
+
+  ctx.fillStyle = '#f97316';
+  ctx.font = 'bold 24px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(`LIVE CAM FEED [${slateInfo.cam || 'CAM A'}] — SC ${slateInfo.scene || '1'} / SH ${slateInfo.shot || '1'} / TK ${slateInfo.take || '1'}`, 40, botY + 48);
+
+  ctx.fillStyle = '#64748b';
+  ctx.font = '18px monospace';
+  ctx.fillText(`LOADERFLOW STUDIO ON-SET ENGINE • 1920x1080 60FPS • LIVE LOG/LUT CST`, 40, botY + 82);
+};
+
 export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isLiveFeed = false }) {
   const isLiveMode = Boolean(isLiveFeed || clip?.is_live_feed);
   const safeClip = useMemo(() => {
@@ -1535,6 +1608,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const liveStreamRef = useRef(null);
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
+  const testChartCanvasRef = useRef(null);
   const glContextRef = useRef(null);
   const glProgramRef = useRef(null);
   const glTextureRef = useRef(null);
@@ -2646,13 +2720,32 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const program = glProgramRef.current;
     if (!gl || !program) return;
 
-    // When video is present and ready, always sample directly from video element to ensure paused still matches playback 100%
+    // Sample from live video if ready, or test chart pattern fallback
     const video = videoRef.current;
-    if (hasVideo && video && video.readyState >= 2 && glTextureRef.current) {
+    const isVideoReady = video && (video.videoWidth > 0 || (isLiveMode ? Boolean(liveStreamRef.current && liveStreamRef.current.active) : video.readyState >= 2));
+
+    if (isVideoReady && glTextureRef.current) {
       try {
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      } catch (err) {}
+    } else if (isLiveMode && glTextureRef.current) {
+      try {
+        if (!testChartCanvasRef.current && typeof document !== 'undefined') {
+          const c = document.createElement('canvas');
+          c.width = 1920;
+          c.height = 1080;
+          testChartCanvasRef.current = c;
+        }
+        const tcCanvas = testChartCanvasRef.current;
+        if (tcCanvas) {
+          const ctx = tcCanvas.getContext('2d');
+          drawCinemaTestPattern(ctx, 1920, 1080, { cam: slateCam, scene: slateScene, shot: slateShot, take: slateTake });
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
+        }
       } catch (err) {}
     }
 
@@ -2884,8 +2977,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         gl = glContextRef.current;
       }
 
-      if (video && (isLiveMode || video.readyState >= 2) && gl && glTextureRef.current) {
-        // Upload to GPU texture if video has progressed to a new frame, live feed active, or first video frame ready
+      const isVideoReady = video && (video.videoWidth > 0 || (isLiveMode ? Boolean(liveStreamRef.current && liveStreamRef.current.active) : video.readyState >= 2));
+
+      if (isVideoReady && gl && glTextureRef.current) {
         if (isLiveMode || Math.abs(video.currentTime - lastRenderedTime) > 0.002 || !initialVideoFramePaintedRef.current) {
           initialVideoFramePaintedRef.current = true;
           lastRenderedTime = video.currentTime;
@@ -2895,14 +2989,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
             if (renderWebGLRef.current) renderWebGLRef.current();
 
-            // Throttle React state update to ~15fps (every 66ms) so main thread isn't choked by React virtual DOM re-renders
             const now = performance.now();
             if (!isLiveMode && now - lastTimecodeUpdate > 66) {
               lastTimecodeUpdate = now;
               setCurrentTime(video.currentTime);
             }
 
-            // Hanya push via WebSocket jika BUKAN ffmpeg_native mode
             if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
               pushFrameToDeckLink(false);
             }
@@ -2937,6 +3029,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             console.warn('Frame render error:', err);
           }
         }
+      } else if (isLiveMode && gl && glTextureRef.current) {
+        try {
+          if (!testChartCanvasRef.current && typeof document !== 'undefined') {
+            const c = document.createElement('canvas');
+            c.width = 1920;
+            c.height = 1080;
+            testChartCanvasRef.current = c;
+          }
+          const tcCanvas = testChartCanvasRef.current;
+          if (tcCanvas) {
+            const ctx = tcCanvas.getContext('2d');
+            drawCinemaTestPattern(ctx, 1920, 1080, { cam: slateCam, scene: slateScene, shot: slateShot, take: slateTake });
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
+            if (renderWebGLRef.current) renderWebGLRef.current();
+
+            if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
+              pushFrameToDeckLink(false);
+            }
+          }
+        } catch (err) {}
       }
 
       if (video && typeof video.requestVideoFrameCallback === 'function' && !video.paused) {
