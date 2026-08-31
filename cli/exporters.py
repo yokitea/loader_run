@@ -1427,24 +1427,33 @@ def draw_executive_pdf_cover(pdf, project_metadata, report_subtitle, hero_still_
     pdf.set_text_color(0, 0, 0)
     
     # 2. Hero Still Frame (16:9 box centered: x=25, y=48, w=160, h=90)
+    project_dir = project_metadata.get("dest_dir") or project_metadata.get("_project_dir")
     still_drawn = False
-    if hero_still_path and os.path.exists(hero_still_path):
+    
+    resolved_hero = None
+    if hero_still_path:
+        if os.path.exists(hero_still_path):
+            resolved_hero = hero_still_path
+        else:
+            resolved_hero = resolve_still(hero_still_path, project_dir=project_dir)
+            
+    if resolved_hero and os.path.exists(resolved_hero):
         try:
-            pdf.image(hero_still_path, x=25, y=48, w=160, h=90)
+            pdf.image(resolved_hero, x=25, y=48, w=160, h=90)
             pdf.set_draw_color(203, 213, 225)
             pdf.set_line_width(0.3)
             pdf.rect(25, 48, 160, 90)
             still_drawn = True
         except Exception as e:
-            print(f"[Cover] Could not draw hero image {hero_still_path}: {e}")
+            print(f"[Cover] Could not draw hero image {resolved_hero}: {e}")
             
     if not still_drawn:
         # Fallback to first available clip still in clips_data if hero_still_path was not set
         for c in clips_data:
-            cand = c.get("proxy_still_path") or c.get("still_path") or c.get("ingest_still_path")
-            if cand and os.path.exists(cand):
+            best_cand = get_best_still(c, project_dir=project_dir)
+            if best_cand and os.path.exists(best_cand):
                 try:
-                    pdf.image(cand, x=25, y=48, w=160, h=90)
+                    pdf.image(best_cand, x=25, y=48, w=160, h=90)
                     pdf.set_draw_color(203, 213, 225)
                     pdf.set_line_width(0.3)
                     pdf.rect(25, 48, 160, 90)

@@ -54,13 +54,36 @@ export default function PDFCoverModal({
     return list;
   }, [clips, projectType, dailyReportEpisode, reportType, dailyReportDate, searchQuery, projectMetadata]);
 
+  // Helper to resolve URL for still images with relative destDir support
+  const resolveStillUrl = (rawPath) => {
+    if (!rawPath) return '';
+    let target = rawPath;
+    if (destDir && !rawPath.startsWith('http') && !rawPath.startsWith('/') && !rawPath.match(/^[a-zA-Z]:/)) {
+      target = `${destDir.replace(/\\/g, '/').replace(/\/$/, '')}/${rawPath.replace(/\\/g, '/').replace(/^\//, '')}`;
+    }
+    const destParam = destDir ? `&dest_dir=${encodeURIComponent(destDir)}` : '';
+    return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(target)}${destParam}`;
+  };
+
   // Extract valid stills from filtered clips
   const availableStills = useMemo(() => {
     const items = [];
     const seen = new Set();
 
     filteredClips.forEach(c => {
-      const stillP = c.proxy_still_path || c.still_path || c.ingest_still_path || (c.still_paths && (c.still_paths.lut1 || c.still_paths.log || c.still_paths.lut2));
+      const stills = c.still_paths || c.preview_still_paths || {};
+      const candidates = [
+        c.proxy_still_path,
+        c.still_path,
+        stills.lut1,
+        stills.log,
+        c.preview_still_path,
+        c.ingest_still_path,
+        c.log_still,
+        stills.lut2
+      ];
+
+      const stillP = candidates.find(p => p && typeof p === 'string' && p.trim() !== '');
       if (stillP && !seen.has(stillP)) {
         seen.add(stillP);
         items.push({
@@ -255,11 +278,11 @@ export default function PDFCoverModal({
                 }}>
                   {selectedStill ? (
                     <img
-                      src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(selectedStill)}`}
+                      src={resolveStillUrl(selectedStill)}
                       alt="Cover Still"
                       style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                       onError={(e) => {
-                        e.target.style.display = 'none';
+                        e.target.style.opacity = '0.3';
                       }}
                     />
                   ) : (
@@ -436,9 +459,9 @@ export default function PDFCoverModal({
                       flexDirection: 'column'
                     }}
                   >
-                    <div style={{ position: 'relative', width: '100%', aspectRatio: '16/9', background: '#000' }}>
+                    <div style={{ position: 'relative', width: '100%', aspectRatio: '16/9', background: '#0a0d14', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                       <img
-                        src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(item.path)}`}
+                        src={resolveStillUrl(item.path)}
                         alt={item.clipName}
                         style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                         onError={(e) => { e.target.style.display = 'none'; }}
@@ -456,7 +479,8 @@ export default function PDFCoverModal({
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          boxShadow: '0 2px 5px rgba(0,0,0,0.5)'
+                          boxShadow: '0 2px 5px rgba(0,0,0,0.5)',
+                          zIndex: 2
                         }}>
                           <Check size={12} strokeWidth={3} />
                         </div>

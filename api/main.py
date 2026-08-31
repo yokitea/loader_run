@@ -5928,11 +5928,13 @@ def get_file(path: str, dest_dir: Optional[str] = None):
         return FileResponse(path)
         
     # 2. Check if dest_dir is provided or can resolve relative to dest_dir
-    if dest_dir and os.path.exists(os.path.join(dest_dir, path)):
-        resolved_path = os.path.join(dest_dir, path)
-        if not sys.platform.startswith("darwin") and resolved_path.lower().endswith(('.mov', '.mxf')):
-            return stream_prores_on_the_fly(resolved_path)
-        return FileResponse(resolved_path)
+    if dest_dir:
+        cleaned_rel = path.replace("\\", "/").lstrip("/")
+        cand_dest = os.path.join(dest_dir, cleaned_rel)
+        if os.path.exists(cand_dest):
+            if not sys.platform.startswith("darwin") and cand_dest.lower().endswith(('.mov', '.mxf')):
+                return stream_prores_on_the_fly(cand_dest)
+            return FileResponse(cand_dest)
 
     # 3. Automatic fallback for still images (relative or migrated)
     if path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp')):
