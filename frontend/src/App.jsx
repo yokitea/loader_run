@@ -194,6 +194,53 @@ const getClipThumbnailUrl = (clip) => {
   return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(p)}${ts}`;
 };
 
+const resolveClipStills = (clip) => {
+  if (!clip) return { lut1: null, log: null, lut2: null };
+  const stills = clip.still_paths || clip.preview_still_paths || {};
+  
+  let lut1 = stills.lut1;
+  let log = stills.log;
+  let lut2 = stills.lut2;
+
+  const isRawFile = (p) => p && typeof p === 'string' && (p.includes('_Log.') || p.includes('_RawThumb.') || p.includes('_raw.'));
+  const isLutFile = (p) => p && typeof p === 'string' && (p.includes('_LUT1.') || p.includes('_Thumb.'));
+
+  // Swap check if keys were inverted
+  if (isRawFile(lut1) && isLutFile(log)) {
+    const tmp = lut1;
+    lut1 = log;
+    log = tmp;
+  } else {
+    if (isRawFile(lut1) && !log) {
+      log = lut1;
+      lut1 = null;
+    }
+    if (isLutFile(log) && !lut1) {
+      lut1 = log;
+      log = null;
+    }
+  }
+
+  // Fallbacks:
+  if (!lut1) {
+    const cand = clip.proxy_still_path || clip.still_path || clip.preview_still_path;
+    if (cand && !isRawFile(cand)) {
+      lut1 = cand;
+    }
+  }
+  if (!log) {
+    const cand = clip.ingest_still_path || clip.log_still || clip.still_path;
+    if (cand && (isRawFile(cand) || !lut1)) {
+      log = cand;
+    }
+  }
+  if (!lut2) {
+    lut2 = clip.lut2_still;
+  }
+
+  return { lut1, log, lut2 };
+};
+
 // ─── Project Folder Tree Node Component ───
 function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDeleteFolder, onReindex, onRestoreQuarantine }) {
   // hooks MUST come before any conditional return (React Rules of Hooks)
@@ -2245,10 +2292,10 @@ function App() {
     const handleKeyDown = (e) => {
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
 
-      const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
-      const hasLut1 = !!(stills.lut1 || previewStillModalClip.proxy_still_path || previewStillModalClip.still_path || previewStillModalClip.preview_still_path);
-      const hasLog = !!(stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.log_still);
-      const hasLut2 = !!(stills.lut2 || previewStillModalClip.lut2_still);
+      const { lut1: lut1Src, log: logSrc, lut2: lut2Src } = resolveClipStills(previewStillModalClip);
+      const hasLut1 = !!lut1Src;
+      const hasLog = !!logSrc;
+      const hasLut2 = !!lut2Src;
       const availableKeys = [hasLut1 ? 'lut1' : null, hasLog ? 'log' : null, hasLut2 ? 'lut2' : null].filter(Boolean);
 
       const clipsList = clips || [];
@@ -3131,10 +3178,10 @@ function App() {
                 }
                 
                 if (targetClip) {
-                  const stills = targetClip.still_paths || targetClip.preview_still_paths || {};
-                  const hasLut1 = !!(stills.lut1 || targetClip.proxy_still_path || targetClip.still_path || targetClip.preview_still_path);
-                  const hasLog = !!(stills.log || targetClip.ingest_still_path || targetClip.log_still);
-                  const hasLut2 = !!(stills.lut2 || targetClip.lut2_still);
+                  const { lut1: hasLut1Src, log: hasLogSrc, lut2: hasLut2Src } = resolveClipStills(targetClip);
+                  const hasLut1 = !!hasLut1Src;
+                  const hasLog = !!hasLogSrc;
+                  const hasLut2 = !!hasLut2Src;
                   
                   if (hasLut1 && (hasLut2 || hasLog)) {
                     setPreviewStillSplitActive(true);
@@ -3175,10 +3222,7 @@ function App() {
   useEffect(() => {
     if (!deckLinkModalActive || !previewStillModalClip) return;
 
-    const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
-    const lut1Src = stills.lut1 || previewStillModalClip.proxy_still_path || previewStillModalClip.still_path || previewStillModalClip.preview_still_path;
-    const logSrc = stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.log_still;
-    const lut2Src = stills.lut2 || previewStillModalClip.lut2_still;
+    const { lut1: lut1Src, log: logSrc, lut2: lut2Src } = resolveClipStills(previewStillModalClip);
 
     const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
     const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));
@@ -3249,10 +3293,7 @@ function App() {
     } else {
       setDeckLinkModalLoading(true);
       try {
-        const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
-        const lut1Src = stills.lut1 || previewStillModalClip.proxy_still_path || previewStillModalClip.still_path || previewStillModalClip.preview_still_path;
-        const logSrc = stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.log_still;
-        const lut2Src = stills.lut2 || previewStillModalClip.lut2_still;
+        const { lut1: lut1Src, log: logSrc, lut2: lut2Src } = resolveClipStills(previewStillModalClip);
 
         const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
         const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));
@@ -8113,10 +8154,10 @@ function App() {
 
             {/* View Selector Buttons */}
             {(() => {
-              const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
-              const hasLut1 = !!(stills.lut1 || previewStillModalClip.proxy_still_path || previewStillModalClip.still_path || previewStillModalClip.preview_still_path);
-              const hasLog = !!(stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.log_still);
-              const hasLut2 = !!(stills.lut2 || previewStillModalClip.lut2_still);
+              const { lut1: lut1Src, log: logSrc, lut2: lut2Src } = resolveClipStills(previewStillModalClip);
+              const hasLut1 = !!lut1Src;
+              const hasLog = !!logSrc;
+              const hasLut2 = !!lut2Src;
               const availableKeys = [hasLut1 ? 'lut1' : null, hasLog ? 'log' : null, hasLut2 ? 'lut2' : null].filter(Boolean);
               const numStills = availableKeys.length;
 
@@ -8375,10 +8416,7 @@ function App() {
           }}
         >
           {(() => {
-            const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
-            const lut1Src = stills.lut1 || previewStillModalClip.proxy_still_path || previewStillModalClip.still_path || previewStillModalClip.preview_still_path;
-            const logSrc = stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.log_still;
-            const lut2Src = stills.lut2 || previewStillModalClip.lut2_still;
+            const { lut1: lut1Src, log: logSrc, lut2: lut2Src } = resolveClipStills(previewStillModalClip);
 
             const getImgUrl = (p) => p ? `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(p)}` : '';
 

@@ -2375,72 +2375,107 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
     for c in report_clips:
         c['stills'] = {}
         c['abs_stills'] = {}
-        stills_dict = {}
-        # 1. Base preview stills (if any)
-        if c.get("preview_still_paths") and isinstance(c["preview_still_paths"], dict):
-            stills_dict.update(c["preview_still_paths"])
-        # 2. Priority: Real post-transcode still_paths
-        if c.get("still_paths") and isinstance(c["still_paths"], dict):
-            stills_dict.update(c["still_paths"])
-            
-        for k in ['lut1', 'lut2', 'log']:
-            cand = stills_dict.get(k)
-            if not cand:
-                if k == 'lut1':
-                    cand = c.get("proxy_still_path") or c.get("still_path") or c.get("preview_still_path")
-                elif k == 'log':
-                    cand = c.get("ingest_still_path") or c.get("log_still")
-                elif k == 'lut2':
-                    cand = c.get("lut2_still")
-            if cand:
-                resolved = resolve_still(cand, project_dir=project_dir, card=c.get('card'), episode=c.get('episode'))
-                if resolved and os.path.exists(resolved):
-                    rel_p = os.path.relpath(resolved, os.path.dirname(output_path)).replace("\\", "/")
-                    c['stills'][k] = rel_p
-                    c['abs_stills'][k] = os.path.abspath(resolved)
-                    
-        # Fallback: if 'lut1' is still missing, try resolving proxy/still_path
-        if not c['stills'].get('lut1'):
-            for fallback_key in ['proxy_still_path', 'still_path', 'preview_still_path']:
-                if c.get(fallback_key):
-                    resolved = resolve_still(c[fallback_key], project_dir=project_dir, card=c.get('card'), episode=c.get('episode'))
-                    if resolved and os.path.exists(resolved):
-                        rel_p = os.path.relpath(resolved, os.path.dirname(output_path)).replace("\\", "/")
-                        c['stills']['lut1'] = rel_p
-                        c['abs_stills']['lut1'] = os.path.abspath(resolved)
-                        break
+        card = c.get('card', '')
+        scene = c.get('scene', '')
+        base = os.path.splitext(c.get('name', ''))[0]
 
-        # Fallback: if 'log' is still missing, try resolving ingest_still_path or raw thumbnail
-        if not c['stills'].get('log') and c.get('ingest_still_path'):
-            resolved = resolve_still(c['ingest_still_path'], project_dir=project_dir, card=c.get('card'), episode=c.get('episode'))
-            if resolved and os.path.exists(resolved):
-                rel_p = os.path.relpath(resolved, os.path.dirname(output_path)).replace("\\", "/")
-                c['stills']['log'] = rel_p
-                c['abs_stills']['log'] = os.path.abspath(resolved)
+        cand_dirs = [
+            os.path.join(project_dir, "stills", card, scene) if project_dir and card and scene else None,
+            os.path.join(project_dir, "stills", card) if project_dir and card else None,
+            os.path.join(project_dir, "stills", card, "_inbox") if project_dir and card else None,
+            os.path.join(project_dir, "stills") if project_dir else None
+        ]
+        valid_cand_dirs = list(filter(None, cand_dirs))
 
-        # Ensure log and lut1 are not pointing to the exact same file if a separate raw/log still exists
-        if c['stills'].get('log') and c['stills'].get('lut1') and c['abs_stills'].get('log') == c['abs_stills'].get('lut1'):
-            card = c.get('card', '')
-            scene = c.get('scene', '')
-            base = os.path.splitext(c.get('name', ''))[0]
-            cand_log_dirs = [
-                os.path.join(project_dir, "stills", card, scene) if project_dir and card and scene else None,
-                os.path.join(project_dir, "stills", card) if project_dir and card else None,
-                os.path.join(project_dir, "stills", card, "_inbox") if project_dir and card else None,
-                os.path.join(project_dir, "stills") if project_dir else None
-            ]
-            found_distinct_log = None
-            for d in filter(None, cand_log_dirs):
-                for fname in [f"{base}_Log.jpg", f"{base}_RawThumb.jpg", f"{base}_raw.jpg"]:
-                    p = os.path.join(d, fname)
-                    if os.path.exists(p) and os.path.abspath(p) != c['abs_stills']['lut1']:
-                        found_distinct_log = p
-                        break
-                if found_distinct_log:
+        # 1. Determine pure RAW Log still
+        log_cand = None
+        for d in valid_cand_dirs:
+            for fname in [f"{base}_Log.jpg", f"{base}_RawThumb.jpg", f"{base}_raw.jpg"]:
+                p = os.path.join(d, fname)
+                if os.path.exists(p):
+                    log_cand = p
                     break
-            if found_distinct_log:
-                c['stills']['log'] = os.path.relpath(found_distinct_log, os.path.dirname(output_path)).replace("\\", "/")
-                c['abs_stills']['log'] = os.path.abspath(found_distinct_log)
+            if log_cand:
+                break
+        if not log_cand:
+            for k_cand in [
+                (c.get("still_paths") or {}).get("log"),
+                (c.get("preview_still_paths") or {}).get("log"),
+                c.get("ingest_still_path"),
+                c.get("log_still")
+            ]:
+                if k_cand:
+                    resolved = resolve_still(k_cand, project_dir=project_dir, card=card, episode=c.get('episode'))
+                    if resolved and os.path.exists(resolved) and not any(resolved.endswith(x) for x in ["_LUT1.jpg", "_LUT2.jpg", "_Thumb.jpg"]):
+                        log_cand = resolved
+                        break
+
+        # 2. Determine LUT 1 / Graded still
+        lut1_cand = None
+        for d in valid_cand_dirs:
+            for fname in [f"{base}_LUT1.jpg", f"{base}_Thumb.jpg"]:
+                p = os.path.join(d, fname)
+                if os.path.exists(p):
+                    lut1_cand = p
+                    break
+            if lut1_cand:
+                break
+        if not lut1_cand:
+            for k_cand in [
+                (c.get("still_paths") or {}).get("lut1"),
+                (c.get("preview_still_paths") or {}).get("lut1"),
+                c.get("proxy_still_path"),
+                c.get("still_path"),
+                c.get("preview_still_path")
+            ]:
+                if k_cand:
+                    resolved = resolve_still(k_cand, project_dir=project_dir, card=card, episode=c.get('episode'))
+                    if resolved and os.path.exists(resolved) and not any(resolved.endswith(x) for x in ["_Log.jpg", "_RawThumb.jpg"]):
+                        lut1_cand = resolved
+                        break
+
+        # 3. Determine LUT 2 still
+        lut2_cand = None
+        for d in valid_cand_dirs:
+            p = os.path.join(d, f"{base}_LUT2.jpg")
+            if os.path.exists(p):
+                lut2_cand = p
+                break
+        if not lut2_cand:
+            for k_cand in [
+                (c.get("still_paths") or {}).get("lut2"),
+                (c.get("preview_still_paths") or {}).get("lut2"),
+                c.get("lut2_still")
+            ]:
+                if k_cand:
+                    resolved = resolve_still(k_cand, project_dir=project_dir, card=card, episode=c.get('episode'))
+                    if resolved and os.path.exists(resolved):
+                        lut2_cand = resolved
+                        break
+
+        # Check for swap if lut1 and log ended up inverted
+        if lut1_cand and log_cand and lut1_cand != log_cand:
+            lut1_is_raw = any(lut1_cand.endswith(x) for x in ["_Log.jpg", "_RawThumb.jpg", "_raw.jpg"])
+            log_is_lut = any(log_cand.endswith(x) for x in ["_LUT1.jpg", "_Thumb.jpg"])
+            if lut1_is_raw or log_is_lut:
+                lut1_cand, log_cand = log_cand, lut1_cand
+
+        # Fallback if only one still exists
+        if not lut1_cand and log_cand:
+            lut1_cand = log_cand
+        if not log_cand and lut1_cand:
+            log_cand = lut1_cand
+
+        # Assign to c['stills'] and c['abs_stills']
+        if lut1_cand and os.path.exists(lut1_cand):
+            c['stills']['lut1'] = os.path.relpath(lut1_cand, os.path.dirname(output_path)).replace("\\", "/")
+            c['abs_stills']['lut1'] = os.path.abspath(lut1_cand)
+        if log_cand and os.path.exists(log_cand):
+            c['stills']['log'] = os.path.relpath(log_cand, os.path.dirname(output_path)).replace("\\", "/")
+            c['abs_stills']['log'] = os.path.abspath(log_cand)
+        if lut2_cand and os.path.exists(lut2_cand):
+            c['stills']['lut2'] = os.path.relpath(lut2_cand, os.path.dirname(output_path)).replace("\\", "/")
+            c['abs_stills']['lut2'] = os.path.abspath(lut2_cand)
              
         if not c.get('lut1_name'):
             if c.get('lut_name'):
