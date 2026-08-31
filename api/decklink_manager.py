@@ -383,13 +383,21 @@ def get_engine_binary() -> str:
         return cand_dev
 
     native_dir = os.path.join(base_dir, "native", "decklink")
-    if os.path.exists(native_dir) and os.path.exists(os.path.join(native_dir, "Makefile")) and sys.platform != "win32":
-        try:
-            subprocess.run(["make", "-C", native_dir], capture_output=True, check=True)
-            if os.path.exists(cand_dev):
-                return cand_dev
-        except Exception as e:
-            logger.error(f"Failed to auto-compile decklink engine: {e}")
+    if os.path.exists(native_dir):
+        if sys.platform == "win32" and os.path.exists(os.path.join(native_dir, "compile_win.bat")):
+            try:
+                subprocess.run(["cmd.exe", "/c", "compile_win.bat"], cwd=native_dir, capture_output=True, check=True)
+                if os.path.exists(cand_dev):
+                    return cand_dev
+            except Exception as e:
+                logger.error(f"Failed to auto-compile Windows decklink engine: {e}")
+        elif sys.platform != "win32" and os.path.exists(os.path.join(native_dir, "Makefile")):
+            try:
+                subprocess.run(["make", "-C", native_dir], capture_output=True, check=True)
+                if os.path.exists(cand_dev):
+                    return cand_dev
+            except Exception as e:
+                logger.error(f"Failed to auto-compile decklink engine: {e}")
 
     return ENGINE_BIN
 
@@ -525,7 +533,7 @@ def _render_and_send_still_to_socket(still_path: str = None, left_path: str = No
     Zero subprocess, zero FFmpeg start overhead, 100% instan (< 4ms) dan ZERO kedip!
     """
     sock_path = "/tmp/loaderflow_decklink.sock"
-    if not os.path.exists(sock_path):
+    if sys.platform != "win32" and not os.path.exists(sock_path):
         return False
 
     try:
@@ -564,11 +572,18 @@ def _render_and_send_still_to_socket(still_path: str = None, left_path: str = No
 
         _stop_ffmpeg_only()
 
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(1.0)
-        s.connect(sock_path)
-        s.sendall(raw_bytes)
-        s.close()
+        if sys.platform == "win32":
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(1.0)
+            s.connect(("127.0.0.1", 9098))
+            s.sendall(raw_bytes)
+            s.close()
+        else:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(1.0)
+            s.connect(sock_path)
+            s.sendall(raw_bytes)
+            s.close()
         return True
     except Exception as e:
         logger.debug(f"[DeckLink] Direct socket raw still error: {e}")
