@@ -677,19 +677,32 @@ def main():
         )
     ]
     
-    # Clear pywebview WebKit cache to force fresh JS load after rebuilds
+    # Clear pywebview cache to force fresh JS load after rebuilds
     import shutil
-    pywebview_cache = os.path.expanduser("~/Library/Caches/pywebview")
-    if os.path.exists(pywebview_cache) and not getattr(sys, 'frozen', False):
+    is_dev = not getattr(sys, 'frozen', False)
+    
+    # macOS cache
+    pywebview_cache_mac = os.path.expanduser("~/Library/Caches/pywebview")
+    if os.path.exists(pywebview_cache_mac) and is_dev:
         try:
-            shutil.rmtree(pywebview_cache)
+            shutil.rmtree(pywebview_cache_mac)
         except Exception:
-            pass  # Non-critical, proceed anyway
+            pass
+
+    # Windows cache
+    if sys.platform == "win32" and is_dev:
+        for appdata_var in ["APPDATA", "LOCALAPPDATA"]:
+            p = os.path.join(os.environ.get(appdata_var, ""), "pywebview")
+            if os.path.exists(p):
+                try:
+                    shutil.rmtree(p)
+                except Exception:
+                    pass
     
     try:
         # On macOS, pywebview must run in the main thread
         # Set window icon dynamically for Windows/Linux only, and only if it exists
-        start_kwargs = {'debug': False, 'private_mode': False}
+        start_kwargs = {'debug': is_dev, 'private_mode': False}
         if sys.platform.startswith("darwin"):
             start_kwargs['menu'] = menu_items
         else:
