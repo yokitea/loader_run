@@ -672,21 +672,121 @@ export default function LiveFeedTab({
   };
 
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0, overflow: 'hidden', background: '#090b0e', color: '#f3f4f6' }}>
+    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0, overflow: 'hidden', background: '#080a0e', color: '#f3f4f6', userSelect: 'none' }}>
       
-      {/* ─── Top Control Bar: Hardware I/O & Slate Metadata ─── */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.6rem 1.5rem', background: '#11151c', borderBottom: '1px solid rgba(255,255,255,0.08)', gap: '1rem', flexWrap: 'wrap' }}>
+      {/* ─── Top Control Bar: Header matching QuickCDLModal ─── */}
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        padding: '0 1rem',
+        height: '46px',
+        background: '#0e1218',
+        borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+        gap: '0.75rem',
+        flexShrink: 0,
+        zIndex: 10
+      }}>
         
-        {/* Left: Device Selection */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.8rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <Tv size={16} color="var(--accent)" />
-            <span style={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.5px', color: '#9ca3af' }}>SDI IN:</span>
-            <select 
-              value={inputDevice} 
+        {/* Left: Badge & Live Indicator */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+          <div style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '5px',
+            height: '26px',
+            padding: '0 8px',
+            borderRadius: '4px',
+            background: 'rgba(232, 106, 37, 0.12)',
+            border: '1px solid rgba(232, 106, 37, 0.3)',
+            color: '#f97316',
+            fontSize: '0.7rem',
+            fontWeight: 700,
+            letterSpacing: '0.4px'
+          }}>
+            <span>🎨</span>
+            <span>LIVE COLOR INSPECTOR</span>
+          </div>
+        </div>
+
+        {/* Center: View Switcher Tabs (Segmented Monitor Controller) */}
+        <div style={{
+          display: 'inline-flex',
+          background: '#07090c',
+          padding: '2px',
+          borderRadius: '6px',
+          border: '1px solid rgba(255, 255, 255, 0.1)',
+          gap: '2px',
+          alignItems: 'center',
+          height: '28px'
+        }}>
+          {[
+            { id: 'lut1', label: 'LUT 1', key: '1' },
+            { id: 'log', label: 'LOG', key: '2' },
+            { id: 'false_color', label: 'FALSE COLOR', key: '3' },
+            { id: 'zebra', label: 'ZEBRA', key: '4' },
+            { id: 'blue_only', label: 'BLUE ONLY', key: '5' },
+            { id: 'mono', label: 'MONO', key: '6' }
+          ].map(tab => {
+            const isActive = viewMode === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setViewMode(tab.id)}
+                style={{
+                  height: '24px',
+                  padding: '0 8px',
+                  fontSize: '0.7rem',
+                  fontWeight: isActive ? 700 : 500,
+                  borderRadius: '4px',
+                  border: 'none',
+                  cursor: 'pointer',
+                  background: isActive ? 'rgba(255, 255, 255, 0.12)' : 'transparent',
+                  color: isActive ? '#ffffff' : '#64748b',
+                  boxShadow: isActive ? '0 1px 2px rgba(0, 0, 0, 0.4)' : 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '3px',
+                  transition: 'all 0.12s ease'
+                }}
+              >
+                <span>{tab.label}</span>
+                <span style={{ fontSize: '0.6rem', opacity: isActive ? 0.8 : 0.4 }}>[{tab.key}]</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Right: SDI IN / OUT, External Monitor & Start Live */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          
+          {/* SDI IN */}
+          <div style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            height: '28px',
+            gap: '4px',
+            background: '#07090c',
+            padding: '2px 6px',
+            borderRadius: '6px',
+            border: '1px solid rgba(255, 255, 255, 0.08)'
+          }}>
+            <span style={{ fontSize: '0.65rem', fontWeight: 700, color: '#94a3b8' }}>IN:</span>
+            <select
+              value={inputDevice}
               onChange={e => setInputDevice(Number(e.target.value))}
               disabled={isLiveActive}
-              style={{ background: '#1a202c', color: '#f3f4f6', border: '1px solid #374151', borderRadius: '4px', padding: '3px 8px', fontSize: '0.75rem', fontWeight: 600 }}
+              style={{
+                height: '22px',
+                fontSize: '0.68rem',
+                padding: '0 6px',
+                background: '#14171d',
+                color: '#cbd5e1',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
+                borderRadius: '3px',
+                cursor: isLiveActive ? 'not-allowed' : 'pointer'
+              }}
+              title="Select Input Video Source (Webcam Dummy or DeckLink SDI In)"
             >
               {devices.filter(d => d.can_input).length > 0 ? (
                 devices.filter(d => d.can_input).map(d => (
@@ -700,131 +800,179 @@ export default function LiveFeedTab({
             </select>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <span style={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.5px', color: '#9ca3af' }}>MODE:</span>
-            <select 
-              value={displayMode} 
+          {/* SDI OUT & MODE */}
+          <div style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            height: '28px',
+            gap: '4px',
+            background: '#07090c',
+            padding: '2px 6px',
+            borderRadius: '6px',
+            border: outputDevice >= 0 ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid rgba(255, 255, 255, 0.08)'
+          }}>
+            <span style={{ fontSize: '0.65rem', fontWeight: 700, color: outputDevice >= 0 ? '#22c55e' : '#94a3b8' }}>OUT:</span>
+            <select
+              value={outputDevice}
+              onChange={e => setOutputDevice(Number(e.target.value))}
+              disabled={isLiveActive}
+              style={{
+                height: '22px',
+                fontSize: '0.68rem',
+                padding: '0 6px',
+                background: '#14171d',
+                color: '#cbd5e1',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
+                borderRadius: '3px',
+                cursor: isLiveActive ? 'not-allowed' : 'pointer'
+              }}
+              title="Select Blackmagic DeckLink SDI Out Port"
+            >
+              <option value={-1}>Preview Only (No SDI)</option>
+              {devices.filter(d => d.can_output).map(d => (
+                <option key={d.index} value={d.index}>DeckLink #{d.index}: {d.name}</option>
+              ))}
+            </select>
+
+            <select
+              value={displayMode}
               onChange={e => setDisplayMode(e.target.value)}
               disabled={isLiveActive}
-              style={{ background: '#1a202c', color: '#f3f4f6', border: '1px solid #374151', borderRadius: '4px', padding: '3px 8px', fontSize: '0.75rem', fontWeight: 600 }}
+              style={{
+                height: '22px',
+                fontSize: '0.68rem',
+                padding: '0 6px',
+                background: '#14171d',
+                color: '#cbd5e1',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
+                borderRadius: '3px',
+                cursor: isLiveActive ? 'not-allowed' : 'pointer'
+              }}
+              title="Select SDI Broadcast Resolution & Framerate"
             >
               <option value="1080p2398">1080p 23.98</option>
               <option value="1080p24">1080p 24</option>
               <option value="1080p25">1080p 25</option>
               <option value="1080p2997">1080p 29.97</option>
+              <option value="1080p30">1080p 30</option>
               <option value="1080p50">1080p 50</option>
-              <option value="1080p5994">1080p 59.94</option>
               <option value="1080p60">1080p 60</option>
             </select>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <span style={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.5px', color: '#9ca3af' }}>SDI OUT:</span>
-            <select 
-              value={outputDevice} 
-              onChange={e => setOutputDevice(Number(e.target.value))}
-              disabled={isLiveActive}
-              style={{ background: '#1a202c', color: '#f3f4f6', border: '1px solid #374151', borderRadius: '4px', padding: '3px 8px', fontSize: '0.75rem', fontWeight: 600 }}
-            >
-              <option value={-1}>Monitor Preview Only (No SDI Out)</option>
-              {devices.filter(d => d.can_output).map(d => (
-                <option key={d.index} value={d.index}>DeckLink #{d.index}: {d.name} (Graded)</option>
-              ))}
-            </select>
-          </div>
+          {/* EXTERNAL MONITOR */}
+          <button
+            onClick={handleToggleExtBroadcast}
+            style={{
+              height: '28px',
+              padding: '0 10px',
+              fontSize: '0.7rem',
+              fontWeight: 700,
+              borderRadius: '6px',
+              border: isExtBroadcastOpen ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.1)',
+              background: isExtBroadcastOpen ? 'rgba(56, 189, 248, 0.15)' : '#07090c',
+              color: isExtBroadcastOpen ? '#38bdf8' : '#94a3b8',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              transition: 'all 0.12s'
+            }}
+            title="Open Clean Fullscreen Live Feed on Secondary Computer Display (HDMI/DisplayPort)"
+          >
+            <Monitor size={13} />
+            <span>{isExtBroadcastOpen ? 'EXT ACTIVE' : 'EXTERNAL MONITOR'}</span>
+          </button>
+
+          {/* START / STOP LIVE FEED */}
+          <button
+            onClick={handleToggleLiveFeed}
+            style={{
+              height: '28px',
+              padding: '0 12px',
+              fontSize: '0.72rem',
+              fontWeight: 800,
+              borderRadius: '6px',
+              border: 'none',
+              cursor: 'pointer',
+              background: isLiveActive ? '#ef4444' : '#22c55e',
+              color: '#ffffff',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              boxShadow: isLiveActive ? '0 0 10px rgba(239, 68, 68, 0.4)' : '0 0 10px rgba(34, 197, 94, 0.3)',
+              transition: 'all 0.15s'
+            }}
+          >
+            {isLiveActive ? <Square size={12} fill="#fff" /> : <Play size={12} fill="#fff" />}
+            <span>{isLiveActive ? 'STOP LIVE FEED' : 'START LIVE FEED'}</span>
+          </button>
+
         </div>
 
-        {/* Center: Slate & Camera Tags */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: 'rgba(0,0,0,0.3)', padding: '3px 10px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.06)' }}>
-          <span style={{ fontSize: '0.7rem', color: '#fb923c', fontWeight: 800 }}>SLATE:</span>
+      </div>
+
+      {/* ─── Slate Sub-Toolbar ─── */}
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        padding: '0 1.25rem',
+        height: '32px',
+        background: '#0a0d12',
+        borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+        flexShrink: 0
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <span style={{ fontSize: '0.65rem', fontWeight: 800, color: 'var(--accent)', letterSpacing: '0.5px' }}>SLATE:</span>
           
           <input 
             type="text" 
             value={cameraLabel} 
             onChange={e => setCameraLabel(e.target.value)}
             placeholder="CAM A"
-            style={{ width: '60px', background: '#1a202c', border: '1px solid #374151', color: '#f3f4f6', padding: '2px 6px', fontSize: '0.75rem', fontWeight: 700, borderRadius: '3px', textAlign: 'center' }}
+            style={{ width: '60px', height: '20px', background: '#14171d', border: '1px solid rgba(255,255,255,0.1)', color: '#fff', padding: '0 4px', fontSize: '0.7rem', fontWeight: 700, borderRadius: '3px', textAlign: 'center' }}
           />
 
-          <span style={{ fontSize: '0.7rem', color: '#9ca3af' }}>SC</span>
+          <span style={{ fontSize: '0.65rem', color: '#64748b' }}>SC</span>
           <input 
             type="text" 
             value={scene} 
             onChange={e => setScene(e.target.value)}
-            style={{ width: '40px', background: '#1a202c', border: '1px solid #374151', color: '#f3f4f6', padding: '2px 6px', fontSize: '0.75rem', fontWeight: 700, borderRadius: '3px', textAlign: 'center' }}
+            style={{ width: '40px', height: '20px', background: '#14171d', border: '1px solid rgba(255,255,255,0.1)', color: '#fff', padding: '0 4px', fontSize: '0.7rem', fontWeight: 700, borderRadius: '3px', textAlign: 'center' }}
           />
 
-          <span style={{ fontSize: '0.7rem', color: '#9ca3af' }}>SH</span>
+          <span style={{ fontSize: '0.65rem', color: '#64748b' }}>SH</span>
           <input 
             type="text" 
             value={shot} 
             onChange={e => setShot(e.target.value)}
-            style={{ width: '40px', background: '#1a202c', border: '1px solid #374151', color: '#f3f4f6', padding: '2px 6px', fontSize: '0.75rem', fontWeight: 700, borderRadius: '3px', textAlign: 'center' }}
+            style={{ width: '40px', height: '20px', background: '#14171d', border: '1px solid rgba(255,255,255,0.1)', color: '#fff', padding: '0 4px', fontSize: '0.7rem', fontWeight: 700, borderRadius: '3px', textAlign: 'center' }}
           />
 
-          <span style={{ fontSize: '0.7rem', color: '#9ca3af' }}>TK</span>
+          <span style={{ fontSize: '0.65rem', color: '#64748b' }}>TK</span>
           <input 
             type="text" 
             value={take} 
             onChange={e => setTake(e.target.value)}
-            style={{ width: '40px', background: '#1a202c', border: '1px solid #374151', color: '#f3f4f6', padding: '2px 6px', fontSize: '0.75rem', fontWeight: 700, borderRadius: '3px', textAlign: 'center' }}
+            style={{ width: '40px', height: '20px', background: '#14171d', border: '1px solid rgba(255,255,255,0.1)', color: '#fff', padding: '0 4px', fontSize: '0.7rem', fontWeight: 700, borderRadius: '3px', textAlign: 'center' }}
           />
         </div>
 
-        {/* Right: Master Live Toggle & Broadcast Output Buttons */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-          <button
-            onClick={handleToggleExtBroadcast}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.4rem',
-              padding: '5px 12px',
-              borderRadius: '5px',
-              fontWeight: 700,
-              fontSize: '0.75rem',
-              cursor: 'pointer',
-              background: isExtBroadcastOpen ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255,255,255,0.06)',
-              color: isExtBroadcastOpen ? '#38bdf8' : '#9ca3af',
-              border: isExtBroadcastOpen ? '1px solid #38bdf8' : '1px solid rgba(255,255,255,0.1)'
-            }}
-            title="Open Clean Fullscreen Live Feed on Secondary Computer Display (HDMI/DisplayPort)"
-          >
-            <Monitor size={14} />
-            {isExtBroadcastOpen ? 'EXT MONITOR ACTIVE' : 'EXTERNAL MONITOR'}
-          </button>
-
-          <button 
-            onClick={handleToggleLiveFeed}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.4rem',
-              padding: '5px 14px',
-              borderRadius: '5px',
-              fontWeight: 800,
-              fontSize: '0.8rem',
-              cursor: 'pointer',
-              background: isLiveActive ? '#ef4444' : '#22c55e',
-              color: '#ffffff',
-              border: 'none',
-              boxShadow: isLiveActive ? '0 0 12px rgba(239, 68, 68, 0.4)' : '0 0 12px rgba(34, 197, 94, 0.3)'
-            }}
-          >
-            {isLiveActive ? <Square size={14} fill="#fff" /> : <Play size={14} fill="#fff" />}
-            {isLiveActive ? 'STOP LIVE FEED' : 'START LIVE FEED'}
-          </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <span style={{ fontSize: '0.68rem', fontFamily: 'monospace', color: isLiveActive ? '#22c55e' : '#64748b' }}>
+            {isLiveActive ? `● LIVE [${displayMode}]` : '○ STANDBY'}
+          </span>
         </div>
-
       </div>
 
       {/* ─── Main Workspace Area: Preview Canvas + Color Inspector ─── */}
       <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
         
         {/* Left / Center: Live Viewport Canvas */}
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '1rem', background: '#0b0e14', position: 'relative' }}>
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '0.75rem', background: '#080a0e', position: 'relative', minWidth: 0 }}>
           
-          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative', background: '#000', borderRadius: '6px', overflow: 'hidden', border: '1px solid #1f2937' }}>
+          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative', background: '#000', borderRadius: '6px', overflow: 'hidden', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
             <canvas 
               ref={previewCanvasRef} 
               width={960} 
@@ -840,91 +988,33 @@ export default function LiveFeedTab({
             />
           </div>
 
-          {/* Quick Action Bar Under Video */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.75rem', padding: '0.4rem 0.6rem', background: '#11151c', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.06)' }}>
-            
-            {/* Assists Selector */}
-            <div style={{ display: 'flex', gap: '4px' }}>
-              {[
-                { id: 'lut1', label: 'Graded Look' },
-                { id: 'log', label: 'Raw Log' },
-                { id: 'false_color', label: '15-Zone False Color' },
-                { id: 'zebra', label: 'Zebra Assist' },
-                { id: 'mono', label: 'Monochrome' }
-              ].map(tab => (
-                <button
-                  key={tab.id}
-                  onClick={() => setViewMode(tab.id)}
-                  style={{
-                    padding: '3px 8px',
-                    fontSize: '0.7rem',
-                    fontWeight: 700,
-                    borderRadius: '4px',
-                    border: 'none',
-                    cursor: 'pointer',
-                    background: viewMode === tab.id ? 'var(--accent)' : 'rgba(255,255,255,0.05)',
-                    color: viewMode === tab.id ? '#000' : '#9ca3af'
-                  }}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Big Action: Grab Still & Save Look */}
-            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-              <button 
-                onClick={handleGrabStill}
-                disabled={isGrabbingStill}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.4rem',
-                  padding: '5px 16px',
-                  borderRadius: '5px',
-                  fontWeight: 800,
-                  fontSize: '0.8rem',
-                  cursor: isGrabbingStill ? 'not-allowed' : 'pointer',
-                  background: 'var(--accent)',
-                  color: '#000',
-                  border: 'none',
-                  boxShadow: '0 0 10px rgba(232, 106, 37, 0.4)'
-                }}
-              >
-                <Camera size={15} />
-                {isGrabbingStill ? 'CAPTURING...' : '📸 GRAB STILL & SAVE LOOK'}
-              </button>
-            </div>
-
-          </div>
-
         </div>
 
-        {/* Right Panel: Live Color Grading Suite ─── */}
-        <div style={{ width: '380px', display: 'flex', flexDirection: 'column', background: '#11151c', borderLeft: '1px solid rgba(255,255,255,0.08)', overflowY: 'auto' }}>
+        {/* Right Panel: Live Color Grading Suite (Matching QuickCDLModal) ─── */}
+        <div style={{ width: '360px', display: 'flex', flexDirection: 'column', background: '#0c0f14', borderLeft: '1px solid rgba(255, 255, 255, 0.08)', overflowY: 'auto', flexShrink: 0 }}>
           
-          <div style={{ padding: '0.75rem 1rem', borderBottom: '1px solid rgba(255,255,255,0.08)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ padding: '0.65rem 1rem', borderBottom: '1px solid rgba(255, 255, 255, 0.08)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#0e1218' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <Sliders size={16} color="var(--accent)" />
-              <span style={{ fontWeight: 800, fontSize: '0.8rem', letterSpacing: '0.5px' }}>LIVE LOOK & CDL ENGINE</span>
+              <Sliders size={14} color="var(--accent)" />
+              <span style={{ fontWeight: 800, fontSize: '0.75rem', letterSpacing: '0.5px' }}>LIVE LOOK & CDL ENGINE</span>
             </div>
             <button 
               onClick={handleResetGrade}
-              style={{ background: 'transparent', border: 'none', color: '#9ca3af', fontSize: '0.7rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '3px' }}
+              style={{ background: 'transparent', border: 'none', color: '#94a3b8', fontSize: '0.68rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '3px' }}
             >
-              <RefreshCw size={11} /> Reset
+              <RefreshCw size={10} /> Reset
             </button>
           </div>
 
-          <div style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          <div style={{ padding: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
             
             {/* 1. Camera CST Selector */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#9ca3af' }}>CAMERA LOG COLORSPACE (CST)</label>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+              <label style={{ fontSize: '0.68rem', fontWeight: 700, color: '#94a3b8' }}>CAMERA LOG COLORSPACE (CST)</label>
               <select 
                 value={logFormat} 
                 onChange={e => setLogFormat(e.target.value)}
-                style={{ background: '#1a202c', color: '#f3f4f6', border: '1px solid #374151', borderRadius: '4px', padding: '4px 8px', fontSize: '0.75rem', fontWeight: 600 }}
+                style={{ background: '#14171d', color: '#cbd5e1', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '4px', padding: '3px 8px', fontSize: '0.72rem', fontWeight: 600 }}
               >
                 <option value="arri_logc4">ARRI ALEXA 35 (LogC4)</option>
                 <option value="arri_logc3">ARRI ALEXA Mini / LF (LogC3)</option>
@@ -937,15 +1027,15 @@ export default function LiveFeedTab({
             </div>
 
             {/* 2. 3D LUT Look (.cube) */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#9ca3af' }}>3D LUT LOOK (.CUBE)</label>
-                <button onClick={fetchLuts} style={{ background: 'transparent', border: 'none', color: '#9ca3af', fontSize: '0.65rem', cursor: 'pointer' }}>🔄 Rescan</button>
+                <label style={{ fontSize: '0.68rem', fontWeight: 700, color: '#94a3b8' }}>3D LUT LOOK (.CUBE)</label>
+                <button onClick={fetchLuts} style={{ background: 'transparent', border: 'none', color: '#94a3b8', fontSize: '0.62rem', cursor: 'pointer' }}>🔄 Rescan</button>
               </div>
               <select 
                 value={customLut} 
                 onChange={e => setCustomLut(e.target.value)}
-                style={{ background: '#1a202c', color: '#f3f4f6', border: '1px solid #374151', borderRadius: '4px', padding: '4px 8px', fontSize: '0.75rem', fontWeight: 600 }}
+                style={{ background: '#14171d', color: '#cbd5e1', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '4px', padding: '3px 8px', fontSize: '0.72rem', fontWeight: 600 }}
               >
                 <option value="">Clean Rec.709 Baseline (No Artistic LUT)</option>
                 {lutsList.map((lut, idx) => (
@@ -954,7 +1044,7 @@ export default function LiveFeedTab({
               </select>
               {customLut && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '2px' }}>
-                  <span style={{ fontSize: '0.65rem', color: '#9ca3af', width: '50px' }}>Mix: {(customLutMix * 100).toFixed(0)}%</span>
+                  <span style={{ fontSize: '0.62rem', color: '#94a3b8', width: '45px' }}>Mix: {(customLutMix * 100).toFixed(0)}%</span>
                   <input 
                     type="range" min="0" max="1" step="0.05" 
                     value={customLutMix} 
@@ -966,10 +1056,10 @@ export default function LiveFeedTab({
             </div>
 
             {/* 3. Exposure & Contrast */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', background: 'rgba(0,0,0,0.2)', padding: '8px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.04)' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', background: 'rgba(0,0,0,0.3)', padding: '6px 8px', borderRadius: '5px', border: '1px solid rgba(255,255,255,0.04)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#fb923c' }}>Exposure (EV Stops)</span>
-                <span style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{exposure > 0 ? `+${exposure.toFixed(2)}` : exposure.toFixed(2)} EV</span>
+                <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#fb923c' }}>Exposure (EV Stops)</span>
+                <span style={{ fontSize: '0.68rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{exposure > 0 ? `+${exposure.toFixed(2)}` : exposure.toFixed(2)} EV</span>
               </div>
               <input 
                 type="range" min="-4" max="4" step="0.05" 
@@ -977,9 +1067,9 @@ export default function LiveFeedTab({
                 onChange={e => setExposure(parseFloat(e.target.value))}
               />
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
-                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#9ca3af' }}>Contrast</span>
-                <span style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{contrast.toFixed(2)}</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '3px' }}>
+                <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#94a3b8' }}>Contrast</span>
+                <span style={{ fontSize: '0.68rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{contrast.toFixed(2)}</span>
               </div>
               <input 
                 type="range" min="0.5" max="2.0" step="0.02" 
@@ -987,82 +1077,83 @@ export default function LiveFeedTab({
                 onChange={e => setContrast(parseFloat(e.target.value))}
               />
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
-                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#9ca3af' }}>Saturation</span>
-                <span style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{saturation.toFixed(2)}</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '3px' }}>
+                <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#94a3b8' }}>Saturation</span>
+                <span style={{ fontSize: '0.68rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{saturation.toFixed(2)}</span>
               </div>
               <input 
-                type="range" min="0" max="2.0" step="0.05" 
+                type="range" min="0.0" max="2.0" step="0.02" 
                 value={saturation} 
                 onChange={e => setSaturation(parseFloat(e.target.value))}
               />
             </div>
 
-            {/* 4. White Balance (Temp & Tint) */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', background: 'rgba(0,0,0,0.2)', padding: '8px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.04)' }}>
+            {/* 4. White Balance: Temp & Tint */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', background: 'rgba(0,0,0,0.3)', padding: '6px 8px', borderRadius: '5px', border: '1px solid rgba(255,255,255,0.04)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#38bdf8' }}>Temperature</span>
-                <span style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{temperature.toFixed(2)}</span>
+                <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#94a3b8' }}>Temperature</span>
+                <span style={{ fontSize: '0.68rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{temperature > 0 ? `+${temperature.toFixed(2)}` : temperature.toFixed(2)}</span>
               </div>
               <input 
-                type="range" min="-1" max="1" step="0.02" 
+                type="range" min="-1.0" max="1.0" step="0.02" 
                 value={temperature} 
                 onChange={e => setTemperature(parseFloat(e.target.value))}
               />
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
-                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#ec4899' }}>Tint</span>
-                <span style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{tint.toFixed(2)}</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '3px' }}>
+                <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#94a3b8' }}>Tint</span>
+                <span style={{ fontSize: '0.68rem', fontFamily: 'monospace', color: '#f3f4f6' }}>{tint > 0 ? `+${tint.toFixed(2)}` : tint.toFixed(2)}</span>
               </div>
               <input 
-                type="range" min="-1" max="1" step="0.02" 
+                type="range" min="-1.0" max="1.0" step="0.02" 
                 value={tint} 
                 onChange={e => setTint(parseFloat(e.target.value))}
               />
             </div>
 
-            {/* 5. ASC CDL SOP Sliders */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', background: 'rgba(0,0,0,0.2)', padding: '8px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.04)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#a855f7' }}>ASC CDL (SOP)</span>
-                <div style={{ display: 'flex', gap: '2px', background: 'rgba(0,0,0,0.3)', padding: '2px', borderRadius: '4px' }}>
+            {/* 5. ASC CDL (Slope, Offset, Power) */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', background: 'rgba(0,0,0,0.3)', padding: '6px 8px', borderRadius: '5px', border: '1px solid rgba(255,255,255,0.04)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
+                <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#fb923c' }}>ASC CDL (SOP)</span>
+                <div style={{ display: 'flex', gap: '2px' }}>
                   {['slope', 'offset', 'power'].map(m => (
                     <button
                       key={m}
                       onClick={() => setCdlSubMode(m)}
                       style={{
-                        padding: '2px 6px',
-                        fontSize: '0.65rem',
+                        padding: '1px 5px',
+                        fontSize: '0.6rem',
                         fontWeight: 700,
+                        textTransform: 'uppercase',
                         borderRadius: '3px',
                         border: 'none',
                         cursor: 'pointer',
-                        background: cdlSubMode === m ? '#a855f7' : 'transparent',
-                        color: cdlSubMode === m ? '#fff' : '#9ca3af'
+                        background: cdlSubMode === m ? 'var(--accent)' : 'rgba(255,255,255,0.08)',
+                        color: cdlSubMode === m ? '#000' : '#94a3b8'
                       }}
                     >
-                      {m.toUpperCase()}
+                      {m}
                     </button>
                   ))}
                 </div>
               </div>
-              
+
               {cdlSubMode === 'slope' && (
                 <>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#ef4444' }}>Slope R:</span>
+                    <span style={{ fontSize: '0.65rem', width: '45px', color: '#ef4444' }}>Slope R:</span>
                     <input type="range" min="0" max="2" step="0.02" value={slopeR} onChange={e => setSlopeR(parseFloat(e.target.value))} style={{ flex: 1 }} />
-                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{slopeR.toFixed(2)}</span>
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '28px' }}>{slopeR.toFixed(2)}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#22c55e' }}>Slope G:</span>
+                    <span style={{ fontSize: '0.65rem', width: '45px', color: '#22c55e' }}>Slope G:</span>
                     <input type="range" min="0" max="2" step="0.02" value={slopeG} onChange={e => setSlopeG(parseFloat(e.target.value))} style={{ flex: 1 }} />
-                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{slopeG.toFixed(2)}</span>
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '28px' }}>{slopeG.toFixed(2)}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#3b82f6' }}>Slope B:</span>
+                    <span style={{ fontSize: '0.65rem', width: '45px', color: '#3b82f6' }}>Slope B:</span>
                     <input type="range" min="0" max="2" step="0.02" value={slopeB} onChange={e => setSlopeB(parseFloat(e.target.value))} style={{ flex: 1 }} />
-                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{slopeB.toFixed(2)}</span>
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '28px' }}>{slopeB.toFixed(2)}</span>
                   </div>
                 </>
               )}
@@ -1070,19 +1161,19 @@ export default function LiveFeedTab({
               {cdlSubMode === 'offset' && (
                 <>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#ef4444' }}>Offset R:</span>
+                    <span style={{ fontSize: '0.65rem', width: '45px', color: '#ef4444' }}>Offset R:</span>
                     <input type="range" min="-0.5" max="0.5" step="0.01" value={offsetR} onChange={e => setOffsetR(parseFloat(e.target.value))} style={{ flex: 1 }} />
-                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{offsetR > 0 ? `+${offsetR.toFixed(2)}` : offsetR.toFixed(2)}</span>
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '28px' }}>{offsetR > 0 ? `+${offsetR.toFixed(2)}` : offsetR.toFixed(2)}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#22c55e' }}>Offset G:</span>
+                    <span style={{ fontSize: '0.65rem', width: '45px', color: '#22c55e' }}>Offset G:</span>
                     <input type="range" min="-0.5" max="0.5" step="0.01" value={offsetG} onChange={e => setOffsetG(parseFloat(e.target.value))} style={{ flex: 1 }} />
-                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{offsetG > 0 ? `+${offsetG.toFixed(2)}` : offsetG.toFixed(2)}</span>
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '28px' }}>{offsetG > 0 ? `+${offsetG.toFixed(2)}` : offsetG.toFixed(2)}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#3b82f6' }}>Offset B:</span>
+                    <span style={{ fontSize: '0.65rem', width: '45px', color: '#3b82f6' }}>Offset B:</span>
                     <input type="range" min="-0.5" max="0.5" step="0.01" value={offsetB} onChange={e => setOffsetB(parseFloat(e.target.value))} style={{ flex: 1 }} />
-                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{offsetB > 0 ? `+${offsetB.toFixed(2)}` : offsetB.toFixed(2)}</span>
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '28px' }}>{offsetB > 0 ? `+${offsetB.toFixed(2)}` : offsetB.toFixed(2)}</span>
                   </div>
                 </>
               )}
@@ -1090,19 +1181,19 @@ export default function LiveFeedTab({
               {cdlSubMode === 'power' && (
                 <>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#ef4444' }}>Power R:</span>
+                    <span style={{ fontSize: '0.65rem', width: '45px', color: '#ef4444' }}>Power R:</span>
                     <input type="range" min="0.2" max="2.0" step="0.02" value={powerR} onChange={e => setPowerR(parseFloat(e.target.value))} style={{ flex: 1 }} />
-                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{powerR.toFixed(2)}</span>
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '28px' }}>{powerR.toFixed(2)}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#22c55e' }}>Power G:</span>
+                    <span style={{ fontSize: '0.65rem', width: '45px', color: '#22c55e' }}>Power G:</span>
                     <input type="range" min="0.2" max="2.0" step="0.02" value={powerG} onChange={e => setPowerG(parseFloat(e.target.value))} style={{ flex: 1 }} />
-                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{powerG.toFixed(2)}</span>
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '28px' }}>{powerG.toFixed(2)}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <span style={{ fontSize: '0.65rem', width: '50px', color: '#3b82f6' }}>Power B:</span>
+                    <span style={{ fontSize: '0.65rem', width: '45px', color: '#3b82f6' }}>Power B:</span>
                     <input type="range" min="0.2" max="2.0" step="0.02" value={powerB} onChange={e => setPowerB(parseFloat(e.target.value))} style={{ flex: 1 }} />
-                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '30px' }}>{powerB.toFixed(2)}</span>
+                    <span style={{ fontSize: '0.65rem', fontFamily: 'monospace', width: '28px' }}>{powerB.toFixed(2)}</span>
                   </div>
                 </>
               )}
@@ -1114,21 +1205,68 @@ export default function LiveFeedTab({
 
       </div>
 
-      {/* ─── Bottom Panel: Session Look Bank Gallery ─── */}
-      <div style={{ height: '140px', background: '#0e1218', borderTop: '1px solid rgba(255,255,255,0.08)', display: 'flex', flexDirection: 'column' }}>
+      {/* ─── Bottom Panel: Grab Still & Session Look Bank ─── */}
+      <div style={{
+        height: '110px',
+        background: '#0a0d12',
+        borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+        display: 'flex',
+        flexDirection: 'column',
+        flexShrink: 0
+      }}>
         
-        <div style={{ padding: '0.4rem 1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#11151c', borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
+        <div style={{
+          padding: '0.3rem 1rem',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          background: '#0e1218',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.04)'
+        }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <Layers size={14} color="var(--accent)" />
-            <span style={{ fontSize: '0.75rem', fontWeight: 800, letterSpacing: '0.5px' }}>SESSION LOOK BANK ({sessionLooks.length} LOOKS CAPTURED)</span>
+            <Layers size={13} color="var(--accent)" />
+            <span style={{ fontSize: '0.72rem', fontWeight: 800, letterSpacing: '0.4px' }}>SESSION LOOK BANK ({sessionLooks.length})</span>
           </div>
-          <span style={{ fontSize: '0.65rem', color: '#9ca3af' }}>Click a look card to recall color grade parameters directly to Live SDI feed</span>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+            <span style={{ fontSize: '0.65rem', color: '#64748b' }}>Click card to recall look to live SDI feed</span>
+            
+            {/* Grab Still & Save Look Button */}
+            <button 
+              onClick={handleGrabStill}
+              disabled={isGrabbingStill}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+                padding: '3px 12px',
+                borderRadius: '4px',
+                fontWeight: 800,
+                fontSize: '0.72rem',
+                cursor: isGrabbingStill ? 'not-allowed' : 'pointer',
+                background: 'var(--accent)',
+                color: '#000',
+                border: 'none',
+                boxShadow: '0 0 8px rgba(232, 106, 37, 0.3)'
+              }}
+            >
+              <Camera size={13} />
+              <span>{isGrabbingStill ? 'CAPTURING...' : '📸 GRAB STILL & SAVE LOOK'}</span>
+            </button>
+          </div>
         </div>
 
-        <div style={{ flex: 1, overflowX: 'auto', display: 'flex', gap: '0.75rem', padding: '0.5rem 1.5rem', alignItems: 'center' }}>
+        <div style={{
+          flex: 1,
+          overflowX: 'auto',
+          display: 'flex',
+          gap: '0.65rem',
+          padding: '0.4rem 1rem',
+          alignItems: 'center'
+        }}>
           {sessionLooks.length === 0 ? (
-            <div style={{ color: '#6b7280', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-              <Sparkles size={14} /> No looks captured in this session yet. Press "📸 GRAB STILL & SAVE LOOK" to build your session look bank.
+            <div style={{ color: '#475569', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <Sparkles size={13} /> No looks captured in this session yet. Click "📸 GRAB STILL & SAVE LOOK" to build your session look bank.
             </div>
           ) : (
             sessionLooks.map((look) => (
@@ -1136,22 +1274,22 @@ export default function LiveFeedTab({
                 key={look.id}
                 onClick={() => handleRecallLook(look)}
                 style={{
-                  minWidth: '160px',
-                  height: '85px',
-                  background: '#161b22',
-                  borderRadius: '5px',
-                  border: '1px solid rgba(255,255,255,0.1)',
+                  minWidth: '130px',
+                  height: '68px',
+                  background: '#14171d',
+                  borderRadius: '4px',
+                  border: '1px solid rgba(255, 255, 255, 0.08)',
                   cursor: 'pointer',
                   position: 'relative',
                   display: 'flex',
                   flexDirection: 'column',
                   overflow: 'hidden',
-                  transition: 'transform 0.15s ease, border-color 0.15s ease'
+                  transition: 'transform 0.12s ease, border-color 0.12s ease'
                 }}
-                onMouseEnter={e => { e.currentTarget.style.borderColor = 'var(--accent)'; e.currentTarget.style.transform = 'translateY(-2px)'; }}
-                onMouseLeave={e => { e.currentTarget.style.borderColor = 'rgba(255,255,255,0.1)'; e.currentTarget.style.transform = 'translateY(0)'; }}
+                onMouseEnter={e => { e.currentTarget.style.borderColor = 'var(--accent)'; e.currentTarget.style.transform = 'translateY(-1px)'; }}
+                onMouseLeave={e => { e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.08)'; e.currentTarget.style.transform = 'translateY(0)'; }}
               >
-                <div style={{ flex: 1, background: '#0a0d12', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <div style={{ flex: 1, background: '#000', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                   {look.still_file ? (
                     <img 
                       src={`http://127.0.0.1:8000/api/proxy_file?path=${encodeURIComponent((projectPath || '') + '/session_looks/' + look.still_file)}`} 
@@ -1160,19 +1298,19 @@ export default function LiveFeedTab({
                       onError={e => { e.currentTarget.style.display = 'none'; }}
                     />
                   ) : (
-                    <Camera size={20} color="#4b5563" />
+                    <Camera size={16} color="#475569" />
                   )}
                 </div>
                 
-                <div style={{ padding: '2px 6px', background: '#11151c', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: '0.65rem', fontWeight: 800, color: 'var(--accent)' }}>
+                <div style={{ padding: '2px 5px', background: '#0e1218', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.62rem', fontWeight: 800, color: 'var(--accent)' }}>
                     SC {look.scene} / SH {look.shot} / TK {look.take}
                   </span>
                   <button 
                     onClick={(e) => { e.stopPropagation(); handleDeleteLook(look.id); }}
-                    style={{ background: 'transparent', border: 'none', color: '#6b7280', cursor: 'pointer', padding: 0 }}
+                    style={{ background: 'transparent', border: 'none', color: '#475569', cursor: 'pointer', padding: 0 }}
                   >
-                    <Trash2 size={10} />
+                    <Trash2 size={9} />
                   </button>
                 </div>
               </div>
