@@ -2067,13 +2067,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       } catch (e) {}
 
-      if (allInputs.length === 0) {
-        allInputs.push({
-          deviceId: 'default_dummy',
-          name: '📷 Built-in Webcam (Virtual Dummy)',
-          is_webcam: true
-        });
-      }
+      allInputs.push({
+        deviceId: 'default_dummy',
+        name: '📺 Cinema SMPTE Color Bars (Test Generator)',
+        is_dummy: true
+      });
 
       setInputDevices(allInputs);
       if (allInputs.length > 0 && !selectedInputDeviceId) {
@@ -2091,18 +2089,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     let stream = null;
 
     const startCamera = async () => {
+      if (selectedInputDeviceId === 'default_dummy') {
+        liveStreamRef.current = null;
+        if (videoRef.current) videoRef.current.srcObject = null;
+        if (renderWebGLRef.current) renderWebGLRef.current();
+        return;
+      }
+
       try {
-        let videoConstraint = true;
-        if (selectedInputDeviceId && selectedInputDeviceId !== 'default_dummy') {
-          videoConstraint = { deviceId: { exact: selectedInputDeviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } };
-        } else {
-          videoConstraint = { width: { ideal: 1920 }, height: { ideal: 1080 } };
-        }
+        const constraints = {
+          video: selectedInputDeviceId ? { deviceId: { exact: selectedInputDeviceId } } : true,
+          audio: false
+        };
 
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
         } catch (e1) {
-          // Fallback if specific constraint not supported
           stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
         }
 
@@ -2111,17 +2113,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           return;
         }
         liveStreamRef.current = stream;
+
+        stream.getVideoTracks().forEach(track => {
+          track.onended = () => {
+            if (renderWebGLRef.current) renderWebGLRef.current();
+          };
+        });
+
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           videoRef.current.onloadedmetadata = () => {
             try { videoRef.current.play(); } catch (e) {}
-            if (glContextRef.current && glTextureRef.current) {
-              const gl = glContextRef.current;
-              gl.activeTexture(gl.TEXTURE0);
-              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
-              if (renderWebGLRef.current) renderWebGLRef.current();
-            }
+            if (renderWebGLRef.current) renderWebGLRef.current();
             setScopeTrigger(prev => prev + 1);
           };
           try {
@@ -2132,7 +2135,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setDuration(0);
       } catch (err) {
         console.warn('[LiveFeed] Camera access error:', err);
-        setPlaybackToast(`⚠️ Live Camera: ${err.message || 'Check camera connection / permissions'}`);
+        setPlaybackToast(`⚠️ Live Camera: ${err.message || 'Displaying Cinema Test Pattern'}`);
       }
     };
 
@@ -2722,7 +2725,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     // Sample from live video if ready, or test chart pattern fallback
     const video = videoRef.current;
-    const isVideoReady = video && (video.videoWidth > 0 || (isLiveMode ? Boolean(liveStreamRef.current && liveStreamRef.current.active) : video.readyState >= 2));
+    const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
 
     if (isVideoReady && glTextureRef.current) {
       try {
@@ -2977,7 +2980,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         gl = glContextRef.current;
       }
 
-      const isVideoReady = video && (video.videoWidth > 0 || (isLiveMode ? Boolean(liveStreamRef.current && liveStreamRef.current.active) : video.readyState >= 2));
+      const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
 
       if (isVideoReady && gl && glTextureRef.current) {
         if (isLiveMode || Math.abs(video.currentTime - lastRenderedTime) > 0.002 || !initialVideoFramePaintedRef.current) {
@@ -6035,7 +6038,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 <div style={{ flex: 1, background: '#000', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                   {look.still_file ? (
                     <img
-                      src={`${API}/api/proxy_file?path=${encodeURIComponent((destDir || '') + '/session_looks/' + look.still_file)}`}
+                      src={`${API}/api/file?path=${encodeURIComponent((destDir || '') + '/session_looks/' + look.still_file)}`}
                       alt="Still"
                       style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                       onError={e => { e.currentTarget.style.display = 'none'; }}
