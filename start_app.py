@@ -455,11 +455,21 @@ def main():
                 "LoaderFlow Studio — Live Broadcast Monitor", 
                 url, 
                 screen=target_screen, 
-                fullscreen=True,
+                width=1280,
+                height=720,
+                min_size=(640, 360),
+                resizable=True,
+                fullscreen=False,
                 background_color='#000000',
-                frameless=True,
                 js_api=self
             )
+
+        def toggle_live_broadcast_fullscreen(self):
+            if self.ext_window is not None:
+                try:
+                    self.ext_window.toggle_fullscreen()
+                except Exception:
+                    pass
 
         def close_live_broadcast_monitor(self):
             if self.ext_window is not None:

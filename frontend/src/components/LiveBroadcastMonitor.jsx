@@ -20,6 +20,18 @@ export default function LiveBroadcastMonitor() {
     }
   };
 
+  const handleToggleFullscreen = () => {
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.toggle_live_broadcast_fullscreen) {
+      window.pywebview.api.toggle_live_broadcast_fullscreen();
+    } else {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+  };
+
   useEffect(() => {
     let bc = null;
     try {
@@ -40,6 +52,10 @@ export default function LiveBroadcastMonitor() {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
         handleClose();
+      }
+      if (e.key === 'f' || e.key === 'F' || e.key === 'F11') {
+        e.preventDefault();
+        handleToggleFullscreen();
       }
       if (e.key === 'o' || e.key === 'O') {
         setShowOsd(prev => !prev);
@@ -145,6 +161,29 @@ export default function LiveBroadcastMonitor() {
             </div>
 
             <button
+              onClick={handleToggleFullscreen}
+              style={{
+                background: 'rgba(59, 130, 246, 0.8)',
+                color: '#ffffff',
+                border: 'none',
+                borderRadius: '6px',
+                width: '32px',
+                height: '32px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                fontWeight: 800,
+                fontSize: '1.1rem',
+                backdropFilter: 'blur(8px)',
+                boxShadow: '0 2px 8px rgba(0,0,0,0.5)'
+              }}
+              title="Toggle Fullscreen (or press F / F11)"
+            >
+              ⛶
+            </button>
+
+            <button
               onClick={handleClose}
               style={{
                 background: 'rgba(239, 68, 68, 0.8)',
@@ -162,7 +201,7 @@ export default function LiveBroadcastMonitor() {
                 backdropFilter: 'blur(8px)',
                 boxShadow: '0 2px 8px rgba(0,0,0,0.5)'
               }}
-              title="Close Fullscreen Broadcast Monitor (or press ESC)"
+              title="Close Broadcast Monitor (or press ESC)"
             >
               ✕
             </button>
@@ -173,11 +212,15 @@ export default function LiveBroadcastMonitor() {
             bottom: '16px',
             left: '50%',
             transform: 'translateX(-50%)',
-            color: 'rgba(255, 255, 255, 0.3)',
-            fontSize: '0.7rem',
-            fontFamily: 'sans-serif'
+            color: 'rgba(255, 255, 255, 0.4)',
+            fontSize: '0.75rem',
+            fontFamily: 'Inter, sans-serif',
+            background: 'rgba(0,0,0,0.6)',
+            padding: '4px 12px',
+            borderRadius: '12px',
+            backdropFilter: 'blur(4px)'
           }}>
-            Press 'ESC' or click ✕ to close • Press 'O' to toggle OSD
+            Drag to 2nd Monitor & Press <b>F</b> / <b>F11</b> for Fullscreen • Press <b>ESC</b> to Close • Press <b>O</b> for OSD
           </div>
         </>
       )}
