@@ -371,18 +371,26 @@ async def clip_set_thumbnail_frame(body: SetThumbnailFrameRequest):
     if not target_clip:
         raise HTTPException(status_code=404, detail="Clip not found in project")
         
-    # Determine all target still paths to overwrite
+    # Determine target still paths to overwrite (LUT 1 / proxy thumbnail / still_path ONLY).
+    # CRITICAL: NEVER overwrite ingest_still_path, log_still, or still_paths["log"]!
     target_still_paths = set()
-    for sf in ["still_path", "proxy_still_path", "ingest_still_path", "preview_still_path", "lut1_still", "lut2_still", "log_still"]:
+    for sf in ["still_path", "proxy_still_path", "preview_still_path", "lut1_still"]:
         p = target_clip.get(sf)
         if p:
             abs_p = p if os.path.isabs(p) else os.path.join(dest_dir, p)
             target_still_paths.add(abs_p)
+            
     if isinstance(target_clip.get("still_paths"), dict):
-        for p in target_clip["still_paths"].values():
-            if p:
-                abs_p = p if os.path.isabs(p) else os.path.join(dest_dir, p)
-                target_still_paths.add(abs_p)
+        p = target_clip["still_paths"].get("lut1")
+        if p:
+            abs_p = p if os.path.isabs(p) else os.path.join(dest_dir, p)
+            target_still_paths.add(abs_p)
+            
+    if isinstance(target_clip.get("preview_still_paths"), dict):
+        p = target_clip["preview_still_paths"].get("lut1")
+        if p:
+            abs_p = p if os.path.isabs(p) else os.path.join(dest_dir, p)
+            target_still_paths.add(abs_p)
             
     # Also add default canonical still path if none exists
     if not target_still_paths:
@@ -435,7 +443,29 @@ async def clip_set_thumbnail_frame(body: SetThumbnailFrameRequest):
     target_clip["thumbnail_time"] = body.time_pos
     import datetime
     target_clip["thumbnail_updated_at"] = datetime.datetime.now().isoformat()
-    save_metadata_atomic(dest_dir, meta, "metadata.json")
+    
+    # Ensure still_paths dictionary has lut1 entry
+    if not isinstance(target_clip.get("still_paths"), dict):
+        target_clip["still_paths"] = {}
+    primary_still = list(target_still_paths)[0] if target_still_paths else target_clip.get("still_path")
+    if primary_still:
+        target_clip["still_paths"]["lut1"] = primary_still
+        target_clip["still_path"] = primary_still
+        target_clip["proxy_still_path"] = primary_still
+        
+    save_metadata_atomic(dest_dir, "metadata.json", meta)
+    
+    # Auto-regenerate reports and gallery if reports directory exists
+    reports_dir = os.path.join(dest_dir, "reports")
+    html_reports_dir = os.path.join(reports_dir, "HTML")
+    if os.path.exists(reports_dir):
+        try:
+            from cli.exporters import export_gallery_report
+            os.makedirs(html_reports_dir, exist_ok=True)
+            export_gallery_report(clips, os.path.join(html_reports_dir, "gallery_report.html"), meta.get("project_metadata"))
+            export_gallery_report(clips, os.path.join(reports_dir, "gallery_report.html"), meta.get("project_metadata"))
+        except Exception as e:
+            logger.debug(f"[Thumbnail] gallery regeneration notice: {e}")
     
     return {
         "ok": True,
@@ -4329,9 +4359,9 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             lut_to_use = lut if lut else card_lut
             clean_lut1 = clean_ffmpeg_lut(lut_to_use, dest_dir) if lut_to_use else None
             if clean_lut1:
-                # Use pure RAW Log frame (braw_log_src / r3d_log_src / arri_log_src) so LUT1 transforms Log -> Rec.709
-                lut1_source = r3d_log_src if r3d_log_src else (braw_log_src if braw_log_src else (arri_log_src if arri_log_src else (existing_proxy or input_path)))
-                lut1_is_img = True if (r3d_log_src or braw_log_src or arri_log_src) else is_image
+                # Apply artistic LUT on top of clean Rec709 baseline (braw_baseline_src / r3d_baseline_src)
+                lut1_source = r3d_baseline_src if r3d_baseline_src else (braw_baseline_src if braw_baseline_src else (arri_log_src if arri_log_src else (existing_proxy or input_path)))
+                lut1_is_img = True if (r3d_baseline_src or braw_baseline_src or arri_log_src) else is_image
                 res_lut1 = grab_still_from_proxy(
                     proxy_path=lut1_source, still_path=log_path, duration_seconds=c_dur,
                     start_tc=c_tc, fps=c_fps, clip_name=c_name,
@@ -4342,11 +4372,22 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                 if os.path.exists(clean_lut1) and clean_lut1 != lut_to_use:
                     try: os.remove(clean_lut1)
                     except: pass
+            elif r3d_baseline_src or braw_baseline_src or existing_proxy:
+                # No artistic LUT: create clean Rec709 baseline for LUT1
+                lut1_source = r3d_baseline_src if r3d_baseline_src else (braw_baseline_src if braw_baseline_src else existing_proxy)
+                lut1_is_img = True if (r3d_baseline_src or braw_baseline_src) else False
+                res_lut1 = grab_still_from_proxy(
+                    proxy_path=lut1_source, still_path=log_path, duration_seconds=c_dur,
+                    start_tc=c_tc, fps=c_fps, clip_name=c_name,
+                    scene=c.get("scene", ""), take=c.get("take", ""), rating=c.get("rating", ""),
+                    notes=c.get("notes", ""), lut_path=None, output_suffix="LUT1", is_image=lut1_is_img
+                )
+                if res_lut1: stills["lut1"] = res_lut1
                 
             clean_lut2 = clean_ffmpeg_lut(lut2, dest_dir) if lut2 else None
             if clean_lut2:
-                lut2_source = r3d_log_src if r3d_log_src else (braw_log_src if braw_log_src else (arri_log_src if arri_log_src else (existing_proxy or input_path)))
-                lut2_is_img = True if (r3d_log_src or braw_log_src or arri_log_src) else is_image
+                lut2_source = r3d_baseline_src if r3d_baseline_src else (braw_baseline_src if braw_baseline_src else (arri_log_src if arri_log_src else (existing_proxy or input_path)))
+                lut2_is_img = True if (r3d_baseline_src or braw_baseline_src or arri_log_src) else is_image
                 res_lut2 = grab_still_from_proxy(
                     proxy_path=lut2_source, still_path=log_path, duration_seconds=c_dur,
                     start_tc=c_tc, fps=c_fps, clip_name=c_name,

@@ -2387,9 +2387,11 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             cand = stills_dict.get(k)
             if not cand:
                 if k == 'lut1':
-                    cand = c.get("still_path") or c.get("preview_still_path")
+                    cand = c.get("proxy_still_path") or c.get("still_path") or c.get("preview_still_path")
                 elif k == 'log':
-                    cand = c.get("ingest_still_path")
+                    cand = c.get("ingest_still_path") or c.get("log_still")
+                elif k == 'lut2':
+                    cand = c.get("lut2_still")
             if cand:
                 resolved = resolve_still(cand, project_dir=project_dir, card=c.get('card'), episode=c.get('episode'))
                 if resolved and os.path.exists(resolved):
@@ -2397,9 +2399,9 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                     c['stills'][k] = rel_p
                     c['abs_stills'][k] = os.path.abspath(resolved)
                     
-        # Fallback: if 'lut1' is still missing, try resolving any still_path
+        # Fallback: if 'lut1' is still missing, try resolving proxy/still_path
         if not c['stills'].get('lut1'):
-            for fallback_key in ['still_path', 'preview_still_path', 'ingest_still_path']:
+            for fallback_key in ['proxy_still_path', 'still_path', 'preview_still_path']:
                 if c.get(fallback_key):
                     resolved = resolve_still(c[fallback_key], project_dir=project_dir, card=c.get('card'), episode=c.get('episode'))
                     if resolved and os.path.exists(resolved):
@@ -2408,13 +2410,37 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                         c['abs_stills']['lut1'] = os.path.abspath(resolved)
                         break
 
-        # Fallback: if 'log' is still missing and ingest_still_path exists
+        # Fallback: if 'log' is still missing, try resolving ingest_still_path or raw thumbnail
         if not c['stills'].get('log') and c.get('ingest_still_path'):
             resolved = resolve_still(c['ingest_still_path'], project_dir=project_dir, card=c.get('card'), episode=c.get('episode'))
             if resolved and os.path.exists(resolved):
                 rel_p = os.path.relpath(resolved, os.path.dirname(output_path)).replace("\\", "/")
                 c['stills']['log'] = rel_p
                 c['abs_stills']['log'] = os.path.abspath(resolved)
+
+        # Ensure log and lut1 are not pointing to the exact same file if a separate raw/log still exists
+        if c['stills'].get('log') and c['stills'].get('lut1') and c['abs_stills'].get('log') == c['abs_stills'].get('lut1'):
+            card = c.get('card', '')
+            scene = c.get('scene', '')
+            base = os.path.splitext(c.get('name', ''))[0]
+            cand_log_dirs = [
+                os.path.join(project_dir, "stills", card, scene) if project_dir and card and scene else None,
+                os.path.join(project_dir, "stills", card) if project_dir and card else None,
+                os.path.join(project_dir, "stills", card, "_inbox") if project_dir and card else None,
+                os.path.join(project_dir, "stills") if project_dir else None
+            ]
+            found_distinct_log = None
+            for d in filter(None, cand_log_dirs):
+                for fname in [f"{base}_Log.jpg", f"{base}_RawThumb.jpg", f"{base}_raw.jpg"]:
+                    p = os.path.join(d, fname)
+                    if os.path.exists(p) and os.path.abspath(p) != c['abs_stills']['lut1']:
+                        found_distinct_log = p
+                        break
+                if found_distinct_log:
+                    break
+            if found_distinct_log:
+                c['stills']['log'] = os.path.relpath(found_distinct_log, os.path.dirname(output_path)).replace("\\", "/")
+                c['abs_stills']['log'] = os.path.abspath(found_distinct_log)
              
         if not c.get('lut1_name'):
             if c.get('lut_name'):
@@ -3231,7 +3257,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
         const thumbStrip = document.getElementById('thumb-strip');
         
         let currentClip = null;
-        let activeViews = ['log'];
+        let activeViews = ['lut1'];
         let splitModeActive = false;
         let isDragging = false;
         
@@ -3248,8 +3274,8 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                             if (!currentClip.stills.log) activeViews[1] = 'lut2';
                         }
                     } else {
-                        activeViews = ['log'];
-                        if (currentClip && currentClip.stills && !currentClip.stills.log) activeViews = ['lut1'];
+                        activeViews = ['lut1'];
+                        if (currentClip && currentClip.stills && !currentClip.stills.lut1) activeViews = ['log'];
                     }
                 } else {
                     if (splitModeActive) {
@@ -3507,7 +3533,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
             const metaCard = document.getElementById('meta-card');
             if(currentClip.card) {
                 metaCard.style.display = 'inline';
-                const camStr = currentClip.camera ? ` - CAM ${currentClip.camera.replace(/^CAM\s*/i, '')}` : '';
+                const camStr = currentClip.camera ? ` - CAM ${currentClip.camera.replace(/^CAM\\s*/i, '')}` : '';
                 metaCard.innerHTML = `Card: <strong style="color: var(--accent-gold);">${currentClip.card}${camStr}</strong>`;
             } else {
                 metaCard.style.display = 'none';
@@ -3614,7 +3640,7 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
                 if (c === activeCardFilter) cardFound = true;
                 const cardClips = filteredClips.filter(clip => (clip.card || clip.camera_brand || 'Unknown Card') === c);
                 const count = cardClips.length;
-                const camStr = cardClips[0]?.camera ? ` - CAM ${cardClips[0].camera.replace(/^CAM\s*/i, '')}` : '';
+                const camStr = cardClips[0]?.camera ? ` - CAM ${cardClips[0].camera.replace(/^CAM\\s*/i, '')}` : '';
                 const btn = document.createElement('button');
                 btn.className = activeCardFilter === c ? 'card-pill active' : 'card-pill';
                 btn.innerText = `📂 ${c}${camStr} (${count} Clips)`;

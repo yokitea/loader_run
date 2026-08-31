@@ -2246,9 +2246,9 @@ function App() {
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
 
       const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
-      const hasLog = !!(stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.still_path);
-      const hasLut1 = !!stills.lut1;
-      const hasLut2 = !!stills.lut2;
+      const hasLut1 = !!(stills.lut1 || previewStillModalClip.proxy_still_path || previewStillModalClip.still_path || previewStillModalClip.preview_still_path);
+      const hasLog = !!(stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.log_still);
+      const hasLut2 = !!(stills.lut2 || previewStillModalClip.lut2_still);
       const availableKeys = [hasLut1 ? 'lut1' : null, hasLog ? 'log' : null, hasLut2 ? 'lut2' : null].filter(Boolean);
 
       const clipsList = clips || [];
@@ -3132,9 +3132,9 @@ function App() {
                 
                 if (targetClip) {
                   const stills = targetClip.still_paths || targetClip.preview_still_paths || {};
-                  const hasLut1 = !!stills.lut1;
-                  const hasLut2 = !!stills.lut2;
-                  const hasLog = !!(stills.log || targetClip.ingest_still_path || targetClip.still_path);
+                  const hasLut1 = !!(stills.lut1 || targetClip.proxy_still_path || targetClip.still_path || targetClip.preview_still_path);
+                  const hasLog = !!(stills.log || targetClip.ingest_still_path || targetClip.log_still);
+                  const hasLut2 = !!(stills.lut2 || targetClip.lut2_still);
                   
                   if (hasLut1 && (hasLut2 || hasLog)) {
                     setPreviewStillSplitActive(true);
@@ -3176,9 +3176,9 @@ function App() {
     if (!deckLinkModalActive || !previewStillModalClip) return;
 
     const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
-    const logSrc = stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.still_path;
-    const lut1Src = stills.lut1;
-    const lut2Src = stills.lut2;
+    const lut1Src = stills.lut1 || previewStillModalClip.proxy_still_path || previewStillModalClip.still_path || previewStillModalClip.preview_still_path;
+    const logSrc = stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.log_still;
+    const lut2Src = stills.lut2 || previewStillModalClip.lut2_still;
 
     const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
     const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));
@@ -3250,9 +3250,9 @@ function App() {
       setDeckLinkModalLoading(true);
       try {
         const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
-        const logSrc = stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.still_path;
-        const lut1Src = stills.lut1;
-        const lut2Src = stills.lut2;
+        const lut1Src = stills.lut1 || previewStillModalClip.proxy_still_path || previewStillModalClip.still_path || previewStillModalClip.preview_still_path;
+        const logSrc = stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.log_still;
+        const lut2Src = stills.lut2 || previewStillModalClip.lut2_still;
 
         const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
         const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));
@@ -8114,9 +8114,9 @@ function App() {
             {/* View Selector Buttons */}
             {(() => {
               const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
-              const hasLog = !!(stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.still_path);
-              const hasLut1 = !!stills.lut1;
-              const hasLut2 = !!stills.lut2;
+              const hasLut1 = !!(stills.lut1 || previewStillModalClip.proxy_still_path || previewStillModalClip.still_path || previewStillModalClip.preview_still_path);
+              const hasLog = !!(stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.log_still);
+              const hasLut2 = !!(stills.lut2 || previewStillModalClip.lut2_still);
               const availableKeys = [hasLut1 ? 'lut1' : null, hasLog ? 'log' : null, hasLut2 ? 'lut2' : null].filter(Boolean);
               const numStills = availableKeys.length;
 
@@ -8376,15 +8376,15 @@ function App() {
         >
           {(() => {
             const stills = previewStillModalClip.still_paths || previewStillModalClip.preview_still_paths || {};
-            const logSrc = stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.still_path;
-            const lut1Src = stills.lut1;
-            const lut2Src = stills.lut2;
+            const lut1Src = stills.lut1 || previewStillModalClip.proxy_still_path || previewStillModalClip.still_path || previewStillModalClip.preview_still_path;
+            const logSrc = stills.log || previewStillModalClip.ingest_still_path || previewStillModalClip.log_still;
+            const lut2Src = stills.lut2 || previewStillModalClip.lut2_still;
 
             const getImgUrl = (p) => p ? `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(p)}` : '';
 
             const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
             const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));
-            const sortedViews = [...(validActive.length > 0 ? validActive : ['log'])].sort((a, b) => (orderMap[a] || 0) - (orderMap[b] || 0));
+            const sortedViews = [...(validActive.length > 0 ? validActive : ['lut1'])].sort((a, b) => (orderMap[a] || 0) - (orderMap[b] || 0));
 
             const sanitizeLutDisplay = (name, fallback) => {
               if (!name) return fallback;
