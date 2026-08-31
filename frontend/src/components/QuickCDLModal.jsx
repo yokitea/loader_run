@@ -2871,9 +2871,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         gl = glContextRef.current;
       }
 
-      if (video && video.readyState >= 2 && gl && glTextureRef.current) {
-        // Upload to GPU texture if video has progressed to a new frame or first video frame ready
-        if (Math.abs(video.currentTime - lastRenderedTime) > 0.002 || !initialVideoFramePaintedRef.current) {
+      if (video && (isLiveMode || video.readyState >= 2) && gl && glTextureRef.current) {
+        // Upload to GPU texture if video has progressed to a new frame, live feed active, or first video frame ready
+        if (isLiveMode || Math.abs(video.currentTime - lastRenderedTime) > 0.002 || !initialVideoFramePaintedRef.current) {
           initialVideoFramePaintedRef.current = true;
           lastRenderedTime = video.currentTime;
           try {
@@ -2884,7 +2884,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
             // Throttle React state update to ~15fps (every 66ms) so main thread isn't choked by React virtual DOM re-renders
             const now = performance.now();
-            if (now - lastTimecodeUpdate > 66) {
+            if (!isLiveMode && now - lastTimecodeUpdate > 66) {
               lastTimecodeUpdate = now;
               setCurrentTime(video.currentTime);
             }
