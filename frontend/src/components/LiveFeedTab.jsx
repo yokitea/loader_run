@@ -378,7 +378,13 @@ export default function LiveFeedTab({
               const outCtx = outCanvas.getContext('2d');
               outCtx.drawImage(canvas, 0, 0, 1920, 1080);
               const imgData = outCtx.getImageData(0, 0, 1920, 1080);
-              deckLinkWsRef.current.send(imgData.data.buffer);
+              const u32 = new Uint32Array(imgData.data.buffer);
+              // Fast in-place RGBA -> BGRA byte swap for DeckLink Hardware (bmdFormat8BitBGRA)
+              for (let i = 0; i < u32.length; i++) {
+                const px = u32[i];
+                u32[i] = (px & 0xFF00FF00) | ((px & 0x00FF0000) >> 16) | ((px & 0x000000FF) << 16);
+              }
+              deckLinkWsRef.current.send(u32.buffer);
               deckLinkInFlightRef.current++;
             }
           } catch (e) {}

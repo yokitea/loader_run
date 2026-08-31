@@ -1455,7 +1455,7 @@ def start_live_feed(req: StartLiveFeedRequest):
         state.active_device_index = req.output_device_index if req.output_device_index is not None and req.output_device_index >= 0 else None
         state.active_mode = req.display_mode
         state.fps = _display_mode_to_fps_float(req.display_mode)
-        state.view_mode = req.view_mode or "lut1"
+        state.view_mode = "log"  # Pass through graded canvas frames 1:1 without double-grading
         state.log_format = req.log_format or "sony_slog3"
         state.custom_lut_path = req.custom_lut_path
         state.custom_lut_mix = req.custom_lut_mix if req.custom_lut_mix is not None else 1.0
@@ -1463,7 +1463,7 @@ def start_live_feed(req: StartLiveFeedRequest):
         # Start DeckLink engine if output device is selected
         bin_path = get_engine_binary()
         if os.path.exists(bin_path) and req.output_device_index is not None and req.output_device_index >= 0:
-            cmd = [bin_path, "--stream", str(req.output_device_index), req.display_mode]
+            cmd = [bin_path, "--stream", str(req.output_device_index), req.display_mode, "--noflip"]
             logger.info(f"[DeckLink Live] Spawning SDI output engine: {' '.join(cmd)}")
             try:
                 engine_proc = subprocess.Popen(
