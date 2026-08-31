@@ -101,15 +101,24 @@ export default function PDFCoverModal({
     return items;
   }, [filteredClips]);
 
-  // Auto-select saved cover or first still if none selected
+  // Initialize selected still when modal opens or when stills are first loaded
   useEffect(() => {
-    const saved = projectMetadata?.report_covers?.[reportType] || projectMetadata?.cover_still_path || '';
-    if (saved) {
-      setSelectedStill(saved);
-    } else if (!selectedStill && availableStills.length > 0) {
-      setSelectedStill(availableStills[0].path);
+    if (isOpen) {
+      const saved = projectMetadata?.report_covers?.[reportType] || projectMetadata?.cover_still_path || '';
+      if (saved) {
+        setSelectedStill(saved);
+      } else if (availableStills.length > 0) {
+        setSelectedStill(availableStills[0].path);
+      }
     }
-  }, [projectMetadata, reportType, availableStills, selectedStill]);
+  }, [isOpen, reportType]);
+
+  useEffect(() => {
+    if (!selectedStill && availableStills.length > 0) {
+      const saved = projectMetadata?.report_covers?.[reportType] || projectMetadata?.cover_still_path || '';
+      setSelectedStill(saved || availableStills[0].path);
+    }
+  }, [availableStills]);
 
   // Compute subtitle according to report type
   const reportSubtitle = useMemo(() => {
