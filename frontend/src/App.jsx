@@ -543,6 +543,10 @@ function App() {
   const [licenseStatus, setLicenseStatus] = useState(null)
   const [systemEdition, setSystemEdition] = useState(null) // { edition, version, is_studio, tagline }
   const { modal: appModal, showAlert, showConfirm } = useAppModal()
+  const showNotification = (msg, type = 'info') => {
+    setThemeToast(msg);
+    setTimeout(() => setThemeToast(null), 3000);
+  };
   const pollingTimeoutsRef = useRef({})
   const setTrackedTimeout = (key, fn, ms) => {
     if (pollingTimeoutsRef.current[key]) {
@@ -4441,12 +4445,14 @@ function App() {
             
             <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
               {workspaceSubTab === 'live_feed' && systemEdition?.is_studio && (
-                <LiveFeedTab 
-                  projectPath={projectPath} 
-                  projectTitle={projectTitle} 
-                  onNotify={showNotification} 
-                  isStudio={Boolean(systemEdition?.is_studio)} 
-                />
+                <ModalErrorBoundary>
+                  <LiveFeedTab 
+                    projectPath={projectPath} 
+                    projectTitle={projectTitle} 
+                    onNotify={showNotification} 
+                    isStudio={Boolean(systemEdition?.is_studio)} 
+                  />
+                </ModalErrorBoundary>
               )}
               {workspaceSubTab === 'ingest' && (
                 <div style={{ flex: 1, overflowY: 'auto', padding: '2rem 2.5rem' }}>
