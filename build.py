@@ -592,12 +592,14 @@ def main():
         iscc_path = next((p for p in iscc_paths if os.path.exists(p)), None)
         
         if iscc_path:
-            if os.path.exists("LoaderFlow.iss"):
-                print("Running Inno Setup compiler...")
-                subprocess.run([iscc_path, "LoaderFlow.iss"], cwd=root_dir, check=True)
-                print("Check the 'dist' folder for LoaderFlow_Setup_Windows.exe")
+            iss_file = "LoaderFlow_Studio.iss" if is_studio else "LoaderFlow.iss"
+            setup_out = "LoaderFlow_Studio_Setup_Windows.exe" if is_studio else "LoaderFlow_Setup_Windows.exe"
+            if os.path.exists(iss_file):
+                print(f"Running Inno Setup compiler with {iss_file}...")
+                subprocess.run([iscc_path, iss_file], cwd=root_dir, check=True)
+                print(f"Check the 'dist' folder for {setup_out}")
             else:
-                print("Warning: LoaderFlow.iss not found.")
+                print(f"Warning: {iss_file} not found.")
         else:
             print("Warning: Inno Setup compiler (ISCC.exe) not found. Skipping installer build.")
 
