@@ -115,16 +115,29 @@ def resolve_still(p, project_dir=None, card=None, episode=None):
     if not p: return None
     if os.path.exists(p): return p
     
+    # 1. Check direct path joined with project_dir
+    if project_dir:
+        cleaned_p = p.replace("\\", "/").lstrip("/")
+        direct_cand = os.path.join(project_dir, cleaned_p)
+        if os.path.exists(direct_cand):
+            return direct_cand
+    
     b, e = os.path.splitext(p)
     
     def check_exts(base):
-        for ext in ('.png', '.PNG', '.jpg', '.JPG', '.jpeg', '.JPEG'):
+        for ext in ('.png', '.PNG', '.jpg', '.JPG', '.jpeg', '.JPEG', '.webp', '.WEBP'):
             if os.path.exists(base + ext): return base + ext
         return None
 
     # Try original path with different extensions
     res = check_exts(b)
     if res: return res
+    
+    # Try project_dir joined path with different extensions
+    if project_dir:
+        cleaned_b = b.replace("\\", "/").lstrip("/")
+        res_proj = check_exts(os.path.join(project_dir, cleaned_b))
+        if res_proj: return res_proj
     
     # Fallback to search in project_dir/stills
     if project_dir:
@@ -1428,12 +1441,36 @@ def draw_executive_pdf_cover(pdf, project_metadata, report_subtitle, hero_still_
     
     # 2. Hero Still Frame (16:9 box centered: x=25, y=48, w=160, h=90)
     project_dir = project_metadata.get("dest_dir") or project_metadata.get("_project_dir")
+    if not project_dir and clips_data:
+        for c in clips_data:
+            for field in ("still_path", "proxy_still_path", "ingest_still_path", "proxy_path", "ingested_path"):
+                val = c.get(field)
+                if val and isinstance(val, str):
+                    val_fwd = val.replace("\\", "/")
+                    for marker in ("/stills/", "/proxies/", "/ingested_raw/", "/ingested_audio/"):
+                        if marker in val_fwd:
+                            cand_dir = val_fwd.split(marker)[0]
+                            if os.path.exists(cand_dir):
+                                project_dir = cand_dir
+                                break
+                if project_dir:
+                    break
+            if project_dir:
+                break
+
     still_drawn = False
     
     resolved_hero = None
     if hero_still_path:
         if os.path.exists(hero_still_path):
             resolved_hero = hero_still_path
+        elif project_dir:
+            cleaned_h = hero_still_path.replace("\\", "/").lstrip("/")
+            cand_direct = os.path.join(project_dir, cleaned_h)
+            if os.path.exists(cand_direct):
+                resolved_hero = cand_direct
+            else:
+                resolved_hero = resolve_still(hero_still_path, project_dir=project_dir)
         else:
             resolved_hero = resolve_still(hero_still_path, project_dir=project_dir)
             
@@ -1447,8 +1484,8 @@ def draw_executive_pdf_cover(pdf, project_metadata, report_subtitle, hero_still_
         except Exception as e:
             print(f"[Cover] Could not draw hero image {resolved_hero}: {e}")
             
-    if not still_drawn:
-        # Fallback to first available clip still in clips_data if hero_still_path was not set
+    if not still_drawn and not hero_still_path:
+        # Fallback to first available clip still in clips_data ONLY if user did not pick a custom hero still
         for c in clips_data:
             best_cand = get_best_still(c, project_dir=project_dir)
             if best_cand and os.path.exists(best_cand):

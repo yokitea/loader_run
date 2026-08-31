@@ -5420,7 +5420,9 @@ def _get_filtered_report_data(req: GenerateReportRequest):
     data = load_metadata_safe(req.dest_dir, "metadata.json")
         
     clips = data.get("clips", [])
-    project_metadata = data.get("project_metadata", {})
+    project_metadata = dict(data.get("project_metadata", {}))
+    project_metadata["dest_dir"] = req.dest_dir
+    project_metadata["_project_dir"] = req.dest_dir
 
     for c in clips:
         # Fallback logic mirroring the UI: card -> path -> camera_brand -> Unknown_Card
@@ -5546,7 +5548,12 @@ def generate_report_pdf_endpoint(req: GenerateReportRequest):
     
     # Resolve cover settings
     eff_include_cover = req.include_cover if req.include_cover is not None else project_metadata.get("include_cover", False)
-    eff_cover_still = req.cover_still_path or (project_metadata.get("report_covers", {}).get(req.report_type) if project_metadata.get("report_covers") else None) or project_metadata.get("cover_still_path")
+    
+    eff_cover_still = req.cover_still_path
+    if not eff_cover_still and project_metadata.get("report_covers"):
+        eff_cover_still = project_metadata["report_covers"].get(req.report_type)
+    if not eff_cover_still:
+        eff_cover_still = project_metadata.get("cover_still_path")
     
     from cli.exporters import export_pdf_report, export_pdf_editor_report, export_pdf_daily_report
     
