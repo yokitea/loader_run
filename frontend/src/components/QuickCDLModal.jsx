@@ -4468,7 +4468,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             >
               <span>📥</span> Paste
             </button>
-            {clip.scene && (
+            {!isLiveMode && clip.scene && (
               <button
                 onClick={() => handleBatchApply('scene')}
                 disabled={batchApplying !== null}
@@ -4505,7 +4505,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 {batchApplying === 'scene' ? '⏳' : null} Scene {clip.scene}
               </button>
             )}
-            {clip.card && (
+            {!isLiveMode && clip.card && (
               <button
                 onClick={() => handleBatchApply('card')}
                 disabled={batchApplying !== null}
