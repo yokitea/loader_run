@@ -229,6 +229,7 @@ class CDLSaveRequest(BaseModel):
     custom_lut_name: Optional[str] = None
     custom_lut_path: Optional[str] = None
     custom_lut_mix: Optional[float] = 1.0
+    curves: Optional[dict] = None
 
 class CDLExportRequest(BaseModel):
     dest_dir: str
@@ -250,6 +251,9 @@ class CDLExportRequest(BaseModel):
     custom_lut_name: Optional[str] = None
     custom_lut_path: Optional[str] = None
     custom_lut_mix: Optional[float] = 1.0
+    curves: Optional[dict] = None
+    custom_export_name: Optional[str] = None
+    notes: Optional[str] = ""
 
 class CDLBatchApplyRequest(BaseModel):
     dest_dir: str
@@ -824,20 +828,28 @@ async def color_cdl_export(body: CDLExportRequest):
             shadows     = body.shadows if body.shadows is not None else 0.0,
             clip_name   = body.clip_name or body.clip_id,
             log_format  = body.log_format or "",
+            curves      = body.curves,
         )
         safe_name = (body.clip_name or body.clip_id).replace("/", "_").replace(" ", "_")
         dest = body.dest_dir or os.path.expanduser("~/Movies/LoaderFlow_Exports")
-        out_path = os.path.join(dest, "cdl_exports", f"{safe_name}.cdl")
+        
+        custom_fn = ""
+        if body.custom_export_name and body.custom_export_name.strip():
+            custom_fn = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', body.custom_export_name.strip())
+            if not custom_fn.lower().endswith('.cdl'):
+                custom_fn += ".cdl"
+        out_fn = custom_fn if custom_fn else f"{safe_name}.cdl"
+        out_path = os.path.join(dest, "cdl_exports", out_fn)
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         export_cdl_file(cdl, out_path)
-        return {"ok": True, "path": out_path}
+        return {"ok": True, "path": out_path, "filename": out_fn}
     except Exception as e:
         logger.error(f"[ColorEngine] cdl_export error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/color/lut/export_cube")
 async def color_lut_export_cube(body: CDLExportRequest):
-    """Generate and save a .cube 3D LUT file (ASC CDL baked) to the project folder and LoaderFlow User_Graded Library."""
+    """Generate and save a .cube 3D LUT file (ASC CDL + Color Curves baked) to the project folder and LoaderFlow User_Graded Library."""
     if not _COLOR_ENGINE_AVAILABLE:
         raise HTTPException(status_code=503, detail="Color Engine module not available")
     try:
@@ -859,14 +871,28 @@ async def color_lut_export_cube(body: CDLExportRequest):
             highlights      = body.highlights if body.highlights is not None else 0.0,
             shadows         = body.shadows if body.shadows is not None else 0.0,
             clip_name       = body.clip_name or body.clip_id,
+            notes           = body.notes or "",
             log_format      = body.log_format or "",
             custom_lut_name = body.custom_lut_name,
             custom_lut_path = resolved_lut_path,
             custom_lut_mix  = body.custom_lut_mix if body.custom_lut_mix is not None else 1.0,
+            curves          = body.curves,
         )
         safe_name = (body.clip_name or body.clip_id).replace("/", "_").replace(" ", "_")
         dest = body.dest_dir or os.path.expanduser("~/Movies/LoaderFlow_Exports")
-        out_path = os.path.join(dest, "cdl_exports", f"{safe_name}_{size}pt.cube")
+        
+        custom_fn = ""
+        if body.custom_export_name and body.custom_export_name.strip():
+            custom_fn = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', body.custom_export_name.strip())
+            if not custom_fn.lower().endswith('.cube'):
+                custom_fn += f"_{size}pt.cube"
+        elif body.notes and body.notes.strip():
+            clean_notes = re.sub(r'[^a-zA-Z0-9_\-]', '_', body.notes.strip())[:32].strip('_')
+            if clean_notes:
+                custom_fn = f"{safe_name}_{clean_notes}_{size}pt.cube"
+                
+        out_fn = custom_fn if custom_fn else f"{safe_name}_{size}pt.cube"
+        out_path = os.path.join(dest, "cdl_exports", out_fn)
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         export_cube_file(cdl, out_path, size=size)
 
@@ -879,13 +905,13 @@ async def color_lut_export_cube(body: CDLExportRequest):
             custom_dir = os.path.join(lib_dir, "Custom")
             if os.path.exists(custom_dir):
                 user_graded_dir = os.path.join(custom_dir, "User_Graded")
-                lib_rel_name = f"Custom/User_Graded/{safe_name}_{size}pt.cube"
+                lib_rel_name = f"Custom/User_Graded/{out_fn}"
             else:
                 user_graded_dir = os.path.join(lib_dir, "User_Graded")
-                lib_rel_name = f"User_Graded/{safe_name}_{size}pt.cube"
+                lib_rel_name = f"User_Graded/{out_fn}"
                 
             os.makedirs(user_graded_dir, exist_ok=True)
-            user_lib_path = os.path.join(user_graded_dir, f"{safe_name}_{size}pt.cube")
+            user_lib_path = os.path.join(user_graded_dir, out_fn)
             shutil.copy2(out_path, user_lib_path)
         except Exception as copy_err:
             logger.warning(f"Could not copy LUT to User_Graded library: {copy_err}")
@@ -893,6 +919,7 @@ async def color_lut_export_cube(body: CDLExportRequest):
         return {
             "ok": True,
             "path": out_path,
+            "filename": out_fn,
             "library_path": user_lib_path,
             "library_name": lib_rel_name or os.path.basename(out_path),
             "lut_size": size

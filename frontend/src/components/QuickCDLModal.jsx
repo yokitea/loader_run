@@ -257,6 +257,10 @@ uniform float u_lutSize;
 uniform int u_lutEnabled;
 uniform float u_lutMix;
 
+// 1D Curves Texture Layer
+uniform sampler2D u_curveTexture;
+uniform int u_curveEnabled;
+
 // Primary Controls
 uniform float u_exposure;     // EV stops (-4.0 to +4.0)
 uniform float u_contrast;     // Contrast multiplier (1.0 = normal)
@@ -409,6 +413,19 @@ void main() {
         if (u_saturation != 1.0) {
             float luma = 0.2126 * cdl.r + 0.7152 * cdl.g + 0.0722 * cdl.b;
             cdl = clamp(luma + u_saturation * (cdl - luma), 0.0, 1.0);
+        }
+
+        // 7.5 RGB & Master Color Curves Layer
+        if (u_curveEnabled == 1 && u_viewMode != 1 && u_viewMode != 2) {
+            vec3 curved;
+            curved.r = texture2D(u_curveTexture, vec2(cdl.r, 0.5)).r;
+            curved.g = texture2D(u_curveTexture, vec2(cdl.g, 0.5)).g;
+            curved.b = texture2D(u_curveTexture, vec2(cdl.b, 0.5)).b;
+            // Apply Master Luma curve (alpha channel)
+            curved.r = texture2D(u_curveTexture, vec2(curved.r, 0.5)).a;
+            curved.g = texture2D(u_curveTexture, vec2(curved.g, 0.5)).a;
+            curved.b = texture2D(u_curveTexture, vec2(curved.b, 0.5)).a;
+            cdl = clamp(curved, 0.0, 1.0);
         }
 
         // 8. Custom 3D LUT (.cube) Interpolation Layer (Only in Look / Zebra / Blue / Mono, NOT in False Color or LOG)
@@ -1503,6 +1520,528 @@ function PrimarySlider({ label, value, min, max, step, defaultValue = 0, unit = 
   );
 }
 
+// ─── Interactive Hollywood Color Curve Editor Component ───
+
+const DEFAULT_CURVES = {
+  master: [{ x: 0.0, y: 0.0 }, { x: 0.25, y: 0.25 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.75 }, { x: 1.0, y: 1.0 }],
+  red:    [{ x: 0.0, y: 0.0 }, { x: 0.25, y: 0.25 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.75 }, { x: 1.0, y: 1.0 }],
+  green:  [{ x: 0.0, y: 0.0 }, { x: 0.25, y: 0.25 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.75 }, { x: 1.0, y: 1.0 }],
+  blue:   [{ x: 0.0, y: 0.0 }, { x: 0.25, y: 0.25 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.75 }, { x: 1.0, y: 1.0 }],
+};
+
+function evaluateCurveSpline(val, points) {
+  if (!points || points.length < 2) return Math.max(0, Math.min(1, val));
+  const pts = [...points].sort((a, b) => a.x - b.x);
+  if (val <= pts[0].x) return Math.max(0, Math.min(1, pts[0].y));
+  if (val >= pts[pts.length - 1].x) return Math.max(0, Math.min(1, pts[pts.length - 1].y));
+
+  const n = pts.length;
+  let idx = 0;
+  for (let i = 0; i < n - 1; i++) {
+    if (pts[i].x <= val && val <= pts[i + 1].x) {
+      idx = i;
+      break;
+    }
+  }
+
+  const x0 = pts[idx].x, y0 = pts[idx].y;
+  const x1 = pts[idx + 1].x, y1 = pts[idx + 1].y;
+  const dx = x1 - x0;
+  if (dx <= 1e-6) return Math.max(0, Math.min(1, y0));
+
+  const secants = [];
+  for (let i = 0; i < n - 1; i++) {
+    const segDx = pts[i + 1].x - pts[i].x;
+    secants.push(segDx > 1e-6 ? (pts[i + 1].y - pts[i].y) / segDx : 0);
+  }
+
+  const tangents = [secants[0]];
+  for (let i = 1; i < n - 1; i++) {
+    if (secants[i - 1] * secants[i] <= 0) tangents.push(0);
+    else tangents.push((secants[i - 1] + secants[i]) * 0.5);
+  }
+  tangents.push(secants[secants.length - 1]);
+
+  const t = (val - x0) / dx;
+  const t2 = t * t;
+  const t3 = t2 * t;
+
+  const h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+  const h10 = t3 - 2.0 * t2 + t;
+  const h01 = -2.0 * t3 + 3.0 * t2;
+  const h11 = t3 - t2;
+
+  const outY = h00 * y0 + h10 * dx * tangents[idx] + h01 * y1 + h11 * dx * tangents[idx + 1];
+  return Math.max(0, Math.min(1, outY));
+}
+
+function hasActiveCurves(curves) {
+  if (!curves) return false;
+  for (const ch of ['master', 'red', 'green', 'blue']) {
+    const pts = curves[ch];
+    if (pts && pts.length >= 2) {
+      for (const p of pts) {
+        if (Math.abs(p.x - p.y) > 1e-3) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function ColorCurveEditor({ curves, onChange }) {
+  const [activeChannel, setActiveChannel] = useState('master');
+  const [draggingIdx, setDraggingIdx] = useState(null);
+  const [hoveredIdx, setHoveredIdx] = useState(null);
+  const svgRef = useRef(null);
+
+  const channels = {
+    master: { label: '⚪ Master (RGB)', color: '#f8fafc', glow: 'rgba(255,255,255,0.4)', bg: '#ffffff15' },
+    red:    { label: '🔴 Red', color: '#ef4444', glow: 'rgba(239,68,68,0.5)', bg: '#ef444420' },
+    green:  { label: '🟢 Green', color: '#22c55e', glow: 'rgba(34,197,94,0.5)', bg: '#22c55e20' },
+    blue:   { label: '🔵 Blue', color: '#3b82f6', glow: 'rgba(59,130,246,0.5)', bg: '#3b82f620' }
+  };
+
+  const currentPts = curves?.[activeChannel] || DEFAULT_CURVES[activeChannel];
+
+  const generatePath = (pts, samples = 50) => {
+    let d = '';
+    for (let i = 0; i <= samples; i++) {
+      const xNorm = i / samples;
+      const yNorm = evaluateCurveSpline(xNorm, pts);
+      const svgX = xNorm * 100;
+      const svgY = (1.0 - yNorm) * 100;
+      d += (i === 0 ? `M ${svgX.toFixed(2)} ${svgY.toFixed(2)}` : ` L ${svgX.toFixed(2)} ${svgY.toFixed(2)}`);
+    }
+    return d;
+  };
+
+  const handlePointerDown = (e, index) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDraggingIdx(index);
+    if (e.target.setPointerCapture) {
+      try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+  };
+
+  const handlePointerMove = (e) => {
+    if (draggingIdx === null || !svgRef.current) return;
+    const rect = svgRef.current.getBoundingClientRect();
+    const rawX = (e.clientX - rect.left) / rect.width;
+    const rawY = 1.0 - ((e.clientY - rect.top) / rect.height);
+
+    const clampedY = Math.max(0.0, Math.min(1.0, rawY));
+    let clampedX = Math.max(0.0, Math.min(1.0, rawX));
+
+    if (draggingIdx === 0) clampedX = 0.0;
+    else if (draggingIdx === currentPts.length - 1) clampedX = 1.0;
+    else {
+      const minX = (currentPts[draggingIdx - 1]?.x ?? 0) + 0.02;
+      const maxX = (currentPts[draggingIdx + 1]?.x ?? 1) - 0.02;
+      clampedX = Math.max(minX, Math.min(maxX, clampedX));
+    }
+
+    const updatedPts = currentPts.map((p, idx) => {
+      if (idx === draggingIdx) {
+        return { x: parseFloat(clampedX.toFixed(3)), y: parseFloat(clampedY.toFixed(3)) };
+      }
+      return p;
+    });
+
+    onChange({
+      ...curves,
+      [activeChannel]: updatedPts
+    });
+  };
+
+  const handlePointerUp = (e) => {
+    if (draggingIdx !== null) {
+      if (e.target.releasePointerCapture) {
+        try { e.target.releasePointerCapture(e.pointerId); } catch (_) {}
+      }
+      setDraggingIdx(null);
+    }
+  };
+
+  const applyPreset = (presetKey) => {
+    let newCurves = { ...curves };
+    if (presetKey === 'flat') {
+      newCurves[activeChannel] = [
+        { x: 0.0, y: 0.0 }, { x: 0.25, y: 0.25 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.75 }, { x: 1.0, y: 1.0 }
+      ];
+    } else if (presetKey === 'scurve') {
+      newCurves.master = [
+        { x: 0.0, y: 0.0 }, { x: 0.25, y: 0.18 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.82 }, { x: 1.0, y: 1.0 }
+      ];
+    } else if (presetKey === 'strong_scurve') {
+      newCurves.master = [
+        { x: 0.0, y: 0.0 }, { x: 0.25, y: 0.14 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.86 }, { x: 1.0, y: 1.0 }
+      ];
+    } else if (presetKey === 'highlight_knee') {
+      newCurves.master = [
+        { x: 0.0, y: 0.0 }, { x: 0.25, y: 0.25 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.70 }, { x: 1.0, y: 0.92 }
+      ];
+    } else if (presetKey === 'shadow_lift') {
+      newCurves.master = [
+        { x: 0.0, y: 0.08 }, { x: 0.25, y: 0.29 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.75 }, { x: 1.0, y: 1.0 }
+      ];
+    } else if (presetKey === 'film_warmth') {
+      newCurves.red = [
+        { x: 0.0, y: 0.0 }, { x: 0.25, y: 0.24 }, { x: 0.50, y: 0.51 }, { x: 0.75, y: 0.79 }, { x: 1.0, y: 1.0 }
+      ];
+      newCurves.blue = [
+        { x: 0.0, y: 0.06 }, { x: 0.25, y: 0.27 }, { x: 0.50, y: 0.49 }, { x: 0.75, y: 0.71 }, { x: 1.0, y: 0.95 }
+      ];
+    }
+    onChange(newCurves);
+  };
+
+  const activePt = (draggingIdx !== null) ? currentPts[draggingIdx] : (hoveredIdx !== null ? currentPts[hoveredIdx] : null);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', background: '#0b0e14', padding: '10px', borderRadius: '8px', border: '1px solid #1e293b' }}>
+      {/* Header Channel Switcher */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '4px' }}>
+          {Object.entries(channels).map(([chKey, chMeta]) => (
+            <button
+              key={chKey}
+              onClick={() => setActiveChannel(chKey)}
+              style={{
+                padding: '4px 8px',
+                fontSize: '0.7rem',
+                fontWeight: 700,
+                borderRadius: '4px',
+                border: activeChannel === chKey ? `1px solid ${chMeta.color}` : '1px solid transparent',
+                background: activeChannel === chKey ? chMeta.bg : 'transparent',
+                color: activeChannel === chKey ? chMeta.color : '#94a3b8',
+                cursor: 'pointer',
+                transition: 'all 0.15s'
+              }}
+            >
+              {chMeta.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Readout Indicator */}
+        <div style={{ fontSize: '0.68rem', fontFamily: 'monospace', color: activePt ? channels[activeChannel].color : '#64748b', fontWeight: 600 }}>
+          {activePt ? `In: ${(activePt.x * 100).toFixed(0)}%  Out: ${(activePt.y * 100).toFixed(0)}%` : 'Drag points to grade'}
+        </div>
+      </div>
+
+      {/* Interactive SVG Curve Canvas */}
+      <div
+        style={{
+          position: 'relative',
+          width: '100%',
+          height: '210px',
+          background: '#06080d',
+          borderRadius: '6px',
+          border: '1px solid #1e2430',
+          overflow: 'hidden',
+          touchAction: 'none'
+        }}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+      >
+        <svg
+          ref={svgRef}
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          style={{ width: '100%', height: '100%', cursor: draggingIdx !== null ? 'grabbing' : 'crosshair' }}
+        >
+          {/* Grid lines (25, 50, 75 IRE) */}
+          <line x1="0" y1="25" x2="100" y2="25" stroke="#1e293b" strokeWidth="0.5" strokeDasharray="1 1" />
+          <line x1="0" y1="50" x2="100" y2="50" stroke="#334155" strokeWidth="0.6" strokeDasharray="2 2" />
+          <line x1="0" y1="75" x2="100" y2="75" stroke="#1e293b" strokeWidth="0.5" strokeDasharray="1 1" />
+          <line x1="25" y1="0" x2="25" y2="100" stroke="#1e293b" strokeWidth="0.5" strokeDasharray="1 1" />
+          <line x1="50" y1="0" x2="50" y2="100" stroke="#334155" strokeWidth="0.6" strokeDasharray="2 2" />
+          <line x1="75" y1="0" x2="75" y2="100" stroke="#1e293b" strokeWidth="0.5" strokeDasharray="1 1" />
+
+          {/* Neutral Diagonal Reference Line */}
+          <line x1="0" y1="100" x2="100" y2="0" stroke="#475569" strokeWidth="0.6" strokeDasharray="1.5 1.5" />
+
+          {/* Ghost Curves for Other Inactive Channels */}
+          {Object.entries(channels).map(([chKey, chMeta]) => {
+            if (chKey === activeChannel) return null;
+            const pts = curves?.[chKey] || DEFAULT_CURVES[chKey];
+            return (
+              <path
+                key={chKey}
+                d={generatePath(pts, 36)}
+                fill="none"
+                stroke={chMeta.color}
+                strokeWidth="1"
+                opacity="0.35"
+              />
+            );
+          })}
+
+          {/* Active Channel Glow & Stroke Path */}
+          <path
+            d={generatePath(currentPts, 64)}
+            fill="none"
+            stroke={channels[activeChannel].color}
+            strokeWidth="2.4"
+            style={{
+              filter: `drop-shadow(0 0 4px ${channels[activeChannel].glow})`,
+              transition: draggingIdx !== null ? 'none' : 'd 0.05s ease-out'
+            }}
+          />
+
+          {/* 5 Draggable Control Point Handles */}
+          {currentPts.map((p, idx) => {
+            const cx = p.x * 100;
+            const cy = (1.0 - p.y) * 100;
+            const isDragging = draggingIdx === idx;
+            const isHovered = hoveredIdx === idx;
+
+            return (
+              <g
+                key={idx}
+                onPointerDown={(e) => handlePointerDown(e, idx)}
+                onPointerEnter={() => setHoveredIdx(idx)}
+                onPointerLeave={() => setHoveredIdx(null)}
+                style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
+              >
+                {/* Outer Ring on Hover / Drag */}
+                {(isDragging || isHovered) && (
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={5.5}
+                    fill="none"
+                    stroke={channels[activeChannel].color}
+                    strokeWidth="1"
+                    opacity="0.8"
+                  />
+                )}
+                {/* Core Control Point */}
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={isDragging ? 3.8 : 3.2}
+                  fill={channels[activeChannel].color}
+                  stroke="#0f172a"
+                  strokeWidth="1.2"
+                />
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      {/* Presets & Reset Row */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
+        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+          <button
+            onClick={() => applyPreset('flat')}
+            style={{ fontSize: '0.65rem', padding: '3px 6px', background: '#1e2430', border: '1px solid #334155', borderRadius: '3px', color: '#94a3b8', cursor: 'pointer' }}
+            title="Reset current channel to flat linear"
+          >
+            ⚡ Flat
+          </button>
+          <button
+            onClick={() => applyPreset('scurve')}
+            style={{ fontSize: '0.65rem', padding: '3px 6px', background: '#1e2430', border: '1px solid #334155', borderRadius: '3px', color: '#f8fafc', cursor: 'pointer' }}
+            title="Punchy S-Curve Contrast"
+          >
+            🎬 S-Curve
+          </button>
+          <button
+            onClick={() => applyPreset('strong_scurve')}
+            style={{ fontSize: '0.65rem', padding: '3px 6px', background: '#1e2430', border: '1px solid #334155', borderRadius: '3px', color: '#f8fafc', cursor: 'pointer' }}
+            title="Strong Film Contrast"
+          >
+            🔥 Film S
+          </button>
+          <button
+            onClick={() => applyPreset('highlight_knee')}
+            style={{ fontSize: '0.65rem', padding: '3px 6px', background: '#1e2430', border: '1px solid #334155', borderRadius: '3px', color: '#f8fafc', cursor: 'pointer' }}
+            title="Soft Highlight Roll-off Knee"
+          >
+            ☀️ Roll-Off
+          </button>
+          <button
+            onClick={() => applyPreset('shadow_lift')}
+            style={{ fontSize: '0.65rem', padding: '3px 6px', background: '#1e2430', border: '1px solid #334155', borderRadius: '3px', color: '#f8fafc', cursor: 'pointer' }}
+            title="Shadow Lift / Matte Blacks"
+          >
+            🌑 Lift
+          </button>
+          <button
+            onClick={() => applyPreset('film_warmth')}
+            style={{ fontSize: '0.65rem', padding: '3px 6px', background: '#1e2430', border: '1px solid #334155', borderRadius: '3px', color: '#f8fafc', cursor: 'pointer' }}
+            title="Warm Golden Highlights + Teal Shadows"
+          >
+            🎨 Warm Teal
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', gap: '4px' }}>
+          <button
+            onClick={() => {
+              onChange({
+                ...curves,
+                [activeChannel]: [
+                  { x: 0.0, y: 0.0 }, { x: 0.25, y: 0.25 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.75 }, { x: 1.0, y: 1.0 }
+                ]
+              });
+            }}
+            style={{ fontSize: '0.65rem', padding: '3px 6px', background: 'transparent', border: '1px solid #334155', borderRadius: '3px', color: '#94a3b8', cursor: 'pointer' }}
+            title="Reset active channel"
+          >
+            ↺ Reset {channels[activeChannel].label.split(' ')[1]}
+          </button>
+          <button
+            onClick={() => onChange(DEFAULT_CURVES)}
+            style={{ fontSize: '0.65rem', padding: '3px 6px', background: '#3b1c1c', border: '1px solid #ef4444', borderRadius: '3px', color: '#fca5a5', cursor: 'pointer' }}
+            title="Reset all 4 curve channels to linear"
+          >
+            ↺ All Curves
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ExportCustomNameModal({ isOpen, type, initialName, notes, onClose, onConfirm, isExporting }) {
+  const [customName, setCustomName] = useState(initialName || '');
+
+  useEffect(() => {
+    if (isOpen) {
+      setCustomName(initialName || '');
+    }
+  }, [isOpen, initialName]);
+
+  if (!isOpen) return null;
+
+  const isCDL = type === 'cdl';
+  const size = type === 'cube65' ? 65 : 33;
+  const extLabel = isCDL ? '.cdl (ASC CDL v1.2 XML)' : `.cube (${size}x${size}x${size} 3D Lattice)`;
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (customName.trim()) {
+      onConfirm(customName.trim());
+    }
+  };
+
+  return (
+    <div style={{
+      position: 'fixed',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      backgroundColor: 'rgba(0, 0, 0, 0.75)',
+      backdropFilter: 'blur(4px)',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      zIndex: 99999,
+    }}>
+      <div style={{
+        background: '#121620',
+        border: '1px solid #334155',
+        borderRadius: '10px',
+        padding: '20px',
+        width: '460px',
+        boxShadow: '0 20px 40px rgba(0,0,0,0.8), 0 0 20px rgba(99, 102, 241, 0.2)',
+        color: '#f8fafc',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '14px'
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #1e293b', paddingBottom: '10px' }}>
+          <div style={{ fontWeight: 800, fontSize: '0.95rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <span>{isCDL ? '📄 Export ASC CDL' : `🎞️ Export 3D LUT (${size}pt)`}</span>
+          </div>
+          <button
+            onClick={onClose}
+            style={{ background: 'none', border: 'none', color: '#94a3b8', fontSize: '1.2rem', cursor: 'pointer' }}
+          >
+            ✕
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div>
+            <label style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 600, display: 'block', marginBottom: '4px' }}>
+              Custom LUT / CDL Name:
+            </label>
+            <input
+              type="text"
+              autoFocus
+              value={customName}
+              onChange={(e) => setCustomName(e.target.value)}
+              placeholder="e.g. C0006_Sunset_Warm_Look"
+              style={{
+                width: '100%',
+                padding: '8px 10px',
+                fontSize: '0.85rem',
+                fontFamily: 'monospace',
+                background: '#0a0d14',
+                border: '1px solid var(--accent)',
+                borderRadius: '6px',
+                color: '#fff',
+                outline: 'none',
+                boxSizing: 'border-box'
+              }}
+            />
+          </div>
+
+          <div style={{ background: '#0a0d14', padding: '8px 10px', borderRadius: '6px', border: '1px solid #1e2430', fontSize: '0.72rem', color: '#94a3b8', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            <div><strong>Format:</strong> <span style={{ color: '#38bdf8' }}>{extLabel}</span></div>
+            {notes && <div><strong>DIT Notes:</strong> <span style={{ color: '#e2e8f0' }}>{notes}</span></div>}
+            <div><strong>Saved to:</strong> <span style={{ color: '#cbd5e1' }}>Project / cdl_exports &amp; User_Graded Library</span></div>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '6px' }}>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isExporting}
+              style={{
+                padding: '6px 14px',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                background: '#1e2430',
+                border: '1px solid #334155',
+                borderRadius: '6px',
+                color: '#cbd5e1',
+                cursor: 'pointer'
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={isExporting || !customName.trim()}
+              style={{
+                padding: '6px 16px',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                background: 'var(--accent)',
+                border: 'none',
+                borderRadius: '6px',
+                color: '#fff',
+                cursor: (isExporting || !customName.trim()) ? 'not-allowed' : 'pointer',
+                opacity: (isExporting || !customName.trim()) ? 0.6 : 1,
+                boxShadow: '0 0 12px var(--studio-glow)'
+              }}
+            >
+              {isExporting ? '⏳ Exporting...' : '💾 Export & Save'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 // ─── SMPTE Cinema Test Pattern Generator for On-Set Fallback / Demo Mode ───
 const drawCinemaTestPattern = (ctx, width, height, slateInfo) => {
   if (!ctx) return;
@@ -1617,6 +2156,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const texBufferRef = useRef(null);
   const glLutTextureRef = useRef(null);
   const cachedLutDataRef = useRef(null);
+  const glCurveTextureRef = useRef(null);
 
   // ─── View mode: 'lut1' | 'log' | 'false_color' | 'zebra' | 'blue_only' | 'mono' ───
   const [viewMode, setViewMode] = useState('lut1');
@@ -1628,7 +2168,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // ─── Batch Apply Active State ───
   const [batchApplying, setBatchApplying] = useState(null); // 'scene' | 'card' | null
 
-  // ─── Grading Panel Sub-Tab: 'wheels' | 'primaries' | 'numbers' ───
+  // ─── Grading Panel Sub-Tab: 'wheels' | 'primaries' | 'numbers' | 'curves' ───
   const [gradeTab, setGradeTab] = useState('wheels');
 
   // ─── Log Format ───
@@ -1645,6 +2185,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [highlights,  setHighlights]  = useState(0.0);   // Highlights (-1.0 to 1.0)
   const [shadows,     setShadows]     = useState(0.0);   // Shadows (-1.0 to 1.0)
   const [saturation,  setSaturation]  = useState(1.0);   // Saturation (0.0 to 2.0)
+
+  // ─── Color Curves (Master & RGB Curves) ───
+  const [curves, setCurves] = useState(DEFAULT_CURVES);
+  const curvesRef = useRef(DEFAULT_CURVES);
+  curvesRef.current = curves;
+
+  // ─── Custom Name Export Modal State ───
+  const [exportModal, setExportModal] = useState({ open: false, type: 'cube33', initialName: '' });
 
   // ─── ASC CDL 3-Way Wheels / SOP ───
   const [slope,  setSlope]  = useState([1.0, 1.0, 1.0]); // Gain
@@ -1932,6 +2480,40 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       gl.activeTexture(gl.TEXTURE0);
     } catch (e) {
       console.warn('uploadLutTexture error:', e);
+    }
+  }, []);
+
+  // ─── Upload 1D Color Curves Texture Buffer into WebGL Pipeline ───
+  const uploadCurveTexture = useCallback((gl, c) => {
+    if (!gl) return;
+    try {
+      if (!glCurveTextureRef.current) {
+        glCurveTextureRef.current = gl.createTexture();
+      }
+      const texData = new Uint8Array(256 * 4);
+      const targetCurves = c || curvesRef.current || DEFAULT_CURVES;
+      for (let i = 0; i < 256; i++) {
+        const x = i / 255.0;
+        const r = Math.round(evaluateCurveSpline(x, targetCurves.red) * 255.0);
+        const g = Math.round(evaluateCurveSpline(x, targetCurves.green) * 255.0);
+        const b = Math.round(evaluateCurveSpline(x, targetCurves.blue) * 255.0);
+        const a = Math.round(evaluateCurveSpline(x, targetCurves.master) * 255.0);
+        texData[i * 4 + 0] = Math.max(0, Math.min(255, r));
+        texData[i * 4 + 1] = Math.max(0, Math.min(255, g));
+        texData[i * 4 + 2] = Math.max(0, Math.min(255, b));
+        texData[i * 4 + 3] = Math.max(0, Math.min(255, a));
+      }
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, glCurveTextureRef.current);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, texData);
+      gl.activeTexture(gl.TEXTURE0);
+    } catch (e) {
+      console.warn('uploadCurveTexture error:', e);
     }
   }, []);
 
@@ -2722,6 +3304,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0,0,0,255]));
     glLutTextureRef.current = lutTexture;
+
+    // Texture Unit 2: 1D 256x1 RGBA Curves Texture
+    const curveTexture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, curveTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    glCurveTextureRef.current = curveTexture;
+    uploadCurveTexture(gl, curvesRef.current);
     gl.activeTexture(gl.TEXTURE0);
 
     if (cachedLutDataRef.current) {
@@ -2738,7 +3331,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     return true;
-  }, []);
+  }, [uploadCurveTexture, uploadLutTexture]);
 
   // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor (Dual Engine) ───
   // - Still Frame (forceSync=true): Direct synchronous gl.readPixels for 0ms instant display on open / grade change
@@ -2867,6 +3460,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     gl.uniform1i(gl.getUniformLocation(program, 'u_lutEnabled'), (customLutEnabled && customLutSize > 1) ? 1 : 0);
     gl.uniform1f(gl.getUniformLocation(program, 'u_lutMix'), customLutMix);
 
+    // Curves Texture & Uniform
+    gl.uniform1i(gl.getUniformLocation(program, 'u_curveTexture'), 2);
+    const isCurveActive = hasActiveCurves(curves);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_curveEnabled'), isCurveActive ? 1 : 0);
+
     gl.uniform1f(gl.getUniformLocation(program, 'u_exposure'), exposure);
     gl.uniform1f(gl.getUniformLocation(program, 'u_contrast'), contrast);
     gl.uniform1f(gl.getUniformLocation(program, 'u_pivot'), pivot);
@@ -2905,10 +3503,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (customLutEnabled && glLutTextureRef.current) {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, glLutTextureRef.current);
-      gl.activeTexture(gl.TEXTURE0);
     }
+    if (glCurveTextureRef.current) {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, glCurveTextureRef.current);
+    }
+    gl.activeTexture(gl.TEXTURE0);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix]);
 
   // Kirim still frame awal secara instan saat modal dibuka / clip berganti & DeckLink aktif
   useEffect(() => {
@@ -3689,6 +4291,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setSlope([1.0, 1.0, 1.0]);
     setOffset([0.0, 0.0, 0.0]);
     setPower([1.0, 1.0, 1.0]);
+    setCurves(DEFAULT_CURVES);
+    curvesRef.current = DEFAULT_CURVES;
+    if (glContextRef.current) {
+      uploadCurveTexture(glContextRef.current, DEFAULT_CURVES);
+    }
     setBypass(false);
     setViewMode('log');
     handleUnloadCube();
@@ -3716,6 +4323,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           cdl_offset: [0.0, 0.0, 0.0],
           cdl_power: [1.0, 1.0, 1.0],
           cdl_saturation: 1.0,
+          curves: DEFAULT_CURVES,
           lut_path: "",
           lut_mix: 1.0,
           still_path: hasVideo ? null : activeStill,
@@ -3742,6 +4350,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     offset,
     power,
     saturation,
+    curves,
     log_format:      logFormat,
     custom_lut_name: customLutName,
     custom_lut_path: customLutPath,
@@ -3770,18 +4379,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   };
 
-  const handleExportCDL = async () => {
+  const handleExportCDL = async (customName = null) => {
     setExporting('cdl');
     setExportResult(null);
     try {
+      const payload = {
+        ...buildCDLPayload(),
+        custom_export_name: (typeof customName === 'string' && customName.trim()) ? customName.trim() : undefined
+      };
       const res = await fetch(`${API}/api/color/cdl/export`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildCDLPayload())
+        body: JSON.stringify(payload)
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.detail || 'Export failed');
-      const fileName = d.path ? d.path.split('/').pop() : 'grade.cdl';
+      const fileName = d.filename || (d.path ? d.path.split('/').pop() : 'grade.cdl');
       setExportResult({ ok: true, msg: `CDL XML Exported: ${fileName}` });
       setPlaybackToast(`✅ CDL Exported: ${fileName}`);
       setTimeout(() => setPlaybackToast(null), 5000);
@@ -3793,14 +4406,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setTimeout(() => setPlaybackToast(null), 5000);
     } finally {
       setExporting(null);
+      setExportModal(prev => ({ ...prev, open: false }));
     }
   };
 
-  const handleExportCube = async (size = 33) => {
+  const handleExportCube = async (size = 33, customName = null) => {
     setExporting(`cube${size}`);
     setExportResult(null);
     try {
-      const payload = { ...buildCDLPayload(), lut_size: size };
+      const payload = {
+        ...buildCDLPayload(),
+        lut_size: size,
+        custom_export_name: (typeof customName === 'string' && customName.trim()) ? customName.trim() : undefined
+      };
       const res = await fetch(`${API}/api/color/lut/export_cube`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3808,7 +4426,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.detail || 'Export failed');
-      const targetName = d.library_name || (d.path ? d.path.split('/').pop() : `LUT_${size}pt.cube`);
+      const targetName = d.filename || d.library_name || (d.path ? d.path.split('/').pop() : `LUT_${size}pt.cube`);
       setExportResult({ ok: true, msg: `3D LUT (${size}pt) Exported: ${targetName}` });
       setPlaybackToast(`✅ 3D LUT (${size}pt) Saved to ${targetName}!`);
       setTimeout(() => setPlaybackToast(null), 5000);
@@ -3825,7 +4443,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setTimeout(() => setPlaybackToast(null), 5000);
     } finally {
       setExporting(null);
+      setExportModal(prev => ({ ...prev, open: false }));
     }
+  };
+
+  const openExportModal = (type) => {
+    const cleanNotes = notes ? notes.trim().replace(/[^a-zA-Z0-9_\-]/g, '_') : '';
+    const safeClipName = (clip.name || clipId || 'Clip').replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_\-]/g, '_');
+    const initialName = cleanNotes ? `${safeClipName}_${cleanNotes}` : `${safeClipName}_Grade`;
+    setExportModal({ open: true, type, initialName });
   };
 
   const handleExportSidecar = async () => {
@@ -3892,6 +4518,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (g.offset) setOffset(g.offset);
       if (g.power) setPower(g.power);
       if (g.saturation !== undefined) setSaturation(g.saturation);
+      if (g.curves) {
+        setCurves(g.curves);
+        curvesRef.current = g.curves;
+        if (glContextRef.current) uploadCurveTexture(glContextRef.current, g.curves);
+      }
       if (g.notes !== undefined) setNotes(g.notes);
       if (g.custom_lut_path) {
         handleSelectLutPath(g.custom_lut_path);
@@ -5581,6 +6212,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               >
                 📊 RGB Numbers
               </button>
+              <button
+                onClick={() => setGradeTab('curves')}
+                style={{
+                  padding: '4px 10px',
+                  fontSize: '0.72rem',
+                  fontWeight: 700,
+                  borderRadius: '4px',
+                  border: 'none',
+                  cursor: 'pointer',
+                  background: gradeTab === 'curves' ? 'var(--accent)' : 'transparent',
+                  color: gradeTab === 'curves' ? '#fff' : 'var(--text-muted)'
+                }}
+              >
+                📈 Curves
+              </button>
             </div>
 
             <button
@@ -5845,6 +6491,29 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     onReset={() => { const a = [...power]; a[i] = 1.0; setPower(a); markDirty(); }}
                   />
                 ))}
+              </div>
+            </div>
+          )}
+
+          {/* ─── TAB 4: MASTER & RGB COLOR CURVES ─── */}
+          {gradeTab === 'curves' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ background: 'var(--card-bg)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#38bdf8', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+                  📈 MASTER &amp; RGB COLOR CURVES
+                </div>
+                <ColorCurveEditor
+                  curves={curves}
+                  onChange={(newCurves) => {
+                    setCurves(newCurves);
+                    curvesRef.current = newCurves;
+                    markDirty();
+                    if (glContextRef.current) {
+                      uploadCurveTexture(glContextRef.current, newCurves);
+                    }
+                    renderWebGL();
+                  }}
+                />
               </div>
             </div>
           )}
@@ -6250,7 +6919,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           )}
 
           <button
-            onClick={handleExportCDL}
+            onClick={() => openExportModal('cdl')}
             disabled={!!exporting}
             style={{
               padding: '0.5rem 1rem',
@@ -6270,7 +6939,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           </button>
 
           <button
-            onClick={() => handleExportCube(33)}
+            onClick={() => openExportModal('cube33')}
             disabled={!!exporting}
             style={{
               padding: '0.5rem 1rem',
@@ -6290,7 +6959,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           </button>
 
           <button
-            onClick={() => handleExportCube(65)}
+            onClick={() => openExportModal('cube65')}
             disabled={!!exporting}
             style={{
               padding: '0.5rem 1rem',
@@ -6330,6 +6999,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           </button>
         </div>
       </div>
+
+      {/* ─── CUSTOM NAME EXPORT MODAL ─── */}
+      <ExportCustomNameModal
+        isOpen={exportModal.open}
+        type={exportModal.type}
+        initialName={exportModal.initialName}
+        notes={notes}
+        onClose={() => setExportModal(prev => ({ ...prev, open: false }))}
+        onConfirm={(customName) => {
+          if (exportModal.type === 'cdl') {
+            handleExportCDL(customName);
+          } else if (exportModal.type === 'cube65') {
+            handleExportCube(65, customName);
+          } else {
+            handleExportCube(33, customName);
+          }
+        }}
+        isExporting={Boolean(exporting)}
+      />
     </div>
   );
 }

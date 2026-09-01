@@ -115,6 +115,7 @@ class StartDeckLinkRequest(BaseModel):
     cdl_saturation: Optional[float] = None  # scalar
     lut_path: Optional[str] = None
     lut_mix: float = 1.0
+    curves: Optional[dict] = None
     loop: bool = True
     start_time: float = 0.0
     is_paused: bool = True  # Default: mulai dalam kondisi PAUSED (render 1 frame & hold), bukan langsung putar
@@ -160,6 +161,7 @@ class DeckLinkState:
         self.cdl_saturation: Optional[float] = None
         self.lut_path: Optional[str] = None
         self.lut_mix: float = 1.0
+        self.curves: Optional[dict] = None
         self.last_known_time: float = 0.0
         # Tracking for Master-Slave Sync
         self.play_start_time: float = 0.0
@@ -194,6 +196,7 @@ def _sync_decklink_grade():
         "cdl_saturation": state.cdl_saturation if state.cdl_saturation is not None else 1.0,
         "lut_path": state.lut_path or "",
         "lut_mix": state.lut_mix if state.lut_mix is not None else 1.0,
+        "curves": state.curves,
     }
     _send_udp_grade(grade_payload)
 
@@ -1182,6 +1185,7 @@ def decklink_update_grade(body: dict):
         if "cdl_saturation" in body: state.cdl_saturation = float(body["cdl_saturation"]) if body["cdl_saturation"] is not None else None
         if "lut_path" in body:       state.lut_path       = body["lut_path"]
         if "lut_mix" in body and body["lut_mix"] is not None: state.lut_mix = float(body["lut_mix"])
+        if "curves" in body:         state.curves         = body["curves"]
         has_media_change = False
         if "split_mode" in body:
             new_split = bool(body["split_mode"])

@@ -39,6 +39,7 @@ class CDLParams:
     custom_lut_name: Optional[str] = None
     custom_lut_path: Optional[str] = None
     custom_lut_mix:  float = 1.0
+    curves:          Optional[dict] = None
 
     def to_dict(self) -> dict:
         return {
@@ -59,6 +60,7 @@ class CDLParams:
             "custom_lut_name": self.custom_lut_name,
             "custom_lut_path": self.custom_lut_path,
             "custom_lut_mix":  self.custom_lut_mix,
+            "curves":          self.curves,
         }
 
     @classmethod
@@ -81,10 +83,22 @@ class CDLParams:
             custom_lut_name = d.get("custom_lut_name", None),
             custom_lut_path = d.get("custom_lut_path", None),
             custom_lut_mix  = float(d.get("custom_lut_mix",  1.0)),
+            curves          = d.get("curves", None),
         )
 
     def is_neutral(self) -> bool:
         """Returns True if all params are at default (no grade applied)."""
+        has_curve = False
+        if self.curves and isinstance(self.curves, dict):
+            for ch in ("master", "red", "green", "blue"):
+                pts = self.curves.get(ch)
+                if pts and len(pts) >= 2:
+                    for p in pts:
+                        px = float(p.get("x", 0) if isinstance(p, dict) else p[0])
+                        py = float(p.get("y", 0) if isinstance(p, dict) else p[1])
+                        if abs(px - py) > 1e-3:
+                            has_curve = True
+                            break
         return (
             abs(self.slope[0] - 1.0) < 1e-4 and
             abs(self.slope[1] - 1.0) < 1e-4 and
@@ -103,7 +117,8 @@ class CDLParams:
             abs(self.highlights) < 1e-4 and
             abs(self.shadows) < 1e-4 and
             not self.custom_lut_path and
-            not self.custom_lut_name
+            not self.custom_lut_name and
+            not has_curve
         )
 
 
@@ -111,6 +126,74 @@ class CDLParams:
 
 def _clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
     return max(lo, min(hi, v))
+
+
+def evaluate_curve_1d(val: float, points: Optional[list]) -> float:
+    """
+    Evaluate 1D spline curve for an input value val in [0.0, 1.0] using Monotone Cubic Hermite interpolation.
+    """
+    if not points or len(points) < 2:
+        return _clamp(val)
+    
+    pts = []
+    for p in points:
+        if isinstance(p, dict):
+            pts.append((float(p.get('x', 0)), float(p.get('y', 0))))
+        elif isinstance(p, (list, tuple)) and len(p) >= 2:
+            pts.append((float(p[0]), float(p[1])))
+    
+    if len(pts) < 2:
+        return _clamp(val)
+        
+    pts.sort(key=lambda item: item[0])
+    
+    if val <= pts[0][0]:
+        return _clamp(pts[0][1])
+    if val >= pts[-1][0]:
+        return _clamp(pts[-1][1])
+        
+    n = len(pts)
+    idx = 0
+    for i in range(n - 1):
+        if pts[i][0] <= val <= pts[i+1][0]:
+            idx = i
+            break
+            
+    x0, y0 = pts[idx]
+    x1, y1 = pts[idx + 1]
+    dx = x1 - x0
+    if dx <= 1e-6:
+        return _clamp(y0)
+        
+    # Secants
+    secants = []
+    for i in range(n - 1):
+        seg_dx = pts[i+1][0] - pts[i][0]
+        secants.append((pts[i+1][1] - pts[i][1]) / seg_dx if seg_dx > 1e-6 else 0.0)
+        
+    # Tangents
+    tangents = [secants[0]]
+    for i in range(1, n - 1):
+        if secants[i-1] * secants[i] <= 0:
+            tangents.append(0.0)
+        else:
+            tangents.append((secants[i-1] + secants[i]) * 0.5)
+    tangents.append(secants[-1])
+    
+    t = (val - x0) / dx
+    t2 = t * t
+    t3 = t2 * t
+    
+    h00 = 2.0 * t3 - 3.0 * t2 + 1.0
+    h10 = t3 - 2.0 * t2 + t
+    h01 = -2.0 * t3 + 3.0 * t2
+    h11 = t3 - t2
+    
+    m0 = tangents[idx]
+    m1 = tangents[idx + 1]
+    
+    out_y = h00 * y0 + h10 * dx * m0 + h01 * y1 + h11 * dx * m1
+    return _clamp(out_y)
 
 
 def apply_cdl_channel(v: float, slope: float, offset: float, power: float) -> float:
@@ -126,7 +209,7 @@ def apply_cdl_channel(v: float, slope: float, offset: float, power: float) -> fl
 
 def apply_cdl_rgb(r: float, g: float, b: float, cdl: CDLParams) -> Tuple[float, float, float]:
     """
-    Apply full Primary corrections + ASC CDL (Slope, Offset, Power, Saturation) to an RGB pixel (normalized 0–1).
+    Apply full Primary corrections + ASC CDL + Color Curves (Slope, Offset, Power, Saturation, Curves) to an RGB pixel (normalized 0–1).
     """
     # 1. White Balance: Temperature & Tint
     if cdl.temperature != 0.0 or cdl.tint != 0.0:
@@ -180,6 +263,20 @@ def apply_cdl_rgb(r: float, g: float, b: float, cdl: CDLParams) -> Tuple[float, 
         r2 = _clamp(luma + cdl.saturation * (r2 - luma))
         g2 = _clamp(luma + cdl.saturation * (g2 - luma))
         b2 = _clamp(luma + cdl.saturation * (b2 - luma))
+
+    # 7.5 RGB & Master Color Curves
+    if cdl.curves and isinstance(cdl.curves, dict):
+        if cdl.curves.get("red"):
+            r2 = evaluate_curve_1d(r2, cdl.curves.get("red"))
+        if cdl.curves.get("green"):
+            g2 = evaluate_curve_1d(g2, cdl.curves.get("green"))
+        if cdl.curves.get("blue"):
+            b2 = evaluate_curve_1d(b2, cdl.curves.get("blue"))
+        if cdl.curves.get("master"):
+            r2 = evaluate_curve_1d(r2, cdl.curves.get("master"))
+            g2 = evaluate_curve_1d(g2, cdl.curves.get("master"))
+            b2 = evaluate_curve_1d(b2, cdl.curves.get("master"))
+        r2, g2, b2 = _clamp(r2), _clamp(g2), _clamp(b2)
 
     return (r2, g2, b2)
 

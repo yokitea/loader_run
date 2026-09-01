@@ -135,6 +135,11 @@ static BMDDisplayMode GetDisplayModeFromString(const std::string& modeStr, int& 
 
 // ─── Color Grading & View Assist State ─────────────────────────────────────
 
+struct CurvePoint {
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
 struct ColorParams {
     std::string view_mode = "lut1";        // "lut1", "log", "false_color", "zebra", "blue_only", "mono"
     bool bypass = false;
@@ -154,6 +159,10 @@ struct ColorParams {
     float saturation = 1.0f;
     std::string lut_path = "";
     float lut_mix = 1.0f;
+    std::vector<CurvePoint> curve_master;
+    std::vector<CurvePoint> curve_r;
+    std::vector<CurvePoint> curve_g;
+    std::vector<CurvePoint> curve_b;
 };
 
 // ─── 3D LUT (.cube) Structure & Fast Trilinear Sampler ──────────────────────
@@ -292,7 +301,53 @@ static inline uint8_t ClampToByte(float v) {
     return (uint8_t)scaled;
 }
 
-// ─── Precomputed 1D Primary Tables for ASC CDL / Exposure / WB / Gamma ───────
+static inline float EvaluateCurve1D(float val, const std::vector<CurvePoint>& pts) {
+    if (pts.size() < 2) return std::max(0.0f, std::min(1.0f, val));
+    if (val <= pts.front().x) return std::max(0.0f, std::min(1.0f, pts.front().y));
+    if (val >= pts.back().x) return std::max(0.0f, std::min(1.0f, pts.back().y));
+
+    size_t n = pts.size();
+    size_t idx = 0;
+    for (size_t i = 0; i < n - 1; ++i) {
+        if (pts[i].x <= val && val <= pts[i+1].x) {
+            idx = i;
+            break;
+        }
+    }
+
+    float x0 = pts[idx].x, y0 = pts[idx].y;
+    float x1 = pts[idx + 1].x, y1 = pts[idx + 1].y;
+    float dx = x1 - x0;
+    if (dx <= 1e-6f) return std::max(0.0f, std::min(1.0f, y0));
+
+    std::vector<float> secants(n - 1);
+    for (size_t i = 0; i < n - 1; ++i) {
+        float seg_dx = pts[i+1].x - pts[i].x;
+        secants[i] = (seg_dx > 1e-6f) ? ((pts[i+1].y - pts[i].y) / seg_dx) : 0.0f;
+    }
+
+    std::vector<float> tangents(n);
+    tangents[0] = secants[0];
+    for (size_t i = 1; i < n - 1; ++i) {
+        if (secants[i-1] * secants[i] <= 0.0f) tangents[i] = 0.0f;
+        else tangents[i] = (secants[i-1] + secants[i]) * 0.5f;
+    }
+    tangents[n - 1] = secants[n - 2];
+
+    float t = (val - x0) / dx;
+    float t2 = t * t;
+    float t3 = t2 * t;
+
+    float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
+    float h10 = t3 - 2.0f * t2 + t;
+    float h01 = -2.0f * t3 + 3.0f * t2;
+    float h11 = t3 - t2;
+
+    float out_y = h00 * y0 + h10 * dx * tangents[idx] + h01 * y1 + h11 * dx * tangents[idx + 1];
+    return std::max(0.0f, std::min(1.0f, out_y));
+}
+
+// ─── Precomputed 1D Primary Tables for ASC CDL / Exposure / WB / Gamma / Curves ─
 
 struct PrimaryLookupTables {
     float r[256];
@@ -325,16 +380,22 @@ static inline void BuildPrimaryTables(const ColorParams& params, PrimaryLookupTa
         // R
         float r = std::max(0.0f, in_val * final_sr + final_or);
         if (pow_r != 1.0f && r > 0.0f) r = std::pow(r, pow_r);
+        if (!params.curve_r.empty()) r = EvaluateCurve1D(r, params.curve_r);
+        if (!params.curve_master.empty()) r = EvaluateCurve1D(r, params.curve_master);
         luts.r[i] = r;
 
         // G
         float g = std::max(0.0f, in_val * final_sg + final_og);
         if (pow_g != 1.0f && g > 0.0f) g = std::pow(g, pow_g);
+        if (!params.curve_g.empty()) g = EvaluateCurve1D(g, params.curve_g);
+        if (!params.curve_master.empty()) g = EvaluateCurve1D(g, params.curve_master);
         luts.g[i] = g;
 
         // B
         float b = std::max(0.0f, in_val * final_sb + final_ob);
         if (pow_b != 1.0f && b > 0.0f) b = std::pow(b, pow_b);
+        if (!params.curve_b.empty()) b = EvaluateCurve1D(b, params.curve_b);
+        if (!params.curve_master.empty()) b = EvaluateCurve1D(b, params.curve_master);
         luts.b[i] = b;
     }
 }
@@ -712,6 +773,52 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
     get_float_arr3("cdl_slope", p.slope);
     get_float_arr3("cdl_offset", p.offset);
     get_float_arr3("cdl_power", p.power);
+
+    auto get_curve_pts = [&](const std::string& ch_name, std::vector<CurvePoint>& out_pts) {
+        size_t pos = json.find("\"" + ch_name + "\"");
+        if (pos == std::string::npos) return;
+        size_t b1 = json.find("[", pos);
+        if (b1 == std::string::npos) return;
+        size_t b2 = json.find("]", b1);
+        if (b2 == std::string::npos) return;
+        std::string inner = json.substr(b1, b2 - b1 + 1);
+
+        std::vector<CurvePoint> parsed;
+        size_t cur = 0;
+        while ((cur = inner.find("{", cur)) != std::string::npos) {
+            size_t end_brace = inner.find("}", cur);
+            if (end_brace == std::string::npos) break;
+            std::string pt_str = inner.substr(cur, end_brace - cur + 1);
+
+            float px = 0.0f, py = 0.0f;
+            size_t x_pos = pt_str.find("\"x\"");
+            if (x_pos != std::string::npos) {
+                size_t c = pt_str.find(":", x_pos);
+                if (c != std::string::npos) {
+                    try { px = std::stof(pt_str.substr(c + 1)); } catch (...) {}
+                }
+            }
+            size_t y_pos = pt_str.find("\"y\"");
+            if (y_pos != std::string::npos) {
+                size_t c = pt_str.find(":", y_pos);
+                if (c != std::string::npos) {
+                    try { py = std::stof(pt_str.substr(c + 1)); } catch (...) {}
+                }
+            }
+            parsed.push_back({px, py});
+            cur = end_brace + 1;
+        }
+        if (parsed.size() >= 2) {
+            out_pts = parsed;
+        }
+    };
+
+    if (json.find("\"curves\"") != std::string::npos) {
+        get_curve_pts("master", p.curve_master);
+        get_curve_pts("red", p.curve_r);
+        get_curve_pts("green", p.curve_g);
+        get_curve_pts("blue", p.curve_b);
+    }
 
     std::string lp = get_string("lut_path");
     if (json.find("\"lut_path\"") != std::string::npos) {
