@@ -86,30 +86,35 @@ struct CachedFrame {
 };
 
 struct FlowCache {
-    // Use unique_ptr array so CachedFrame (non-movable due to external mutex) is heap-allocated
     std::vector<std::unique_ptr<CachedFrame>> slots;
     std::vector<std::unique_ptr<std::mutex>>  mutexes;
-    int width = 0, height = 0;
+    std::atomic<int> width{0};
+    std::atomic<int> height{0};
     int slot_count = FLOW_CACHE_SLOTS;
     size_t frame_bytes = 0;
 
-    void init(int w, int h) {
-        width = w; height = h;
-        frame_bytes = (size_t)w * h * 4;
-        // Allocate/reset all slots
-        slots.clear(); mutexes.clear();
+    FlowCache() {
         for (int i = 0; i < slot_count; ++i) {
-            auto f = std::make_unique<CachedFrame>();
-            f->data.resize(frame_bytes, 0);
-            slots.push_back(std::move(f));
+            slots.push_back(std::make_unique<CachedFrame>());
             mutexes.push_back(std::make_unique<std::mutex>());
         }
+    }
+
+    void init(int w, int h) {
+        frame_bytes = (size_t)w * h * 4;
+        for (int i = 0; i < slot_count; ++i) {
+            std::lock_guard<std::mutex> lk(*mutexes[i]);
+            slots[i]->data.resize(frame_bytes, 0);
+            slots[i]->valid = false;
+            slots[i]->frame_index = -1;
+        }
+        width.store(w);
+        height.store(h);
         std::cerr << "[FlowPlayer] Cache: " << slot_count << " slots × "
                   << frame_bytes / (1024*1024) << "MB = "
                   << (slot_count * frame_bytes) / (1024*1024) << "MB\n";
     }
 
-    // Get slot index (wrapping ring buffer)
     int slot_for(int frame_idx) const {
         return ((frame_idx % slot_count) + slot_count) % slot_count;
     }
@@ -175,22 +180,26 @@ struct PlayerState {
 
 // ─── Socket Output ───────────────────────────────────────────────────────────
 
+static std::string g_sock_path = FLOW_SOCK_PATH;
+static int g_udp_port = FLOW_UDP_PORT;
 static int g_sock_fd = -1;
 static struct sockaddr_un g_sock_addr;
 
 static bool InitOutputSocket() {
-    g_sock_fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (g_sock_fd < 0) { std::cerr << "[FlowPlayer] socket() failed\n"; return false; }
+    if (g_sock_fd >= 0) return true;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return false;
     memset(&g_sock_addr, 0, sizeof(g_sock_addr));
     g_sock_addr.sun_family = AF_UNIX;
-    strncpy(g_sock_addr.sun_path, FLOW_SOCK_PATH, sizeof(g_sock_addr.sun_path)-1);
-    // Non-blocking connect (Python server listens on this socket)
-    if (connect(g_sock_fd, (struct sockaddr*)&g_sock_addr, sizeof(g_sock_addr)) < 0) {
-        // Not connected yet — Python server may not be ready, will retry
-        close(g_sock_fd); g_sock_fd = -1;
-        return false;
+    strncpy(g_sock_addr.sun_path, g_sock_path.c_str(), sizeof(g_sock_addr.sun_path)-1);
+
+    if (connect(fd, (struct sockaddr*)&g_sock_addr, sizeof(g_sock_addr)) == 0) {
+        g_sock_fd = fd;
+        std::cerr << "[FlowPlayer] Connected to Unix socket: " << g_sock_path << "\n";
+        return true;
     }
-    return true;
+    close(fd);
+    return false;
 }
 
 static void EnsureSocket() {
@@ -235,6 +244,8 @@ struct AVDecoder {
     AVFormatContext* fmt_ctx = nullptr;
     AVCodecContext*  cod_ctx = nullptr;
     SwsContext*      sws_ctx = nullptr;
+    AVPacket*        pkt_pool = nullptr;
+    AVFrame*         frame_pool = nullptr;
     int video_stream = -1;
     int width = 0, height = 0;
     double fps = 25.0;
@@ -299,7 +310,10 @@ struct AVDecoder {
         // Software scaler to BGRA output
         sws_ctx = sws_getContext(width, height, cod_ctx->pix_fmt,
                                  width, height, AV_PIX_FMT_BGRA,
-                                 SWS_BILINEAR, nullptr, nullptr, nullptr);
+                                 SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+
+        pkt_pool = av_packet_alloc();
+        frame_pool = av_frame_alloc();
 
         std::cerr << "[FlowPlayer] Opened: " << path << " "
                   << width << "x" << height << " @" << fps << "fps "
@@ -319,33 +333,32 @@ struct AVDecoder {
 
     // Decode single frame from current position, convert to BGRA
     bool decode_next_frame(uint8_t* dst_bgra) {
-        if (!fmt_ctx || !cod_ctx || !sws_ctx) return false;
-        AVPacket* pkt = av_packet_alloc();
-        AVFrame* frame = av_frame_alloc();
+        if (!fmt_ctx || !cod_ctx || !sws_ctx || !pkt_pool || !frame_pool) return false;
         bool got = false;
 
-        while (!got && av_read_frame(fmt_ctx, pkt) >= 0) {
-            if (pkt->stream_index != video_stream) { av_packet_unref(pkt); continue; }
-            if (avcodec_send_packet(cod_ctx, pkt) < 0) { av_packet_unref(pkt); continue; }
-            while (avcodec_receive_frame(cod_ctx, frame) == 0) {
+        while (!got && av_read_frame(fmt_ctx, pkt_pool) >= 0) {
+            if (pkt_pool->stream_index != video_stream) { av_packet_unref(pkt_pool); continue; }
+            if (avcodec_send_packet(cod_ctx, pkt_pool) < 0) { av_packet_unref(pkt_pool); continue; }
+            while (avcodec_receive_frame(cod_ctx, frame_pool) == 0) {
                 // Convert to BGRA
                 uint8_t* dst_data[1] = { dst_bgra };
                 int dst_linesize[1] = { width * 4 };
-                sws_scale(sws_ctx, frame->data, frame->linesize, 0, height, dst_data, dst_linesize);
+                sws_scale(sws_ctx, frame_pool->data, frame_pool->linesize, 0, height, dst_data, dst_linesize);
+                av_frame_unref(frame_pool);
                 got = true;
                 break;
             }
-            av_packet_unref(pkt);
+            av_packet_unref(pkt_pool);
         }
-        av_frame_free(&frame);
-        av_packet_free(&pkt);
         return got;
     }
 
     void close() {
-        if (sws_ctx) { sws_freeContext(sws_ctx); sws_ctx = nullptr; }
-        if (cod_ctx) { avcodec_free_context(&cod_ctx); cod_ctx = nullptr; }
-        if (fmt_ctx) { avformat_close_input(&fmt_ctx); fmt_ctx = nullptr; }
+        if (pkt_pool)   { av_packet_free(&pkt_pool); pkt_pool = nullptr; }
+        if (frame_pool) { av_frame_free(&frame_pool); frame_pool = nullptr; }
+        if (sws_ctx)    { sws_freeContext(sws_ctx); sws_ctx = nullptr; }
+        if (cod_ctx)    { avcodec_free_context(&cod_ctx); cod_ctx = nullptr; }
+        if (fmt_ctx)    { avformat_close_input(&fmt_ctx); fmt_ctx = nullptr; }
         video_stream = -1; hw_accel = false;
     }
 
@@ -457,6 +470,21 @@ static void PrefetchThread(FlowCache& cache) {
             g_player.duration = dec.duration;
             g_player.total_frames = dec.total_frames;
             last_decoded_frame = -1;
+
+            // Immediately decode frame 0 for paused frame / still preview
+            size_t fb0 = (size_t)dec.width * dec.height * 4;
+            std::vector<uint8_t> tmp0(fb0);
+            dec.seek_to(0.0);
+            if (dec.decode_next_frame(tmp0.data())) {
+                CachedFrame* slot0 = cache.get(0);
+                std::lock_guard<std::mutex> fl(cache.get_mutex(0));
+                slot0->data = tmp0;
+                slot0->frame_index = 0;
+                slot0->time_sec = 0.0;
+                slot0->valid = true;
+                last_decoded_frame = 0;
+            }
+
             // Announce metadata
             char meta[512];
             snprintf(meta, sizeof(meta),
@@ -473,17 +501,23 @@ static void PrefetchThread(FlowCache& cache) {
         double speed = g_player.speed.load();
         bool forward = (speed >= 0.0);
 
-        // Determine next frame to decode
-        // Pre-fetch range: current+FLOW_CACHE_SLOTS/2 forward or backward
+        // Determine next frame to decode based on playback direction
         int start = forward ? cur : std::max(0, cur - FLOW_CACHE_SLOTS + 1);
         int end   = forward ? std::min(dec.total_frames-1, cur + FLOW_CACHE_SLOTS - 1) : cur;
 
-        // Find first invalid slot in range
         int to_decode = -1;
-        for (int i = start; i <= end; ++i) {
-            CachedFrame* f = cache.get(i);
-            std::lock_guard<std::mutex> fl(cache.get_mutex(i));
-            if (!f->valid || f->frame_index != i) { to_decode = i; break; }
+        if (forward) {
+            for (int i = start; i <= end; ++i) {
+                CachedFrame* f = cache.get(i);
+                std::lock_guard<std::mutex> fl(cache.get_mutex(i));
+                if (!f->valid || f->frame_index != i) { to_decode = i; break; }
+            }
+        } else {
+            for (int i = end; i >= start; --i) {
+                CachedFrame* f = cache.get(i);
+                std::lock_guard<std::mutex> fl(cache.get_mutex(i));
+                if (!f->valid || f->frame_index != i) { to_decode = i; break; }
+            }
         }
         if (to_decode < 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -527,6 +561,8 @@ static void PlaybackThread(FlowCache& cache) {
     BuildPrimaryTables(params, lut_tables);
 
     auto next_frame_time = std::chrono::steady_clock::now();
+    int last_rendered_frame = -1;
+    bool pause_needs_render = true;
 
     while (g_running) {
         // Flush grade updates
@@ -541,6 +577,7 @@ static void PlaybackThread(FlowCache& cache) {
                     lut_cube.clear();
                 }
                 g_grade.params_dirty = false;
+                pause_needs_render = true;
             }
         }
 
@@ -552,6 +589,8 @@ static void PlaybackThread(FlowCache& cache) {
             g_player.current_frame.store(target_frame);
             g_player.current_time.store(target);
             g_player.seek_pending.store(false);
+            pause_needs_render = true;
+            last_rendered_frame = -1;
             // Invalidate cache around new position
             for (int si = 0; si < cache.slot_count; ++si) {
                 std::lock_guard<std::mutex> lk(cache.get_mutex(si));
@@ -559,27 +598,39 @@ static void PlaybackThread(FlowCache& cache) {
             }
         }
 
-        if (!g_player.playing.load() || cache.width == 0) {
-            // Paused — still render current frame for grade preview
-            int cur = g_player.current_frame.load();
-            CachedFrame* slot = cache.get(cur);
-            std::lock_guard<std::mutex> fl(cache.get_mutex(cur));
-            if (slot->valid && slot->frame_index == cur) {
-                size_t fb = (size_t)cache.width * cache.height * 4;
-                std::vector<uint8_t> out(fb);
-                int W = cache.width, H = cache.height;
-                const float* ld = lut_cube.size > 0 ? lut_cube.table.data() : nullptr;
-                int ls = lut_cube.size;
-                pool.RunParallel([&](size_t ti, size_t nt) {
-                    int start_y = (int)(ti * H / nt);
-                    int end_y   = (int)((ti+1) * H / nt);
-                    ProcessFrameSlice(slot->data.data(), out.data(), W, start_y, end_y, H, true, params, lut_tables, ld, ls);
-                });
-                SendFrame(out.data(), (uint32_t)fb);
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(16)); // ~60fps grade preview
+        if (cache.width.load() == 0 || cache.height.load() == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
+
+        if (!g_player.playing.load()) {
+            // Paused — render ONLY when frame index changed or grade parameters changed
+            int cur = g_player.current_frame.load();
+            if (pause_needs_render || last_rendered_frame != cur) {
+                CachedFrame* slot = cache.get(cur);
+                std::lock_guard<std::mutex> fl(cache.get_mutex(cur));
+                int W = cache.width.load(), H = cache.height.load();
+                if (slot->valid && slot->frame_index == cur && W > 0 && H > 0) {
+                    size_t fb = (size_t)W * H * 4;
+                    std::vector<uint8_t> out(fb);
+                    const float* ld = lut_cube.size > 0 ? lut_cube.table.data() : nullptr;
+                    int ls = lut_cube.size;
+                    pool.RunParallel([&](size_t ti, size_t nt) {
+                        int start_y = (int)(ti * H / nt);
+                        int end_y   = (int)((ti+1) * H / nt);
+                        ProcessFrameSlice(slot->data.data(), out.data(), W, start_y, end_y, H, true, params, lut_tables, ld, ls);
+                    });
+                    SendFrame(out.data(), (uint32_t)fb);
+                    last_rendered_frame = cur;
+                    pause_needs_render = false;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            continue;
+        }
+
+        // Playing mode: reset pause dirty tracker
+        pause_needs_render = true;
 
         // Playing — advance frame
         double speed = g_player.speed.load();
@@ -594,9 +645,9 @@ static void PlaybackThread(FlowCache& cache) {
         }
 
         if (frame_ready) {
-            size_t fb = (size_t)cache.width * cache.height * 4;
+            int W = cache.width.load(), H = cache.height.load();
+            size_t fb = (size_t)W * H * 4;
             std::vector<uint8_t> out(fb);
-            int W = cache.width, H = cache.height;
             const float* ld = lut_cube.size > 0 ? lut_cube.table.data() : nullptr;
             int ls = lut_cube.size;
             {
@@ -646,28 +697,64 @@ static void PlaybackThread(FlowCache& cache) {
 
 // ─── UDP IPC Command Handler ──────────────────────────────────────────────────
 
-static void UDPCommandThread(FlowCache& cache) {
+static int g_udp_sock_fd = -1;
+
+static bool InitUDPSocket() {
+    if (g_udp_sock_fd >= 0) return true;
     int sock = socket(AF_INET, SOCK_DGRAM, 0);
-    if (sock < 0) { std::cerr << "[FlowPlayer] UDP socket failed\n"; return; }
-    struct sockaddr_in addr{};
+    if (sock < 0) { std::cerr << "[FlowPlayer] UDP socket failed\n"; return false; }
+    int opt = 1;
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+#ifdef SO_REUSEPORT
+    setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt));
+#endif
+    struct sockaddr_in addr;
+    std::memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(FLOW_UDP_PORT);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+    addr.sin_port = htons(g_udp_port);
+
     if (bind(sock, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-        std::cerr << "[FlowPlayer] UDP bind failed on port " << FLOW_UDP_PORT << "\n";
-        close(sock); return;
+        std::cerr << "[FlowPlayer] UDP bind failed on port " << g_udp_port << ": " << strerror(errno) << "\n";
+        close(sock); return false;
     }
-    // Non-blocking
-    int flags = fcntl(sock, F_GETFL, 0);
-    fcntl(sock, F_SETFL, flags | O_NONBLOCK);
-    std::cerr << "[FlowPlayer] UDP IPC listening on port " << FLOW_UDP_PORT << "\n";
+    struct timeval tv;
+    tv.tv_sec = 0;
+    tv.tv_usec = 20000; // 20ms timeout
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+    g_udp_sock_fd = sock;
+    std::cerr << "[FlowPlayer] UDP IPC listening on port " << g_udp_port << "\n";
+    return true;
+}
+
+static void UDPCommandThread(FlowCache& cache) {
+    if (g_udp_sock_fd < 0 && !InitUDPSocket()) return;
+    int sock = g_udp_sock_fd;
+    std::cerr << "[FlowPlayer UDP] Thread entered! sock=" << sock << " g_running=" << g_running << std::endl;
 
     char buf[65536];
+    int loopCount = 0;
     while (g_running) {
-        ssize_t n = recv(sock, buf, sizeof(buf)-1, 0);
-        if (n <= 0) { std::this_thread::sleep_for(std::chrono::microseconds(200)); continue; }
+        if (loopCount == 0) {
+            std::cerr << "[FlowPlayer UDP] First recvfrom call starting..." << std::endl;
+        }
+        loopCount++;
+        if (++loopCount % 50 == 0) {
+            // std::cerr << "[FlowPlayer UDP] Heartbeat..." << std::endl;
+        }
+        sockaddr_in fromAddr;
+        socklen_t fromLen = sizeof(fromAddr);
+        ssize_t n = recvfrom(sock, buf, sizeof(buf) - 1, 0, (sockaddr*)&fromAddr, &fromLen);
+        if (n <= 0) {
+            if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                std::cerr << "[FlowPlayer UDP] recvfrom error: " << strerror(errno) << std::endl;
+            }
+            continue;
+        }
         buf[n] = '\0';
         std::string json(buf, n);
+        std::cerr << "[FlowPlayer UDP] Received (" << n << " bytes): " << json << std::endl;
 
         std::string cmd = ParseJsonString(json, "cmd");
 
@@ -677,6 +764,7 @@ static void UDPCommandThread(FlowCache& cache) {
                 std::lock_guard<std::mutex> lk(g_prefetch.mtx);
                 g_prefetch.file_path = path;
                 g_prefetch.path_changed = true;
+                g_prefetch.active.store(true);
                 g_player.playing.store(false);
                 g_player.current_frame.store(0);
                 g_player.current_time.store(0.0);
@@ -733,24 +821,25 @@ int main(int argc, char* argv[]) {
     signal(SIGPIPE, SIG_IGN);
 #endif
 
-    std::string sock_path = FLOW_SOCK_PATH;
-    int udp_port = FLOW_UDP_PORT;
     std::string initial_open;
     bool auto_play = false;
 
     for (int i=1; i<argc; ++i) {
         std::string a(argv[i]);
-        if (a == "--sock"  && i+1<argc) { sock_path   = argv[++i]; }
-        else if (a == "--port"  && i+1<argc) { udp_port = std::stoi(argv[++i]); }
+        if (a == "--sock"  && i+1<argc) { g_sock_path = argv[++i]; }
+        else if (a == "--port"  && i+1<argc) { g_udp_port = std::stoi(argv[++i]); }
         else if (a == "--open"  && i+1<argc) { initial_open = argv[++i]; }
         else if (a == "--play")              { auto_play = true; }
         else if (a == "--help" || a == "-h") { PrintUsage(); return 0; }
     }
 
     std::cerr << "[FlowPlayer] Native Flow Video Engine v1.0\n";
-    std::cerr << "[FlowPlayer] Socket: " << sock_path << "  UDP port: " << udp_port << "\n";
+    std::cerr << "[FlowPlayer] Socket: " << g_sock_path << "  UDP port: " << g_udp_port << "\n";
 
-    // Connect output socket
+    // 1. Bind UDP socket first so commands are never dropped
+    InitUDPSocket();
+
+    // 2. Connect output socket
     InitOutputSocket();
 
     // Shared cache (ring buffer)
@@ -772,7 +861,7 @@ int main(int argc, char* argv[]) {
     std::thread playback_t([&]() { PlaybackThread(cache); });
     std::thread udp_t([&]()      { UDPCommandThread(cache); });
 
-    std::cerr << "[FlowPlayer] Ready. Waiting for commands on UDP port " << udp_port << "\n";
+    std::cerr << "[FlowPlayer] Ready. Waiting for commands on UDP port " << g_udp_port << "\n";
 
     while (g_running) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));

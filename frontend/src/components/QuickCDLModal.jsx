@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import FilePicker from './FilePicker';
+import { useFlowPlayer } from '../hooks/useFlowPlayer';
 
 const API = 'http://localhost:8000';
 
@@ -3897,27 +3898,72 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath]);
 
-  // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
-  const seekTo = useCallback((seconds) => {
-    const video = videoRef.current;
-    if (!hasVideo || !video) return;
-    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (video.duration || 100);
-    const safeTime = Math.max(0, Math.min(maxDur, seconds));
-    video.currentTime = safeTime;
-    setCurrentTime(safeTime);
-
+  // ─── Native Flow Video Engine (LibAV C++ Hardware Decoder + Ring Buffer) ───
+  const handleFlowFrame = useCallback((rgba, width, height) => {
     const gl = glContextRef.current;
-    if (gl && glTextureRef.current) {
+    if (!gl || !glTextureRef.current) return;
+    try {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
       if (deckLinkActive) {
         pushVideoFrameToDeckLink();
       }
+    } catch (err) {}
+  }, [renderWebGL, deckLinkActive, pushVideoFrameToDeckLink]);
+
+  const flowPlayer = useFlowPlayer({
+    onFrame: handleFlowFrame,
+    onTimecode: (t) => {
+      setCurrentTime(t);
+      if (deckLinkActive) {
+        pushVideoFrameToDeckLink();
+      }
+    },
+    onMetadata: (m) => {
+      if (m.duration && m.duration > 0) setDuration(m.duration);
     }
-  }, [hasVideo, renderWebGL, deckLinkActive, duration, pushVideoFrameToDeckLink]);
+  });
+
+  // Open file in Native Flow Engine whenever videoPath is set
+  useEffect(() => {
+    if (videoPath) {
+      flowPlayer.openFile(videoPath);
+    }
+  }, [videoPath, flowPlayer.openFile]);
+
+  // Send live color grade updates to C++ Native Engine (< 0.05ms)
+  useEffect(() => {
+    const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : '';
+    flowPlayer.sendGrade({
+      exposure,
+      contrast,
+      pivot,
+      temperature,
+      tint,
+      highlights,
+      shadows,
+      cdl_slope: slope,
+      cdl_offset: offset,
+      cdl_power: power,
+      cdl_saturation: saturation,
+      lut_path: absLut,
+      lut_mix: customLutMix,
+    });
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix, resolveAbsPath, flowPlayer]);
+
+  // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
+  const seekTo = useCallback((seconds) => {
+    if (!hasVideo) return;
+    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : 100;
+    const safeTime = Math.max(0, Math.min(maxDur, seconds));
+    setCurrentTime(safeTime);
+    flowPlayer.seek(safeTime);
+    const video = videoRef.current;
+    if (video) video.currentTime = safeTime;
+  }, [hasVideo, duration, flowPlayer]);
 
   // ─── Hollywood NLE J-K-L Transport & Shuttling Engine ───
   const [shuttleSpeed, setShuttleSpeed] = useState(0); // -16..-1, 0, 1..16
@@ -3936,42 +3982,50 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const handleStopShuttle = useCallback(() => {
     stopReverseLoop();
     setShuttleSpeed(0);
+    flowPlayer.pause();
+    setIsPlaying(false);
+    setScopeTrigger(prev => prev + 1);
+
     const video = videoRef.current;
     if (video) {
       video.pause();
       video.playbackRate = 1.0;
-      setIsPlaying(false);
-      setScopeTrigger(prev => prev + 1);
-      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-        fetch(`${API}/api/decklink/pause`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ time: video.currentTime, video_path: videoPath, still_path: null })
-        }).catch(() => {});
-      } else if (deckLinkActive) {
-        setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
-      }
+    }
+
+    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+      fetch(`${API}/api/decklink/pause`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ time: currentTime, video_path: videoPath, still_path: null })
+      }).catch(() => {});
+    } else if (deckLinkActive) {
+      setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
     }
     setPlaybackToast('⏸️ Paused');
     setTimeout(() => setPlaybackToast(null), 1500);
-  }, [stopReverseLoop, deckLinkActive, videoPath, renderWebGL, pushFrameToDeckLink]);
+  }, [stopReverseLoop, flowPlayer, deckLinkActive, videoPath, currentTime, renderWebGL, pushFrameToDeckLink]);
 
   const stepFrame = useCallback((frames) => {
     const video = videoRef.current;
-    if (!hasVideo || !video) {
+    if (!hasVideo) {
       setPlaybackToast('ℹ️ Frame stepping requires a playable video file.');
       setTimeout(() => setPlaybackToast(null), 3000);
       return;
     }
     stopReverseLoop();
     setShuttleSpeed(0);
-    video.pause();
-    video.playbackRate = 1.0;
+    flowPlayer.pause();
     setIsPlaying(false);
-    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (video.duration || 100);
-    const newTime = Math.max(0, Math.min(maxDur, video.currentTime + (frames / (clipFps || 24))));
-    video.currentTime = newTime;
+
+    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : 100;
+    const newTime = Math.max(0, Math.min(maxDur, currentTime + (frames / (clipFps || 24))));
     setCurrentTime(newTime);
+    flowPlayer.seek(newTime);
+
+    if (video) {
+      video.pause();
+      video.currentTime = newTime;
+    }
 
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       fetch(`${API}/api/decklink/pause`, {
@@ -3980,23 +4034,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         body: JSON.stringify({ time: newTime, video_path: videoPath, still_path: null })
       }).catch(() => {});
     }
-
-    const gl = glContextRef.current;
-    if (gl && glTextureRef.current) {
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-      renderWebGL();
-      setScopeTrigger(prev => prev + 1);
-    }
     if (deckLinkActive) {
       pushVideoFrameToDeckLink();
     }
-  }, [hasVideo, clipFps, deckLinkActive, videoPath, renderWebGL, duration, stopReverseLoop, pushVideoFrameToDeckLink]);
+  }, [hasVideo, clipFps, flowPlayer, currentTime, duration, stopReverseLoop, deckLinkActive, videoPath, pushVideoFrameToDeckLink]);
 
   const handleShuttleForward = useCallback(async () => {
     const video = videoRef.current;
-    if (!hasVideo || !video) {
+    if (!hasVideo) {
       setPlaybackToast('ℹ️ Playback requires a proxy video file.');
       setTimeout(() => setPlaybackToast(null), 3000);
       return;
@@ -4033,75 +4078,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     setShuttleSpeed(nextSpeed);
-    video.playbackRate = nextSpeed;
+    flowPlayer.setSpeed(nextSpeed);
+    setIsPlaying(true);
 
-    const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
-    const currentPos = video.currentTime;
-
-    if (nextSpeed === 1) {
-      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-        try {
-          await fetch(`${API}/api/decklink/play`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              time: currentPos,
-              video_path: videoPath,
-              still_path: null,
-              loop: false,
-              view_mode: viewMode,
-              bypass: bypass,
-              zebra_mode: zebraMode,
-              log_format: logFormat,
-              exposure: exposure,
-              contrast: contrast,
-              pivot: pivot,
-              temperature: temperature,
-              tint: tint,
-              highlights: highlights,
-              shadows: shadows,
-              cdl_slope: slope,
-              cdl_offset: offset,
-              cdl_power: power,
-              cdl_saturation: saturation,
-              lut_path: absLut,
-              lut_mix: customLutMix,
-              curves: curves,
-            })
-          });
-        } catch (err) {
-          console.warn('[DeckLink] Play request error:', err);
-        }
-      }
-    } else {
-      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-        fetch(`${API}/api/decklink/pause`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ time: currentPos, video_path: videoPath, still_path: null })
-        }).catch(() => {});
-      }
-    }
-
-    if (video.paused) {
-      video.play().then(() => {
-        setIsPlaying(true);
-      }).catch((e) => {
-        setPlaybackToast(`⚠️ Video play error: ${e.message}`);
-        setTimeout(() => setPlaybackToast(null), 3000);
-      });
-    } else {
-      setIsPlaying(true);
+    if (video) {
+      video.playbackRate = nextSpeed;
+      if (video.paused) video.play().catch(() => {});
     }
 
     const toastMsg = nextSpeed === 1 ? '▶️ Play 1x' : `⏩ Shuttle ${nextSpeed}x`;
     setPlaybackToast(toastMsg);
     setTimeout(() => setPlaybackToast(null), 2000);
-  }, [hasVideo, stopReverseLoop, handleStopShuttle, stepFrame, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves]);
+  }, [hasVideo, flowPlayer, stopReverseLoop, handleStopShuttle, stepFrame]);
 
   const handleShuttleReverse = useCallback(() => {
     const video = videoRef.current;
-    if (!hasVideo || !video) {
+    if (!hasVideo) {
       setPlaybackToast('ℹ️ Playback requires a proxy video file.');
       setTimeout(() => setPlaybackToast(null), 3000);
       return;
@@ -4119,7 +4111,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (cur >= 2) {
         nextSpeed = Math.floor(cur / 2);
         setShuttleSpeed(nextSpeed);
-        video.playbackRate = nextSpeed;
+        flowPlayer.setSpeed(nextSpeed);
         setPlaybackToast(`⏩ Shuttle ${nextSpeed}x`);
         setTimeout(() => setPlaybackToast(null), 2000);
         return;
@@ -4138,51 +4130,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       nextSpeed = -16;
     }
 
-    video.pause();
     setIsPlaying(true);
     setShuttleSpeed(nextSpeed);
+    flowPlayer.setSpeed(nextSpeed);
     stopReverseLoop();
 
-    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      fetch(`${API}/api/decklink/pause`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ time: video.currentTime, video_path: videoPath, still_path: null })
-      }).catch(() => {});
-    }
+    if (video) video.pause();
 
-    const speedMag = Math.abs(nextSpeed);
-    const fps = clipFps || 25;
-    const frameDur = 1 / fps;
-    let lastTime = performance.now();
-    let accumulatedTime = 0;
-
-    const stepReverse = () => {
-      if (shuttleSpeedRef.current >= 0) return;
-      const now = performance.now();
-      const dt = (now - lastTime) / 1000;
-      lastTime = now;
-
-      accumulatedTime += dt * speedMag;
-
-      const activeMarkIn = markInRef.current !== null ? markInRef.current : 0;
-      if (video.currentTime <= activeMarkIn) {
-        handleStopShuttle();
-        return;
-      }
-
-      if (!video.seeking && accumulatedTime >= frameDur) {
-        const stepFrames = Math.max(1, Math.floor(accumulatedTime / frameDur));
-        accumulatedTime %= frameDur;
-        const nextT = Math.max(activeMarkIn, video.currentTime - (stepFrames * frameDur));
-        video.currentTime = nextT;
-        setCurrentTime(nextT);
-      }
-
-      reverseRafRef.current = requestAnimationFrame(stepReverse);
-    };
-
-    reverseRafRef.current = requestAnimationFrame(stepReverse);
     const toastMsg = nextSpeed === -1 ? '◀️ Reverse 1x' : `⏪ Shuttle ${Math.abs(nextSpeed)}x Reverse`;
     setPlaybackToast(toastMsg);
     setTimeout(() => setPlaybackToast(null), 2000);
