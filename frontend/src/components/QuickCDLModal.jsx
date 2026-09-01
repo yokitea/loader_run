@@ -2147,6 +2147,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       try {
         const isRealDeviceId = targetDeviceId && !targetDeviceId.startsWith('cam_') && !targetDeviceId.startsWith('decklink_');
+        console.log('[LiveFeed] Requesting camera stream for targetDeviceId:', targetDeviceId, 'isRealDeviceId:', isRealDeviceId);
         const constraints = {
           video: isRealDeviceId
             ? { deviceId: { ideal: targetDeviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
@@ -2157,6 +2158,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         try {
           stream = await navigator.mediaDevices.getUserMedia(constraints);
         } catch (e1) {
+          console.warn('[LiveFeed] Specific constraint failed, falling back to generic video: true', e1);
           stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
         }
 
@@ -2166,8 +2168,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
         liveStreamRef.current = stream;
 
+        const vTracks = stream.getVideoTracks();
+        console.log('[LiveFeed] Live stream acquired! Active tracks:', vTracks.map(t => ({ label: t.label, readyState: t.readyState })));
+
         // Monitor if WebKit unexpectedly kills the track (capture failure)
-        stream.getVideoTracks().forEach(track => {
+        vTracks.forEach(track => {
           track.onended = () => {
             console.warn('[LiveFeed] Track ended. readyState:', track.readyState);
           };
@@ -2204,6 +2209,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           videoRef.current.onloadedmetadata = async () => {
+            console.log('[LiveFeed] Video metadata loaded! Size:', videoRef.current.videoWidth, 'x', videoRef.current.videoHeight);
             try { await videoRef.current.play(); } catch (e) {}
             if (renderWebGLRef.current) renderWebGLRef.current();
             setScopeTrigger(prev => prev + 1);
