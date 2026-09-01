@@ -1242,6 +1242,31 @@ async def decklink_websocket_stream(websocket: WebSocket):
 
     def _writer_thread():
         nonlocal _diag_written, _diag_last_log
+        sock = None
+        sock_path = "/tmp/loaderflow_decklink.sock"
+
+        def _get_socket():
+            nonlocal sock
+            if sock:
+                return sock
+            try:
+                if sys.platform == "win32":
+                    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    s.settimeout(1.0)
+                    s.connect(("127.0.0.1", 9098))
+                else:
+                    if not os.path.exists(sock_path):
+                        return None
+                    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    s.settimeout(1.0)
+                    s.connect(sock_path)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16 * 1024 * 1024)
+                sock = s
+                return sock
+            except Exception:
+                sock = None
+                return None
+
         while not stop_event.is_set():
             try:
                 data = frame_q.get(timeout=0.05)
@@ -1249,28 +1274,45 @@ async def decklink_websocket_stream(websocket: WebSocket):
                 continue
             if data is None:
                 break
-            engine = state.engine_proc
-            if engine and engine.stdin:
-                try:
-                    t0 = _time.monotonic()
-                    engine.stdin.write(data)
-                    engine.stdin.flush()
-                    write_ms = (_time.monotonic() - t0) * 1000
-                    _diag_written += 1
+            if state.is_streaming and state.engine_proc:
+                s = _get_socket()
+                if s:
+                    try:
+                        t0 = _time.monotonic()
+                        s.sendall(data)
+                        write_ms = (_time.monotonic() - t0) * 1000
+                        _diag_written += 1
 
-                    now = _time.monotonic()
-                    if now - _diag_last_log >= 2.0:
-                        elapsed = now - _diag_start
-                        logger.info(
-                            f"[DeckLink WS] DIAG — "
-                            f"received={_diag_received/elapsed:.1f}fps  "
-                            f"dropped={_diag_dropped/elapsed:.1f}fps  "
-                            f"written={_diag_written/elapsed:.1f}fps  "
-                            f"write_latency={write_ms:.1f}ms"
-                        )
-                        _diag_last_log = now
-                except (BrokenPipeError, OSError):
-                    break
+                        now = _time.monotonic()
+                        if now - _diag_last_log >= 2.0:
+                            elapsed = now - _diag_start
+                            logger.info(
+                                f"[DeckLink WS] DIAG — "
+                                f"received={_diag_received/elapsed:.1f}fps  "
+                                f"dropped={_diag_dropped/elapsed:.1f}fps  "
+                                f"written={_diag_written/elapsed:.1f}fps  "
+                                f"write_latency={write_ms:.1f}ms"
+                            )
+                            _diag_last_log = now
+                    except (BrokenPipeError, OSError):
+                        if sock:
+                            try: sock.close()
+                            except Exception: pass
+                        sock = None
+                else:
+                    # Fallback to stdin if socket not present
+                    engine = state.engine_proc
+                    if engine and engine.stdin:
+                        try:
+                            engine.stdin.write(data)
+                            engine.stdin.flush()
+                            _diag_written += 1
+                        except (BrokenPipeError, OSError):
+                            pass
+
+        if sock:
+            try: sock.close()
+            except Exception: pass
 
     t = threading.Thread(target=_writer_thread, daemon=True, name="decklink-ws-writer")
     t.start()
@@ -1315,8 +1357,7 @@ async def decklink_websocket_stream(websocket: WebSocket):
 @router.post("/push_frame")
 async def push_decklink_frame(request: Request):
     """HTTP POST fallback untuk still frame push (CDL grade preview)."""
-    engine = state.engine_proc
-    if not state.is_streaming or not engine or not engine.stdin:
+    if not state.is_streaming or not state.engine_proc:
         return {"ok": False, "error": "DeckLink SDI output is not running"}
 
     try:
@@ -1324,8 +1365,21 @@ async def push_decklink_frame(request: Request):
         expected_size = 1920 * 1080 * 4
 
         if len(body) == expected_size:
-            engine.stdin.write(body)
-            engine.stdin.flush()
+            sock_path = "/tmp/loaderflow_decklink.sock"
+            sent = False
+            if sys.platform != "win32" and os.path.exists(sock_path):
+                try:
+                    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    s.settimeout(1.0)
+                    s.connect(sock_path)
+                    s.sendall(body)
+                    s.close()
+                    sent = True
+                except Exception:
+                    pass
+            if not sent and state.engine_proc and state.engine_proc.stdin:
+                state.engine_proc.stdin.write(body)
+                state.engine_proc.stdin.flush()
             return {"ok": True}
         else:
             return {"ok": False, "error": f"Invalid frame size: {len(body)} (expected {expected_size})"}

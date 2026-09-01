@@ -2044,30 +2044,43 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       let allInputs = [];
       if (typeof navigator !== 'undefined' && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
         try {
-          const devs = await navigator.mediaDevices.enumerateDevices();
-          const vInputs = devs.filter(d => d.kind === 'videoinput');
-          vInputs.forEach((d, idx) => {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const videoDevs = devices.filter(d => d.kind === 'videoinput');
+          videoDevs.forEach((d, idx) => {
+            const isDeckLinkDev = d.label && d.label.toLowerCase().includes('decklink');
             allInputs.push({
               deviceId: d.deviceId || `cam_${idx}`,
-              name: d.label ? `📷 ${d.label}` : `📷 Camera ${idx + 1}`,
-              is_webcam: true
+              name: d.label
+                ? (isDeckLinkDev ? `🎬 ${d.label} (SDI In)` : `📷 ${d.label}`)
+                : `📷 Video Input ${idx + 1}`,
+              is_webcam: !isDeckLinkDev,
+              is_decklink: isDeckLinkDev
             });
           });
         } catch (e) {
           console.error('[LiveFeed] enumerateDevices error', e);
         }
       }
+
+      // Add DeckLink devices from backend API if not already discovered via AVFoundation
       try {
         const res = await fetch(`${API}/api/decklink/devices`);
         const data = await res.json();
         if (data.ok && Array.isArray(data.devices)) {
-          const sdiInputs = data.devices.filter(d => d.can_input).map(d => ({
-            deviceId: `decklink_${d.index}`,
-            index: d.index,
-            name: `🎬 ${d.name} (SDI In)`,
-            is_decklink: true
-          }));
-          allInputs = [...allInputs, ...sdiInputs];
+          data.devices.filter(d => d.can_input).forEach(d => {
+            const alreadyPresent = allInputs.some(item =>
+              item.name.toLowerCase().includes(`(${d.index + 1})`) ||
+              item.name.toLowerCase().includes(d.name.toLowerCase())
+            );
+            if (!alreadyPresent) {
+              allInputs.push({
+                deviceId: `decklink_${d.index}`,
+                index: d.index,
+                name: `🎬 ${d.name} (SDI In)`,
+                is_decklink: true
+              });
+            }
+          });
         }
       } catch (e) {}
 
@@ -2082,8 +2095,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setSelectedInputDeviceId(prev => {
           const exists = allInputs.some(d => d.deviceId === prev);
           if (exists && prev) return prev;
-          const firstCam = allInputs.find(d => d.is_webcam);
-          return firstCam ? firstCam.deviceId : allInputs[0].deviceId;
+          const firstRealInput = allInputs.find(d => !d.is_dummy);
+          return firstRealInput ? firstRealInput.deviceId : allInputs[0].deviceId;
         });
       }
     };
@@ -2102,11 +2115,29 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     let stream = null;
 
     const startCamera = async () => {
-      if (!selectedInputDeviceId || selectedInputDeviceId === 'default_dummy' || String(selectedInputDeviceId).startsWith('decklink_')) {
+      if (!selectedInputDeviceId || selectedInputDeviceId === 'default_dummy') {
         liveStreamRef.current = null;
         if (videoRef.current) videoRef.current.srcObject = null;
         if (renderWebGLRef.current) renderWebGLRef.current();
         return;
+      }
+
+      let targetDeviceId = selectedInputDeviceId;
+
+      // If user selected a synthetic decklink_X ID, map to the AVFoundation videoinput device
+      if (String(selectedInputDeviceId).startsWith('decklink_')) {
+        const dIdx = parseInt(selectedInputDeviceId.replace('decklink_', ''), 10);
+        const channelNum = dIdx + 1;
+        try {
+          const devs = await navigator.mediaDevices.enumerateDevices();
+          const vInputs = devs.filter(d => d.kind === 'videoinput');
+          const match = vInputs.find(d => d.label && (d.label.includes(`(${channelNum})`) || d.label.includes(`Quad ${channelNum}`)));
+          if (match && match.deviceId) {
+            targetDeviceId = match.deviceId;
+          } else if (vInputs[dIdx]) {
+            targetDeviceId = vInputs[dIdx].deviceId;
+          }
+        } catch (e) {}
       }
 
       if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -2115,9 +2146,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
 
       try {
-        const constraints = (selectedInputDeviceId && !selectedInputDeviceId.startsWith('cam_'))
-          ? { video: { deviceId: { ideal: selectedInputDeviceId } }, audio: false }
-          : { video: true, audio: false };
+        const isRealDeviceId = targetDeviceId && !targetDeviceId.startsWith('cam_') && !targetDeviceId.startsWith('decklink_');
+        const constraints = {
+          video: isRealDeviceId
+            ? { deviceId: { ideal: targetDeviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+            : { width: { ideal: 1920 }, height: { ideal: 1080 } },
+          audio: false
+        };
 
         try {
           stream = await navigator.mediaDevices.getUserMedia(constraints);
@@ -2132,15 +2167,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         liveStreamRef.current = stream;
 
         // Monitor if WebKit unexpectedly kills the track (capture failure)
-        // and log it for debugging. Do NOT auto-reconnect here as it would
-        // create infinite loops; the user can re-select the device.
         stream.getVideoTracks().forEach(track => {
           track.onended = () => {
-            console.warn('[LiveFeed] Track ended unexpectedly. readyState:', track.readyState, '— WebKit may have revoked capture permission.');
+            console.warn('[LiveFeed] Track ended. readyState:', track.readyState);
           };
         });
 
-        // With stream actively granted, refresh device labels so "PC Camera" shows up accurately in dropdown
+        // With stream actively granted, refresh device labels so hardware names show up accurately in dropdown
         if (!isDisposed) {
           try {
             const devs = await navigator.mediaDevices.enumerateDevices();
@@ -2148,11 +2181,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             if (!isDisposed && vInputs.some(d => d.label)) {
               setInputDevices(prev => {
                 return prev.map(item => {
-                  if (item.is_webcam) {
-                    const match = vInputs.find(v => v.deviceId === item.deviceId) || vInputs[0];
-                    if (match && match.label) {
-                      return { ...item, deviceId: match.deviceId || item.deviceId, name: `📷 ${match.label}` };
-                    }
+                  const isDeckLink = item.is_decklink || (item.name && item.name.toLowerCase().includes('decklink'));
+                  const match = vInputs.find(v => v.deviceId === item.deviceId) || vInputs[0];
+                  if (match && match.label && (item.is_webcam || isDeckLink)) {
+                    return {
+                      ...item,
+                      deviceId: match.deviceId || item.deviceId,
+                      name: match.label.toLowerCase().includes('decklink')
+                        ? `🎬 ${match.label} (SDI In)`
+                        : `📷 ${match.label}`
+                    };
                   }
                   return item;
                 });
