@@ -29,7 +29,7 @@ import logging
 import asyncio
 import queue
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, Body
 from pydantic import BaseModel
 
 logger = logging.getLogger("decklink")
@@ -1159,14 +1159,6 @@ def decklink_play(body: dict):
         return {"ok": True, "playing": True, "time": start_time, "fps": state.fps}
 
 
-@router.post("/update_grade")
-def decklink_update_grade(body: dict):
-    """
-    Live Grade & View Mode Sync: update view assists (Log, False Color, Zebra, Blue Only, Mono, Bypass) & Primary/CDL.
-    Arsitektur The Bridge: update parameter dikirim secara instan via UDP IPC (< 0.05ms) ke C++ engine.
-    FFmpeg TIDAK di-restart sehingga playback berjalan mulus tanpa delay/glitch!
-    """
-    with state.lock:
 def _apply_grade_payload(body: dict) -> bool:
     """Apply grade parameters and top-bar assists instantly to C++ engine via UDP IPC."""
     with state.lock:
