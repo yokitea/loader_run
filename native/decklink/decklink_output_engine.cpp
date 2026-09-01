@@ -1317,11 +1317,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 continue;
             }
 
-            // CRITICAL: Explicitly clear SO_RCVTIMEO on clientFd so read() never times out on slow frame decode
-            struct timeval tvZero;
-            tvZero.tv_sec = 0;
-            tvZero.tv_usec = 0;
-            setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tvZero, sizeof(tvZero));
+            // Set 300ms socket receive timeout so idle connections release socket quickly and never block accept()
+            struct timeval tvTimeout;
+            tvTimeout.tv_sec = 0;
+            tvTimeout.tv_usec = 300000;
+            setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tvTimeout, sizeof(tvTimeout));
 
             // Set socket receive buffer to 16MB for smooth streaming without backpressure
             int rcvBufSize = 16 * 1024 * 1024;
@@ -1336,20 +1336,20 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             while (bytesRead < frameSize && g_running) {
                 ssize_t r = read(clientFd, rawReadBuf.data() + bytesRead, frameSize - bytesRead);
                 if (r < 0) {
-                    if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+                    if (errno == EINTR) {
                         continue;
                     }
-                    // Actual socket error / disconnect
+                    // Socket timeout (EAGAIN/EWOULDBLOCK) or actual error -> close client and return to accept()
                     break;
                 } else if (r == 0) {
-                    // Clean EOF (FFmpeg closed connection on seek/stop/loop)
+                    // Clean EOF (client closed connection)
                     break;
                 }
                 bytesRead += r;
             }
 
             if (bytesRead != frameSize) {
-                // Partial frame on stream disconnect -> discard cleanly
+                // Partial frame or timeout -> discard cleanly and return to accept()
                 break;
             }
 
@@ -1360,11 +1360,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 hasHeldRawFrame.store(true, std::memory_order_release);
             }
 
-            // Get a free slot to render into
+            // Get a free slot to render into (with 30ms timeout to prevent deadlock)
             int writeSlot = -1;
             {
                 std::unique_lock<std::mutex> lock(queueMutex);
-                queueCv.wait(lock, [&]() { return !g_running || !freeSlots.empty(); });
+                queueCv.wait_for(lock, std::chrono::milliseconds(30), [&]() { return !g_running || !freeSlots.empty(); });
                 if (!g_running || freeSlots.empty()) break;
                 writeSlot = freeSlots.front();
                 freeSlots.pop();

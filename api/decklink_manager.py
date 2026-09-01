@@ -1280,9 +1280,24 @@ async def decklink_websocket_stream(websocket: WebSocket):
             try:
                 data = frame_q.get(timeout=0.05)
             except queue.Empty:
+                # If FFmpeg is running forward, ensure sock is closed immediately so FFmpeg has 100% exclusive access
+                if sock and state.ffmpeg_proc and state.ffmpeg_proc.poll() is None and not state.is_paused:
+                    try: sock.close()
+                    except Exception: pass
+                    sock = None
                 continue
+
             if data is None:
                 break
+
+            # If playing forward via FFmpeg, don't write WebSocket frames and close any open socket
+            if state.ffmpeg_proc and state.ffmpeg_proc.poll() is None and not state.is_paused:
+                if sock:
+                    try: sock.close()
+                    except Exception: pass
+                    sock = None
+                continue
+
             if state.is_streaming and state.engine_proc:
                 s = _get_socket()
                 if s:

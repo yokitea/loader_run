@@ -3409,34 +3409,43 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const offscreenCanvasRef = useRef(null);
   const offscreenCtxRef = useRef(null);
   const bgraBufferRef = useRef(null);
+  const isPushingFrameRef = useRef(false);
 
   const pushVideoFrameToDeckLink = useCallback(() => {
     if (!deckLinkActive) return;
     const ws = deckLinkWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    if (ws.bufferedAmount > 1920 * 1080 * 4 * 2) return;
+    if (ws.bufferedAmount > 0) return;
+    if (isPushingFrameRef.current) return;
 
     const video = videoRef.current;
     if (!video || video.readyState < 2) return;
 
-    if (!offscreenCanvasRef.current) {
-      const c = document.createElement('canvas');
-      c.width = 1920;
-      c.height = 1080;
-      offscreenCanvasRef.current = c;
-      offscreenCtxRef.current = c.getContext('2d', { willReadFrequently: true });
-      bgraBufferRef.current = new Uint8Array(1920 * 1080 * 4);
-    }
-
-    const ctx = offscreenCtxRef.current;
-    if (!ctx) return;
-
+    isPushingFrameRef.current = true;
     try {
+      if (!offscreenCanvasRef.current) {
+        const c = document.createElement('canvas');
+        c.width = 1920;
+        c.height = 1080;
+        offscreenCanvasRef.current = c;
+        offscreenCtxRef.current = c.getContext('2d', { willReadFrequently: true });
+        bgraBufferRef.current = new Uint8Array(1920 * 1080 * 4);
+      }
+
+      const ctx = offscreenCtxRef.current;
+      if (!ctx) {
+        isPushingFrameRef.current = false;
+        return;
+      }
+
       ctx.drawImage(video, 0, 0, 1920, 1080);
       const imgData = ctx.getImageData(0, 0, 1920, 1080);
       const rgba = imgData.data;
       const len = rgba.length;
-      if (len !== 1920 * 1080 * 4) return;
+      if (len !== 1920 * 1080 * 4) {
+        isPushingFrameRef.current = false;
+        return;
+      }
 
       if (!bgraBufferRef.current || bgraBufferRef.current.length !== len) {
         bgraBufferRef.current = new Uint8Array(len);
@@ -3455,6 +3464,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       ws.send(bgra.buffer);
     } catch (err) {
       // Ignore frame grab exceptions during rapid seek
+    } finally {
+      isPushingFrameRef.current = false;
     }
   }, [deckLinkActive]);
 
@@ -4130,7 +4141,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     const speedMag = Math.abs(nextSpeed);
+    const fps = clipFps || 25;
+    const frameDur = 1 / fps;
     let lastTime = performance.now();
+    let accumulatedTime = 0;
 
     const stepReverse = () => {
       if (shuttleSpeedRef.current >= 0) return;
@@ -4138,26 +4152,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const dt = (now - lastTime) / 1000;
       lastTime = now;
 
-      const currentT = video.currentTime;
+      accumulatedTime += dt * speedMag;
+
       const activeMarkIn = markInRef.current !== null ? markInRef.current : 0;
-      const nextT = Math.max(activeMarkIn, currentT - (dt * speedMag));
-      video.currentTime = nextT;
-      setCurrentTime(nextT);
-
-      const gl = glContextRef.current;
-      if (gl && glTextureRef.current) {
-        try {
-          gl.activeTexture(gl.TEXTURE0);
-          gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-          renderWebGL();
-        } catch (e) {}
-      }
-
-      if (nextT <= activeMarkIn) {
+      if (video.currentTime <= activeMarkIn) {
         handleStopShuttle();
         return;
       }
+
+      if (!video.seeking && accumulatedTime >= frameDur) {
+        const stepFrames = Math.max(1, Math.floor(accumulatedTime / frameDur));
+        accumulatedTime %= frameDur;
+        const nextT = Math.max(activeMarkIn, video.currentTime - (stepFrames * frameDur));
+        video.currentTime = nextT;
+        setCurrentTime(nextT);
+      }
+
       reverseRafRef.current = requestAnimationFrame(stepReverse);
     };
 
@@ -4165,7 +4175,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const toastMsg = nextSpeed === -1 ? '◀️ Reverse 1x' : `⏪ Shuttle ${Math.abs(nextSpeed)}x Reverse`;
     setPlaybackToast(toastMsg);
     setTimeout(() => setPlaybackToast(null), 2000);
-  }, [hasVideo, stopReverseLoop, handleStopShuttle, stepFrame, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
+  }, [hasVideo, clipFps, stopReverseLoop, handleStopShuttle, stepFrame, deckLinkActive, videoPath]);
 
   const togglePlayPause = useCallback(async () => {
     const video = videoRef.current;
@@ -4870,6 +4880,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               renderWebGL();
             }
             setScopeTrigger(prev => prev + 1);
+            if (deckLinkActive && (!isPlaying || shuttleSpeedRef.current < 0)) {
+              pushVideoFrameToDeckLink();
+            }
           }}
           onPlay={() => setIsPlaying(true)}
           onPause={() => {
