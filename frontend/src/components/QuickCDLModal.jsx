@@ -3760,8 +3760,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               setCurrentTime(video.currentTime);
             }
 
-            if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
-              pushFrameToDeckLink(false);
+            if (deckLinkActive) {
+              if (deckLinkModeRef.current !== 'ffmpeg_native' || shuttleSpeedRef.current > 1) {
+                pushVideoFrameToDeckLink();
+              }
             }
 
             // ─── Mark In/Out Playback Boundary Check ───
@@ -4037,7 +4039,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
     const currentPos = video.currentTime;
 
-    if (video.paused) {
+    if (nextSpeed === 1) {
       if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
         try {
           await fetch(`${API}/api/decklink/play`, {
@@ -4072,7 +4074,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           console.warn('[DeckLink] Play request error:', err);
         }
       }
+    } else {
+      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+        fetch(`${API}/api/decklink/pause`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ time: currentPos, video_path: videoPath, still_path: null })
+        }).catch(() => {});
+      }
+    }
 
+    if (video.paused) {
       video.play().then(() => {
         setIsPlaying(true);
       }).catch((e) => {
