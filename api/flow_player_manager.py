@@ -1,0 +1,369 @@
+"""
+flow_player_manager.py — Native Flow Video Player Bridge
+=========================================================
+Python bridge antara flow_player_engine (C++ native) dan frontend React.
+
+Arsitektur:
+  [Frontend WebGL Canvas] ← WebSocket binary ← [Python WS /api/flow/ws]
+                                                      ↑
+                                        [Unix Socket /tmp/loaderflow_flow.sock]
+                                                      ↑
+                                         [flow_player_engine (C++ subprocess)]
+                                                      ↑
+                                            [UDP JSON commands :9098]
+                                                      ↑
+                                        [Frontend seeks/grade updates/J-K-L]
+
+Frame format dari engine:
+  [4 bytes LE uint32 = frame_size] [BGRA raw bytes]
+  [4 bytes = 0xFFFFFFFF sentinel]  [4 bytes LE uint32 = json_size] [JSON string]
+"""
+
+import os
+import sys
+import json
+import socket
+import struct
+import shutil
+import subprocess
+import threading
+import asyncio
+import time
+import logging
+from typing import Optional, Set
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Body
+from pydantic import BaseModel
+
+logger = logging.getLogger("flow_player")
+router = APIRouter(prefix="/api/flow", tags=["flow_player"])
+
+# ─── Paths & Ports ───────────────────────────────────────────────────────────
+
+ENGINE_BIN = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "native", "flow_player", "flow_player_engine"
+)
+FLOW_SOCK_PATH = "/tmp/loaderflow_flow.sock"
+UDP_IPC_PORT   = 9098
+
+# ─── Engine Process Manager ──────────────────────────────────────────────────
+
+class FlowPlayerEngine:
+    def __init__(self):
+        self._proc: Optional[subprocess.Popen] = None
+        self._lock = threading.Lock()
+        self._server_sock: Optional[socket.socket] = None
+        self._client_sock: Optional[socket.socket] = None
+        self._reader_thread: Optional[threading.Thread] = None
+        self._ws_clients: Set[WebSocket] = set()
+        self._ws_lock = asyncio.Lock()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._running = False
+        self._frame_buf = bytearray()
+        self._meta_buf  = bytearray()
+
+    # ── Lifecycle ─────────────────────────────────────────────────────────────
+
+    def start(self):
+        """Start the flow_player_engine subprocess and Unix socket server."""
+        with self._lock:
+            if self._proc and self._proc.poll() is None:
+                return  # Already running
+
+            if not os.path.exists(ENGINE_BIN):
+                logger.warning(f"[FlowPlayer] Engine binary not found: {ENGINE_BIN}")
+                return
+
+            # Clean up old socket
+            try:
+                os.unlink(FLOW_SOCK_PATH)
+            except FileNotFoundError:
+                pass
+
+            # Start Unix socket server (we listen, engine connects)
+            self._server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self._server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self._server_sock.bind(FLOW_SOCK_PATH)
+            self._server_sock.listen(1)
+            self._server_sock.settimeout(10.0)
+
+            # Launch engine subprocess
+            cmd = [ENGINE_BIN, "--sock", FLOW_SOCK_PATH, "--port", str(UDP_IPC_PORT)]
+            self._proc = subprocess.Popen(cmd, stderr=subprocess.PIPE)
+            logger.info(f"[FlowPlayer] Engine started PID={self._proc.pid}")
+
+            # Accept engine connection
+            try:
+                conn, _ = self._server_sock.accept()
+                self._client_sock = conn
+                self._client_sock.setblocking(False)
+                logger.info("[FlowPlayer] Engine connected via Unix socket")
+            except socket.timeout:
+                logger.error("[FlowPlayer] Engine did not connect in time")
+                return
+
+            self._running = True
+            self._reader_thread = threading.Thread(target=self._socket_reader, daemon=True)
+            self._reader_thread.start()
+
+    def stop(self):
+        """Gracefully stop the engine."""
+        with self._lock:
+            self._running = False
+            self._send_udp_cmd({"cmd": "quit"})
+            time.sleep(0.1)
+            if self._proc:
+                self._proc.terminate()
+                try: self._proc.wait(timeout=2)
+                except: self._proc.kill()
+                self._proc = None
+            if self._client_sock:
+                try: self._client_sock.close()
+                except: pass
+                self._client_sock = None
+            if self._server_sock:
+                try: self._server_sock.close()
+                except: pass
+                self._server_sock = None
+            try:
+                os.unlink(FLOW_SOCK_PATH)
+            except: pass
+
+    def is_running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    # ── UDP IPC ───────────────────────────────────────────────────────────────
+
+    def _send_udp_cmd(self, params: dict):
+        """Non-blocking UDP command to engine (< 0.05ms)."""
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(0.02)
+            payload = json.dumps(params).encode('utf-8')
+            s.sendto(payload, ("127.0.0.1", UDP_IPC_PORT))
+            s.close()
+        except Exception as e:
+            logger.debug(f"[FlowPlayer] UDP send failed: {e}")
+
+    # ── Socket Reader Thread ──────────────────────────────────────────────────
+
+    def _socket_reader(self):
+        """
+        Reads frames and metadata from engine via Unix socket.
+        Dispatch to WebSocket clients.
+        """
+        recv_buf = bytearray()
+        CHUNK = 65536
+
+        while self._running:
+            try:
+                chunk = self._client_sock.recv(CHUNK)
+                if not chunk:
+                    logger.warning("[FlowPlayer] Engine socket disconnected")
+                    break
+                recv_buf.extend(chunk)
+            except BlockingIOError:
+                time.sleep(0.001)
+                continue
+            except Exception as e:
+                if self._running:
+                    logger.error(f"[FlowPlayer] Socket read error: {e}")
+                break
+
+            # Parse complete messages from buffer
+            while len(recv_buf) >= 4:
+                header = struct.unpack_from('<I', recv_buf, 0)[0]
+
+                if header == 0xFFFFFFFF:
+                    # Metadata JSON: sentinel + 4-byte json_size + json_string
+                    if len(recv_buf) < 8: break
+                    json_size = struct.unpack_from('<I', recv_buf, 4)[0]
+                    if len(recv_buf) < 8 + json_size: break
+                    json_str = recv_buf[8:8+json_size].decode('utf-8', errors='replace')
+                    recv_buf = recv_buf[8+json_size:]
+                    self._dispatch_metadata(json_str)
+                else:
+                    # Video frame: 4-byte frame_size + BGRA bytes
+                    frame_size = header
+                    if len(recv_buf) < 4 + frame_size: break
+                    frame_data = bytes(recv_buf[4:4+frame_size])
+                    recv_buf = recv_buf[4+frame_size:]
+                    self._dispatch_frame(frame_data)
+
+    def _dispatch_frame(self, frame_data: bytes):
+        """Push BGRA frame to all connected WebSocket clients."""
+        if self._loop and self._ws_clients:
+            asyncio.run_coroutine_threadsafe(
+                self._broadcast_frame(frame_data), self._loop
+            )
+
+    def _dispatch_metadata(self, json_str: str):
+        """Push metadata JSON to all connected WebSocket clients."""
+        if self._loop and self._ws_clients:
+            asyncio.run_coroutine_threadsafe(
+                self._broadcast_metadata(json_str), self._loop
+            )
+
+    async def _broadcast_frame(self, frame_data: bytes):
+        """Send raw BGRA frame to all WebSocket clients."""
+        dead = set()
+        async with self._ws_lock:
+            for ws in self._ws_clients:
+                try:
+                    await ws.send_bytes(frame_data)
+                except Exception:
+                    dead.add(ws)
+            self._ws_clients -= dead
+
+    async def _broadcast_metadata(self, json_str: str):
+        """Send metadata JSON as text to all WebSocket clients."""
+        dead = set()
+        async with self._ws_lock:
+            for ws in self._ws_clients:
+                try:
+                    await ws.send_text(json_str)
+                except Exception:
+                    dead.add(ws)
+            self._ws_clients -= dead
+
+    # ── Public Control API ────────────────────────────────────────────────────
+
+    def open_file(self, path: str):
+        self._send_udp_cmd({"cmd": "open", "path": path})
+
+    def play(self):
+        self._send_udp_cmd({"cmd": "play"})
+
+    def pause(self):
+        self._send_udp_cmd({"cmd": "pause"})
+
+    def seek(self, time_sec: float):
+        self._send_udp_cmd({"cmd": "seek", "time": time_sec})
+
+    def set_speed(self, rate: float):
+        """J-K-L shuttle: rate = -8, -4, -2, -1, 0, 1, 2, 4, 8"""
+        self._send_udp_cmd({"cmd": "set_speed", "rate": rate})
+
+    def send_grade(self, params: dict):
+        """Push color grade update (< 0.05ms, no playback interruption)."""
+        cmd = {"cmd": "grade", **params}
+        self._send_udp_cmd(cmd)
+
+
+# Singleton
+_engine = FlowPlayerEngine()
+
+
+# ─── FastAPI Routes ───────────────────────────────────────────────────────────
+
+@router.on_event("startup")
+async def startup():
+    """Engine does NOT auto-start — started on demand via /api/flow/start."""
+    pass
+
+@router.get("/status")
+async def flow_status():
+    return {
+        "running": _engine.is_running(),
+        "engine_bin": ENGINE_BIN,
+        "engine_exists": os.path.exists(ENGINE_BIN),
+        "udp_port": UDP_IPC_PORT,
+        "sock_path": FLOW_SOCK_PATH,
+    }
+
+class OpenRequest(BaseModel):
+    path: str
+
+class SeekRequest(BaseModel):
+    time: float
+
+class SpeedRequest(BaseModel):
+    rate: float
+
+@router.post("/start")
+async def flow_start():
+    """Start flow_player_engine subprocess."""
+    _engine._loop = asyncio.get_event_loop()
+    _engine.start()
+    return {"ok": True, "running": _engine.is_running()}
+
+@router.post("/stop")
+async def flow_stop():
+    _engine.stop()
+    return {"ok": True}
+
+@router.post("/open")
+async def flow_open(req: OpenRequest):
+    if not _engine.is_running():
+        _engine._loop = asyncio.get_event_loop()
+        _engine.start()
+    _engine.open_file(req.path)
+    return {"ok": True, "path": req.path}
+
+@router.post("/play")
+async def flow_play():
+    _engine.play()
+    return {"ok": True}
+
+@router.post("/pause")
+async def flow_pause():
+    _engine.pause()
+    return {"ok": True}
+
+@router.post("/seek")
+async def flow_seek(req: SeekRequest):
+    _engine.seek(req.time)
+    return {"ok": True, "time": req.time}
+
+@router.post("/speed")
+async def flow_speed(req: SpeedRequest):
+    """J-K-L shuttle rate: -8 / -4 / -2 / -1 / 0 / 1 / 2 / 4 / 8"""
+    _engine.set_speed(req.rate)
+    return {"ok": True, "rate": req.rate}
+
+@router.post("/grade")
+async def flow_grade(params: dict = Body(...)):
+    """Push color grade update in real-time."""
+    _engine.send_grade(params)
+    return {"ok": True}
+
+@router.websocket("/ws")
+async def flow_websocket(websocket: WebSocket):
+    """
+    WebSocket untuk menerima frame dari engine.
+    Binary frames = BGRA raw pixel data (width × height × 4 bytes)
+    Text frames = JSON metadata (timecode, loaded, error)
+    """
+    await websocket.accept()
+    _engine._loop = asyncio.get_event_loop()
+    async with _engine._ws_lock:
+        _engine._ws_clients.add(websocket)
+    logger.info(f"[FlowPlayer WS] Client connected. Total: {len(_engine._ws_clients)}")
+
+    try:
+        while True:
+            # Receive commands from frontend (J-K-L etc.)
+            msg = await websocket.receive_text()
+            try:
+                data = json.loads(msg)
+                cmd = data.get("cmd", "")
+                if cmd == "seek":
+                    _engine.seek(float(data.get("time", 0)))
+                elif cmd == "play":
+                    _engine.play()
+                elif cmd == "pause":
+                    _engine.pause()
+                elif cmd == "set_speed":
+                    _engine.set_speed(float(data.get("rate", 1.0)))
+                elif cmd == "grade":
+                    _engine.send_grade(data)
+                elif cmd == "open":
+                    _engine.open_file(data.get("path", ""))
+            except Exception as e:
+                logger.debug(f"[FlowPlayer WS] Command parse error: {e}")
+    except WebSocketDisconnect:
+        pass
+    finally:
+        async with _engine._ws_lock:
+            _engine._ws_clients.discard(websocket)
+        logger.info(f"[FlowPlayer WS] Client disconnected. Total: {len(_engine._ws_clients)}")

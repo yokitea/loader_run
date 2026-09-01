@@ -1165,6 +1165,16 @@ except ImportError:
     except Exception as e:
         print(f"Warning: DeckLink router not loaded: {e}")
 
+try:
+    from api.flow_player_manager import router as flow_router
+    app.include_router(flow_router)
+except ImportError:
+    try:
+        from flow_player_manager import router as flow_router
+        app.include_router(flow_router)
+    except Exception as e:
+        print(f"Warning: Flow Player router not loaded: {e}")
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
