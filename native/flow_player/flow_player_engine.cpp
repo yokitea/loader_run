@@ -66,7 +66,7 @@ extern "C" {
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
-#define FLOW_CACHE_SLOTS     32         // Circular frame cache slots (32 × ~8MB = ~256MB)
+#define FLOW_CACHE_SLOTS     64         // Circular frame cache slots (64 × ~8MB = ~512MB)
 #define FLOW_UDP_PORT        9098       // UDP IPC command receiver
 #define FLOW_SOCK_PATH       "/tmp/loaderflow_flow.sock"
 #define FLOW_SENTINEL        0xFFFFFFFF // Metadata frame sentinel
@@ -194,6 +194,8 @@ static bool InitOutputSocket() {
     strncpy(g_sock_addr.sun_path, g_sock_path.c_str(), sizeof(g_sock_addr.sun_path)-1);
 
     if (connect(fd, (struct sockaddr*)&g_sock_addr, sizeof(g_sock_addr)) == 0) {
+        int sndbuf = 16 * 1024 * 1024;
+        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
         g_sock_fd = fd;
         std::cerr << "[FlowPlayer] Connected to Unix socket: " << g_sock_path << "\n";
         return true;
@@ -207,6 +209,22 @@ static void EnsureSocket() {
     InitOutputSocket();
 }
 
+static bool WriteAll(int fd, const uint8_t* data, size_t total) {
+    size_t sent = 0;
+    while (sent < total) {
+        ssize_t n = write(fd, data + sent, total - sent);
+        if (n <= 0) {
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+                continue;
+            }
+            return false;
+        }
+        sent += (size_t)n;
+    }
+    return true;
+}
+
 static bool SendFrame(const uint8_t* bgra, uint32_t size_bytes) {
     EnsureSocket();
     if (g_sock_fd < 0) return false;
@@ -214,9 +232,7 @@ static bool SendFrame(const uint8_t* bgra, uint32_t size_bytes) {
     uint8_t hdr[4];
     hdr[0]=size_bytes&0xFF; hdr[1]=(size_bytes>>8)&0xFF;
     hdr[2]=(size_bytes>>16)&0xFF; hdr[3]=(size_bytes>>24)&0xFF;
-    ssize_t r1 = write(g_sock_fd, hdr, 4);
-    ssize_t r2 = write(g_sock_fd, bgra, size_bytes);
-    if (r1 < 4 || r2 < (ssize_t)size_bytes) {
+    if (!WriteAll(g_sock_fd, hdr, 4) || !WriteAll(g_sock_fd, bgra, size_bytes)) {
         close(g_sock_fd); g_sock_fd = -1;
         return false;
     }
@@ -232,9 +248,10 @@ static bool SendMetadataJson(const std::string& json) {
     uint8_t jlen_hdr[4];
     jlen_hdr[0]=jlen&0xFF; jlen_hdr[1]=(jlen>>8)&0xFF;
     jlen_hdr[2]=(jlen>>16)&0xFF; jlen_hdr[3]=(jlen>>24)&0xFF;
-    write(g_sock_fd, hdr, 4);
-    write(g_sock_fd, jlen_hdr, 4);
-    write(g_sock_fd, json.c_str(), jlen);
+    if (!WriteAll(g_sock_fd, hdr, 4) || !WriteAll(g_sock_fd, jlen_hdr, 4) || !WriteAll(g_sock_fd, (const uint8_t*)json.c_str(), jlen)) {
+        close(g_sock_fd); g_sock_fd = -1;
+        return false;
+    }
     return true;
 }
 
@@ -332,7 +349,7 @@ struct AVDecoder {
     }
 
     // Decode single frame from current position, convert to BGRA
-    bool decode_next_frame(uint8_t* dst_bgra) {
+    bool decode_next_frame(uint8_t* dst_bgra, int* out_frame_idx = nullptr) {
         if (!fmt_ctx || !cod_ctx || !sws_ctx || !pkt_pool || !frame_pool) return false;
         bool got = false;
 
@@ -340,6 +357,16 @@ struct AVDecoder {
             if (pkt_pool->stream_index != video_stream) { av_packet_unref(pkt_pool); continue; }
             if (avcodec_send_packet(cod_ctx, pkt_pool) < 0) { av_packet_unref(pkt_pool); continue; }
             while (avcodec_receive_frame(cod_ctx, frame_pool) == 0) {
+                if (out_frame_idx) {
+                    int64_t pts = frame_pool->best_effort_timestamp;
+                    if (pts != AV_NOPTS_VALUE && video_stream >= 0) {
+                        AVRational tb = fmt_ctx->streams[video_stream]->time_base;
+                        double sec = (double)pts * av_q2d(tb);
+                        *out_frame_idx = (int)(sec * fps + 0.5);
+                    } else {
+                        *out_frame_idx = -1;
+                    }
+                }
                 // Convert to BGRA
                 uint8_t* dst_data[1] = { dst_bgra };
                 int dst_linesize[1] = { width * 4 };
@@ -501,53 +528,54 @@ static void PrefetchThread(FlowCache& cache) {
         double speed = g_player.speed.load();
         bool forward = (speed >= 0.0);
 
-        // Determine next frame to decode based on playback direction
+        // Determine next window to decode based on playback direction
         int start = forward ? cur : std::max(0, cur - FLOW_CACHE_SLOTS + 1);
-        int end   = forward ? std::min(dec.total_frames-1, cur + FLOW_CACHE_SLOTS - 1) : cur;
+        int end   = forward ? std::min(dec.total_frames - 1, cur + FLOW_CACHE_SLOTS - 1) : cur;
 
         int to_decode = -1;
-        if (forward) {
-            for (int i = start; i <= end; ++i) {
-                CachedFrame* f = cache.get(i);
-                std::lock_guard<std::mutex> fl(cache.get_mutex(i));
-                if (!f->valid || f->frame_index != i) { to_decode = i; break; }
-            }
-        } else {
-            for (int i = end; i >= start; --i) {
-                CachedFrame* f = cache.get(i);
-                std::lock_guard<std::mutex> fl(cache.get_mutex(i));
-                if (!f->valid || f->frame_index != i) { to_decode = i; break; }
+        // In both forward and reverse, search for the first missing slot in sequential forward order
+        for (int i = start; i <= end; ++i) {
+            CachedFrame* f = cache.get(i);
+            std::lock_guard<std::mutex> fl(cache.get_mutex(i));
+            if (!f->valid || f->frame_index != i) {
+                to_decode = i;
+                break;
             }
         }
+
         if (to_decode < 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
         }
 
-        // Seek if needed (LibAV all-intra = fast random access)
-        if (to_decode != last_decoded_frame + 1) {
-            double seek_time = (double)to_decode / dec.fps;
+        // Seek if jumping to non-sequential frame
+        if (last_decoded_frame < 0 || to_decode != last_decoded_frame + 1) {
+            double seek_time = (double)to_decode / (dec.fps > 0 ? dec.fps : 25.0);
             dec.seek_to(seek_time);
+            last_decoded_frame = -1;
         }
 
         // Decode into temp buffer
         size_t fb = (size_t)dec.width * dec.height * 4;
         std::vector<uint8_t> tmp(fb);
-        if (!dec.decode_next_frame(tmp.data())) {
-            last_decoded_frame = to_decode;
+        int actual_idx = -1;
+        if (!dec.decode_next_frame(tmp.data(), &actual_idx)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
         }
 
-        // Store in cache slot
-        CachedFrame* slot = cache.get(to_decode);
+        int frame_idx_to_store = (actual_idx >= 0 && actual_idx < dec.total_frames) ? actual_idx : to_decode;
+
+        // Store in matching cache slot
+        CachedFrame* slot = cache.get(frame_idx_to_store);
         {
-            std::lock_guard<std::mutex> fl(cache.get_mutex(to_decode));
+            std::lock_guard<std::mutex> fl(cache.get_mutex(frame_idx_to_store));
             slot->data = tmp;
-            slot->frame_index = to_decode;
-            slot->time_sec = (double)to_decode / dec.fps;
+            slot->frame_index = frame_idx_to_store;
+            slot->time_sec = (double)frame_idx_to_store / (dec.fps > 0 ? dec.fps : 25.0);
             slot->valid = true;
         }
-        last_decoded_frame = to_decode;
+        last_decoded_frame = frame_idx_to_store;
     }
 }
 
@@ -629,6 +657,13 @@ static void PlaybackThread(FlowCache& cache) {
             continue;
         }
 
+        static bool was_playing = false;
+        bool is_playing = g_player.playing.load();
+        if (is_playing && !was_playing) {
+            next_frame_time = std::chrono::steady_clock::now();
+        }
+        was_playing = is_playing;
+
         // Playing mode: reset pause dirty tracker
         pause_needs_render = true;
 
@@ -644,52 +679,56 @@ static void PlaybackThread(FlowCache& cache) {
             frame_ready = slot->valid && slot->frame_index == cur;
         }
 
-        if (frame_ready) {
-            int W = cache.width.load(), H = cache.height.load();
-            size_t fb = (size_t)W * H * 4;
-            std::vector<uint8_t> out(fb);
-            const float* ld = lut_cube.size > 0 ? lut_cube.table.data() : nullptr;
-            int ls = lut_cube.size;
-            {
-                std::lock_guard<std::mutex> fl(cache.get_mutex(cur));
-                pool.RunParallel([&](size_t ti, size_t nt) {
-                    int sy = (int)(ti * H / nt);
-                    int ey = (int)((ti+1) * H / nt);
-                    ProcessFrameSlice(slot->data.data(), out.data(), W, sy, ey, H, true, params, lut_tables, ld, ls);
-                });
-            }
-            SendFrame(out.data(), (uint32_t)fb);
-
-            // Advance playhead
-            int step = (speed >= 0) ? (int)std::abs(speed) : -(int)std::abs(speed);
-            if (step == 0) step = (speed >= 0) ? 1 : -1;
-            int next_frame = cur + step;
-            if (next_frame >= g_player.total_frames) {
-                next_frame = 0; // Loop
-            } else if (next_frame < 0) {
-                next_frame = g_player.total_frames - 1; // Loop reverse
-            }
-            g_player.current_frame.store(next_frame);
-            g_player.current_time.store((double)next_frame / fps);
-
-            // Broadcast timecode
-            char tc[256];
-            double t = g_player.current_time.load();
-            int hh=(int)(t/3600), mm=(int)((t-(int)(t/3600)*3600)/60), ss=(int)fmod(t,60.0);
-            int fr=(int)((t - floor(t)) * fps);
-            snprintf(tc, sizeof(tc), "{\"type\":\"timecode\",\"time\":%.3f,\"frame\":%d,\"tc\":\"%02d:%02d:%02d:%02d\"}",
-                     t, next_frame, hh, mm, ss, fr);
-            SendMetadataJson(std::string(tc));
+        if (!frame_ready) {
+            g_prefetch.active.store(true);
+            g_prefetch.cv.notify_one();
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            continue;
         }
 
+        int W = cache.width.load(), H = cache.height.load();
+        size_t fb = (size_t)W * H * 4;
+        std::vector<uint8_t> out(fb);
+        const float* ld = lut_cube.size > 0 ? lut_cube.table.data() : nullptr;
+        int ls = lut_cube.size;
+        {
+            std::lock_guard<std::mutex> fl(cache.get_mutex(cur));
+            pool.RunParallel([&](size_t ti, size_t nt) {
+                int sy = (int)(ti * H / nt);
+                int ey = (int)((ti+1) * H / nt);
+                ProcessFrameSlice(slot->data.data(), out.data(), W, sy, ey, H, true, params, lut_tables, ld, ls);
+            });
+        }
+        SendFrame(out.data(), (uint32_t)fb);
+
+        // Advance playhead
+        int step = (speed >= 0) ? (int)std::abs(speed) : -(int)std::abs(speed);
+        if (step == 0) step = (speed >= 0) ? 1 : -1;
+        int next_frame = cur + step;
+        if (next_frame >= g_player.total_frames) {
+            next_frame = 0; // Loop
+        } else if (next_frame < 0) {
+            next_frame = g_player.total_frames - 1; // Loop reverse
+        }
+        g_player.current_frame.store(next_frame);
+        g_player.current_time.store((double)next_frame / fps);
+
+        // Broadcast timecode
+        char tc[256];
+        double t = g_player.current_time.load();
+        int hh=(int)(t/3600), mm=(int)((t-(int)(t/3600)*3600)/60), ss=(int)fmod(t,60.0);
+        int fr=(int)((t - floor(t)) * fps);
+        snprintf(tc, sizeof(tc), "{\"type\":\"timecode\",\"time\":%.3f,\"frame\":%d,\"tc\":\"%02d:%02d:%02d:%02d\"}",
+                 t, next_frame, hh, mm, ss, fr);
+        SendMetadataJson(std::string(tc));
+
         // Frame pacing — maintain proper fps
-        double frame_interval_ms = 1000.0 / (fps * std::abs(speed));
-        next_frame_time += std::chrono::microseconds((int)(frame_interval_ms * 1000));
+        double frame_interval_us = 1000000.0 / (fps * std::abs(speed));
+        next_frame_time += std::chrono::microseconds((int)frame_interval_us);
         auto now = std::chrono::steady_clock::now();
         if (next_frame_time > now) {
             std::this_thread::sleep_until(next_frame_time);
         } else {
-            // We're behind — skip pacing, reset
             next_frame_time = now;
         }
     }
@@ -789,8 +828,13 @@ static void UDPCommandThread(FlowCache& cache) {
         } else if (cmd == "set_speed") {
             double rate = ParseJsonDouble(json, "rate", 1.0);
             g_player.speed.store(rate);
-            if (std::abs(rate) > 0.01) g_player.playing.store(true);
-            else g_player.playing.store(false);
+            if (std::abs(rate) > 0.01) {
+                g_player.playing.store(true);
+                g_prefetch.active.store(true);
+                g_prefetch.cv.notify_one();
+            } else {
+                g_player.playing.store(false);
+            }
         } else if (cmd == "grade") {
             ColorParams p; std::string lp;
             {

@@ -186,7 +186,7 @@ class FlowPlayerEngine:
         Dispatch to WebSocket clients.
         """
         recv_buf = bytearray()
-        CHUNK = 65536
+        CHUNK = 524288  # 512 KB per recv syscall
 
         while self._running:
             try:
