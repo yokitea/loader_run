@@ -4054,7 +4054,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             if (isLiveMode) return;
             const activeMarkIn = markInRef.current;
             const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-            if (isLooping) {
+            if (isLoopingRef.current) {
               const v = videoRef.current;
               if (v) {
                 v.currentTime = targetIn;

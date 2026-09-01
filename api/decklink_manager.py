@@ -475,7 +475,8 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
         cmd += ["-ss", f"{req.start_time:.3f}", "-accurate_seek"]
 
     if not single_frame and not is_image:
-        if req.loop:
+        # Avoid -stream_loop on macOS videotoolbox as it causes hardware decoder deadlocks at loop boundary
+        if req.loop and sys.platform != "darwin":
             cmd += ["-stream_loop", "-1"]
 
     # Hardware acceleration per platform (videos only, not for still images)
@@ -518,7 +519,7 @@ def _stop_ffmpeg_only():
     if proc:
         try:
             proc.terminate()
-            proc.wait(timeout=0.5)
+            proc.wait(timeout=0.1)
         except Exception:
             try:
                 proc.kill()
@@ -717,6 +718,7 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
         return
 
     _stop_ffmpeg_only()
+    time.sleep(0.06)  # Give Unix domain socket server time to accept fresh connection
     _send_udp_grade({"action": "flush_pipe"})
 
     # Rebuild FFmpeg command dengan CDL/LUT/Assists terkini dari state
