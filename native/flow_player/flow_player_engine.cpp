@@ -557,10 +557,8 @@ static void PrefetchThread(FlowCache& cache) {
             continue;
         }
 
-        // Seek only if we are NOT currently decoding sequentially towards to_decode
-        bool need_seek = (last_decoded_frame < 0) || 
-                         (to_decode < last_decoded_frame) || 
-                         (to_decode > last_decoded_frame + FLOW_CACHE_SLOTS);
+        // Seek only if decoder position is uninitialized or target is in the past
+        bool need_seek = (last_decoded_frame < 0) || (to_decode < last_decoded_frame);
 
         if (need_seek) {
             double seek_time = (double)to_decode / (dec.fps > 0 ? dec.fps : 25.0);

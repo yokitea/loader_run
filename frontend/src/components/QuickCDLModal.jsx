@@ -3918,8 +3918,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
       renderWebGL(true);
+      if (deckLinkActive) {
+        pushFrameToDeckLink(false);
+      }
     } catch (err) {}
-  }, [renderWebGL]);
+  }, [renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
   const flowPlayer = useFlowPlayer({
     onFrame: handleFlowFrame,
