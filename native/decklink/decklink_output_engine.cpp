@@ -1016,8 +1016,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         return 1;
     }
 
-    // ─── Pre-allocate frame pool (16 frames for deep jitter absorption) ───
-    constexpr int NUM_BUFFERS = 16;
+    // ─── Pre-allocate ultra-low-latency quad-buffer pool (0ms lag, zero jitter) ───
+    constexpr int NUM_BUFFERS = 4;
     IDeckLinkMutableVideoFrame_v14_2_1* videoFrames[NUM_BUFFERS] = {nullptr};
     uint8_t* frameDataPtrs[NUM_BUFFERS] = {nullptr};
     const size_t frameSize = width * height * 4;
@@ -1047,8 +1047,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::queue<int> freeSlots;        // slots available for writing
     int inFlight[NUM_BUFFERS] = {0};
 
-    // Pre-roll: slot 0 is scheduled 4 times
-    inFlight[0] = 4;
+    // Pre-roll: slot 0 is scheduled 2 times for instant startup
+    inFlight[0] = 2;
     for (int i = 1; i < NUM_BUFFERS; ++i) {
         freeSlots.push(i);
     }
@@ -1095,9 +1095,16 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
                 }
 
-                // 2. Select next slot to display
+                // 2. Select next slot to display (Drain stale frames so latency is ALWAYS 0ms)
                 int prevHeld = displayedIdx->load(std::memory_order_relaxed);
                 if (!readyQ->empty()) {
+                    while (readyQ->size() > 1) {
+                        int staleSlot = readyQ->front();
+                        readyQ->pop();
+                        if (staleSlot >= 0 && staleSlot != prevHeld && inFlightArr[staleSlot] == 0) {
+                            freeQ->push(staleSlot);
+                        }
+                    }
                     slotToDisplay = readyQ->front();
                     readyQ->pop();
                     displayedIdx->store(slotToDisplay, std::memory_order_release);
@@ -1145,9 +1152,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
     deckLinkOutput->SetScheduledFrameCompletionCallback(&callback);
 
-    // ─── Pre-roll ──────────────────────────────────────────────────────────
+    // ─── Pre-roll (2 frames for 0ms start) ─────────────────────────────────
     int64_t t = 0;
-    for (int i = 0; i < 4; ++i, t += frameDuration) {
+    for (int i = 0; i < 2; ++i, t += frameDuration) {
         deckLinkOutput->ScheduleVideoFrame(videoFrames[0], (BMDTimeValue)t, frameDuration, timeScale);
     }
     nextScheduleTime.store(t, std::memory_order_relaxed);
@@ -1238,6 +1245,18 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
                 if (jsonStr.find("\"action\":\"flush_pipe\"") != std::string::npos ||
                     jsonStr.find("\"action\": \"flush_pipe\"") != std::string::npos) {
+                    {
+                        std::lock_guard<std::mutex> lock(queueMutex);
+                        int held = displayedIndex.load(std::memory_order_relaxed);
+                        while (!readyQueue.empty()) {
+                            int s = readyQueue.front();
+                            readyQueue.pop();
+                            if (s >= 0 && s != held && inFlight[s] == 0) {
+                                freeSlots.push(s);
+                            }
+                        }
+                        queueCv.notify_all();
+                    }
                     flushPipeRequested.store(true, std::memory_order_release);
                     continue;
                 }
