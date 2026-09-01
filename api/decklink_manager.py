@@ -1331,8 +1331,9 @@ async def decklink_websocket_stream(websocket: WebSocket):
             data = await websocket.receive_bytes()
             _diag_received += 1
             # Di mode ffmpeg_native, engine memakai --noflip --bgra.
-            # Jangan biarkan frame WebGL (bottom-up RGBA) masuk mengotori output atau membuat gambar terbalik.
-            if state.video_path:
+            # Jika FFmpeg sedang aktif streaming maju, lewati frame WebSocket untuk menghindari pipe collision.
+            # Saat FFmpeg paused / reverse playback / scrub, izinkan raw BGRA frame masuk ke C++ engine.
+            if state.ffmpeg_proc and state.ffmpeg_proc.poll() is None and not state.is_paused:
                 continue
 
             if len(data) == expected_size and state.is_streaming and state.engine_proc:
