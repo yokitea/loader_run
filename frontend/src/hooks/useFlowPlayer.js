@@ -115,7 +115,7 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
             // Throttle React state updates to ~12fps (80ms) so React UI remains 100% responsive
             if (now - lastTimecodeThrottleRef.current > 80) {
               lastTimecodeThrottleRef.current = now;
-              setState(s => ({ ...s, time: m.time, playing: true }));
+              setState(s => ({ ...s, time: m.time }));
               if (onTimecodeRef.current) onTimecodeRef.current(m.time, m.frame, m.tc);
             }
           }

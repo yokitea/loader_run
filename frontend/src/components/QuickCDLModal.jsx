@@ -3992,6 +3992,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, []);
 
   const handleStopShuttle = useCallback(() => {
+    const wasReverse = shuttleSpeedRef.current < 0;
     stopReverseLoop();
     setShuttleSpeed(0);
     flowPlayer.pause();
@@ -4002,6 +4003,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (video) {
       video.pause();
       video.playbackRate = 1.0;
+      if (wasReverse) {
+        video.currentTime = currentTime;
+      }
     }
 
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
@@ -4090,7 +4094,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     setShuttleSpeed(nextSpeed);
-    flowPlayer.setSpeed(nextSpeed);
+    // In forward mode, HTML5 <video> provides hardware 60fps decoding. Keep C++ engine paused to prevent socket flooding.
+    flowPlayer.pause();
     setIsPlaying(true);
 
     if (video) {

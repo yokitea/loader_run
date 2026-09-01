@@ -158,6 +158,10 @@ class FlowPlayerEngine:
                 try: self._server_sock.close()
                 except: pass
                 self._server_sock = None
+            if hasattr(self, '_udp_sock') and self._udp_sock:
+                try: self._udp_sock.close()
+                except: pass
+                self._udp_sock = None
             try:
                 os.unlink(FLOW_SOCK_PATH)
             except: pass
@@ -170,13 +174,19 @@ class FlowPlayerEngine:
     def _send_udp_cmd(self, params: dict):
         """Non-blocking UDP command to engine (< 0.05ms)."""
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.settimeout(0.02)
+            if not hasattr(self, '_udp_sock') or self._udp_sock is None:
+                self._udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                self._udp_sock.settimeout(0.05)
             payload = json.dumps(params).encode('utf-8')
-            s.sendto(payload, ("127.0.0.1", UDP_IPC_PORT))
-            s.close()
+            self._udp_sock.sendto(payload, ("127.0.0.1", UDP_IPC_PORT))
         except Exception as e:
             logger.debug(f"[FlowPlayer] UDP send failed: {e}")
+            try:
+                if hasattr(self, '_udp_sock') and self._udp_sock:
+                    self._udp_sock.close()
+            except:
+                pass
+            self._udp_sock = None
 
     # ── Socket Reader Thread ──────────────────────────────────────────────────
 
