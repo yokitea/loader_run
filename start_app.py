@@ -827,10 +827,11 @@ def main():
                 except Exception:
                     pass
     
+    enable_debug = "--debug" in sys.argv
     try:
         # On macOS, pywebview must run in the main thread
         # Set window icon dynamically for Windows/Linux only, and only if it exists
-        start_kwargs = {'debug': is_dev, 'private_mode': False}
+        start_kwargs = {'debug': enable_debug, 'private_mode': False}
         if sys.platform.startswith("darwin"):
             start_kwargs['menu'] = menu_items
         else:

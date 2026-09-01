@@ -6122,7 +6122,7 @@ function App() {
                               gap: '4px',
                               pointerEvents: 'none'
                             }}>
-                              <span>🎨 Inspector</span>
+                              <span>🎨 Live Grade</span>
                             </div>
                             {(clip.mark_in !== undefined && clip.mark_in !== null || clip.mark_out !== undefined && clip.mark_out !== null) && (
                               <div style={{
@@ -6949,7 +6949,7 @@ function App() {
                           gap: '3px',
                           pointerEvents: 'none'
                         }}>
-                          <span>🎨 Inspector</span>
+                          <span>🎨 Live Grade</span>
                         </div>
                         {(clip.mark_in !== undefined && clip.mark_in !== null || clip.mark_out !== undefined && clip.mark_out !== null) && (
                           <div style={{

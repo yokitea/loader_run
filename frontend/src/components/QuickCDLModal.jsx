@@ -4118,7 +4118,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               boxSizing: 'border-box', flexShrink: 0
             }}>
               <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#ef4444', display: 'inline-block', boxShadow: '0 0 6px #ef4444' }}></span>
-              <span>LIVE FEED INSPECTOR</span>
+              <span>LIVE GRADE</span>
             </div>
           ) : (
             <div style={{
@@ -4130,7 +4130,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               boxSizing: 'border-box'
             }}>
               <span>🎨</span>
-              <span>COLOR INSPECTOR</span>
+              <span>COLOR GRADE</span>
             </div>
           )}
 
@@ -4633,7 +4633,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             }}
             onMouseEnter={e => { e.currentTarget.style.background = '#dc2626'; e.currentTarget.style.color = '#fff'; e.currentTarget.style.borderColor = '#dc2626'; }}
             onMouseLeave={e => { e.currentTarget.style.background = 'rgba(239, 68, 68, 0.08)'; e.currentTarget.style.color = '#f87171'; e.currentTarget.style.borderColor = 'rgba(239, 68, 68, 0.3)'; }}
-            title="Close Inspector [ESC]"
+            title="Close Live Grade [ESC]"
           >
             <span>✕</span> Close
           </button>
