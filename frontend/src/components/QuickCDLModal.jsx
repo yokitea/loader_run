@@ -3907,20 +3907,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
       renderWebGL();
-      setScopeTrigger(prev => prev + 1);
-      if (deckLinkActive) {
-        pushVideoFrameToDeckLink();
-      }
     } catch (err) {}
-  }, [renderWebGL, deckLinkActive, pushVideoFrameToDeckLink]);
+  }, [renderWebGL]);
 
   const flowPlayer = useFlowPlayer({
     onFrame: handleFlowFrame,
     onTimecode: (t) => {
       setCurrentTime(t);
-      if (deckLinkActive) {
-        pushVideoFrameToDeckLink();
-      }
     },
     onMetadata: (m) => {
       if (m.duration && m.duration > 0) setDuration(m.duration);

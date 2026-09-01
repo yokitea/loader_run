@@ -209,10 +209,8 @@ static void ProcessFrameSlice(const uint8_t* __restrict src,uint8_t* __restrict 
         uint8_t* __restrict dR=dst+y*rb;
         for(int x=0;x<width;++x){
             int o=x*4;
-            uint8_t r_raw,g_raw,b_raw;
-            if(noFlip){b_raw=sR[o+0];g_raw=sR[o+1];r_raw=sR[o+2];}
-            else      {r_raw=sR[o+0];g_raw=sR[o+1];b_raw=sR[o+2];}
-            if(is_log){dR[o+0]=b_raw;dR[o+1]=g_raw;dR[o+2]=r_raw;dR[o+3]=255;continue;}
+            uint8_t r_raw=sR[o+0],g_raw=sR[o+1],b_raw=sR[o+2];
+            if(is_log){dR[o+0]=r_raw;dR[o+1]=g_raw;dR[o+2]=b_raw;dR[o+3]=255;continue;}
             float r,g,b;
             if(is_bp){r=(float)r_raw*(1.0f/255.0f);g=(float)g_raw*(1.0f/255.0f);b=(float)b_raw*(1.0f/255.0f);}
             else{
@@ -240,7 +238,7 @@ static void ProcessFrameSlice(const uint8_t* __restrict src,uint8_t* __restrict 
                     gl(r0,g1,b1,c011r,c011g,c011b);gl(r1,g1,b1,c111r,c111g,c111b);
                     float c00r=c000r*(1-dr)+c100r*dr,c00g=c000g*(1-dr)+c100g*dr,c00b=c000b*(1-dr)+c100b*dr;
                     float c01r=c001r*(1-dr)+c101r*dr,c01g=c001g*(1-dr)+c101g*dr,c01b=c001b*(1-dr)+c101b*dr;
-                    float c10r=c010r*(1-dr)+c110r*dr,c10g=c010g*(1-dr)+c110g*dr,c10b=c010b*(1-dr)+c110b*dr;
+                    float c10r=c010r*(1-dr)+c100r*dr,c10g=c010g*(1-dr)+c110g*dr,c10b=c010b*(1-dr)+c110b*dr;
                     float c11r=c011r*(1-dr)+c111r*dr,c11g=c011g*(1-dr)+c111g*dr,c11b=c011b*(1-dr)+c111b*dr;
                     float c0r=c00r*(1-dg)+c10r*dg,c0g=c00g*(1-dg)+c10g*dg,c0b=c00b*(1-dg)+c10b*dg;
                     float c1r=c01r*(1-dg)+c11r*dg,c1g=c01g*(1-dg)+c11g*dg,c1b=c01b*(1-dg)+c11b*dg;
@@ -255,7 +253,7 @@ static void ProcessFrameSlice(const uint8_t* __restrict src,uint8_t* __restrict 
             else if(is_zb){float l=0.2126f*r+0.7152f*g+0.0722f*b;bool tr=false;
                 if(params.zebra_mode=="highlights")tr=(l>0.9f);else if(params.zebra_mode=="skin")tr=(l>0.45f&&l<0.55f);else if(params.zebra_mode=="gray")tr=(l>0.17f&&l<0.19f);
                 if(tr&&((x+y)%8)<4){r=1;g=1;b=0;}}
-            dR[o+0]=ClampToByte(b);dR[o+1]=ClampToByte(g);dR[o+2]=ClampToByte(r);dR[o+3]=255;
+            dR[o+0]=ClampToByte(r);dR[o+1]=ClampToByte(g);dR[o+2]=ClampToByte(b);dR[o+3]=255;
         }
     }
 }

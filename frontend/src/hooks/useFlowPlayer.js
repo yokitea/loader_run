@@ -6,11 +6,12 @@
  *
  * Fitur:
  *   - Zero-overhead streaming: C++ LibAV decoder -> Unix Domain Socket -> Python WebSocket -> WebGL
+ *   - Zero-copy typed array pass through (0 JS CPU byte loops)
  *   - Ultra-fast seek (< 2ms)
  *   - Real-time reverse decoding (-1x, -2x, -4x, -8x, -16x)
  *   - Sub-millisecond color grade parameter updates (< 0.05ms)
- *   - Auto-reconnect & pending command queueing
- *   - Direct hook callbacks: onFrame(rgba, width, height), onMetadata(meta), onTimecode(time, frame, tc)
+ *   - Throttled UI state updates to prevent React UI thread starvation
+ *   - Direct hook callbacks: onFrame(rgbaUint8, width, height), onMetadata(meta), onTimecode(time, frame, tc)
  */
 
 import { useRef, useEffect, useCallback, useState } from 'react';
@@ -34,6 +35,7 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
   const onFrameRef = useRef(onFrame);
   const onMetadataRef = useRef(onMetadata);
   const onTimecodeRef = useRef(onTimecode);
+  const lastTimecodeThrottleRef = useRef(0);
 
   useEffect(() => { onFrameRef.current = onFrame; }, [onFrame]);
   useEffect(() => { onMetadataRef.current = onMetadata; }, [onMetadata]);
@@ -52,20 +54,9 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
 
   const handleBinaryFrame = useCallback((arrayBuffer) => {
     const { w, h } = dimRef.current;
-    const u8 = new Uint8Array(arrayBuffer);
-    if (u8.length === 0) return;
-
-    // Fast inline BGRA -> RGBA swap
-    const rgba = new Uint8Array(u8.length);
-    for (let i = 0; i < u8.length; i += 4) {
-      rgba[i]     = u8[i + 2]; // R
-      rgba[i + 1] = u8[i + 1]; // G
-      rgba[i + 2] = u8[i];     // B
-      rgba[i + 3] = 255;       // A
-    }
-
-    if (onFrameRef.current) {
-      onFrameRef.current(rgba, w, h);
+    if (onFrameRef.current && arrayBuffer.byteLength > 0) {
+      // Zero-copy typed array view directly into WebGL (0ms CPU cost)
+      onFrameRef.current(new Uint8Array(arrayBuffer), w, h);
     }
   }, []);
 
@@ -120,8 +111,13 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
             }));
             if (onMetadataRef.current) onMetadataRef.current(m);
           } else if (m.type === 'timecode') {
-            setState(s => ({ ...s, time: m.time, playing: true }));
-            if (onTimecodeRef.current) onTimecodeRef.current(m.time, m.frame, m.tc);
+            const now = performance.now();
+            // Throttle React state updates to ~12fps (80ms) so React UI remains 100% responsive
+            if (now - lastTimecodeThrottleRef.current > 80) {
+              lastTimecodeThrottleRef.current = now;
+              setState(s => ({ ...s, time: m.time, playing: true }));
+              if (onTimecodeRef.current) onTimecodeRef.current(m.time, m.frame, m.tc);
+            }
           }
         } catch (_) {}
       }

@@ -324,9 +324,9 @@ struct AVDecoder {
         width = cod_ctx->width; height = cod_ctx->height;
         if (width <= 0 || height <= 0) { close(); return false; }
 
-        // Software scaler to BGRA output
+        // Software scaler to RGBA output
         sws_ctx = sws_getContext(width, height, cod_ctx->pix_fmt,
-                                 width, height, AV_PIX_FMT_BGRA,
+                                 width, height, AV_PIX_FMT_RGBA,
                                  SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
 
         pkt_pool = av_packet_alloc();

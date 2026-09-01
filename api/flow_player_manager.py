@@ -224,11 +224,17 @@ class FlowPlayerEngine:
                     self._dispatch_frame(frame_data)
 
     def _dispatch_frame(self, frame_data: bytes):
-        """Push BGRA frame to all connected WebSocket clients."""
+        """Push RGBA frame to all connected WebSocket clients with zero queue pileup."""
         if self._loop and self._ws_clients:
-            asyncio.run_coroutine_threadsafe(
-                self._broadcast_frame(frame_data), self._loop
-            )
+            if getattr(self, '_frame_in_flight', False):
+                return  # Skip frame if previous frame transmission is still in progress
+            self._frame_in_flight = True
+            async def _send():
+                try:
+                    await self._broadcast_frame(frame_data)
+                finally:
+                    self._frame_in_flight = False
+            asyncio.run_coroutine_threadsafe(_send(), self._loop)
 
     def _dispatch_metadata(self, json_str: str):
         """Push metadata JSON to all connected WebSocket clients."""
