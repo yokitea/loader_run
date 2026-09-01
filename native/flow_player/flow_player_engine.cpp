@@ -632,9 +632,9 @@ static void PlaybackThread(FlowCache& cache) {
         }
 
         if (!g_player.playing.load()) {
-            // Paused — render ONLY when frame index changed
+            // Paused — render ONLY when frame index explicitly changed (e.g. from seek)
             int cur = g_player.current_frame.load();
-            if (pause_needs_render || last_rendered_frame != cur) {
+            if (last_rendered_frame != cur) {
                 CachedFrame* slot = cache.get(cur);
                 std::lock_guard<std::mutex> fl(cache.get_mutex(cur));
                 int W = cache.width.load(), H = cache.height.load();
@@ -642,10 +642,9 @@ static void PlaybackThread(FlowCache& cache) {
                     size_t fb = (size_t)W * H * 4;
                     SendFrame(slot->data.data(), (uint32_t)fb);
                     last_rendered_frame = cur;
-                    pause_needs_render = false;
                 }
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
 

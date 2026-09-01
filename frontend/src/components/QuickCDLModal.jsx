@@ -3909,6 +3909,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   // ─── Native Flow Video Engine (LibAV C++ Hardware Decoder + Ring Buffer) ───
   const handleFlowFrame = useCallback((rgba, width, height) => {
+    // CRITICAL: Only accept frames from Native Flow Engine when actively in reverse playback!
+    if (shuttleSpeedRef.current >= 0) return;
     const gl = glContextRef.current;
     if (!gl || !glTextureRef.current) return;
     try {
@@ -3922,10 +3924,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const flowPlayer = useFlowPlayer({
     onFrame: handleFlowFrame,
     onTimecode: (t) => {
-      setCurrentTime(t);
+      // ONLY update timecode from Native Flow Engine when actively in reverse!
+      if (shuttleSpeedRef.current < 0) {
+        setCurrentTime(t);
+      }
     },
     onMetadata: (m) => {
-      if (m.duration && m.duration > 0) setDuration(m.duration);
+      if (m.duration && m.duration > 0 && (!duration || isNaN(duration) || duration <= 0)) {
+        setDuration(m.duration);
+      }
     }
   });
 
@@ -3962,9 +3969,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : 100;
     const safeTime = Math.max(0, Math.min(maxDur, seconds));
     setCurrentTime(safeTime);
-    flowPlayer.seek(safeTime);
     const video = videoRef.current;
     if (video) video.currentTime = safeTime;
+    if (shuttleSpeedRef.current < 0) {
+      flowPlayer.seek(safeTime);
+    }
 
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       fetch(`${API}/api/decklink/pause`, {
@@ -4034,9 +4043,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setIsPlaying(false);
 
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : 100;
-    const newTime = Math.max(0, Math.min(maxDur, currentTime + (frames / (clipFps || 24))));
+    const curTime = video ? video.currentTime : currentTime;
+    const newTime = Math.max(0, Math.min(maxDur, curTime + (frames / (clipFps || 24))));
     setCurrentTime(newTime);
-    flowPlayer.seek(newTime);
 
     if (video) {
       video.pause();
@@ -4192,18 +4201,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       nextSpeed = -16;
     }
 
+    const curTime = video ? video.currentTime : currentTime;
+    if (video) video.pause();
     setIsPlaying(true);
     setShuttleSpeed(nextSpeed);
-    flowPlayer.setSpeed(nextSpeed);
     stopReverseLoop();
 
-    if (video) video.pause();
+    // CRITICAL: Synchronize C++ Flow Player to the EXACT playhead position before reversing!
+    flowPlayer.seek(curTime);
+    flowPlayer.setSpeed(nextSpeed);
 
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       fetch(`${API}/api/decklink/pause`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ time: currentTime, video_path: videoPath, still_path: null })
+        body: JSON.stringify({ time: curTime, video_path: videoPath, still_path: null })
       }).catch(() => {});
     }
 
