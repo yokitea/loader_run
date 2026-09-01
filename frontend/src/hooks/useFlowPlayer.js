@@ -9,18 +9,28 @@
  *   - Ultra-fast seek (< 2ms)
  *   - Real-time reverse decoding (-1x, -2x, -4x, -8x, -16x)
  *   - Sub-millisecond color grade parameter updates (< 0.05ms)
+ *   - Auto-reconnect & pending command queueing
  *   - Direct hook callbacks: onFrame(rgba, width, height), onMetadata(meta), onTimecode(time, frame, tc)
  */
 
 import { useRef, useEffect, useCallback, useState } from 'react';
 
-const FLOW_WS_URL = 'ws://127.0.0.1:8000/api/flow/ws';
+const getFlowWsUrl = () => {
+  if (typeof window !== 'undefined' && window.location) {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const host = window.location.host || 'localhost:8000';
+    return `${proto}//${host}/api/flow/ws`;
+  }
+  return 'ws://localhost:8000/api/flow/ws';
+};
+
 const RECONNECT_MS = 2000;
 
 export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
   const wsRef = useRef(null);
   const reconnT = useRef(null);
   const dimRef = useRef({ w: 1920, h: 1080 });
+  const pendingOpenRef = useRef(null);
   const onFrameRef = useRef(onFrame);
   const onMetadataRef = useRef(onMetadata);
   const onTimecodeRef = useRef(onTimecode);
@@ -59,13 +69,20 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
     }
   }, []);
 
+  const send = useCallback((data) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      try { wsRef.current.send(JSON.stringify(data)); } catch (_) {}
+    }
+  }, []);
+
   const connect = useCallback(() => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) return;
+    if (wsRef.current?.readyState === WebSocket.OPEN || wsRef.current?.readyState === WebSocket.CONNECTING) return;
     setState(s => ({ ...s, status: 'connecting', connected: false }));
 
     let ws;
     try {
-      ws = new WebSocket(FLOW_WS_URL);
+      const url = getFlowWsUrl();
+      ws = new WebSocket(url);
     } catch (err) {
       setState(s => ({ ...s, status: 'error' }));
       reconnT.current = setTimeout(connect, RECONNECT_MS);
@@ -77,6 +94,12 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
 
     ws.onopen = () => {
       setState(s => ({ ...s, connected: true, status: 'ready' }));
+      // Flush pending open command if file was requested before socket opened
+      if (pendingOpenRef.current) {
+        try {
+          ws.send(JSON.stringify({ cmd: 'open', path: pendingOpenRef.current }));
+        } catch (_) {}
+      }
     };
 
     ws.onmessage = (ev) => {
@@ -125,15 +148,20 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
   }, [connect]);
 
   // ── Commands ───────────────────────────────────────────────────────────────
-  const send = useCallback((data) => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      try { wsRef.current.send(JSON.stringify(data)); } catch (_) {}
-    }
-  }, []);
-
   const openFile = useCallback((path) => {
     if (!path) return;
-    send({ cmd: 'open', path });
+    pendingOpenRef.current = path;
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      send({ cmd: 'open', path });
+    }
+    // Also trigger HTTP POST /api/flow/open as instant reliable backup
+    try {
+      fetch('http://localhost:8000/api/flow/open', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path })
+      }).catch(() => {});
+    } catch (_) {}
   }, [send]);
 
   const play = useCallback(() => {

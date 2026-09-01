@@ -262,25 +262,39 @@ class FlowPlayerEngine:
     # ── Public Control API ────────────────────────────────────────────────────
 
     def open_file(self, path: str):
+        if not self.is_running():
+            self.start()
+            time.sleep(0.05)
         self._send_udp_cmd({"cmd": "open", "path": path})
 
     def play(self):
+        if not self.is_running():
+            self.start()
+            time.sleep(0.05)
         self._send_udp_cmd({"cmd": "play"})
 
     def pause(self):
-        self._send_udp_cmd({"cmd": "pause"})
+        if self.is_running():
+            self._send_udp_cmd({"cmd": "pause"})
 
     def seek(self, time_sec: float):
+        if not self.is_running():
+            self.start()
+            time.sleep(0.05)
         self._send_udp_cmd({"cmd": "seek", "time": time_sec})
 
     def set_speed(self, rate: float):
         """J-K-L shuttle: rate = -8, -4, -2, -1, 0, 1, 2, 4, 8"""
+        if not self.is_running():
+            self.start()
+            time.sleep(0.05)
         self._send_udp_cmd({"cmd": "set_speed", "rate": rate})
 
     def send_grade(self, params: dict):
         """Push color grade update (< 0.05ms, no playback interruption)."""
-        cmd = {"cmd": "grade", **params}
-        self._send_udp_cmd(cmd)
+        if self.is_running():
+            cmd = {"cmd": "grade", **params}
+            self._send_udp_cmd(cmd)
 
 
 # Singleton
@@ -291,72 +305,54 @@ _engine = FlowPlayerEngine()
 
 @router.on_event("startup")
 async def startup():
-    """Engine does NOT auto-start — started on demand via /api/flow/start."""
+    """Engine auto-starts on demand when needed."""
     pass
 
-@router.get("/status")
-async def flow_status():
-    return {
-        "running": _engine.is_running(),
-        "engine_bin": ENGINE_BIN,
-        "engine_exists": os.path.exists(ENGINE_BIN),
-        "udp_port": UDP_IPC_PORT,
-        "sock_path": FLOW_SOCK_PATH,
-    }
-
-class OpenRequest(BaseModel):
-    path: str
-
-class SeekRequest(BaseModel):
-    time: float
-
-class SpeedRequest(BaseModel):
-    rate: float
+@router.on_event("shutdown")
+async def shutdown():
+    _engine.stop()
 
 @router.post("/start")
-async def flow_start():
-    """Start flow_player_engine subprocess."""
-    _engine._loop = asyncio.get_event_loop()
+def start_engine():
     _engine.start()
     return {"ok": True, "running": _engine.is_running()}
 
 @router.post("/stop")
-async def flow_stop():
+def stop_engine():
     _engine.stop()
-    return {"ok": True}
+    return {"ok": True, "running": False}
+
+@router.get("/status")
+def engine_status():
+    return {"ok": True, "running": _engine.is_running()}
 
 @router.post("/open")
-async def flow_open(req: OpenRequest):
-    if not _engine.is_running():
-        _engine._loop = asyncio.get_event_loop()
-        _engine.start()
+def engine_open(req: OpenRequest):
     _engine.open_file(req.path)
-    return {"ok": True, "path": req.path}
+    return {"ok": True}
 
 @router.post("/play")
-async def flow_play():
+def engine_play():
     _engine.play()
     return {"ok": True}
 
 @router.post("/pause")
-async def flow_pause():
+def engine_pause():
     _engine.pause()
     return {"ok": True}
 
 @router.post("/seek")
-async def flow_seek(req: SeekRequest):
+def engine_seek(req: SeekRequest):
     _engine.seek(req.time)
-    return {"ok": True, "time": req.time}
+    return {"ok": True}
 
-@router.post("/speed")
-async def flow_speed(req: SpeedRequest):
-    """J-K-L shuttle rate: -8 / -4 / -2 / -1 / 0 / 1 / 2 / 4 / 8"""
+@router.post("/set_speed")
+def engine_set_speed(req: SpeedRequest):
     _engine.set_speed(req.rate)
-    return {"ok": True, "rate": req.rate}
+    return {"ok": True}
 
 @router.post("/grade")
-async def flow_grade(params: dict = Body(...)):
-    """Push color grade update in real-time."""
+def engine_grade(params: dict = Body(...)):
     _engine.send_grade(params)
     return {"ok": True}
 
@@ -368,6 +364,9 @@ async def flow_websocket(websocket: WebSocket):
     Text frames = JSON metadata (timecode, loaded, error)
     """
     await websocket.accept()
+    if not _engine.is_running():
+        _engine.start()
+
     _engine._loop = asyncio.get_event_loop()
     async with _engine._ws_lock:
         _engine._ws_clients.add(websocket)
