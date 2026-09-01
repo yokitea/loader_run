@@ -322,9 +322,14 @@ def stop_engine():
     _engine.stop()
     return {"ok": True, "running": False}
 
-@router.get("/status")
-def engine_status():
-    return {"ok": True, "running": _engine.is_running()}
+class OpenRequest(BaseModel):
+    path: str
+
+class SeekRequest(BaseModel):
+    time: float
+
+class SpeedRequest(BaseModel):
+    rate: float
 
 @router.post("/open")
 def engine_open(req: OpenRequest):
