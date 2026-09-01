@@ -632,7 +632,7 @@ static void PlaybackThread(FlowCache& cache) {
         }
 
         if (!g_player.playing.load()) {
-            // Paused — render ONLY when frame index changed or grade parameters changed
+            // Paused — render ONLY when frame index changed
             int cur = g_player.current_frame.load();
             if (pause_needs_render || last_rendered_frame != cur) {
                 CachedFrame* slot = cache.get(cur);
@@ -640,15 +640,7 @@ static void PlaybackThread(FlowCache& cache) {
                 int W = cache.width.load(), H = cache.height.load();
                 if (slot->valid && slot->frame_index == cur && W > 0 && H > 0) {
                     size_t fb = (size_t)W * H * 4;
-                    std::vector<uint8_t> out(fb);
-                    const float* ld = lut_cube.size > 0 ? lut_cube.table.data() : nullptr;
-                    int ls = lut_cube.size;
-                    pool.RunParallel([&](size_t ti, size_t nt) {
-                        int start_y = (int)(ti * H / nt);
-                        int end_y   = (int)((ti+1) * H / nt);
-                        ProcessFrameSlice(slot->data.data(), out.data(), W, start_y, end_y, H, true, params, lut_tables, ld, ls);
-                    });
-                    SendFrame(out.data(), (uint32_t)fb);
+                    SendFrame(slot->data.data(), (uint32_t)fb);
                     last_rendered_frame = cur;
                     pause_needs_render = false;
                 }
@@ -688,18 +680,10 @@ static void PlaybackThread(FlowCache& cache) {
 
         int W = cache.width.load(), H = cache.height.load();
         size_t fb = (size_t)W * H * 4;
-        std::vector<uint8_t> out(fb);
-        const float* ld = lut_cube.size > 0 ? lut_cube.table.data() : nullptr;
-        int ls = lut_cube.size;
         {
             std::lock_guard<std::mutex> fl(cache.get_mutex(cur));
-            pool.RunParallel([&](size_t ti, size_t nt) {
-                int sy = (int)(ti * H / nt);
-                int ey = (int)((ti+1) * H / nt);
-                ProcessFrameSlice(slot->data.data(), out.data(), W, sy, ey, H, true, params, lut_tables, ld, ls);
-            });
+            SendFrame(slot->data.data(), (uint32_t)fb);
         }
-        SendFrame(out.data(), (uint32_t)fb);
 
         // Advance playhead
         int step = (speed >= 0) ? (int)std::abs(speed) : -(int)std::abs(speed);
