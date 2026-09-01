@@ -1016,8 +1016,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         return 1;
     }
 
-    // ─── Pre-allocate ultra-low-latency quad-buffer pool (0ms lag, zero jitter) ───
-    constexpr int NUM_BUFFERS = 4;
+    // ─── Pre-allocate responsive low-latency 6-buffer pool (butter-smooth broadcast playback) ───
+    constexpr int NUM_BUFFERS = 6;
     IDeckLinkMutableVideoFrame_v14_2_1* videoFrames[NUM_BUFFERS] = {nullptr};
     uint8_t* frameDataPtrs[NUM_BUFFERS] = {nullptr};
     const size_t frameSize = width * height * 4;
@@ -1095,10 +1095,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
                 }
 
-                // 2. Select next slot to display (Drain stale frames so latency is ALWAYS 0ms)
+                // 2. Select next slot to display (Drain stale frames on seek so latency is always minimal)
                 int prevHeld = displayedIdx->load(std::memory_order_relaxed);
                 if (!readyQ->empty()) {
-                    while (readyQ->size() > 1) {
+                    while (readyQ->size() > 2) {
                         int staleSlot = readyQ->front();
                         readyQ->pop();
                         if (staleSlot >= 0 && staleSlot != prevHeld && inFlightArr[staleSlot] == 0) {

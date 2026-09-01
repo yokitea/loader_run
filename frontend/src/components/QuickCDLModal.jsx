@@ -3760,8 +3760,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               setCurrentTime(video.currentTime);
             }
 
-            if (deckLinkActive) {
-              pushVideoFrameToDeckLink();
+            if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
+              pushFrameToDeckLink(false);
             }
 
             // ─── Mark In/Out Playback Boundary Check ───
@@ -3771,9 +3771,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               if (isLoopingRef.current) {
                 const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
                 video.currentTime = targetIn;
+                if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+                  fetch(`${API}/api/decklink/seek`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ time: targetIn })
+                  }).catch(() => {});
+                }
               } else {
                 video.pause();
                 setIsPlaying(false);
+                if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+                  fetch(`${API}/api/decklink/pause`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ time: activeMarkOut })
+                  }).catch(() => {});
+                }
               }
             }
           } catch (err) {
@@ -4020,7 +4034,45 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setShuttleSpeed(nextSpeed);
     video.playbackRate = nextSpeed;
 
+    const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
+    const currentPos = video.currentTime;
+
     if (video.paused) {
+      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+        try {
+          await fetch(`${API}/api/decklink/play`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              time: currentPos,
+              video_path: videoPath,
+              still_path: null,
+              loop: false,
+              view_mode: viewMode,
+              bypass: bypass,
+              zebra_mode: zebraMode,
+              log_format: logFormat,
+              exposure: exposure,
+              contrast: contrast,
+              pivot: pivot,
+              temperature: temperature,
+              tint: tint,
+              highlights: highlights,
+              shadows: shadows,
+              cdl_slope: slope,
+              cdl_offset: offset,
+              cdl_power: power,
+              cdl_saturation: saturation,
+              lut_path: absLut,
+              lut_mix: customLutMix,
+              curves: curves,
+            })
+          });
+        } catch (err) {
+          console.warn('[DeckLink] Play request error:', err);
+        }
+      }
+
       video.play().then(() => {
         setIsPlaying(true);
       }).catch((e) => {
@@ -4034,7 +4086,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const toastMsg = nextSpeed === 1 ? '▶️ Play 1x' : `⏩ Shuttle ${nextSpeed}x`;
     setPlaybackToast(toastMsg);
     setTimeout(() => setPlaybackToast(null), 2000);
-  }, [hasVideo, stopReverseLoop, handleStopShuttle, stepFrame]);
+  }, [hasVideo, stopReverseLoop, handleStopShuttle, stepFrame, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves]);
 
   const handleShuttleReverse = useCallback(() => {
     const video = videoRef.current;
