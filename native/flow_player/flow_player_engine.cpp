@@ -528,18 +528,27 @@ static void PrefetchThread(FlowCache& cache) {
         double speed = g_player.speed.load();
         bool forward = (speed >= 0.0);
 
-        // Determine next window to decode based on playback direction
-        int start = forward ? cur : std::max(0, cur - FLOW_CACHE_SLOTS + 1);
-        int end   = forward ? std::min(dec.total_frames - 1, cur + FLOW_CACHE_SLOTS - 1) : cur;
-
         int to_decode = -1;
-        // In both forward and reverse, search for the first missing slot in sequential forward order
-        for (int i = start; i <= end; ++i) {
-            CachedFrame* f = cache.get(i);
-            std::lock_guard<std::mutex> fl(cache.get_mutex(i));
-            if (!f->valid || f->frame_index != i) {
-                to_decode = i;
-                break;
+        if (forward) {
+            int end = std::min(dec.total_frames - 1, cur + FLOW_CACHE_SLOTS - 1);
+            for (int i = cur; i <= end; ++i) {
+                CachedFrame* f = cache.get(i);
+                std::lock_guard<std::mutex> fl(cache.get_mutex(i));
+                if (!f->valid || f->frame_index != i) {
+                    to_decode = i;
+                    break;
+                }
+            }
+        } else {
+            // Reverse: Prioritize current frame down to start of cache window
+            int start = std::max(0, cur - FLOW_CACHE_SLOTS + 1);
+            for (int i = cur; i >= start; --i) {
+                CachedFrame* f = cache.get(i);
+                std::lock_guard<std::mutex> fl(cache.get_mutex(i));
+                if (!f->valid || f->frame_index != i) {
+                    to_decode = i;
+                    break;
+                }
             }
         }
 
@@ -548,8 +557,12 @@ static void PrefetchThread(FlowCache& cache) {
             continue;
         }
 
-        // Seek if jumping to non-sequential frame
-        if (last_decoded_frame < 0 || to_decode != last_decoded_frame + 1) {
+        // Seek only if we are NOT currently decoding sequentially towards to_decode
+        bool need_seek = (last_decoded_frame < 0) || 
+                         (to_decode < last_decoded_frame) || 
+                         (to_decode > last_decoded_frame + FLOW_CACHE_SLOTS);
+
+        if (need_seek) {
             double seek_time = (double)to_decode / (dec.fps > 0 ? dec.fps : 25.0);
             dec.seek_to(seek_time);
             last_decoded_frame = -1;
