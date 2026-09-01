@@ -3471,38 +3471,40 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [deckLinkActive]);
 
   // ─── Render WebGL Frame (Instant 60fps GPU Shader) ───
-  const renderWebGL = useCallback(() => {
+  const renderWebGL = useCallback((customTextureUploaded = false) => {
     const gl = glContextRef.current;
     const program = glProgramRef.current;
     if (!gl || !program) return;
 
-    // Sample from live video if ready, or test chart pattern fallback
-    const video = videoRef.current;
-    const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
+    // Only upload video texture if customTextureUploaded is false AND not currently in reverse shuttle
+    if (!customTextureUploaded && shuttleSpeedRef.current >= 0) {
+      const video = videoRef.current;
+      const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
 
-    if (isVideoReady && glTextureRef.current) {
-      try {
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-      } catch (err) {}
-    } else if (isLiveMode && glTextureRef.current) {
-      try {
-        if (!testChartCanvasRef.current && typeof document !== 'undefined') {
-          const c = document.createElement('canvas');
-          c.width = 1920;
-          c.height = 1080;
-          testChartCanvasRef.current = c;
-        }
-        const tcCanvas = testChartCanvasRef.current;
-        if (tcCanvas) {
-          const ctx = tcCanvas.getContext('2d');
-          drawCinemaTestPattern(ctx, 1920, 1080, { cam: slateCam, scene: slateScene, shot: slateShot, take: slateTake });
+      if (isVideoReady && glTextureRef.current) {
+        try {
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
-        }
-      } catch (err) {}
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+        } catch (err) {}
+      } else if (isLiveMode && glTextureRef.current) {
+        try {
+          if (!testChartCanvasRef.current && typeof document !== 'undefined') {
+            const c = document.createElement('canvas');
+            c.width = 1920;
+            c.height = 1080;
+            testChartCanvasRef.current = c;
+          }
+          const tcCanvas = testChartCanvasRef.current;
+          if (tcCanvas) {
+            const ctx = tcCanvas.getContext('2d');
+            drawCinemaTestPattern(ctx, 1920, 1080, { cam: slateCam, scene: slateScene, shot: slateShot, take: slateTake });
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
+          }
+        } catch (err) {}
+      }
     }
 
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
@@ -3735,6 +3737,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const updateFrame = () => {
       if (!active) return;
+
+      // When playing in reverse (shuttleSpeed < 0), frames come exclusively from Native Flow Player WebSocket!
+      if (shuttleSpeedRef.current < 0) {
+        animId = requestAnimationFrame(updateFrame);
+        return;
+      }
+
       const video = videoRef.current;
       let gl = glContextRef.current;
 
@@ -3906,7 +3915,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
-      renderWebGL();
+      renderWebGL(true);
     } catch (err) {}
   }, [renderWebGL]);
 
