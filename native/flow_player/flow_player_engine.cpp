@@ -542,48 +542,14 @@ static void PrefetchThread(FlowCache& cache) {
         }
         lk.unlock();
 
-        bool is_playing = g_player.playing.load();
+        if (!g_prefetch.active.load() || !dec.fmt_ctx || !g_player.playing.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
+
         int cur = g_player.current_frame.load();
         double speed = g_player.speed.load();
         bool forward = (speed >= 0.0);
-
-        if (!is_playing) {
-            // Standby caching: prefetch 32 frames in reverse + 32 frames forward around playhead
-            int b_start = std::max(0, cur - 32);
-            int b_end = std::min(dec.total_frames - 1, cur + 32);
-            bool need_fill = false;
-            for (int i = b_start; i <= b_end; ++i) {
-                CachedFrame* f = cache.get(i);
-                std::lock_guard<std::mutex> fl(cache.get_mutex(i));
-                if (!f->valid || f->frame_index != i) {
-                    need_fill = true;
-                    break;
-                }
-            }
-            if (need_fill) {
-                double seek_time = (double)b_start / (dec.fps > 0 ? dec.fps : 25.0);
-                dec.seek_to(seek_time);
-                size_t fb = (size_t)dec.width * dec.height * 4;
-                for (int f = b_start; f <= b_end && g_running && !g_player.playing.load(); ++f) {
-                    std::vector<uint8_t> tmp(fb);
-                    int actual_idx = -1;
-                    if (!dec.decode_next_frame(tmp.data(), &actual_idx)) break;
-                    int idx = (actual_idx >= 0 && actual_idx < dec.total_frames) ? actual_idx : f;
-                    CachedFrame* slot = cache.get(idx);
-                    {
-                        std::lock_guard<std::mutex> fl(cache.get_mutex(idx));
-                        slot->data = std::move(tmp);
-                        slot->frame_index = idx;
-                        slot->time_sec = (double)idx / (dec.fps > 0 ? dec.fps : 25.0);
-                        slot->valid = true;
-                    }
-                    last_decoded_frame = idx;
-                    if (idx >= b_end) break;
-                }
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            continue;
-        }
 
         if (forward) {
             int to_decode = -1;
