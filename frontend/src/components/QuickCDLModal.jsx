@@ -3740,6 +3740,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       // When playing in reverse (shuttleSpeed < 0), frames come exclusively from Native Flow Player WebSocket!
       if (shuttleSpeedRef.current < 0) {
+        if (pendingFlowFrameRef.current) {
+          const { rgba, width, height } = pendingFlowFrameRef.current;
+          pendingFlowFrameRef.current = null;
+          
+          let gl = glContextRef.current;
+          if (gl && glTextureRef.current) {
+            try {
+              gl.activeTexture(gl.TEXTURE0);
+              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+              if (renderWebGLRef.current) renderWebGLRef.current(true);
+              
+              if (deckLinkActive) {
+                pushFrameToDeckLink(false);
+              }
+            } catch (err) {}
+          }
+        }
         animId = requestAnimationFrame(updateFrame);
         return;
       }
@@ -3907,22 +3925,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath]);
 
-  // ─── Native Flow Video Engine (LibAV C++ Hardware Decoder + Ring Buffer) ───
+  const pendingFlowFrameRef = useRef(null);
+
   const handleFlowFrame = useCallback((rgba, width, height) => {
     // CRITICAL: Only accept frames from Native Flow Engine when actively in reverse playback!
     if (shuttleSpeedRef.current >= 0) return;
-    const gl = glContextRef.current;
-    if (!gl || !glTextureRef.current) return;
-    try {
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
-      renderWebGL(true);
-      if (deckLinkActive) {
-        pushFrameToDeckLink(false);
-      }
-    } catch (err) {}
-  }, [renderWebGL, deckLinkActive, pushFrameToDeckLink]);
+    
+    // Store in ref to be painted by requestAnimationFrame at exactly 60Hz VSync!
+    // This completely eliminates WebGL rendering jitter caused by WebSocket/TCP asynchronous bursts.
+    pendingFlowFrameRef.current = { rgba, width, height };
+  }, []);
 
   const flowPlayer = useFlowPlayer({
     onFrame: handleFlowFrame,
@@ -4046,8 +4058,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setIsPlaying(false);
 
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : 100;
-    const curTime = video ? video.currentTime : currentTime;
-    const newTime = Math.max(0, Math.min(maxDur, curTime + (frames / (clipFps || 24))));
+    const actualTime = (shuttleSpeedRef.current >= 0 && video) ? video.currentTime : currentTime;
+    const newTime = Math.max(0, Math.min(maxDur, actualTime + (frames / (clipFps || 24))));
     setCurrentTime(newTime);
 
     if (video) {
@@ -4115,6 +4127,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (video.paused) video.play().catch(() => {});
     }
 
+    const actualTime = (shuttleSpeedRef.current >= 0 && video) ? video.currentTime : currentTime;
+
     // DeckLink SDI Playback Coordination
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
@@ -4124,7 +4138,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              time: currentTime,
+              time: actualTime,
               video_path: videoPath,
               still_path: null,
               loop: false,
@@ -4155,7 +4169,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         fetch(`${API}/api/decklink/pause`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ time: currentTime, video_path: videoPath, still_path: null })
+          body: JSON.stringify({ time: actualTime, video_path: videoPath, still_path: null })
         }).catch(() => {});
       }
     }
@@ -4204,21 +4218,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       nextSpeed = -16;
     }
 
-    const curTime = video ? video.currentTime : currentTime;
+    const actualTime = (shuttleSpeedRef.current >= 0 && video) ? video.currentTime : currentTime;
     if (video) video.pause();
     setIsPlaying(true);
+    
+    // ONLY seek C++ engine if we are transitioning into reverse from forward/stop.
+    // If we are already in reverse and just changing speeds (-1x to -2x), DO NOT SEEK to avoid dumping the GOP cache!
+    if (shuttleSpeedRef.current >= 0) {
+      flowPlayer.seek(actualTime);
+    }
+    
     setShuttleSpeed(nextSpeed);
     stopReverseLoop();
-
-    // CRITICAL: Synchronize C++ Flow Player to the EXACT playhead position before reversing!
-    flowPlayer.seek(curTime);
     flowPlayer.setSpeed(nextSpeed);
 
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       fetch(`${API}/api/decklink/pause`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ time: curTime, video_path: videoPath, still_path: null })
+        body: JSON.stringify({ time: actualTime, video_path: videoPath, still_path: null })
       }).catch(() => {});
     }
 
@@ -4336,7 +4354,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (isSettingThumb) return;
     setIsSettingThumb(true);
     const video = videoRef.current;
-    const time = video ? video.currentTime : currentTime;
+    const actualTime = (shuttleSpeedRef.current >= 0 && video) ? video.currentTime : currentTime;
+    const time = actualTime;
     const snappedTime = Math.round(time * clipFps) / clipFps;
     const timeTc = formatTimecode(snappedTime, clip?.start_tc, clipFps);
     

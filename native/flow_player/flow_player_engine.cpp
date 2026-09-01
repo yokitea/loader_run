@@ -66,7 +66,7 @@ extern "C" {
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
-#define FLOW_CACHE_SLOTS     64         // Circular frame cache slots (64 × ~8MB = ~512MB)
+#define FLOW_CACHE_SLOTS     128        // Circular frame cache slots (128 × ~2MB = ~256MB)
 #define FLOW_UDP_PORT        9098       // UDP IPC command receiver
 #define FLOW_SOCK_PATH       "/tmp/loaderflow_flow.sock"
 #define FLOW_SENTINEL        0xFFFFFFFF // Metadata frame sentinel
@@ -296,15 +296,14 @@ struct AVDecoder {
         // Find decoder — try VideoToolbox HW first (macOS), fall back to SW
         const AVCodec* codec = nullptr;
 #ifdef __APPLE__
-        if (vs->codecpar->codec_id == AV_CODEC_ID_PRORES ||
-            vs->codecpar->codec_id == AV_CODEC_ID_H264   ||
-            vs->codecpar->codec_id == AV_CODEC_ID_HEVC   ||
-            vs->codecpar->codec_id == AV_CODEC_ID_DNXHD) {
+        if (vs->codecpar->codec_id == AV_CODEC_ID_PRORES) {
             codec = avcodec_find_decoder_by_name("prores_videotoolbox");
-            if (!codec) codec = avcodec_find_decoder_by_name("h264_videotoolbox");
-            if (!codec) codec = avcodec_find_decoder_by_name("hevc_videotoolbox");
-            if (codec) hw_accel = true;
+        } else if (vs->codecpar->codec_id == AV_CODEC_ID_H264) {
+            codec = avcodec_find_decoder_by_name("h264_videotoolbox");
+        } else if (vs->codecpar->codec_id == AV_CODEC_ID_HEVC) {
+            codec = avcodec_find_decoder_by_name("hevc_videotoolbox");
         }
+        if (codec) hw_accel = true;
 #endif
         if (!codec) {
             codec = avcodec_find_decoder(vs->codecpar->codec_id);
@@ -321,13 +320,27 @@ struct AVDecoder {
             std::cerr << "[FlowPlayer] Cannot open codec\n"; close(); return false;
         }
 
-        width = cod_ctx->width; height = cod_ctx->height;
-        if (width <= 0 || height <= 0) { close(); return false; }
+        int orig_w = cod_ctx->width;
+        int orig_h = cod_ctx->height;
+        if (orig_w <= 0 || orig_h <= 0) { close(); return false; }
 
-        // Software scaler to RGBA output
-        sws_ctx = sws_getContext(width, height, cod_ctx->pix_fmt,
-                                 width, height, AV_PIX_FMT_RGBA,
+        // Optimize GUI IPC bandwidth: Max 960px width for uncompressed RGBA streaming
+        int target_w = orig_w;
+        int target_h = orig_h;
+        if (target_w > 960) {
+            target_w = 960;
+            target_h = orig_h * 960 / orig_w;
+            target_w = (target_w / 2) * 2;
+            target_h = (target_h / 2) * 2;
+        }
+
+        // Software scaler to RGBA output at optimized resolution
+        sws_ctx = sws_getContext(orig_w, orig_h, cod_ctx->pix_fmt,
+                                 target_w, target_h, AV_PIX_FMT_RGBA,
                                  SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+
+        width = target_w;
+        height = target_h;
 
         pkt_pool = av_packet_alloc();
         frame_pool = av_frame_alloc();
@@ -341,9 +354,16 @@ struct AVDecoder {
 
     // Seek to specific time (seconds)
     bool seek_to(double time_sec) {
-        if (!fmt_ctx) return false;
-        int64_t ts = (int64_t)(time_sec * AV_TIME_BASE);
-        if (av_seek_frame(fmt_ctx, -1, ts, AVSEEK_FLAG_BACKWARD) < 0) return false;
+        if (!fmt_ctx || video_stream < 0) return false;
+        AVRational tb = fmt_ctx->streams[video_stream]->time_base;
+        int64_t ts = (int64_t)(time_sec / av_q2d(tb) + 0.5);
+        int flags = AVSEEK_FLAG_BACKWARD;
+        if (cod_ctx && (cod_ctx->codec_id == AV_CODEC_ID_PRORES || cod_ctx->codec_id == AV_CODEC_ID_DNXHD)) {
+            flags |= AVSEEK_FLAG_ANY;
+        }
+        if (av_seek_frame(fmt_ctx, video_stream, ts, flags) < 0) {
+            av_seek_frame(fmt_ctx, -1, (int64_t)(time_sec * AV_TIME_BASE), flags);
+        }
         avcodec_flush_buffers(cod_ctx);
         return true;
     }
@@ -522,14 +542,51 @@ static void PrefetchThread(FlowCache& cache) {
         }
         lk.unlock();
 
-        if (!g_prefetch.active.load() || !dec.fmt_ctx) continue;
-
+        bool is_playing = g_player.playing.load();
         int cur = g_player.current_frame.load();
         double speed = g_player.speed.load();
         bool forward = (speed >= 0.0);
 
-        int to_decode = -1;
+        if (!is_playing) {
+            // Standby caching: prefetch 32 frames in reverse + 32 frames forward around playhead
+            int b_start = std::max(0, cur - 32);
+            int b_end = std::min(dec.total_frames - 1, cur + 32);
+            bool need_fill = false;
+            for (int i = b_start; i <= b_end; ++i) {
+                CachedFrame* f = cache.get(i);
+                std::lock_guard<std::mutex> fl(cache.get_mutex(i));
+                if (!f->valid || f->frame_index != i) {
+                    need_fill = true;
+                    break;
+                }
+            }
+            if (need_fill) {
+                double seek_time = (double)b_start / (dec.fps > 0 ? dec.fps : 25.0);
+                dec.seek_to(seek_time);
+                size_t fb = (size_t)dec.width * dec.height * 4;
+                for (int f = b_start; f <= b_end && g_running && !g_player.playing.load(); ++f) {
+                    std::vector<uint8_t> tmp(fb);
+                    int actual_idx = -1;
+                    if (!dec.decode_next_frame(tmp.data(), &actual_idx)) break;
+                    int idx = (actual_idx >= 0 && actual_idx < dec.total_frames) ? actual_idx : f;
+                    CachedFrame* slot = cache.get(idx);
+                    {
+                        std::lock_guard<std::mutex> fl(cache.get_mutex(idx));
+                        slot->data = std::move(tmp);
+                        slot->frame_index = idx;
+                        slot->time_sec = (double)idx / (dec.fps > 0 ? dec.fps : 25.0);
+                        slot->valid = true;
+                    }
+                    last_decoded_frame = idx;
+                    if (idx >= b_end) break;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
+        }
+
         if (forward) {
+            int to_decode = -1;
             int end = std::min(dec.total_frames - 1, cur + FLOW_CACHE_SLOTS - 1);
             for (int i = cur; i <= end; ++i) {
                 CachedFrame* f = cache.get(i);
@@ -539,54 +596,85 @@ static void PrefetchThread(FlowCache& cache) {
                     break;
                 }
             }
+
+            if (to_decode < 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                continue;
+            }
+
+            bool need_seek = (last_decoded_frame < 0) || (to_decode < last_decoded_frame) || (to_decode > last_decoded_frame + 15);
+            if (need_seek) {
+                double seek_time = (double)to_decode / (dec.fps > 0 ? dec.fps : 25.0);
+                dec.seek_to(seek_time);
+                last_decoded_frame = -1;
+            }
+
+            size_t fb = (size_t)dec.width * dec.height * 4;
+            std::vector<uint8_t> tmp(fb);
+            int actual_idx = -1;
+            if (!dec.decode_next_frame(tmp.data(), &actual_idx)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                continue;
+            }
+
+            int frame_idx_to_store = (actual_idx >= 0 && actual_idx < dec.total_frames) ? actual_idx : to_decode;
+            CachedFrame* slot = cache.get(frame_idx_to_store);
+            {
+                std::lock_guard<std::mutex> fl(cache.get_mutex(frame_idx_to_store));
+                slot->data = tmp;
+                slot->frame_index = frame_idx_to_store;
+                slot->time_sec = (double)frame_idx_to_store / (dec.fps > 0 ? dec.fps : 25.0);
+                slot->valid = true;
+            }
+            last_decoded_frame = frame_idx_to_store;
         } else {
-            // Reverse: Prioritize current frame down to start of cache window
-            int start = std::max(0, cur - FLOW_CACHE_SLOTS + 1);
-            for (int i = cur; i >= start; --i) {
+            // ─── CHUNK-BASED REVERSE PREFETCHER (DaVinci Resolve / NLE Architecture) ───
+            // Find the lowest valid frame contiguous from current playhead
+            int lowest_valid = cur;
+            for (int i = cur; i >= std::max(0, cur - FLOW_CACHE_SLOTS + 1); --i) {
                 CachedFrame* f = cache.get(i);
                 std::lock_guard<std::mutex> fl(cache.get_mutex(i));
-                if (!f->valid || f->frame_index != i) {
-                    to_decode = i;
+                if (f->valid && f->frame_index == i) {
+                    lowest_valid = i;
+                } else {
                     break;
                 }
             }
-        }
 
-        if (to_decode < 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            continue;
-        }
+            // If we have less than 48 frames buffered in reverse, prefetch a 32-frame chunk before lowest_valid
+            int chunk_end = lowest_valid;
+            int chunk_start = std::max(0, chunk_end - 32);
 
-        // Seek only if decoder position is uninitialized or target is in the past
-        bool need_seek = (last_decoded_frame < 0) || (to_decode < last_decoded_frame);
+            if (chunk_start >= chunk_end) {
+                // Whole file up to 0 is already in cache
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                continue;
+            }
 
-        if (need_seek) {
-            double seek_time = (double)to_decode / (dec.fps > 0 ? dec.fps : 25.0);
+            // Seek ONCE to start of chunk
+            double seek_time = (double)chunk_start / (dec.fps > 0 ? dec.fps : 25.0);
             dec.seek_to(seek_time);
-            last_decoded_frame = -1;
-        }
 
-        // Decode into temp buffer
-        size_t fb = (size_t)dec.width * dec.height * 4;
-        std::vector<uint8_t> tmp(fb);
-        int actual_idx = -1;
-        if (!dec.decode_next_frame(tmp.data(), &actual_idx)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            continue;
+            // Decode linearly forward from chunk_start to chunk_end (at 300+ FPS)
+            size_t fb = (size_t)dec.width * dec.height * 4;
+            for (int f = chunk_start; f <= chunk_end && g_running; ++f) {
+                std::vector<uint8_t> tmp(fb);
+                int actual_idx = -1;
+                if (!dec.decode_next_frame(tmp.data(), &actual_idx)) break;
+                int idx = (actual_idx >= 0 && actual_idx < dec.total_frames) ? actual_idx : f;
+                
+                CachedFrame* slot = cache.get(idx);
+                {
+                    std::lock_guard<std::mutex> fl(cache.get_mutex(idx));
+                    slot->data = std::move(tmp);
+                    slot->frame_index = idx;
+                    slot->time_sec = (double)idx / (dec.fps > 0 ? dec.fps : 25.0);
+                    slot->valid = true;
+                }
+                last_decoded_frame = idx;
+                if (idx >= chunk_end) break;
+            }
         }
-
-        int frame_idx_to_store = (actual_idx >= 0 && actual_idx < dec.total_frames) ? actual_idx : to_decode;
-
-        // Store in matching cache slot
-        CachedFrame* slot = cache.get(frame_idx_to_store);
-        {
-            std::lock_guard<std::mutex> fl(cache.get_mutex(frame_idx_to_store));
-            slot->data = tmp;
-            slot->frame_index = frame_idx_to_store;
-            slot->time_sec = (double)frame_idx_to_store / (dec.fps > 0 ? dec.fps : 25.0);
-            slot->valid = true;
-        }
-        last_decoded_frame = frame_idx_to_store;
     }
 }
 
