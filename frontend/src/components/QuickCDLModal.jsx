@@ -453,7 +453,7 @@ void main() {
 `;
 
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade / Histogram) ───
-function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying }) {
+function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying }) {
   const [scopeMode, setScopeMode] = useState('waveform');
   const [scopeZoom, setScopeZoom] = useState(1); // 1 | 2 | 4 (for Vectorscope)
   const [isExpanded, setIsExpanded] = useState(false); // false (140px) | true (260px)
@@ -610,19 +610,20 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
     const renderLoop = () => {
       if (isDisposed) return;
       draw();
-      let source = renderSource;
-      if (source && source.tagName === 'VIDEO' && !source.paused && !source.ended) {
+      let source = renderSource || fallbackSource;
+      const isVideoPlaying = source && source.tagName === 'VIDEO' && !source.paused && !source.ended;
+      if (isLiveMode || isVideoPlaying || isPlaying) {
         animId = requestAnimationFrame(renderLoop);
       }
     };
 
     const draw = () => {
-    let source = renderSource;
-    if (source && source.tagName === 'VIDEO' && (source.readyState < 2 || source.videoWidth === 0)) {
-      source = fallbackSource;
-    }
-    if (!source) source = fallbackSource;
-    if (!source) return;
+      let source = renderSource;
+      if (source && source.tagName === 'VIDEO' && (source.readyState < 2 || source.videoWidth === 0)) {
+        source = fallbackSource;
+      }
+      if (!source) source = fallbackSource;
+      if (!source) return;
 
     let sampleCanvas = sampleCanvasRef.current;
     const isPlayingVideo = source && source.tagName === 'VIDEO' && !source.paused;
@@ -1012,7 +1013,7 @@ function VideoScopes({ renderSource, fallbackSource, exposure, contrast, pivot, 
       isDisposed = true;
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [renderSource, fallbackSource, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip]);
+  }, [renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip]);
 
   // ─── Canvas height: float uses floatSize, else compact/expanded ───
   const effectiveH = isFloating ? floatSize.h : (isExpanded ? 260 : 140);
@@ -6039,8 +6040,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
-            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : loadedImageElement}
-            fallbackSource={loadedImageElement}
+            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? (testChartCanvasRef.current || canvasRef.current) : (loadedImageElement || canvasRef.current))}
+            fallbackSource={isLiveMode ? (testChartCanvasRef.current || canvasRef.current) : (loadedImageElement || canvasRef.current)}
+            isLiveMode={isLiveMode}
             exposure={exposure}
             contrast={contrast}
             pivot={pivot}
@@ -6055,7 +6057,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             bypass={bypass}
             triggerKey={scopeTrigger}
             clip={clip}
-            isPlaying={isPlaying}
+            isPlaying={isPlaying || isLiveMode}
           />
 
           {/* ─── SECTION 3: COLORIST / DIT NOTES (Positioned at bottom) ─── */}
