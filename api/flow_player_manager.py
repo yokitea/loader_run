@@ -46,6 +46,38 @@ ENGINE_BIN = os.path.join(
 FLOW_SOCK_PATH = "/tmp/loaderflow_flow.sock"
 UDP_IPC_PORT   = 9098
 
+def get_engine_binary() -> str:
+    bin_name = "flow_player_engine.exe" if sys.platform == "win32" else "flow_player_engine"
+    if hasattr(sys, '_MEIPASS'):
+        cand = os.path.join(sys._MEIPASS, "native", "flow_player", bin_name)
+        if os.path.exists(cand):
+            return cand
+
+    exe_dir = os.path.dirname(sys.executable)
+    for sub in [
+        os.path.join(exe_dir, "native", "flow_player", bin_name),
+        os.path.join(exe_dir, "..", "Resources", "native", "flow_player", bin_name),
+        os.path.join(exe_dir, "..", "native", "flow_player", bin_name)
+    ]:
+        if os.path.exists(sub):
+            return os.path.abspath(sub)
+
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cand_dev = os.path.join(base_dir, "native", "flow_player", bin_name)
+    if os.path.exists(cand_dev):
+        return cand_dev
+
+    native_dir = os.path.join(base_dir, "native", "flow_player")
+    if os.path.exists(native_dir) and os.path.exists(os.path.join(native_dir, "Makefile")):
+        try:
+            subprocess.run(["make", "-C", native_dir], capture_output=True, check=True)
+            if os.path.exists(cand_dev):
+                return cand_dev
+        except Exception as e:
+            logger.error(f"[FlowPlayer] Failed to auto-compile engine: {e}")
+
+    return ENGINE_BIN
+
 # ─── Engine Process Manager ──────────────────────────────────────────────────
 
 class FlowPlayerEngine:
@@ -70,8 +102,9 @@ class FlowPlayerEngine:
             if self._proc and self._proc.poll() is None:
                 return  # Already running
 
-            if not os.path.exists(ENGINE_BIN):
-                logger.warning(f"[FlowPlayer] Engine binary not found: {ENGINE_BIN}")
+            bin_path = get_engine_binary()
+            if not os.path.exists(bin_path):
+                logger.warning(f"[FlowPlayer] Engine binary not found: {bin_path}")
                 return
 
             # Clean up old socket
@@ -88,7 +121,7 @@ class FlowPlayerEngine:
             self._server_sock.settimeout(10.0)
 
             # Launch engine subprocess
-            cmd = [ENGINE_BIN, "--sock", FLOW_SOCK_PATH, "--port", str(UDP_IPC_PORT)]
+            cmd = [bin_path, "--sock", FLOW_SOCK_PATH, "--port", str(UDP_IPC_PORT)]
             self._proc = subprocess.Popen(cmd, stderr=subprocess.PIPE)
             logger.info(f"[FlowPlayer] Engine started PID={self._proc.pid}")
 

@@ -325,16 +325,26 @@ def main():
     version_short = "1.1.0-Studio-Alpha" if is_studio else "1.1.0-RC1"
     version_full = "1.1.0 (Flagship Studio Edition Alpha)" if is_studio else "1.1.0 (Hardware-Aware RC1)"
 
-    # Ensure Windows DeckLink engine binary is built for Studio
-    if is_studio and sys.platform == "win32":
-        decklink_exe = os.path.join("native", "decklink", "decklink_output_engine.exe")
-        compile_bat = os.path.join("native", "decklink", "compile_win.bat")
-        if not os.path.exists(decklink_exe) and os.path.exists(compile_bat):
-            print("\n--- Compiling Windows DeckLink Native Engine ---")
-            try:
-                subprocess.run(["cmd.exe", "/c", "compile_win.bat"], cwd=os.path.join("native", "decklink"), check=True)
-            except Exception as e:
-                print(f"Warning: Failed to compile Windows DeckLink engine: {e}")
+    # Ensure native engine binaries (DeckLink & Flow Player) are compiled for Studio
+    if is_studio:
+        if sys.platform == "win32":
+            decklink_exe = os.path.join("native", "decklink", "decklink_output_engine.exe")
+            compile_bat = os.path.join("native", "decklink", "compile_win.bat")
+            if not os.path.exists(decklink_exe) and os.path.exists(compile_bat):
+                print("\n--- Compiling Windows DeckLink Native Engine ---")
+                try:
+                    subprocess.run(["cmd.exe", "/c", "compile_win.bat"], cwd=os.path.join("native", "decklink"), check=True)
+                except Exception as e:
+                    print(f"Warning: Failed to compile Windows DeckLink engine: {e}")
+        else:
+            for mod in ["decklink", "flow_player"]:
+                mdir = os.path.join("native", mod)
+                if os.path.exists(mdir) and os.path.exists(os.path.join(mdir, "Makefile")):
+                    print(f"\n--- Compiling Native Engine: {mod} ---")
+                    try:
+                        subprocess.run(["make", "-C", mdir], check=True)
+                    except Exception as e:
+                        print(f"Warning: Failed to compile native engine {mod}: {e}")
 
     # Create the pyinstaller command
     cmd = [
