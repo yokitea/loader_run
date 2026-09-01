@@ -2356,19 +2356,26 @@ function App() {
       if (e.key === 'Escape') {
         e.preventDefault();
         setPreviewStillModalClip(null);
-      } else if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A' || e.key === 'j' || e.key === 'J') {
+      } else if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A' || e.key === '[') {
         e.preventDefault();
         if (idx > 0) {
           setPreviewStillModalClip(clipsList[idx - 1]);
         } else if (idx === 0 && clipsList.length > 1) {
           setPreviewStillModalClip(clipsList[clipsList.length - 1]);
         }
-      } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D' || e.key === 'l' || e.key === 'L') {
+      } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D' || e.key === ']') {
         e.preventDefault();
         if (idx !== -1 && idx < clipsList.length - 1) {
           setPreviewStillModalClip(clipsList[idx + 1]);
         } else if (idx === clipsList.length - 1 && clipsList.length > 1) {
           setPreviewStillModalClip(clipsList[0]);
+        }
+      } else if (e.key === ' ' || e.key === 'Enter') {
+        if (systemEdition?.is_studio && (previewStillModalClip.proxy_path || previewStillModalClip.proxy_path_symlink)) {
+          e.preventDefault();
+          const targetClip = previewStillModalClip;
+          setPreviewStillModalClip(null);
+          handleLiveGradeClick(targetClip);
         }
       } else if (e.key === '1' && hasLut1) {
         e.preventDefault();

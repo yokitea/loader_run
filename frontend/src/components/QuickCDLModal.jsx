@@ -3578,6 +3578,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           // LUT artist jika aktif (selalu pastikan absolute path untuk backend)
           lut_path: (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null,
           lut_mix: customLutMix,
+          curves: curves,
           bgra_native: true,
         };
 
@@ -3785,14 +3786,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const deckLinkModeRef = useRef(null);
   useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
 
-  // Ensure 1.0x playback rate
-  useEffect(() => {
-    if (videoRef.current && videoRef.current.playbackRate !== 1.0) {
-      videoRef.current.playbackRate = 1.0;
-    }
-  }, [deckLinkActive, isPlaying]);
-
-
   useEffect(() => {
     if (!deckLinkActive || deckLinkModeRef.current !== 'ffmpeg_native') return;
     const timer = setTimeout(async () => {
@@ -3824,6 +3817,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             cdl_saturation: saturation,
             lut_path: absLut,
             lut_mix: customLutMix,
+            curves: curves,
             still_path: hasVideo ? null : activeStill,
             video_path: videoPath,
             time: currentTime,
@@ -3834,7 +3828,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
     }, 20);  // ultra-low latency debounce (50fps real-time UDP IPC to C++ engine)
     return () => clearTimeout(timer);
-  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutEnabled, customLutPath, customLutMix, deckLinkActive, deckLinkMode, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath]);
+  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, deckLinkMode, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath]);
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
   const seekTo = useCallback((seconds) => {
@@ -3874,6 +3868,43 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [hasVideo, renderWebGL, deckLinkActive, pushFrameToDeckLink, duration]);
 
+  // ─── Hollywood NLE J-K-L Transport & Shuttling Engine ───
+  const [shuttleSpeed, setShuttleSpeed] = useState(0); // -16..-1, 0, 1..16
+  const shuttleSpeedRef = useRef(0);
+  shuttleSpeedRef.current = shuttleSpeed;
+  const reverseRafRef = useRef(null);
+  const isHoldingKRef = useRef(false);
+
+  const stopReverseLoop = useCallback(() => {
+    if (reverseRafRef.current) {
+      cancelAnimationFrame(reverseRafRef.current);
+      reverseRafRef.current = null;
+    }
+  }, []);
+
+  const handleStopShuttle = useCallback(() => {
+    stopReverseLoop();
+    setShuttleSpeed(0);
+    const video = videoRef.current;
+    if (video) {
+      video.pause();
+      video.playbackRate = 1.0;
+      setIsPlaying(false);
+      setScopeTrigger(prev => prev + 1);
+      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+        fetch(`${API}/api/decklink/pause`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ time: video.currentTime, video_path: videoPath, still_path: null })
+        }).catch(() => {});
+      } else if (deckLinkActive) {
+        setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
+      }
+    }
+    setPlaybackToast('⏸️ Paused');
+    setTimeout(() => setPlaybackToast(null), 1500);
+  }, [stopReverseLoop, deckLinkActive, videoPath, renderWebGL, pushFrameToDeckLink]);
+
   const stepFrame = useCallback((frames) => {
     const video = videoRef.current;
     if (!hasVideo || !video) {
@@ -3881,7 +3912,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setTimeout(() => setPlaybackToast(null), 3000);
       return;
     }
+    stopReverseLoop();
+    setShuttleSpeed(0);
     video.pause();
+    video.playbackRate = 1.0;
     setIsPlaying(false);
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (video.duration || 100);
     const newTime = Math.max(0, Math.min(maxDur, video.currentTime + (frames / (clipFps || 24))));
@@ -3905,28 +3939,54 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setScopeTrigger(prev => prev + 1);
       if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') pushFrameToDeckLink(true);
     }
-  }, [hasVideo, clipFps, deckLinkActive, renderWebGL, pushFrameToDeckLink, duration]);
+  }, [hasVideo, clipFps, deckLinkActive, renderWebGL, pushFrameToDeckLink, duration, stopReverseLoop]);
 
-  const togglePlayPause = useCallback(async () => {
+  const handleShuttleForward = useCallback(async () => {
     const video = videoRef.current;
     if (!hasVideo || !video) {
-      setPlaybackToast('ℹ️ Live Playback requires a proxy. Click "⚡ Generate Proxy" to enable live playback for RAW media.');
-      setTimeout(() => setPlaybackToast(null), 4000);
+      setPlaybackToast('ℹ️ Playback requires a proxy video file.');
+      setTimeout(() => setPlaybackToast(null), 3000);
       return;
     }
-    const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
-    if (video.paused) {
-      const activeMarkIn = markInRef.current;
-      const activeMarkOut = markOutRef.current;
-      if (activeMarkIn !== null && video.currentTime < activeMarkIn) {
-        video.currentTime = activeMarkIn;
-      } else if (activeMarkOut !== null && video.currentTime >= activeMarkOut) {
-        video.currentTime = activeMarkIn !== null ? activeMarkIn : 0;
-      }
-      const currentPos = video.currentTime;
 
+    // Holding K while tapping L -> Step 1 frame forward!
+    if (isHoldingKRef.current) {
+      stepFrame(1);
+      return;
+    }
+
+    stopReverseLoop();
+
+    let nextSpeed = 1;
+    const cur = shuttleSpeedRef.current;
+    if (cur < 0) {
+      if (cur <= -2) nextSpeed = Math.ceil(cur / 2);
+      else nextSpeed = 0;
+    } else if (cur === 0) {
+      nextSpeed = 1;
+    } else if (cur === 1) {
+      nextSpeed = 2;
+    } else if (cur === 2) {
+      nextSpeed = 4;
+    } else if (cur === 4) {
+      nextSpeed = 8;
+    } else {
+      nextSpeed = 16;
+    }
+
+    if (nextSpeed === 0) {
+      handleStopShuttle();
+      return;
+    }
+
+    setShuttleSpeed(nextSpeed);
+    video.playbackRate = nextSpeed;
+
+    const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
+    const currentPos = video.currentTime;
+
+    if (video.paused) {
       if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-        // Wait for DeckLink backend to prime FFmpeg pipeline before unpausing GUI video
         try {
           await fetch(`${API}/api/decklink/play`, {
             method: 'POST',
@@ -3953,50 +4013,127 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               cdl_saturation: saturation,
               lut_path: absLut,
               lut_mix: customLutMix,
+              curves: curves,
             })
           });
         } catch (err) {
           console.warn('[DeckLink] Play request error:', err);
         }
-
-        // Calibrated tiny buffer (40ms) to ensure FFmpeg initial decoded frames reach hardware queue
-        // so the GUI video unpauses at the EXACT same frame that DeckLink SDI starts rolling.
-        await new Promise(r => setTimeout(r, 40));
-
-        if (videoRef.current) {
-          videoRef.current.currentTime = currentPos;
-          videoRef.current.play().then(() => {
-            setIsPlaying(true);
-          }).catch((e) => {
-            setPlaybackToast(`⚠️ Video play error: ${e.message}`);
-            setTimeout(() => setPlaybackToast(null), 3000);
-          });
-        }
-      } else {
-        // Instant local GUI playback
-        video.play().then(() => {
-          setIsPlaying(true);
-        }).catch((e) => {
-          setPlaybackToast(`⚠️ Video play error: ${e.message}`);
-          setTimeout(() => setPlaybackToast(null), 3000);
-        });
       }
+
+      video.play().then(() => {
+        setIsPlaying(true);
+      }).catch((e) => {
+        setPlaybackToast(`⚠️ Video play error: ${e.message}`);
+        setTimeout(() => setPlaybackToast(null), 3000);
+      });
     } else {
-      video.pause();
-      setIsPlaying(false);
-      setScopeTrigger(prev => prev + 1);
-      // Sync DeckLink: pause FFmpeg, engine holds current frame on SDI
-      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-        fetch(`${API}/api/decklink/pause`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ time: video.currentTime, video_path: videoPath, still_path: null })
-        }).catch(() => {});
-      } else if (deckLinkActive) {
-        setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
-      }
+      setIsPlaying(true);
     }
-  }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, isLooping, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, renderWebGL, pushFrameToDeckLink]);
+
+    const toastMsg = nextSpeed === 1 ? '▶️ Play 1x' : `⏩ Shuttle ${nextSpeed}x`;
+    setPlaybackToast(toastMsg);
+    setTimeout(() => setPlaybackToast(null), 2000);
+  }, [hasVideo, stopReverseLoop, handleStopShuttle, stepFrame, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves]);
+
+  const handleShuttleReverse = useCallback(() => {
+    const video = videoRef.current;
+    if (!hasVideo || !video) {
+      setPlaybackToast('ℹ️ Playback requires a proxy video file.');
+      setTimeout(() => setPlaybackToast(null), 3000);
+      return;
+    }
+
+    // Holding K while tapping J -> Step 1 frame backward!
+    if (isHoldingKRef.current) {
+      stepFrame(-1);
+      return;
+    }
+
+    let nextSpeed = -1;
+    const cur = shuttleSpeedRef.current;
+    if (cur > 0) {
+      if (cur >= 2) {
+        nextSpeed = Math.floor(cur / 2);
+        setShuttleSpeed(nextSpeed);
+        video.playbackRate = nextSpeed;
+        setPlaybackToast(`⏩ Shuttle ${nextSpeed}x`);
+        setTimeout(() => setPlaybackToast(null), 2000);
+        return;
+      } else {
+        nextSpeed = -1;
+      }
+    } else if (cur === 0) {
+      nextSpeed = -1;
+    } else if (cur === -1) {
+      nextSpeed = -2;
+    } else if (cur === -2) {
+      nextSpeed = -4;
+    } else if (cur === -4) {
+      nextSpeed = -8;
+    } else {
+      nextSpeed = -16;
+    }
+
+    video.pause();
+    setIsPlaying(true);
+    setShuttleSpeed(nextSpeed);
+    stopReverseLoop();
+
+    const speedMag = Math.abs(nextSpeed);
+    let lastTime = performance.now();
+
+    const stepReverse = () => {
+      if (shuttleSpeedRef.current >= 0) return;
+      const now = performance.now();
+      const dt = (now - lastTime) / 1000;
+      lastTime = now;
+
+      const currentT = video.currentTime;
+      const activeMarkIn = markInRef.current !== null ? markInRef.current : 0;
+      const nextT = Math.max(activeMarkIn, currentT - (dt * speedMag));
+      video.currentTime = nextT;
+      setCurrentTime(nextT);
+
+      const gl = glContextRef.current;
+      if (gl && glTextureRef.current) {
+        try {
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+          renderWebGL();
+          if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
+            pushFrameToDeckLink(false);
+          }
+        } catch (e) {}
+      }
+
+      if (nextT <= activeMarkIn) {
+        handleStopShuttle();
+        return;
+      }
+      reverseRafRef.current = requestAnimationFrame(stepReverse);
+    };
+
+    reverseRafRef.current = requestAnimationFrame(stepReverse);
+    const toastMsg = nextSpeed === -1 ? '◀️ Reverse 1x' : `⏪ Shuttle ${Math.abs(nextSpeed)}x Reverse`;
+    setPlaybackToast(toastMsg);
+    setTimeout(() => setPlaybackToast(null), 2000);
+  }, [hasVideo, stopReverseLoop, handleStopShuttle, stepFrame, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
+
+  const togglePlayPause = useCallback(async () => {
+    const video = videoRef.current;
+    if (!hasVideo || !video) {
+      setPlaybackToast('ℹ️ Live Playback requires a proxy. Click "⚡ Generate Proxy" to enable live playback for RAW media.');
+      setTimeout(() => setPlaybackToast(null), 4000);
+      return;
+    }
+    if (!video.paused || shuttleSpeedRef.current !== 0) {
+      handleStopShuttle();
+    } else {
+      handleShuttleForward();
+    }
+  }, [hasVideo, handleStopShuttle, handleShuttleForward]);
 
   // ─── Mark 3-Point Functions (In / Out & Thumbnail Poster) ───
   const persistMarks = useCallback(async (newIn, newOut) => {
@@ -4151,24 +4288,32 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') {
         return;
       }
+      if (e.key === 'k' || e.key === 'K') {
+        isHoldingKRef.current = true;
+      }
+
       if (e.key === 'Escape') {
         handleClose();
       } else if (e.key === ' ' || e.code === 'Space') {
         e.preventDefault();
         togglePlayPause();
-      } else if (e.key === 'j' || e.key === 'J') {
-        stepFrame(-10);
-      } else if (e.key === 'k' || e.key === 'K') {
-        const video = videoRef.current;
-        if (video) { video.pause(); setIsPlaying(false); setScopeTrigger(prev => prev + 1); }
       } else if (e.key === 'l' || e.key === 'L') {
-        stepFrame(10);
+        e.preventDefault();
+        handleShuttleForward();
+      } else if (e.key === 'k' || e.key === 'K') {
+        e.preventDefault();
+        handleStopShuttle();
+      } else if (e.key === 'j' || e.key === 'J') {
+        e.preventDefault();
+        handleShuttleReverse();
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        stepFrame(-1);
+        if (e.shiftKey) stepFrame(-Math.round(clipFps || 24));
+        else stepFrame(-1);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        stepFrame(1);
+        if (e.shiftKey) stepFrame(Math.round(clipFps || 24));
+        else stepFrame(1);
       } else if (e.key === 'Home') {
         e.preventDefault();
         seekTo(0);
@@ -4243,9 +4388,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         if (splitScreenMode) handleMatchShot();
       }
     };
+
+    const handleKeyUp = (e) => {
+      if (e.key === 'k' || e.key === 'K') {
+        isHoldingKRef.current = false;
+      }
+    };
+
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo, customLutEnabled, customLutMix, splitScreenMode, handleMatchShot, handleSetMarkIn, handleSetMarkOut, handleClearMarks, handleJumpToMarkIn, handleJumpToMarkOut, handleSetThumbnailPoster, markIn, markOut, persistMarks]);
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo, customLutEnabled, customLutMix, splitScreenMode, handleMatchShot, handleSetMarkIn, handleSetMarkOut, handleClearMarks, handleJumpToMarkIn, handleJumpToMarkOut, handleSetThumbnailPoster, markIn, markOut, persistMarks, togglePlayPause, handleShuttleForward, handleShuttleReverse, handleStopShuttle, stepFrame, seekTo, clipFps]);
 
   // ─── Run EV analysis ───
   const runAnalysis = useCallback(async (forcedLogFormat) => {

@@ -916,6 +916,7 @@ def start_decklink_output(req: StartDeckLinkRequest):
             if req.cdl_saturation is not None: state.cdl_saturation = req.cdl_saturation
             if req.lut_path: state.lut_path = req.lut_path
             if req.lut_mix is not None: state.lut_mix = req.lut_mix
+            if req.curves is not None: state.curves = req.curves
             state.last_known_time = req.start_time
             state.is_paused = req.is_paused
 
@@ -1012,6 +1013,7 @@ def start_decklink_output(req: StartDeckLinkRequest):
                 state.cdl_saturation = req.cdl_saturation
                 state.lut_path       = req.lut_path
                 state.lut_mix        = req.lut_mix
+                state.curves         = req.curves
                 state.last_known_time = req.start_time
                 state.is_paused      = req.is_paused
 
@@ -1140,6 +1142,7 @@ def decklink_play(body: dict):
         if "cdl_saturation" in body and body["cdl_saturation"]: state.cdl_saturation = float(body["cdl_saturation"])
         if "lut_path" in body:                                  state.lut_path       = body["lut_path"]
         if "lut_mix" in body and body["lut_mix"] is not None:  state.lut_mix        = float(body["lut_mix"])
+        if "curves" in body:                                   state.curves         = body["curves"]
 
         if not state.video_path:
             return {"ok": False, "error": "No video file available for playback"}
