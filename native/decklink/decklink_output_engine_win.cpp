@@ -452,11 +452,21 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
 
         for (int x = 0; x < width; ++x) {
             int off = x * 4;
-            uint8_t b_raw = sRow[off + 0];
-            uint8_t g_raw = sRow[off + 1];
-            uint8_t r_raw = sRow[off + 2];
+            // When noFlip is false (WebGL / WebSocket Push), input buffer is RGBA from gl.readPixels (byte 0=R, 1=G, 2=B)
+            // When noFlip is true (FFmpeg native), input buffer is BGRA from ffmpeg -pix_fmt bgra (byte 0=B, 1=G, 2=R)
+            uint8_t r_raw, g_raw, b_raw;
+            if (noFlip) {
+                b_raw = sRow[off + 0];
+                g_raw = sRow[off + 1];
+                r_raw = sRow[off + 2];
+            } else {
+                r_raw = sRow[off + 0];
+                g_raw = sRow[off + 1];
+                b_raw = sRow[off + 2];
+            }
 
             if (is_log) {
+                // Pure flat log (untouched) -> Output is always BGRA for DeckLink hardware
                 dRow[off + 0] = b_raw;
                 dRow[off + 1] = g_raw;
                 dRow[off + 2] = r_raw;
