@@ -3845,58 +3845,57 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   useEffect(() => {
     renderWebGL();
-    if (deckLinkActive) {
+    if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
       pushFrameToDeckLink(true);
     }
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, customLutPath, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
-  // ── FFmpeg Native Grade Update: hot reload FFmpeg saat Primary/CDL/LUT/Assists berubah ──
+  // ── Instant WebSocket DeckLink Grade Sync (0.01ms IPC, zero-lag slider dragging) ──
   const deckLinkModeRef = useRef(null);
   useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
 
   useEffect(() => {
-    if (!deckLinkActive || deckLinkModeRef.current !== 'ffmpeg_native') return;
-    const timer = setTimeout(async () => {
-      // Gunakan /update_grade (bukan /start) — engine tetap hidup,
-      // hanya FFmpeg yang restart dari posisi saat ini. Tidak ada blank screen.
-      const video = videoRef.current;
-      const currentTime = video ? video.currentTime : 0;
-      const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
-      const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
-      try {
-        await fetch(`${API}/api/decklink/update_grade`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            view_mode: viewMode,
-            bypass: bypass,
-            zebra_mode: zebraMode,
-            log_format: logFormat,
-            exposure: exposure,
-            contrast: contrast,
-            pivot: pivot,
-            temperature: temperature,
-            tint: tint,
-            highlights: highlights,
-            shadows: shadows,
-            cdl_slope: slope,
-            cdl_offset: offset,
-            cdl_power: power,
-            cdl_saturation: saturation,
-            lut_path: absLut,
-            lut_mix: customLutMix,
-            curves: curves,
-            still_path: hasVideo ? null : activeStill,
-            video_path: videoPath,
-            time: currentTime,
-          })
-        });
-      } catch (e) {
-        console.warn('[DeckLink] Grade update failed:', e);
-      }
-    }, 20);  // ultra-low latency debounce (50fps real-time UDP IPC to C++ engine)
-    return () => clearTimeout(timer);
-  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, deckLinkMode, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath]);
+    if (!deckLinkActive) return;
+    const ws = deckLinkWsRef.current;
+    const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
+    const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
+    const video = videoRef.current;
+    const currentTime = video ? video.currentTime : 0;
+
+    const payload = {
+      view_mode: viewMode,
+      bypass: bypass,
+      zebra_mode: zebraMode,
+      log_format: logFormat,
+      exposure: exposure,
+      contrast: contrast,
+      pivot: pivot,
+      temperature: temperature,
+      tint: tint,
+      highlights: highlights,
+      shadows: shadows,
+      cdl_slope: slope,
+      cdl_offset: offset,
+      cdl_power: power,
+      cdl_saturation: saturation,
+      lut_path: absLut,
+      lut_mix: customLutMix,
+      curves: curves,
+      still_path: hasVideo ? null : activeStill,
+      video_path: videoPath,
+      time: currentTime,
+    };
+
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+    } else {
+      fetch(`${API}/api/decklink/update_grade`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).catch(() => {});
+    }
+  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath]);
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
   const seekTo = useCallback((seconds) => {

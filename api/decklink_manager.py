@@ -1167,10 +1167,11 @@ def decklink_update_grade(body: dict):
     FFmpeg TIDAK di-restart sehingga playback berjalan mulus tanpa delay/glitch!
     """
     with state.lock:
+def _apply_grade_payload(body: dict) -> bool:
+    """Apply grade parameters and top-bar assists instantly to C++ engine via UDP IPC."""
+    with state.lock:
         if not state.is_streaming or not state.engine_proc:
-            return {"ok": False, "error": "Not streaming"}
-        if not state.video_path and not state.still_path:
-            return {"ok": False, "error": "Not in FFmpeg native mode"}
+            return False
 
         # Update Top-Bar View Assists & Bypass state
         if "view_mode" in body and body["view_mode"] is not None: state.view_mode = body["view_mode"]
@@ -1178,7 +1179,7 @@ def decklink_update_grade(body: dict):
         if "zebra_mode" in body and body["zebra_mode"] is not None: state.zebra_mode = body["zebra_mode"]
         if "log_format" in body and body["log_format"] is not None: state.log_format = body["log_format"]
 
-        # Update Primary & CDL/LUT state dari payload frontend
+        # Update Primary & CDL/LUT state
         if "exposure" in body and body["exposure"] is not None: state.exposure       = float(body["exposure"])
         if "contrast" in body and body["contrast"] is not None: state.contrast       = float(body["contrast"])
         if "pivot" in body and body["pivot"] is not None:       state.pivot          = float(body["pivot"])
@@ -1193,6 +1194,7 @@ def decklink_update_grade(body: dict):
         if "lut_path" in body:       state.lut_path       = body["lut_path"]
         if "lut_mix" in body and body["lut_mix"] is not None: state.lut_mix = float(body["lut_mix"])
         if "curves" in body:         state.curves         = body["curves"]
+        
         has_media_change = False
         if "split_mode" in body:
             new_split = bool(body["split_mode"])
@@ -1232,7 +1234,18 @@ def decklink_update_grade(body: dict):
         if state.is_paused and has_media_change and (state.still_path or state.video_path or (state.split_mode and state.split_left_path and state.split_right_path)):
             _send_single_frame_to_engine(state.last_known_time)
 
-        return {"ok": True, "applied": True, "mode": "udp_live_ipc"}
+        return True
+
+@router.post("/update_grade")
+def decklink_update_grade(body: dict = Body(...)):
+    """
+    Hot reload CDL, Curves, LUT, assists, atau split view parameter saat modal QuickCDL aktif.
+    Mengirim parameter baru via ultra-low latency UDP IPC ke C++ engine.
+    """
+    if not state.is_streaming or not state.engine_proc:
+        return {"ok": False, "error": "Not streaming"}
+    applied = _apply_grade_payload(body)
+    return {"ok": applied, "applied": applied, "mode": "udp_live_ipc"}
 
 @router.websocket("/ws")
 async def decklink_websocket_stream(websocket: WebSocket):
@@ -1347,23 +1360,27 @@ async def decklink_websocket_stream(websocket: WebSocket):
 
     try:
         while True:
-            data = await websocket.receive_bytes()
-            _diag_received += 1
-            # Di mode ffmpeg_native, engine memakai --noflip --bgra.
-            # Jika FFmpeg sedang aktif streaming maju, lewati frame WebSocket untuk menghindari pipe collision.
-            # Saat FFmpeg paused / reverse playback / scrub, izinkan raw BGRA frame masuk ke C++ engine.
-            if state.ffmpeg_proc and state.ffmpeg_proc.poll() is None and not state.is_paused:
-                continue
+            msg = await websocket.receive()
+            if "bytes" in msg and msg["bytes"]:
+                data = msg["bytes"]
+                _diag_received += 1
+                if state.ffmpeg_proc and state.ffmpeg_proc.poll() is None and not state.is_paused:
+                    continue
 
-            if len(data) == expected_size and state.is_streaming and state.engine_proc:
-                # Always discard any stale frame in queue so only the absolute freshest frame is written
-                while not frame_q.empty():
-                    try:
-                        frame_q.get_nowait()
-                        _diag_dropped += 1
-                    except queue.Empty:
-                        break
-                frame_q.put_nowait(data)
+                if len(data) == expected_size and state.is_streaming and state.engine_proc:
+                    while not frame_q.empty():
+                        try:
+                            frame_q.get_nowait()
+                            _diag_dropped += 1
+                        except queue.Empty:
+                            break
+                    frame_q.put_nowait(data)
+            elif "text" in msg and msg["text"]:
+                try:
+                    payload = json.loads(msg["text"])
+                    _apply_grade_payload(payload)
+                except Exception as err:
+                    logger.debug(f"[DeckLink WS] Text grade payload error: {err}")
     except (WebSocketDisconnect, Exception):
         pass
     finally:
