@@ -2280,37 +2280,29 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const gradeDebounceRef = useRef(null);
 
   // ─── Close handler: stop Camera Stream + DeckLink + close scope monitor ───
-  const handleClose = useCallback(async () => {
-    // 0. Stop live webcam / capture card tracks
+  const handleClose = useCallback(() => {
+    // 0. Close modal immediately for 0ms instant UI response
+    onClose();
+
+    // 1. Stop live webcam / capture card tracks in background
     if (liveStreamRef.current) {
-      try {
-        liveStreamRef.current.getTracks().forEach(t => t.stop());
-      } catch (e) {}
+      try { liveStreamRef.current.getTracks().forEach(t => t.stop()); } catch (e) {}
       liveStreamRef.current = null;
     }
     if (videoRef.current && videoRef.current.srcObject) {
-      try {
-        videoRef.current.srcObject.getTracks().forEach(t => t.stop());
-      } catch (e) {}
+      try { videoRef.current.srcObject.getTracks().forEach(t => t.stop()); } catch (e) {}
       videoRef.current.srcObject = null;
     }
 
-    // 1. Stop DeckLink engine agar broadcast monitor tidak freeze/linger
-    try {
-      const status = await fetch(`${API}/api/decklink/status`).then(r => r.json()).catch(() => null);
-      if (status?.is_streaming) {
-        await fetch(`${API}/api/decklink/stop`, { method: 'POST' }).catch(() => {});
-      }
-    } catch (e) { /* silent */ }
+    // 2. Stop DeckLink engine in background (fire-and-forget)
+    fetch(`${API}/api/decklink/stop`, { method: 'POST' }).catch(() => {});
 
-    // 2. Close external scope monitor window (2nd monitor)
+    // 3. Close external scope monitor window
     try {
       if (window.pywebview?.api?.close_scopes_external) {
         window.pywebview.api.close_scopes_external();
       }
     } catch (e) { /* silent */ }
-
-    onClose();
   }, [onClose]);
 
   // ─── Auto-Match DeckLink Output Framerate & Sync Duration to Active Clip ───
@@ -3470,6 +3462,31 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [deckLinkActive]);
 
+  // ─── Direct Flow Player Frame Push to DeckLink SDI (Reverse Playback) ───
+  const pushFlowFrameToDeckLink = useCallback((rgba) => {
+    if (!deckLinkActive) return;
+    const ws = deckLinkWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (ws.bufferedAmount > 0) return;
+    if (!rgba || rgba.length !== 1920 * 1080 * 4) return;
+
+    if (!bgraBufferRef.current || bgraBufferRef.current.length !== rgba.length) {
+      bgraBufferRef.current = new Uint8Array(rgba.length);
+    }
+    const bgra = bgraBufferRef.current;
+
+    // Fast 32-bit swap RGBA -> BGRA (< 0.1ms on CPU)
+    const src32 = new Uint32Array(rgba.buffer, rgba.byteOffset, 1920 * 1080);
+    const dst32 = new Uint32Array(bgra.buffer);
+    const totalPixels = 1920 * 1080;
+    for (let i = 0; i < totalPixels; i++) {
+      const p = src32[i];
+      dst32[i] = ((p & 0x00FF0000) >> 16) | ((p & 0x000000FF) << 16) | (p & 0xFF00FF00);
+    }
+
+    ws.send(bgra.buffer);
+  }, [deckLinkActive]);
+
   // ─── Render WebGL Frame (Instant 60fps GPU Shader) ───
   const renderWebGL = useCallback((customTextureUploaded = false) => {
     const gl = glContextRef.current;
@@ -3753,7 +3770,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               if (renderWebGLRef.current) renderWebGLRef.current(true);
               
               if (deckLinkActive) {
-                pushFrameToDeckLink(false);
+                pushFlowFrameToDeckLink(rgba);
               }
             } catch (err) {}
           }
@@ -3869,7 +3886,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         video.cancelVideoFrameCallback(rvfcId);
       }
     };
-  }, [initWebGL, deckLinkActive, pushFrameToDeckLink, isPlaying]);
+  }, [initWebGL, deckLinkActive, pushFrameToDeckLink, pushFlowFrameToDeckLink, isPlaying]);
 
   useEffect(() => {
     renderWebGL();
