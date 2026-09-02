@@ -2355,7 +2355,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const connectDeckLinkWs = () => {
       if (isDisposed || !deckLinkActive) return;
       try {
-        ws = new WebSocket('ws://localhost:8000/api/decklink/ws');
+        const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsHost = window.location.hostname || 'localhost';
+        const wsPort = window.location.port ? `:${window.location.port}` : (window.location.protocol === 'http:' ? ':8000' : '');
+        ws = new WebSocket(`${wsProto}//${wsHost}${wsPort}/api/decklink/ws`);
         ws.binaryType = 'arraybuffer';
         deckLinkWsRef.current = ws;
         ws.onopen = () => {
@@ -3637,9 +3640,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         const payload = {
           device_index: selectedDeckLinkIndex,
           display_mode: selectedDeckLinkMode,
-          // Kirim video_path jika ada proxy — ini memicu FFmpeg native mode
-          video_path: videoPath || null,
-          still_path: hasVideo ? null : activeStill,
+          // In Live Grade Inspector (QuickCDLModal), stream directly from WebGL2 PBO canvas via WebSocket Push
+          // for instant 0ms latency, zero-lag slider response, and 1:1 match with on-screen view assists (False Color, Zebra, CDL)
+          video_path: null,
+          still_path: null,
           loop: isLooping,
           start_time: currentPos,
           is_paused: !isCurrentlyPlaying,
@@ -3648,7 +3652,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           bypass: bypass,
           zebra_mode: zebraMode,
           log_format: logFormat,
-          // Primary & CDL live grade — FFmpeg apply langsung tanpa browser
+          // Primary & CDL live grade
           exposure: exposure,
           contrast: contrast,
           pivot: pivot,
@@ -3678,7 +3682,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           const mode = data.mode || 'websocket_push';
           setDeckLinkMode(mode);
           const dev = deckLinkDevices.find(d => d.index === selectedDeckLinkIndex);
-          const modeLabel = mode === 'ffmpeg_native' ? '🎬 FFmpeg Native' : '🌐 WebSocket';
+          const modeLabel = mode === 'ffmpeg_native' ? '🎬 FFmpeg Native' : '🌐 WebSocket Live';
           setPlaybackToast(`📺 DeckLink SDI LIVE: ${dev?.name || 'Port ' + selectedDeckLinkIndex} • ${selectedDeckLinkMode} • ${modeLabel}`);
           // WebSocket Push mode: kirim still frame awal
           if (mode !== 'ffmpeg_native') {
@@ -3780,7 +3784,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             }
 
             if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
-              pushVideoFrameToDeckLink();
+              pushFrameToDeckLink(false);
             }
 
             // ─── Mark In/Out Playback Boundary Check ───
