@@ -593,6 +593,13 @@ static inline float EvaluateCurve1D(float val, const std::vector<CurvePoint>& pt
     if (val >= pts.back().x) return std::max(0.0f, std::min(1.0f, pts.back().y));
 
     size_t n = pts.size();
+    if (n == 2) {
+        float dx = pts[1].x - pts[0].x;
+        if (dx <= 1e-6f) return pts[0].y;
+        float t = (val - pts[0].x) / dx;
+        return std::max(0.0f, std::min(1.0f, pts[0].y + t * (pts[1].y - pts[0].y)));
+    }
+
     size_t idx = 0;
     for (size_t i = 0; i < n - 1; ++i) {
         if (pts[i].x <= val && val <= pts[i+1].x) {
@@ -612,13 +619,24 @@ static inline float EvaluateCurve1D(float val, const std::vector<CurvePoint>& pt
         secants[i] = (seg_dx > 1e-6f) ? ((pts[i+1].y - pts[i].y) / seg_dx) : 0.0f;
     }
 
-    std::vector<float> tangents(n);
-    tangents[0] = secants[0];
+    std::vector<float> tangents(n, 0.0f);
     for (size_t i = 1; i < n - 1; ++i) {
-        if (secants[i-1] * secants[i] <= 0.0f) tangents[i] = 0.0f;
-        else tangents[i] = (secants[i-1] + secants[i]) * 0.5f;
+        float spanX = pts[i+1].x - pts[i-1].x;
+        float spanY = pts[i+1].y - pts[i-1].y;
+        float m = (spanX > 1e-6f) ? (spanY / spanX) : 0.0f;
+        if (secants[i-1] * secants[i] <= 0.0f) {
+            m = 0.0f;
+        } else {
+            float maxSlope = 3.0f * std::min(std::abs(secants[i-1]), std::abs(secants[i]));
+            if (std::abs(m) > maxSlope) {
+                m = (m > 0.0f ? 1.0f : -1.0f) * maxSlope;
+            }
+        }
+        tangents[i] = m;
     }
-    tangents[n - 1] = secants[n - 2];
+
+    tangents[0] = std::max(0.0f, 1.5f * secants[0] - 0.5f * tangents[1]);
+    tangents[n - 1] = std::max(0.0f, 1.5f * secants[n - 2] - 0.5f * tangents[n - 2]);
 
     float t = (val - x0) / dx;
     float t2 = t * t;
@@ -976,8 +994,24 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
 // ─── Fast JSON Parameter Parser ─────────────────────────────────────────────
 
 static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::string& out_new_lut_path) {
+    auto find_key = [&](const std::string& key) -> size_t {
+        std::string pattern = "\"" + key + "\"";
+        size_t pos = 0;
+        while ((pos = json.find(pattern, pos)) != std::string::npos) {
+            size_t after = pos + pattern.size();
+            while (after < json.size() && (json[after] == ' ' || json[after] == '\t' || json[after] == '\r' || json[after] == '\n')) {
+                after++;
+            }
+            if (after < json.size() && json[after] == ':') {
+                return pos;
+            }
+            pos += pattern.size();
+        }
+        return std::string::npos;
+    };
+
     auto get_string = [&](const std::string& key) -> std::string {
-        size_t pos = json.find("\"" + key + "\"");
+        size_t pos = find_key(key);
         if (pos == std::string::npos) return "";
         size_t colon = json.find(":", pos);
         if (colon == std::string::npos) return "";
@@ -989,7 +1023,7 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
     };
 
     auto get_float = [&](const std::string& key, float default_val) -> float {
-        size_t pos = json.find("\"" + key + "\"");
+        size_t pos = find_key(key);
         if (pos == std::string::npos) return default_val;
         size_t colon = json.find(":", pos);
         if (colon == std::string::npos) return default_val;
@@ -1004,7 +1038,7 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
     };
 
     auto get_bool = [&](const std::string& key, bool default_val) -> bool {
-        size_t pos = json.find("\"" + key + "\"");
+        size_t pos = find_key(key);
         if (pos == std::string::npos) return default_val;
         size_t colon = json.find(":", pos);
         if (colon == std::string::npos) return default_val;
@@ -1016,7 +1050,7 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
     };
 
     auto get_float_arr3 = [&](const std::string& key, float arr[3]) {
-        size_t pos = json.find("\"" + key + "\"");
+        size_t pos = find_key(key);
         if (pos == std::string::npos) return;
         size_t colon = json.find(":", pos);
         if (colon == std::string::npos) return;
@@ -1035,7 +1069,7 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
     };
 
     auto get_int64 = [&](const std::string& key, int64_t default_val) -> int64_t {
-        size_t pos = json.find("\"" + key + "\"");
+        size_t pos = find_key(key);
         if (pos == std::string::npos) return default_val;
         size_t colon = json.find(":", pos);
         if (colon == std::string::npos) return default_val;
@@ -1050,7 +1084,7 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
     };
 
     auto get_double = [&](const std::string& key, double default_val) -> double {
-        size_t pos = json.find("\"" + key + "\"");
+        size_t pos = find_key(key);
         if (pos == std::string::npos) return default_val;
         size_t colon = json.find(":", pos);
         if (colon == std::string::npos) return default_val;
@@ -1064,10 +1098,10 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
         }
     };
 
-    if (json.find("\"time\"") != std::string::npos)  p.time = get_double("time", p.time);
-    if (json.find("\"frame\"") != std::string::npos) p.frame = get_int64("frame", p.frame);
+    if (find_key("time") != std::string::npos)  p.time = get_double("time", p.time);
+    if (find_key("frame") != std::string::npos) p.frame = get_int64("frame", p.frame);
 
-    if (json.find("\"bypass\"") != std::string::npos) p.bypass = get_bool("bypass", p.bypass);
+    if (find_key("bypass") != std::string::npos) p.bypass = get_bool("bypass", p.bypass);
     
     std::string vm = get_string("view_mode");
     if (!vm.empty()) p.view_mode = vm;
@@ -1094,22 +1128,22 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
         else p.log_format_idx = 3;
     }
 
-    if (json.find("\"exposure\"") != std::string::npos) p.exposure = get_float("exposure", p.exposure);
-    if (json.find("\"contrast\"") != std::string::npos) p.contrast = get_float("contrast", p.contrast);
-    if (json.find("\"pivot\"") != std::string::npos)    p.pivot = get_float("pivot", p.pivot);
-    if (json.find("\"temperature\"") != std::string::npos) p.temperature = get_float("temperature", p.temperature);
-    if (json.find("\"tint\"") != std::string::npos)        p.tint = get_float("tint", p.tint);
-    if (json.find("\"highlights\"") != std::string::npos)  p.highlights = get_float("highlights", p.highlights);
-    if (json.find("\"shadows\"") != std::string::npos)     p.shadows = get_float("shadows", p.shadows);
-    if (json.find("\"cdl_saturation\"") != std::string::npos) p.saturation = get_float("cdl_saturation", p.saturation);
-    if (json.find("\"lut_mix\"") != std::string::npos)     p.lut_mix = get_float("lut_mix", p.lut_mix);
+    if (find_key("exposure") != std::string::npos) p.exposure = get_float("exposure", p.exposure);
+    if (find_key("contrast") != std::string::npos) p.contrast = get_float("contrast", p.contrast);
+    if (find_key("pivot") != std::string::npos)    p.pivot = get_float("pivot", p.pivot);
+    if (find_key("temperature") != std::string::npos) p.temperature = get_float("temperature", p.temperature);
+    if (find_key("tint") != std::string::npos)        p.tint = get_float("tint", p.tint);
+    if (find_key("highlights") != std::string::npos)  p.highlights = get_float("highlights", p.highlights);
+    if (find_key("shadows") != std::string::npos)     p.shadows = get_float("shadows", p.shadows);
+    if (find_key("cdl_saturation") != std::string::npos) p.saturation = get_float("cdl_saturation", p.saturation);
+    if (find_key("lut_mix") != std::string::npos)     p.lut_mix = get_float("lut_mix", p.lut_mix);
 
     get_float_arr3("cdl_slope", p.slope);
     get_float_arr3("cdl_offset", p.offset);
     get_float_arr3("cdl_power", p.power);
 
     auto get_curve_pts = [&](const std::string& ch_name, std::vector<CurvePoint>& out_pts) {
-        size_t pos = json.find("\"" + ch_name + "\"");
+        size_t pos = find_key(ch_name);
         if (pos == std::string::npos) return;
         size_t colon = json.find(":", pos);
         if (colon == std::string::npos) return;
