@@ -89,7 +89,7 @@ def run_pre_build_suite():
         assert "PKM_Card_10 - CAM A" in html_dit_text, "FAILED: CAM A missing in HTML DIT Report"
         assert "PKM_Card_11 - CAM B" in html_dit_text, "FAILED: CAM B missing in HTML DIT Report"
         assert "Editor Test" in html_dit_text, "FAILED: Editor name missing in HTML DIT Report"
-        print("  ✅ [1/11] HTML DIT Report Camera Labels & Editor: PASS")
+        print("  ✅ [1/12] HTML DIT Report Camera Labels & Editor: PASS")
         
         # 2. HTML Editor Scene Report
         html_editor = os.path.join(test_dir, "shoot_list_report_editor.html")
@@ -98,7 +98,7 @@ def run_pre_build_suite():
         assert "PKM_Card_10 - CAM A" in html_editor_text, "FAILED: CAM A missing in HTML Editor Scene Report"
         assert "PKM_Card_11 - CAM B" in html_editor_text, "FAILED: CAM B missing in HTML Editor Scene Report"
         assert "Editor Test" in html_editor_text, "FAILED: Editor name missing in HTML Editor Scene Report"
-        print("  ✅ [2/11] HTML Editor Scene Report Camera Labels & Editor: PASS")
+        print("  ✅ [2/12] HTML Editor Scene Report Camera Labels & Editor: PASS")
         
         # 3. HTML Gallery Report
         html_gallery = os.path.join(test_dir, "gallery_report.html")
@@ -107,26 +107,26 @@ def run_pre_build_suite():
         assert "CAM A" in html_gallery_text or "currentClip.camera" in html_gallery_text, "FAILED: Camera logic missing in Gallery Report"
         assert "PKM_Card_10" in html_gallery_text and "PKM_Card_11" in html_gallery_text, "FAILED: Cards missing in Gallery Report"
         assert "Editor Test" in html_gallery_text, "FAILED: Editor name missing in Gallery Report"
-        print("  ✅ [3/11] HTML Gallery Report Camera Labels & Editor: PASS")
+        print("  ✅ [3/12] HTML Gallery Report Camera Labels & Editor: PASS")
         
         # 4. PDF DIT Report
         pdf_dit = os.path.join(test_dir, "DIT_Report.pdf")
         export_pdf_report(mock_clips, pdf_dit, pm)
         assert os.path.exists(pdf_dit) and os.path.getsize(pdf_dit) > 1000, "FAILED: PDF DIT Report generation failed"
-        print("  ✅ [4/11] PDF DIT Report: PASS")
+        print("  ✅ [4/12] PDF DIT Report: PASS")
         
         # 5. PDF Editor Scene Report
         pdf_editor = os.path.join(test_dir, "Editor_Scene_Report.pdf")
         export_pdf_editor_report(mock_clips, pdf_editor, pm)
         assert os.path.exists(pdf_editor) and os.path.getsize(pdf_editor) > 1000, "FAILED: PDF Editor Scene Report generation failed"
-        print("  ✅ [5/11] PDF Editor Scene Report: PASS")
+        print("  ✅ [5/12] PDF Editor Scene Report: PASS")
         
         # 6. CSV Report
         csv_file = os.path.join(test_dir, "report.csv")
         export_csv(mock_clips, csv_file, pm)
         with open(csv_file, encoding="utf-8") as f: csv_text = f.read()
         assert "A" in csv_text and "B" in csv_text, "FAILED: Camera tags missing in CSV"
-        print("  ✅ [6/11] CSV Report Camera Column: PASS")
+        print("  ✅ [6/12] CSV Report Camera Column: PASS")
         
         # 7. XML & FCPXML Exporters
         fcpxml_file = os.path.join(test_dir, "test.fcpxml")
@@ -137,7 +137,7 @@ def run_pre_build_suite():
         with open(premiere_xml, encoding="utf-8") as f: xml_text = f.read()
         assert "PKM_Card_10" in fcpxml_text and "PKM_Card_11" in fcpxml_text, "FAILED: Card path missing in FCPXML"
         assert "PKM_Card_10" in xml_text and "PKM_Card_11" in xml_text, "FAILED: Card path missing in Premiere XML"
-        print("  ✅ [7/11] FCPXML & Premiere XML Path Resolution: PASS")
+        print("  ✅ [7/12] FCPXML & Premiere XML Path Resolution: PASS")
 
         # 8. Avid ALE Exporter
         ale_file = os.path.join(test_dir, "test.ale")
@@ -145,7 +145,7 @@ def run_pre_build_suite():
         with open(ale_file, encoding="utf-8") as f: ale_text = f.read()
         assert "Heading" in ale_text and "Column" in ale_text and "Data" in ale_text, "FAILED: Valid ALE structure missing"
         assert "PKM_CARD_10" in ale_text and "C0005" in ale_text, "FAILED: Clip data missing in ALE"
-        print("  ✅ [8/11] Avid ALE Metadata Exporter: PASS")
+        print("  ✅ [8/12] Avid ALE Metadata Exporter: PASS")
 
         # 9. CMX 3600 EDL Exporter
         edl_file = os.path.join(test_dir, "test.edl")
@@ -153,7 +153,7 @@ def run_pre_build_suite():
         with open(edl_file, encoding="utf-8") as f: edl_text = f.read()
         assert "TITLE:" in edl_text and "FCM: NON-DROP FRAME" in edl_text, "FAILED: Valid EDL header missing"
         assert "001" in edl_text and "002" in edl_text, "FAILED: Event indices missing in EDL"
-        print("  ✅ [9/11] CMX 3600 EDL Exporter: PASS")
+        print("  ✅ [9/12] CMX 3600 EDL Exporter: PASS")
 
         # 10. ASWF OpenTimelineIO (.otio) Exporter
         otio_file = os.path.join(test_dir, "test.otio")
@@ -162,7 +162,7 @@ def run_pre_build_suite():
         assert otio_data.get("OTIO_SCHEMA") == "Timeline.1", "FAILED: Invalid OTIO schema root"
         tracks = otio_data.get("tracks", {}).get("children", [])
         assert len(tracks) > 0, "FAILED: OTIO tracks empty"
-        print("  ✅ [10/11] ASWF OpenTimelineIO (.otio) Exporter: PASS")
+        print("  ✅ [10/12] ASWF OpenTimelineIO (.otio) Exporter: PASS")
 
         # 11. SpeedFlow Manifest & Rough-Cut Bundle
         sf_file = os.path.join(test_dir, "speedflow_manifest.json")
@@ -170,9 +170,18 @@ def run_pre_build_suite():
         with open(sf_file, encoding="utf-8") as f: sf_data = json.load(f)
         assert sf_data.get("application") == "SpeedFlow", "FAILED: Invalid SpeedFlow manifest application"
         assert len(sf_data.get("clips", [])) == 2, "FAILED: Clip count mismatch in SpeedFlow manifest"
-        print("  ✅ [11/11] SpeedFlow Manifest & Rough-Cut Bridge: PASS")
+        print("  ✅ [11/12] SpeedFlow Manifest & Rough-Cut Bridge: PASS")
+
+        # 12. Observer Village Portal HTML & State
+        from api.observer_manager import get_observer_portal_html, get_observer_status, observer_state
+        portal_html = get_observer_portal_html()
+        portal_html_text = portal_html.body.decode("utf-8") if hasattr(portal_html, "body") else str(portal_html)
+        assert "<!DOCTYPE html>" in portal_html_text and "LoaderFlow Observer" in portal_html_text, "FAILED: Observer HTML generation failed"
+        obs_status = get_observer_status()
+        assert "primary_local_url" in obs_status and "qr_svg" in obs_status, "FAILED: Observer status telemetry missing"
+        print("  ✅ [12/12] Observer Village Portal HTML & Remote Stream: PASS")
         
-        print("\n🎉 ALL 11 PRE-BUILD REGRESSION TESTS PASSED 100%!")
+        print("\n🎉 ALL 12 PRE-BUILD REGRESSION TESTS PASSED 100%!")
         print("=" * 60)
         return True
     finally:

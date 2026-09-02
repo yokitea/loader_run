@@ -1170,6 +1170,22 @@ except ImportError:
     except Exception as e:
         print(f"Warning: DeckLink router not loaded: {e}")
 
+try:
+    from api.observer_manager import router as observer_router, get_observer_portal_html
+    app.include_router(observer_router)
+    @app.get("/observer", response_class=HTMLResponse)
+    def serve_observer():
+        return get_observer_portal_html()
+except ImportError:
+    try:
+        from observer_manager import router as observer_router, get_observer_portal_html
+        app.include_router(observer_router)
+        @app.get("/observer", response_class=HTMLResponse)
+        def serve_observer():
+            return get_observer_portal_html()
+    except Exception as e:
+        print(f"Warning: Observer router not loaded: {e}")
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -7230,4 +7246,4 @@ if os.path.exists(frontend_dist):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("api.main:app", host="127.0.0.1", port=8000, reload=True, access_log=False)
+    uvicorn.run("api.main:app", host="0.0.0.0", port=8000, reload=True, access_log=False)

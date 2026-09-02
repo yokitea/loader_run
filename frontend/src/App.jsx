@@ -7,6 +7,7 @@ import { translations } from './i18n'
 import QuickCDLModal from './components/QuickCDLModal'
 import ProjectMergeModal from './components/ProjectMergeModal'
 import PDFCoverModal from './components/PDFCoverModal'
+import ObserverPortalModal from './components/ObserverPortalModal'
 import LiveBroadcastMonitor from './components/LiveBroadcastMonitor'
 
 // ─── Modal Error Boundary Guard (Zero Blank Screen) ───
@@ -942,6 +943,7 @@ function App() {
   const [reportIframeLoaded, setReportIframeLoaded] = useState(false)
   const [galleryIframeLoaded, setGalleryIframeLoaded] = useState(false)
   const [showPDFCoverModal, setShowPDFCoverModal] = useState(false)
+  const [showObserverModal, setShowObserverModal] = useState(false)
   const [includeCoverPdf, setIncludeCoverPdf] = useState(true)
   const [selectedCoverStill, setSelectedCoverStill] = useState('')
   const [projectCoverMap, setProjectCoverMap] = useState({})
@@ -4316,6 +4318,27 @@ function App() {
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <button
+                  onClick={() => setShowObserverModal(true)}
+                  disabled={!destDir}
+                  style={{
+                    background: 'rgba(59, 130, 246, 0.15)',
+                    border: '1px solid rgba(59, 130, 246, 0.35)',
+                    color: '#60a5fa',
+                    borderRadius: '6px',
+                    padding: '4px 10px',
+                    fontSize: '0.72rem',
+                    fontWeight: 800,
+                    cursor: destDir ? 'pointer' : 'not-allowed',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '5px'
+                  }}
+                  title="Open Live Observer Village Portal (Wi-Fi / 4G Remote Review for Director, DoP & Script Supervisor)"
+                >
+                  <span>📡</span>
+                  <span>Observer Portal</span>
+                </button>
+                <button
                   onClick={() => setShowMergeModal(true)}
                   disabled={!destDir}
                   style={{
@@ -6609,6 +6632,9 @@ function App() {
                       const val = e.target.value;
                       if (!val) return;
                       if (val === 'delivery' || val === 'flashdisk') setShowDeliveryModal(true);
+                      else if (val === 'speedflow') handleOpenReport('speedflow');
+                      else if (val === 'otio') handleOpenReport('otio');
+                      else if (val === 'observer') setShowObserverModal(true);
                       else if (val === 'folder') handleOpenReport('root_folder');
                       else if (val === 'fcp_send') handleSendToFcp();
                       else if (val === 'davinci') handleResolve();
@@ -6621,6 +6647,9 @@ function App() {
                   >
                     <option value="">⚙️ Export Metadata...</option>
                     <option value="delivery">📦 Export Media & Report...</option>
+                    <option value="speedflow">⚡ Send to SpeedFlow Rough-Cut</option>
+                    <option value="otio">📋 Export OpenTimelineIO (.otio)</option>
+                    <option value="observer">📡 Open Observer Village Portal</option>
                     <option value="fcp_send">🎬 Send to Final Cut Pro</option>
                     <option value="davinci">🎨 Send to DaVinci Resolve</option>
                     <option value="fcp">📄 Export XML / FCPXML Folder</option>
@@ -7831,6 +7860,13 @@ function App() {
           }}
         />
       )}
+
+      {/* ─── Live Observer Village Portal Modal ─── */}
+      <ObserverPortalModal
+        isOpen={showObserverModal}
+        onClose={() => setShowObserverModal(false)}
+        API="http://127.0.0.1:8000"
+      />
 
       {/* ─── Executive PDF Cover Settings Modal ─── */}
       {showPDFCoverModal && destDir && (

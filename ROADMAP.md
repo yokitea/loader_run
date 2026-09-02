@@ -198,15 +198,15 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 ## Phase 10: LoaderFlow Observer (Remote Live DIT Monitoring Portal & Cloudflare Live Stream)
 *Fokus: Web portal read-only interaktif untuk Sutradara, Produser, DoP, dan Klien di lokasi syuting.*
 
-- [ ] **1-Click Live Tunnel & Local Wi-Fi Engine (Ala FarmFlow.AI)**:
+- [x] **1-Click Live Tunnel & Local Wi-Fi Engine (Ala FarmFlow.AI)**:
   - Tombol 1-klik "📡 Go Live Observer" yang otomatis membuka Cloudflare Tunnel aman + Local LAN hotspot server.
-- [ ] **QR Code / PIN Pairing**: Scan QR dari monitor DIT Cart untuk pairing instan ke smartphone / iPad kru di lokasi syuting.
-- [ ] **Cinema-Grade Gallery & Stills Feed (Pre-Graded Looks)**:
+- [x] **QR Code / PIN Pairing**: Scan QR dari monitor DIT Cart untuk pairing instan ke smartphone / iPad kru di lokasi syuting.
+- [x] **Cinema-Grade Gallery & Stills Feed (Pre-Graded Looks)**:
   - Review visual still adegan per Scene/Shot/Take dengan warna yang sudah dinormalisasi Rec.709 & Show Look (bukan flat log abu-abu), memanjakan mata Sutradara & Produser secara real-time!
-- [ ] **Live DIT Status HUD**: Live progress transfer per card, speed, storage, dan MHL status.
-- [ ] **On-Demand Web Proxy Stream Player**: Playback video proxy H.264/WebMP4 instan langsung di browser HP/tablet tanpa menyentuh meja DIT.
-- [ ] **Director Remote Approval & Rating Sync**: Sutradara bisa tap tombol "OK / Good Take" & "Director Notes" dari HP, otomatis tersinkron ke database DIT Cart.
-- [ ] **PWA Mobile-First Client App**: Tampilan webapp gelap mewah berstandar iPad Pro & smartphone tanpa perlu install software tambahan di HP kru.
+- [x] **Live DIT Status HUD**: Live progress transfer per card, speed, storage, dan MHL status.
+- [x] **On-Demand Web Proxy Stream Player**: Playback video proxy H.264/WebMP4 instan langsung di browser HP/tablet tanpa menyentuh meja DIT.
+- [x] **Director Remote Approval & Rating Sync**: Sutradara bisa tap tombol "OK / Good Take" & "Director Notes" dari HP, otomatis tersinkron ke database DIT Cart.
+- [x] **PWA Mobile-First Client App**: Tampilan webapp gelap mewah berstandar iPad Pro & smartphone tanpa perlu install software tambahan di HP kru.
 
 ---
 
