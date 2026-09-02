@@ -2319,6 +2319,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const deckLinkModeRef = useRef(null);
   useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
   const pendingSeekTargetRef = useRef(null);
+  const masterClockStartPerfRef = useRef(0);
+  const masterClockStartMediaRef = useRef(0);
+  const lastClockSyncRef = useRef(0);
   const [duration, setDuration] = useState(isLiveMode ? 0 : clipDuration);
   const [isLooping, setIsLooping] = useState(!isLiveMode);
   const [scopeTrigger, setScopeTrigger] = useState(0);
@@ -3914,6 +3917,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
 
       if (isVideoReady && gl && glTextureRef.current) {
+        // Master Playback Clock Lock (Locks HTML5 video strictly to real-time wall clock at footage FPS)
+        if (!video.paused && !isLiveMode && masterClockStartPerfRef.current > 0) {
+          const nowPerf = performance.now();
+          const elapsedSec = (nowPerf - masterClockStartPerfRef.current) / 1000.0;
+          const expectedMediaTime = masterClockStartMediaRef.current + elapsedSec;
+          const drift = video.currentTime - expectedMediaTime;
+
+          if (Math.abs(drift) > 0.04 && (nowPerf - lastClockSyncRef.current) > 250) {
+            lastClockSyncRef.current = nowPerf;
+            try {
+              video.currentTime = Math.max(0, Math.min((duration || 1000), expectedMediaTime));
+            } catch (e) {}
+          }
+        }
+
         if (isLiveMode || Math.abs(video.currentTime - lastRenderedTime) > 0.001 || !initialVideoFramePaintedRef.current) {
           initialVideoFramePaintedRef.current = true;
           lastRenderedTime = video.currentTime;
@@ -4066,6 +4084,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const safeTime = Math.max(0, Math.min(maxDur, seconds));
     setCurrentTime(safeTime);
 
+    masterClockStartPerfRef.current = performance.now();
+    masterClockStartMediaRef.current = safeTime;
+    lastClockSyncRef.current = performance.now();
+
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       fetch(`${API}/api/decklink/seek`, {
         method: 'POST',
@@ -4109,6 +4131,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     video.currentTime = newTime;
     setCurrentTime(newTime);
 
+    masterClockStartPerfRef.current = performance.now();
+    masterClockStartMediaRef.current = newTime;
+    lastClockSyncRef.current = performance.now();
+
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       fetch(`${API}/api/decklink/pause`, {
         method: 'POST',
@@ -4137,8 +4163,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
     const currentPos = (typeof startPos === 'number') ? startPos : video.currentTime;
 
-    // Set video position first
+    // Set video position and master playback clock
     video.currentTime = currentPos;
+    video.playbackRate = 1.0;
+    masterClockStartPerfRef.current = performance.now();
+    masterClockStartMediaRef.current = currentPos;
+    lastClockSyncRef.current = performance.now();
 
     // Launch HTML5 video playback concurrently with DeckLink stream restart
     video.play().then(() => {
