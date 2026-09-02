@@ -189,22 +189,82 @@ function getBestDeckLinkMode(fps) {
 function parseCubeFile(text) {
   const lines = text.split(/\r?\n/);
   let size = 0;
+  let is1D = false;
   const rawData = [];
-  for (let line of lines) {
-    line = line.trim();
-    if (!line || line.startsWith('#') || line.startsWith('TITLE') || line.startsWith('DOMAIN')) continue;
-    if (line.startsWith('LUT_3D_SIZE')) {
+  
+  for (let rawLine of lines) {
+    // Strip comments and extra whitespace
+    const commentIdx = rawLine.indexOf('#');
+    let line = (commentIdx !== -1 ? rawLine.substring(0, commentIdx) : rawLine).trim();
+    if (!line) continue;
+    
+    const upper = line.toUpperCase();
+    if (upper.startsWith('TITLE') || upper.startsWith('DOMAIN_') || upper.startsWith('LUT_1D_INPUT_RANGE') || upper.startsWith('LUT_3D_INPUT_RANGE')) {
+      continue;
+    }
+    
+    if (upper.startsWith('LUT_3D_SIZE')) {
       const parts = line.split(/\s+/);
       size = parseInt(parts[1], 10);
       continue;
     }
+    
+    if (upper.startsWith('LUT_1D_SIZE')) {
+      is1D = true;
+      const parts = line.split(/\s+/);
+      size = parseInt(parts[1], 10);
+      continue;
+    }
+    
     const parts = line.split(/\s+/).map(Number);
-    if (parts.length >= 3 && !parts.some(isNaN)) {
+    if (parts.length >= 3 && !parts.slice(0, 3).some(isNaN)) {
       rawData.push(parts[0], parts[1], parts[2]);
+    } else if (is1D && parts.length === 1 && !isNaN(parts[0])) {
+      // 1D monochrome entry (R=G=B)
+      rawData.push(parts[0], parts[0], parts[0]);
     }
   }
+
+  if (is1D && size > 1 && rawData.length >= size * 3) {
+    // Expand 1D LUT (e.g. 1024 points) into a standard 33x33x33 3D LUT for WebGL interpolation
+    const lut3DSize = 33;
+    const width = lut3DSize * lut3DSize;
+    const height = lut3DSize;
+    const textureData = new Uint8Array(width * height * 4);
+    
+    const sample1D = (val, ch) => {
+      const pos = Math.max(0, Math.min(size - 1, val * (size - 1)));
+      const i0 = Math.floor(pos);
+      const i1 = Math.min(size - 1, i0 + 1);
+      const f = pos - i0;
+      const v0 = rawData[i0 * 3 + ch];
+      const v1 = rawData[i1 * 3 + ch];
+      return v0 + f * (v1 - v0);
+    };
+
+    for (let b = 0; b < lut3DSize; b++) {
+      for (let g = 0; g < lut3DSize; g++) {
+        for (let r = 0; r < lut3DSize; r++) {
+          const x = b * lut3DSize + r;
+          const y = g;
+          const outIdx = (y * width + x) * 4;
+          
+          const inR = r / (lut3DSize - 1);
+          const inG = g / (lut3DSize - 1);
+          const inB = b / (lut3DSize - 1);
+          
+          textureData[outIdx + 0] = Math.max(0, Math.min(255, Math.round(sample1D(inR, 0) * 255)));
+          textureData[outIdx + 1] = Math.max(0, Math.min(255, Math.round(sample1D(inG, 1) * 255)));
+          textureData[outIdx + 2] = Math.max(0, Math.min(255, Math.round(sample1D(inB, 2) * 255)));
+          textureData[outIdx + 3] = 255;
+        }
+      }
+    }
+    return { size: lut3DSize, width, height, textureData };
+  }
+
   if (!size || size < 2 || rawData.length < size * size * size * 3) {
-    throw new Error('Invalid 3D LUT format. File must contain LUT_3D_SIZE and 3D data points.');
+    throw new Error('Format file .cube tidak valid (membutuhkan LUT_3D_SIZE dan data point RGB).');
   }
 
   const width = size * size;
