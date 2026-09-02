@@ -3743,6 +3743,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
               gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
               if (renderWebGLRef.current) renderWebGLRef.current(true);
+              if (deckLinkActive) {
+                pushFrameToDeckLink(true);
+              }
             } catch (err) {}
           }
         }
@@ -3777,9 +3780,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             }
 
             if (deckLinkActive) {
-              if (deckLinkModeRef.current !== 'ffmpeg_native' || shuttleSpeedRef.current > 1) {
-                pushVideoFrameToDeckLink();
-              }
+              pushVideoFrameToDeckLink();
             }
 
             // ─── Mark In/Out Playback Boundary Check ───

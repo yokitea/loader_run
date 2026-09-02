@@ -225,42 +225,7 @@ static bool WriteAll(int fd, const uint8_t* data, size_t total) {
     return true;
 }
 
-static int g_decklink_sock_fd = -1;
-static const char* g_decklink_sock_path = "/tmp/loaderflow_decklink.sock";
-
-static void EnsureDeckLinkSocket() {
-    if (g_decklink_sock_fd >= 0) return;
-    if (access(g_decklink_sock_path, F_OK) != 0) return;
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return;
-    struct sockaddr_un addr;
-    std::memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    std::strncpy(addr.sun_path, g_decklink_sock_path, sizeof(addr.sun_path) - 1);
-    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
-        int sndbuf = 16 * 1024 * 1024;
-        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
-        g_decklink_sock_fd = fd;
-        std::cerr << "[FlowPlayer] Direct C++ IPC connected to DeckLink SDI Engine\n";
-    } else {
-        close(fd);
-    }
-}
-
-static void SendToDeckLinkDirect(const uint8_t* bgra, uint32_t size_bytes) {
-    EnsureDeckLinkSocket();
-    if (g_decklink_sock_fd < 0) return;
-    if (!WriteAll(g_decklink_sock_fd, bgra, size_bytes)) {
-        close(g_decklink_sock_fd);
-        g_decklink_sock_fd = -1;
-    }
-}
-
 static bool SendFrame(const uint8_t* bgra, uint32_t size_bytes) {
-    // 1. Direct bare-metal C++ IPC to DeckLink SDI (0ms latency, zero Python/WebSocket copy)
-    SendToDeckLinkDirect(bgra, size_bytes);
-
-    // 2. Stream to GUI WebGL socket
     EnsureSocket();
     if (g_sock_fd < 0) return false;
     // Header: 4-byte little-endian frame size
@@ -1058,6 +1023,5 @@ int main(int argc, char* argv[]) {
     if (playback_t.joinable()) playback_t.join();
     if (udp_t.joinable()) udp_t.join();
     if (g_sock_fd >= 0) close(g_sock_fd);
-    if (g_decklink_sock_fd >= 0) close(g_decklink_sock_fd);
     return 0;
 }
