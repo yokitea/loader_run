@@ -352,6 +352,7 @@ def main():
         "--add-data", f"ffmpeg{os.pathsep}ffmpeg",
         "--add-data", f"Splash_Screen.png{os.pathsep}.",
         "--add-data", f"LICENSES.txt{os.pathsep}.",
+        "--add-data", f"presets/LoaderFlow_LUTs{os.pathsep}presets/LoaderFlow_LUTs",
     ]
     if is_studio and os.path.exists("native"):
         cmd.extend(["--add-data", f"native{os.pathsep}native"])

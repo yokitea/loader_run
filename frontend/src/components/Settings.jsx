@@ -105,6 +105,19 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
     }
   };
 
+  const handleRestorePresets = async () => {
+    try {
+      setIsLutRefreshing(true);
+      const res = await fetch("http://127.0.0.1:8000/api/luts/restore_factory_presets", { method: "POST" });
+      const data = await res.json();
+      setLutStatus(data);
+    } catch (err) {
+      console.error("Failed to restore factory LUT presets", err);
+    } finally {
+      setTimeout(() => setIsLutRefreshing(false), 500);
+    }
+  };
+
   const triggerFileUpload = async (engineName) => {
     setActiveUploadEngine(engineName);
     setInstalling(engineName);
@@ -330,7 +343,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
                 )) : 'Loading...'}
               </div>
             </div>
-            <div style={{...styles.engineAction, gap: '8px', display: 'flex'}}>
+            <div style={{...styles.engineAction, gap: '8px', display: 'flex', flexWrap: 'wrap'}}>
               <button 
                 style={styles.btnSecondary} 
                 onClick={() => fetchLuts(true)}
@@ -339,6 +352,14 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
               >
                 <span style={{ display: 'inline-block', transform: isLutRefreshing ? 'rotate(360deg)' : 'none', transition: 'transform 0.5s ease', marginRight: '4px' }}>🔄</span>
                 {isLutRefreshing ? 'Rescanning...' : 'Rescan'}
+              </button>
+              <button 
+                style={{...styles.btnSecondary, background: 'rgba(56, 189, 248, 0.12)', border: '1px solid rgba(56, 189, 248, 0.4)', color: '#38bdf8'}} 
+                onClick={handleRestorePresets}
+                disabled={isLutRefreshing}
+                title="Restore or install official mathematical camera IDT presets (ARRI, Sony, BMD, RED, Canon, etc.)"
+              >
+                ⚡ Re-Seed Factory IDTs
               </button>
               <button style={styles.btnSecondary} onClick={handleOpenLutFolder}>
                 📂 Manage LUTs

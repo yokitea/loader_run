@@ -187,6 +187,33 @@ Place any other LUTs here. These won't be auto-detected by camera brand, but can
             except Exception:
                 pass
 
+    # ─── Auto-Seed Factory Preset IDTs on Launch (Safe Non-Overwrite) ───────────
+    import shutil
+    base_presets = None
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        candidate = os.path.join(sys._MEIPASS, "presets", "LoaderFlow_LUTs")
+        if os.path.exists(candidate):
+            base_presets = candidate
+    if not base_presets:
+        candidate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets", "LoaderFlow_LUTs")
+        if os.path.exists(candidate):
+            base_presets = candidate
+
+    if base_presets and os.path.exists(base_presets):
+        for root, _, files in os.walk(base_presets):
+            rel_dir = os.path.relpath(root, base_presets)
+            dest_dir = os.path.join(luts_base, rel_dir) if rel_dir != "." else luts_base
+            os.makedirs(dest_dir, exist_ok=True)
+            for f in files:
+                if f.lower().endswith((".cube", ".dat", ".3dl")) and not f.startswith("._"):
+                    src_file = os.path.join(root, f)
+                    dest_file = os.path.join(dest_dir, f)
+                    if not os.path.exists(dest_file):
+                        try:
+                            shutil.copy2(src_file, dest_file)
+                        except Exception:
+                            pass
+
 
 def check_beta_license():
     try:

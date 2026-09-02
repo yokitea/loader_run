@@ -1228,6 +1228,33 @@ def init_lut_directories():
                 f.write("=" * 50 + "\n")
                 f.write(readme_text + "\n")
 
+    # Auto-seed mathematical factory preset IDTs
+    import shutil
+    base_presets = None
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        candidate = os.path.join(sys._MEIPASS, "presets", "LoaderFlow_LUTs")
+        if os.path.exists(candidate):
+            base_presets = candidate
+    if not base_presets:
+        candidate = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "presets", "LoaderFlow_LUTs")
+        if os.path.exists(candidate):
+            base_presets = candidate
+
+    if base_presets and os.path.exists(base_presets):
+        for root, _, files in os.walk(base_presets):
+            rel_dir = os.path.relpath(root, base_presets)
+            dest_dir = os.path.join(base_dir, rel_dir) if rel_dir != "." else base_dir
+            os.makedirs(dest_dir, exist_ok=True)
+            for f in files:
+                if f.lower().endswith((".cube", ".dat", ".3dl")) and not f.startswith("._"):
+                    src_file = os.path.join(root, f)
+                    dest_file = os.path.join(dest_dir, f)
+                    if not os.path.exists(dest_file):
+                        try:
+                            shutil.copy2(src_file, dest_file)
+                        except Exception:
+                            pass
+
 init_lut_directories()
 
 def find_auto_cst_lut(camera_brand: str, log_profile: str = "") -> Optional[str]:
@@ -5938,7 +5965,7 @@ def get_lut_status():
         init_lut_directories()
     
     status = {}
-    for brand in ["ARRI", "BLACKMAGIC", "RED", "SONY", "Custom"]:
+    for brand in ["ARRI", "SONY", "BLACKMAGIC", "RED", "Canon", "Panasonic", "FUJIFILM", "Nikon", "Custom"]:
         brand_dir = os.path.join(base_dir, brand)
         if os.path.exists(brand_dir):
             allowed_exts = (".cube", ".dat", ".3dl")
@@ -5948,6 +5975,54 @@ def get_lut_status():
             status[brand] = 0
             
     return {"status": "ok", "counts": status, "path": base_dir}
+
+@app.post("/api/luts/restore_factory_presets")
+def restore_factory_presets():
+    init_lut_directories()
+    return get_lut_status()
+
+@app.get("/api/luts/official_portals")
+def get_official_lut_portals():
+    return {
+        "portals": [
+            {
+                "brand": "Sony",
+                "title": "Sony Pro Official S-Log3 LUTs",
+                "url": "https://pro.sony/en_GB/products/luts",
+                "desc": "Official LC-709, LC-709TypeA, and Cine+709 3D LUTs for FX3, FX6, FX9, VENICE."
+            },
+            {
+                "brand": "ARRI",
+                "title": "ARRI Official Look Library & LUT Generator",
+                "url": "https://www.arri.com/en/learn-help/learn-help-camera-system/tools/lut-generator",
+                "desc": "Official ARRI LogC3 and LogC4 transforms for ALEXA 35, ALEXA Mini, and AMIRA."
+            },
+            {
+                "brand": "RED",
+                "title": "RED Digital Cinema LUT Downloads",
+                "url": "https://www.red.com/download/red-lut-kit",
+                "desc": "Official RED IPP2 SDR/HDR Core 3D LUT packages."
+            },
+            {
+                "brand": "Blackmagic Design",
+                "title": "Blackmagic Design Support & LUTs",
+                "url": "https://www.blackmagicdesign.com/support",
+                "desc": "Official Generation 5 Film to Video and Extended Video LUT packages."
+            },
+            {
+                "brand": "Panasonic",
+                "title": "Panasonic LUMIX V-Log LUT Library",
+                "url": "https://pro-av.panasonic.net/en/products/varicam_lut/",
+                "desc": "Official VariCam & LUMIX V-Log to V-709 3D LUTs."
+            },
+            {
+                "brand": "Canon",
+                "title": "Canon Cinema EOS LUT Library",
+                "url": "https://www.usa.canon.com/support/p/cinema-eos-c300-mark-iii",
+                "desc": "Official Canon C-Log2 and C-Log3 3D LUT transforms."
+            }
+        ]
+    }
 
 @app.post("/api/luts/open_folder")
 def open_lut_folder():
