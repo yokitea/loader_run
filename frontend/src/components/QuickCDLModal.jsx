@@ -704,8 +704,8 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       let source = renderSource || fallbackSource;
       const isVideoPlaying = source && source.tagName === 'VIDEO' && !source.paused && !source.ended;
       
-      // Throttle scopes calculation during active playback to ~10fps (100ms) to conserve 100% GPU bandwidth for smooth 60fps video
-      if (!isVideoPlaying || now - lastDrawTime >= 100) {
+      // Throttle scopes calculation during active playback to ~30fps (33ms) for responsive, buttery smooth scopes
+      if (!isVideoPlaying || now - lastDrawTime >= 33) {
         lastDrawTime = now;
         draw();
       }
@@ -724,8 +724,9 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
 
     let sampleCanvas = sampleCanvasRef.current;
     const isPlayingVideo = source && source.tagName === 'VIDEO' && !source.paused;
-    const sW = isPlayingVideo ? 48 : 160;
-    const sH = isPlayingVideo ? 27 : 90;
+    // Half-Resolution during active Playback (160x90), Full-Resolution during Still / Pause / Scrubbing (320x180)
+    const sW = isPlayingVideo ? 160 : 320;
+    const sH = isPlayingVideo ? 90 : 180;
 
     if (!sampleCanvas) {
       sampleCanvas = document.createElement('canvas');
