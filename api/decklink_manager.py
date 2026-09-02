@@ -474,7 +474,7 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     is_image = video_path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff', '.bmp'))
 
     # Fast frame-accurate input seek for both single frame and stream playback (video only)
-    if not is_image and req.start_time and req.start_time > 0:
+    if not is_image and req.start_time is not None and req.start_time >= 0:
         cmd += ["-ss", f"{req.start_time:.3f}", "-accurate_seek"]
 
     # Hardware acceleration per platform (videos only, not for still images)
@@ -702,7 +702,7 @@ def _send_single_frame_to_engine(seek_time: float):
 
     ffmpeg_cmd = _build_ffmpeg_cmd(source_media, state.active_mode or "1080p25", req, single_frame=True)
     try:
-        subprocess.run(ffmpeg_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0)
+        subprocess.run(ffmpeg_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0)
         logger.info(f"[DeckLink] Single frame rendered from '{os.path.basename(source_media)}' at t={seek_time:.3f}s (mode={state.view_mode}, split={state.split_mode}, pos={state.split_pos}%)")
     except Exception as e:
         logger.error(f"[DeckLink] Failed to render single frame: {e}")
