@@ -488,6 +488,9 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
   const scopesSocketRef  = useRef(null);
   const lastScopeBroadcastRef = useRef(0);
   const drawRef = useRef(null);
+  const gradedRRef = useRef(null);
+  const gradedGRef = useRef(null);
+  const gradedBRef = useRef(null);
 
   useEffect(() => {
     isExtMonitorOpenRef.current = isExtMonitorOpen;
@@ -624,11 +627,18 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     let animId = null;
     let isDisposed = false;
 
+    let lastDrawTime = 0;
     const renderLoop = () => {
       if (isDisposed) return;
-      draw();
+      const now = performance.now();
       let source = renderSource || fallbackSource;
       const isVideoPlaying = source && source.tagName === 'VIDEO' && !source.paused && !source.ended;
+      
+      // Throttle scopes calculation during playback to ~25fps (40ms) to conserve CPU for smooth 60fps video
+      if (!isVideoPlaying || now - lastDrawTime >= 40) {
+        lastDrawTime = now;
+        draw();
+      }
       if (isLiveMode || isVideoPlaying || isPlaying) {
         animId = requestAnimationFrame(renderLoop);
       }
@@ -676,9 +686,14 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     const w = sW;
     const h = sH;
     const len = w * h;
-    const gradedR = new Float32Array(len);
-    const gradedG = new Float32Array(len);
-    const gradedB = new Float32Array(len);
+    if (!gradedRRef.current || gradedRRef.current.length !== len) {
+      gradedRRef.current = new Float32Array(len);
+      gradedGRef.current = new Float32Array(len);
+      gradedBRef.current = new Float32Array(len);
+    }
+    const gradedR = gradedRRef.current;
+    const gradedG = gradedGRef.current;
+    const gradedB = gradedBRef.current;
 
     const expMult = Math.pow(2.0, exposure);
 
@@ -3470,38 +3485,40 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [deckLinkActive]);
 
   // ─── Render WebGL Frame (Instant 60fps GPU Shader) ───
-  const renderWebGL = useCallback(() => {
+  const renderWebGL = useCallback((skipTextureUpload = false) => {
     const gl = glContextRef.current;
     const program = glProgramRef.current;
     if (!gl || !program) return;
 
-    // Sample from live video if ready, or test chart pattern fallback
-    const video = videoRef.current;
-    const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
+    if (!skipTextureUpload) {
+      // Sample from live video if ready, or test chart pattern fallback
+      const video = videoRef.current;
+      const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
 
-    if (isVideoReady && glTextureRef.current) {
-      try {
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-      } catch (err) {}
-    } else if (isLiveMode && glTextureRef.current) {
-      try {
-        if (!testChartCanvasRef.current && typeof document !== 'undefined') {
-          const c = document.createElement('canvas');
-          c.width = 1920;
-          c.height = 1080;
-          testChartCanvasRef.current = c;
-        }
-        const tcCanvas = testChartCanvasRef.current;
-        if (tcCanvas) {
-          const ctx = tcCanvas.getContext('2d');
-          drawCinemaTestPattern(ctx, 1920, 1080, { cam: slateCam, scene: slateScene, shot: slateShot, take: slateTake });
+      if (isVideoReady && glTextureRef.current) {
+        try {
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
-        }
-      } catch (err) {}
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+        } catch (err) {}
+      } else if (isLiveMode && glTextureRef.current) {
+        try {
+          if (!testChartCanvasRef.current && typeof document !== 'undefined') {
+            const c = document.createElement('canvas');
+            c.width = 1920;
+            c.height = 1080;
+            testChartCanvasRef.current = c;
+          }
+          const tcCanvas = testChartCanvasRef.current;
+          if (tcCanvas) {
+            const ctx = tcCanvas.getContext('2d');
+            drawCinemaTestPattern(ctx, 1920, 1080, { cam: slateCam, scene: slateScene, shot: slateShot, take: slateTake });
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
+          }
+        } catch (err) {}
+      }
     }
 
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
@@ -3752,10 +3769,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-            if (renderWebGLRef.current) renderWebGLRef.current();
+            if (renderWebGLRef.current) renderWebGLRef.current(true);
 
             const now = performance.now();
-            if (!isLiveMode && now - lastTimecodeUpdate > 66) {
+            if (!isLiveMode && now - lastTimecodeUpdate > 90) {
               lastTimecodeUpdate = now;
               setCurrentTime(video.currentTime);
             }
