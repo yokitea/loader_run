@@ -1531,7 +1531,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<bool> isLooping{false};
     std::atomic<bool> shouldSeek{false};
     std::atomic<double> targetSeekTime{0.0};
-    std::atomic<double> syncOffsetFrames{4.0}; // Default 4 frames delay to calibrate with WebKit/OS presentation latency
+    std::atomic<double> syncOffsetFrames{1.0}; // Default 1 frame delay — tight realtime pacing. Tunable via "sync_offset_frames" UDP field (0–8 frames)
     std::atomic<bool> hasDecoderVideo{false};
     std::string activeVideoPath = initialVideoPath;
 
@@ -1658,9 +1658,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         targetSeekTime.store(seekT, std::memory_order_release);
                         shouldSeek.store(true, std::memory_order_release);
                     }
-                    if (jsonStr.find("\"sync_offset_frames\"") != std::string::npos) {
-                        syncOffsetFrames.store(extract_double("sync_offset_frames", 4.0), std::memory_order_release);
-                    }
                     isPlaying.store(true, std::memory_order_release);
                     playbackCv.notify_all();
                     queueCv.notify_all();
@@ -1681,6 +1678,15 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     shouldSeek.store(true, std::memory_order_release);
                     playbackCv.notify_all();
                     queueCv.notify_all();
+                }
+
+                // 2b. Hot-Reload sync offset — always, regardless of action (enables live slider control)
+                if (jsonStr.find("\"sync_offset_frames\"") != std::string::npos) {
+                    double newOffset = extract_double("sync_offset_frames", 1.0);
+                    // Clamp to safe range 0–16 frames
+                    if (newOffset < 0.0) newOffset = 0.0;
+                    if (newOffset > 16.0) newOffset = 16.0;
+                    syncOffsetFrames.store(newOffset, std::memory_order_release);
                 }
 
                 // 3. Color Grading & Look Updates

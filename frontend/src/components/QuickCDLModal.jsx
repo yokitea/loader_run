@@ -2617,6 +2617,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [selectedDeckLinkIndex, setSelectedDeckLinkIndex] = useState(0);
   const [selectedDeckLinkMode, setSelectedDeckLinkMode] = useState('1080p25');
   const [deckLinkLoading, setDeckLinkLoading] = useState(false);
+  const [sdiSyncOffset, setSdiSyncOffset] = useState(() => {
+    try {
+      const saved = localStorage.getItem('loaderflow_sdi_sync_offset');
+      return saved !== null ? parseFloat(saved) : 1.0;
+    } catch (_) { return 1.0; }
+  });
   const deckLinkWsRef = useRef(null);
   const deckLinkBufferRef = useRef(null);
   const deckLinkPboBuf0Ref = useRef(null);
@@ -4097,6 +4103,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           lut_mix: customLutMix,
           curves: curves,
           bgra_native: true,
+          sync_offset_frames: sdiSyncOffset,
         };
 
         const res = await fetch(`${API}/api/decklink/start`, {
@@ -4345,6 +4352,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       curves: curves,
       still_path: hasVideo ? null : activeStill,
       video_path: videoPath,
+      sync_offset_frames: sdiSyncOffset,
     };
 
     const now = performance.now();
@@ -4369,7 +4377,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (deckLinkSyncPendingTimerRef.current) clearTimeout(deckLinkSyncPendingTimerRef.current);
       deckLinkSyncPendingTimerRef.current = setTimeout(doSync, 33 - elapsed);
     }
-  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath, clipFps]);
+  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath, clipFps, sdiSyncOffset]);
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
   const seekTo = useCallback((seconds) => {
@@ -5562,6 +5570,49 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   <option value="720p60">720p 60</option>
                 </optgroup>
               </select>
+
+              {/* SDI Frame Sync Calibration Slider */}
+              <div style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '3px',
+                padding: '0 5px',
+                height: '22px',
+                background: '#14171d',
+                borderRadius: '3px',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
+                boxSizing: 'border-box'
+              }} title="SDI Frame Sync Calibration (0 to 6 frames offset to synchronize computer display and SDI broadcast monitor)">
+                <span style={{ fontSize: '0.6rem', fontWeight: 700, color: '#64748b' }}>SYNC</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="6"
+                  step="0.5"
+                  value={sdiSyncOffset}
+                  onChange={(e) => {
+                    const val = parseFloat(e.target.value);
+                    setSdiSyncOffset(val);
+                    try { localStorage.setItem('loaderflow_sdi_sync_offset', String(val)); } catch (_) {}
+                    if (deckLinkActive) {
+                      fetch(`${API}/api/decklink/update_grade`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ sync_offset_frames: val })
+                      }).catch(() => {});
+                    }
+                  }}
+                  style={{
+                    width: '38px',
+                    height: '4px',
+                    cursor: 'pointer',
+                    accentColor: '#38bdf8'
+                  }}
+                />
+                <span style={{ minWidth: '16px', textAlign: 'right', fontWeight: 700, color: '#38bdf8', fontSize: '0.62rem' }}>
+                  {sdiSyncOffset}f
+                </span>
+              </div>
 
               <button
                 onClick={handleToggleDeckLink}
