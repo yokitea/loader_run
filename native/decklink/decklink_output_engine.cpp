@@ -1427,10 +1427,20 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             // Parallel Multithreaded In-Memory Color Pipeline (SIMD-speed)
             RenderFrameParallel(rawReadBuf.data(), frameDataPtrs[writeSlot], activeParams);
 
-            // Push rendered frame to DeckLink ready queue
+            // Push rendered frame to DeckLink ready queue (Strict 2-Frame Bound for Zero Latency Drift)
             {
                 std::lock_guard<std::mutex> lock(queueMutex);
+                int held = displayedIndex.load(std::memory_order_relaxed);
+                // If queue has more than 1 frame queued, drop the oldest stale unrendered frame
+                while (readyQueue.size() >= 2) {
+                    int staleSlot = readyQueue.front();
+                    readyQueue.pop();
+                    if (staleSlot >= 0 && staleSlot != held && inFlight[staleSlot] == 0) {
+                        freeSlots.push(staleSlot);
+                    }
+                }
                 readyQueue.push(writeSlot);
+                queueCv.notify_all();
             }
         }
         isStreamIngesting.store(false, std::memory_order_release);

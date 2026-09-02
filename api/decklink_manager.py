@@ -476,6 +476,10 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
 
     is_image = video_path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff', '.bmp'))
 
+    # Real-time pacing flag (-re) during continuous stream playback so FFmpeg produces frames at exact target FPS
+    if not single_frame and not is_image:
+        cmd += ["-re"]
+
     # Fast frame-accurate input seek for both single frame and stream playback (video only)
     if not is_image and req.start_time is not None and req.start_time >= 0:
         cmd += ["-ss", f"{req.start_time:.3f}", "-accurate_seek"]
