@@ -780,8 +780,6 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
     const int stride_b = lut_size * lut_size * 3;
 
     bool has_hl_sh = (params.shadows != 0.0f || params.highlights != 0.0f);
-    float shadow_gain = params.shadows * 0.2f;
-    float highlight_gain = params.highlights * 0.2f;
 
     bool is_log = (params.view_mode == "log");
     bool is_bypass = params.bypass;
@@ -831,16 +829,24 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                 g = luts.g[g_raw];
                 b = luts.b[b_raw];
 
-                // 3. Highlights & Shadows Recovery
+                // 3. Highlights Rolloff & Shadows Lift / Recovery
                 if (has_hl_sh) {
                     float avgLuma = (r + g + b) * 0.33333333f;
-                    if (params.shadows != 0.0f && avgLuma < 0.4f) {
-                        float sMask = (1.0f - avgLuma * 2.5f) * shadow_gain;
-                        r += sMask; g += sMask; b += sMask;
+                    if (params.shadows != 0.0f) {
+                        float sToe = std::max(0.0f, std::min(1.0f, 1.0f - avgLuma * 1.6f));
+                        float sCurve = sToe * sToe * (3.0f - 2.0f * sToe);
+                        float sAdj = params.shadows * 0.45f * sCurve;
+                        r += sAdj * (1.0f - r * 0.4f);
+                        g += sAdj * (1.0f - g * 0.4f);
+                        b += sAdj * (1.0f - b * 0.4f);
                     }
-                    if (params.highlights != 0.0f && avgLuma > 0.6f) {
-                        float hMask = (avgLuma - 0.6f) * 2.5f * highlight_gain;
-                        r += hMask; g += hMask; b += hMask;
+                    if (params.highlights != 0.0f) {
+                        float hShoulder = std::max(0.0f, std::min(1.0f, (avgLuma - 0.35f) * 1.54f));
+                        float hCurve = hShoulder * hShoulder * (3.0f - 2.0f * hShoulder);
+                        float hAdj = params.highlights * 0.45f * hCurve;
+                        r -= hAdj * r;
+                        g -= hAdj * g;
+                        b -= hAdj * b;
                     }
                     r = std::max(0.0f, std::min(1.0f, r));
                     g = std::max(0.0f, std::min(1.0f, g));
@@ -1476,6 +1482,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<bool> isLooping{false};
     std::atomic<bool> shouldSeek{false};
     std::atomic<double> targetSeekTime{0.0};
+    std::atomic<double> syncOffsetFrames{4.0}; // Default 4 frames delay to calibrate with WebKit/OS presentation latency
     std::atomic<bool> hasDecoderVideo{false};
     std::string activeVideoPath = initialVideoPath;
 
@@ -1601,6 +1608,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     if (seekT >= 0.0) {
                         targetSeekTime.store(seekT, std::memory_order_release);
                         shouldSeek.store(true, std::memory_order_release);
+                    }
+                    if (jsonStr.find("\"sync_offset_frames\"") != std::string::npos) {
+                        syncOffsetFrames.store(extract_double("sync_offset_frames", 4.0), std::memory_order_release);
                     }
                     isPlaying.store(true, std::memory_order_release);
                     playbackCv.notify_all();
@@ -1780,7 +1790,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     ptsElapsed = (double)framesPlayed * frameDur;
                 }
 
-                auto targetWallClock = playStartTime + std::chrono::duration<double>(ptsElapsed);
+                // Synchronize DeckLink hardware presentation with WebKit/macOS WindowServer display latency (default 4 frames)
+                double syncOffsetSec = syncOffsetFrames.load(std::memory_order_relaxed) * frameDur;
+                auto targetWallClock = playStartTime + std::chrono::duration<double>(ptsElapsed + syncOffsetSec);
                 auto now = clock::now();
 
                 if (targetWallClock > now) {

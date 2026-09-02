@@ -467,17 +467,20 @@ void main() {
         if (u_power.b != 1.0 && cdl.b > 0.0) cdl.b = pow(cdl.b, u_power.b);
         cdl = clamp(cdl, 0.0, 1.0);
 
-        // 6. Highlights & Shadows Recovery
-        float avgLuma = (cdl.r + cdl.g + cdl.b) / 3.0;
+        // 6. Highlights Rolloff & Shadows Lift / Recovery
+        float avgLuma = (cdl.r + cdl.g + cdl.b) * 0.33333333;
         if (u_shadows != 0.0) {
-            float sMask = max(0.0, 1.0 - (avgLuma / 0.4));
-            cdl += u_shadows * 0.2 * sMask;
+            float sToe = clamp(1.0 - avgLuma * 1.6, 0.0, 1.0);
+            float sCurve = sToe * sToe * (3.0 - 2.0 * sToe);
+            cdl += u_shadows * 0.45 * sCurve * (1.0 - cdl * 0.4);
+            cdl = max(vec3(0.0), cdl);
         }
         if (u_highlights != 0.0) {
-            float hMask = max(0.0, (avgLuma - 0.6) / 0.4);
-            cdl += u_highlights * 0.2 * hMask;
+            float hShoulder = clamp((avgLuma - 0.35) * 1.54, 0.0, 1.0);
+            float hCurve = hShoulder * hShoulder * (3.0 - 2.0 * hShoulder);
+            cdl -= u_highlights * 0.45 * hCurve * cdl;
+            cdl = clamp(cdl, 0.0, 1.0);
         }
-        cdl = clamp(cdl, 0.0, 1.0);
 
         // 7. Saturation (Rec.709 luma weighted)
         if (u_saturation != 1.0) {
@@ -817,16 +820,20 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
 
         const avgLuma = (r + g + b) / 3.0;
         if (shadows !== 0) {
-          const sMask = Math.max(0, 1.0 - (avgLuma / 0.4));
-          r += shadows * 0.2 * sMask;
-          g += shadows * 0.2 * sMask;
-          b += shadows * 0.2 * sMask;
+          const sToe = Math.max(0, Math.min(1, 1.0 - avgLuma * 1.6));
+          const sCurve = sToe * sToe * (3.0 - 2.0 * sToe);
+          const sAdj = shadows * 0.45 * sCurve;
+          r += sAdj * (1.0 - r * 0.4);
+          g += sAdj * (1.0 - g * 0.4);
+          b += sAdj * (1.0 - b * 0.4);
         }
         if (highlights !== 0) {
-          const hMask = Math.max(0, (avgLuma - 0.6) / 0.4);
-          r += highlights * 0.2 * hMask;
-          g += highlights * 0.2 * hMask;
-          b += highlights * 0.2 * hMask;
+          const hShoulder = Math.max(0, Math.min(1, (avgLuma - 0.35) * 1.54));
+          const hCurve = hShoulder * hShoulder * (3.0 - 2.0 * hShoulder);
+          const hAdj = highlights * 0.45 * hCurve;
+          r -= hAdj * r;
+          g -= hAdj * g;
+          b -= hAdj * b;
         }
 
         r = Math.max(0, Math.min(1, r));
