@@ -66,7 +66,7 @@ extern "C" {
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
-#define FLOW_CACHE_SLOTS     64         // Circular frame cache slots (64 × 8.29MB = ~530MB)
+#define FLOW_CACHE_SLOTS     96         // Circular frame cache slots (96 × 8.29MB = ~800MB RAM)
 #define FLOW_UDP_PORT        9098       // UDP IPC command receiver
 #define FLOW_SOCK_PATH       "/tmp/loaderflow_flow.sock"
 #define FLOW_SENTINEL        0xFFFFFFFF // Metadata frame sentinel
