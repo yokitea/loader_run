@@ -4167,46 +4167,66 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     video.currentTime = currentPos;
     video.playbackRate = 1.0;
 
-    // Launch HTML5 video playback concurrently with DeckLink stream restart
+    const startDeckLinkPlayback = (exactPos) => {
+      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+        fetch(`${API}/api/decklink/play`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            time: (typeof exactPos === 'number') ? exactPos : currentPos,
+            video_path: videoPath,
+            still_path: null,
+            loop: isLooping,
+            view_mode: viewMode,
+            bypass: bypass,
+            zebra_mode: zebraMode,
+            log_format: logFormat,
+            exposure: exposure,
+            contrast: contrast,
+            pivot: pivot,
+            temperature: temperature,
+            tint: tint,
+            highlights: highlights,
+            shadows: shadows,
+            cdl_slope: slope,
+            cdl_offset: offset,
+            cdl_power: power,
+            cdl_saturation: saturation,
+            lut_path: absLut,
+            lut_mix: customLutMix,
+            curves: curves,
+          })
+        }).catch((err) => {
+          console.warn('[DeckLink] Play request error:', err);
+        });
+      }
+    };
+
+    let playbackStarted = false;
+    const handlePlaying = () => {
+      if (playbackStarted) return;
+      playbackStarted = true;
+      video.removeEventListener('playing', handlePlaying);
+      startDeckLinkPlayback(video.currentTime);
+    };
+
+    video.addEventListener('playing', handlePlaying, { once: true });
+
+    // Safety fallback timer if playing event was already dispatched
+    setTimeout(() => {
+      if (!playbackStarted && !video.paused) {
+        handlePlaying();
+      }
+    }, 120);
+
+    // Launch HTML5 video playback
     video.play().then(() => {
       setIsPlaying(true);
     }).catch((e) => {
+      video.removeEventListener('playing', handlePlaying);
       setPlaybackToast(`⚠️ Video play error: ${e.message}`);
       setTimeout(() => setPlaybackToast(null), 3000);
     });
-
-    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      fetch(`${API}/api/decklink/play`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          time: currentPos,
-          video_path: videoPath,
-          still_path: null,
-          loop: isLooping,
-          view_mode: viewMode,
-          bypass: bypass,
-          zebra_mode: zebraMode,
-          log_format: logFormat,
-          exposure: exposure,
-          contrast: contrast,
-          pivot: pivot,
-          temperature: temperature,
-          tint: tint,
-          highlights: highlights,
-          shadows: shadows,
-          cdl_slope: slope,
-          cdl_offset: offset,
-          cdl_power: power,
-          cdl_saturation: saturation,
-          lut_path: absLut,
-          lut_mix: customLutMix,
-          curves: curves,
-        })
-      }).catch((err) => {
-        console.warn('[DeckLink] Play request error:', err);
-      });
-    }
   }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, isLooping]);
 
   useEffect(() => {
