@@ -395,16 +395,18 @@
         document.getElementById('clip-info').innerText = `${data.clipName} — ${data.resolution || 'ProRes'} (${data.timecode || '00:00:00:00'})`;
       }
 
-      // Signal Origin Badge Update
+      // Signal Origin & Resolution Badge Update
       const sourceBadge = document.getElementById('source-badge');
       if (sourceBadge) {
+        const isHalf = (data.isHalfRes === true || data.width <= 160);
+        const resTag = isHalf ? '<span style="opacity:0.75; margin-left:4px; font-size:9px; background:rgba(0,0,0,0.3); padding:1px 4px; border-radius:2px;">HALF RES</span>' : '<span style="opacity:0.75; margin-left:4px; font-size:9px; background:rgba(0,0,0,0.3); padding:1px 4px; border-radius:2px;">FULL RES</span>';
         if (data.source === 'SDI_HARDWARE' || data.isDeckLink) {
-          sourceBadge.innerHTML = '🟢 SDI BROADCAST (10-BIT)';
+          sourceBadge.innerHTML = '🟢 SDI BROADCAST (10-BIT)' + resTag;
           sourceBadge.style.color = '#22c55e';
           sourceBadge.style.background = 'rgba(34, 197, 94, 0.15)';
           sourceBadge.style.borderColor = 'rgba(34, 197, 94, 0.3)';
         } else {
-          sourceBadge.innerHTML = '🔵 GPU WEBGL (POST-GRADE)';
+          sourceBadge.innerHTML = '🔵 GPU WEBGL' + resTag;
           sourceBadge.style.color = '#38bdf8';
           sourceBadge.style.background = 'rgba(56, 189, 248, 0.15)';
           sourceBadge.style.borderColor = 'rgba(56, 189, 248, 0.3)';

@@ -540,7 +540,7 @@ void main() {
 `;
 
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade / Histogram) ───
-function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying }) {
+function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement }) {
   const [scopeMode, setScopeMode] = useState('waveform');
   const [scopeZoom, setScopeZoom] = useState(1); // 1 | 2 | 4 (for Vectorscope)
   const [isExpanded, setIsExpanded] = useState(false); // false (140px) | true (260px)
@@ -702,7 +702,12 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       if (isDisposed) return;
       const now = performance.now();
       let source = renderSource || fallbackSource;
-      const isVideoPlaying = source && source.tagName === 'VIDEO' && !source.paused && !source.ended;
+      const isVideoPlaying = Boolean(
+        isPlaying ||
+        isLiveMode ||
+        (videoElement && !videoElement.paused && !videoElement.ended) ||
+        (source && source.tagName === 'VIDEO' && !source.paused && !source.ended)
+      );
       
       // Throttle scopes calculation during active playback to ~30fps (33ms) for responsive, buttery smooth scopes
       if (!isVideoPlaying || now - lastDrawTime >= 33) {
@@ -723,10 +728,15 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       if (!source) return;
 
     let sampleCanvas = sampleCanvasRef.current;
-    const isPlayingVideo = source && source.tagName === 'VIDEO' && !source.paused;
+    const isActivelyPlaying = Boolean(
+      isPlaying ||
+      isLiveMode ||
+      (videoElement && !videoElement.paused && !videoElement.ended) ||
+      (source && source.tagName === 'VIDEO' && !source.paused && !source.ended)
+    );
     // Half-Resolution during active Playback (160x90), Full-Resolution during Still / Pause / Scrubbing (320x180)
-    const sW = isPlayingVideo ? 160 : 320;
-    const sH = isPlayingVideo ? 90 : 180;
+    const sW = isActivelyPlaying ? 160 : 320;
+    const sH = isActivelyPlaying ? 90 : 180;
 
     if (!sampleCanvas) {
       sampleCanvas = document.createElement('canvas');
@@ -849,6 +859,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
             scopesChannelRef.current.postMessage({
               type: 'FRAME_DATA',
               source: 'GPU_WEBGL',
+              isHalfRes: isActivelyPlaying,
               clipName: clip?.name || '',
               timecode: clip?.start_tc || '',
               resolution: clip?.resolution || '',
@@ -877,6 +888,8 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
             }
             scopesSocketRef.current.send(JSON.stringify({
               type: 'FRAME_DATA_COMPACT',
+              source: 'GPU_WEBGL',
+              isHalfRes: isActivelyPlaying,
               clipName: clip?.name || '',
               timecode: clip?.start_tc || '',
               resolution: clip?.resolution || '',
@@ -7097,6 +7110,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           <VideoScopes
             renderSource={canvasRef.current || (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? testChartCanvasRef.current : loadedImageElement))}
             fallbackSource={canvasRef.current || (isLiveMode ? testChartCanvasRef.current : loadedImageElement)}
+            videoElement={videoRef.current}
             isLiveMode={isLiveMode}
             exposure={exposure}
             contrast={contrast}
@@ -7112,7 +7126,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             bypass={bypass}
             triggerKey={scopeTrigger}
             clip={clip}
-            isPlaying={isPlaying || isLiveMode}
+            isPlaying={isPlaying || isLiveMode || Boolean(videoRef.current && !videoRef.current.paused)}
           />
 
           {/* ─── SECTION 3: COLORIST / DIT NOTES (Positioned at bottom) ─── */}
