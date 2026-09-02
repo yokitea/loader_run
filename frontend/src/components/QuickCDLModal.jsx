@@ -2801,10 +2801,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // Resolve ref still URL whenever refClip changes
   useEffect(() => {
     if (!refClip) { setRefStillUrl(null); return; }
-    const rawPath = refClip.stills?.lut1 || refClip.lut1_still || refClip.ingest_still_path || null;
-    if (!rawPath) { setRefStillUrl(null); return; }
-    const absPath = rawPath.startsWith('/') ? rawPath : (destDir ? `${destDir}/${rawPath}` : rawPath);
-    setRefStillUrl(`${API}/api/file?path=${encodeURIComponent(absPath)}`);
+    const rawCandidate =
+      refClip.preview_still_paths?.lut1 ||
+      refClip.still_paths?.lut1 ||
+      refClip.preview_still_path ||
+      refClip.still_path ||
+      refClip.proxy_still_path ||
+      refClip.stills?.lut1 ||
+      refClip.lut1_still ||
+      refClip.ingest_still_path ||
+      null;
+    if (!rawCandidate) { setRefStillUrl(null); return; }
+    let s = String(rawCandidate).replace(/\\/g, '/');
+    if (s.includes(':/')) {
+      const parts = s.split(':/');
+      s = '/' + parts[parts.length - 1].replace(/^\/+/, '');
+    }
+    const absPath = s.startsWith('/') ? s : (destDir ? `${destDir}/${s}` : s);
+    setRefStillUrl(`${API}/api/file?path=${encodeURIComponent(absPath)}&dest_dir=${encodeURIComponent(destDir || '')}`);
   }, [refClip, destDir]);
 
   // ─── Absolute path resolution helper ───
@@ -3368,11 +3382,40 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setTimeout(() => setPlaybackToast(null), 3000);
       return;
     }
+
+    const cleanCandidate = (p) => {
+      if (!p) return null;
+      let s = String(p).replace(/\\/g, '/');
+      if (s.includes(':/')) {
+        const parts = s.split(':/');
+        s = '/' + parts[parts.length - 1].replace(/^\/+/, '');
+      }
+      return s;
+    };
+
     // Both source and reference MUST be compared in the same domain (Production Look/LUT1 still):
-    const srcRaw = (clip.stills && (clip.stills.lut1 || clip.stills.lut2)) || clip.lut1_still || clip.proxy_still_path || clip.still_path || stillPath;
+    const srcRaw = cleanCandidate(
+      clip.preview_still_paths?.lut1 ||
+      clip.still_paths?.lut1 ||
+      clip.preview_still_path ||
+      clip.still_path ||
+      (clip.stills && (clip.stills.lut1 || clip.stills.lut2)) ||
+      clip.lut1_still ||
+      clip.proxy_still_path ||
+      stillPath
+    );
     const srcStill = srcRaw ? (srcRaw.startsWith('/') ? srcRaw : `${destDir}/${srcRaw}`) : (stillPath || logStillPath);
 
-    const refRaw = (refClip.stills && (refClip.stills.lut1 || refClip.stills.lut2)) || refClip.lut1_still || refClip.proxy_still_path || refClip.still_path || refClip.ingest_still_path;
+    const refRaw = cleanCandidate(
+      refClip.preview_still_paths?.lut1 ||
+      refClip.still_paths?.lut1 ||
+      refClip.preview_still_path ||
+      refClip.still_path ||
+      (refClip.stills && (refClip.stills.lut1 || refClip.stills.lut2)) ||
+      refClip.lut1_still ||
+      refClip.proxy_still_path ||
+      refClip.ingest_still_path
+    );
     const refStill = refRaw ? (refRaw.startsWith('/') ? refRaw : `${destDir}/${refRaw}`) : null;
 
     if (!srcStill || !refStill) {
@@ -3390,7 +3433,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         body: JSON.stringify({
           source_still: srcStill,
           reference_still: refStill,
-          log_format: logFormat || 'arri_logc3'
+          log_format: logFormat || 'arri_logc3',
+          dest_dir: destDir || null
         })
       });
       const d = await res.json();

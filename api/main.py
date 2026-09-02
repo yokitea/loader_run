@@ -692,6 +692,7 @@ class MatchShotRequest(BaseModel):
     source_still: str       # Path to current clip's still (source to be adjusted)
     reference_still: str    # Path to reference clip's still (target look)
     log_format: Optional[str] = "arri_logc3"
+    dest_dir: Optional[str] = None
 
 
 @app.post("/api/color/match_shot")
@@ -706,6 +707,49 @@ async def color_match_shot(body: MatchShotRequest):
     try:
         import numpy as np
         from PIL import Image
+        from cli.exporters import resolve_still
+
+        def clean_media_path(p: str) -> str:
+            if not p: return p
+            norm = p.replace("\\", "/")
+            # Handle drive letter artifacts like /Volumes/.../D:/... or D:/...
+            if ":/" in norm:
+                norm = "/" + norm.split(":/")[-1].lstrip("/")
+            return norm
+
+        def resolve_match_still(p: str, project_dir: Optional[str] = None) -> str:
+            cleaned = clean_media_path(p)
+            if os.path.exists(cleaned):
+                return cleaned
+
+            proj = project_dir
+            if not proj:
+                for marker in ["/stills/", "/ingested_raw/", "/proxies/", "/ingested_audio/"]:
+                    if marker in cleaned:
+                        proj = cleaned.split(marker)[0]
+                        break
+
+            res = resolve_still(cleaned, project_dir=proj)
+            if res and os.path.exists(res):
+                return res
+
+            if proj:
+                direct_cand = os.path.join(proj, cleaned.lstrip("/"))
+                if os.path.exists(direct_cand):
+                    return direct_cand
+                res2 = resolve_still(cleaned, project_dir=proj)
+                if res2 and os.path.exists(res2):
+                    return res2
+
+            return cleaned
+
+        src_path = resolve_match_still(body.source_still, body.dest_dir)
+        ref_path = resolve_match_still(body.reference_still, body.dest_dir)
+
+        if not os.path.exists(src_path):
+            raise HTTPException(status_code=404, detail=f"Source still not found: {body.source_still}")
+        if not os.path.exists(ref_path):
+            raise HTTPException(status_code=404, detail=f"Reference still not found: {body.reference_still}")
 
         def load_image_linear(path: str) -> np.ndarray:
             """Load image, convert to float32 [0,1], gamma-expand to linear."""
@@ -714,8 +758,8 @@ async def color_match_shot(body: MatchShotRequest):
             # sRGB to linear (standard inverse transfer)
             return np.where(arr <= 0.04045, arr / 12.92, ((arr + 0.055) / 1.055) ** 2.4)
 
-        src_lin  = load_image_linear(body.source_still)
-        ref_lin  = load_image_linear(body.reference_still)
+        src_lin  = load_image_linear(src_path)
+        ref_lin  = load_image_linear(ref_path)
 
         EPSILON = 1e-5
 
