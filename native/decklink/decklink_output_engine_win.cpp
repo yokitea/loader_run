@@ -662,7 +662,7 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                     } else if (params.zebra_mode == "gray") {
                         zMin = 0.38f; zMax = 0.44f;
                     }
-                    bool is_masked = (luma >= zMin && luma <= zMax);
+                    bool is_masked = (luma >= zMin && luma <= zMax && luma > 0.02f);
 
                     if (is_masked) {
                         int diag = (x + y) & 15;

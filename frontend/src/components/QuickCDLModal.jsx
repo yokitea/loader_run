@@ -518,8 +518,8 @@ void main() {
         vec3 fc = getFalseColor(ev);
         gl_FragColor = vec4(fc, 1.0);
     } else if (u_viewMode == 3) {
-        // 🦓 Zebra Stripes Overlay (45-degree diagonal pattern)
-        if (luma >= u_zebraMin && luma <= u_zebraMax) {
+        // 🦓 Zebra Stripes Overlay (45-degree diagonal pattern, strictly on active image content)
+        if (luma >= u_zebraMin && luma <= u_zebraMax && luma > 0.02) {
             float stripe = sin((gl_FragCoord.x + gl_FragCoord.y) * 0.45);
             if (stripe > 0.0) {
                 gl_FragColor = vec4(1.0, 1.0, 1.0, 1.0);
@@ -3534,7 +3534,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       viewMode: gl.getUniformLocation(program, 'u_viewMode'),
       logFormat: gl.getUniformLocation(program, 'u_logFormat'),
       bypass: gl.getUniformLocation(program, 'u_bypass'),
-      zebraMode: gl.getUniformLocation(program, 'u_zebraMode'),
+      zebraMin: gl.getUniformLocation(program, 'u_zebraMin'),
+      zebraMax: gl.getUniformLocation(program, 'u_zebraMax'),
       aPos: aPos,
       aTex: aTex
     };
@@ -3805,6 +3806,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       gl.uniform1i(gl.getUniformLocation(program, 'u_viewMode'), modeCode);
       gl.uniform1i(gl.getUniformLocation(program, 'u_logFormat'), LOG_FORMAT_INDEX[logFormat] ?? 3);
       gl.uniform1i(gl.getUniformLocation(program, 'u_bypass'), bypass ? 1 : 0);
+
+      let zMin = 0.95, zMax = 1.05;
+      if (zebraMode === 'skin') {
+        zMin = 0.68; zMax = 0.76;
+      } else if (zebraMode === 'gray') {
+        zMin = 0.38; zMax = 0.44;
+      }
+      gl.uniform1f(gl.getUniformLocation(program, 'u_zebraMin'), zMin);
+      gl.uniform1f(gl.getUniformLocation(program, 'u_zebraMax'), zMax);
     }
 
     gl.activeTexture(gl.TEXTURE0);
