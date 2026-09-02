@@ -3865,11 +3865,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   useEffect(() => {
     if (!deckLinkActive) return;
-    const ws = deckLinkWsRef.current;
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
     const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
-    const video = videoRef.current;
-    const currentTime = video ? video.currentTime : 0;
 
     const payload = {
       view_mode: viewMode,
@@ -3892,18 +3889,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       curves: curves,
       still_path: hasVideo ? null : activeStill,
       video_path: videoPath,
-      time: currentTime,
     };
 
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(payload));
-    } else {
-      fetch(`${API}/api/decklink/update_grade`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      }).catch(() => {});
-    }
+    fetch(`${API}/api/decklink/update_grade`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).catch(() => {});
   }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath]);
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
