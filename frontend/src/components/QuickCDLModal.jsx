@@ -2312,6 +2312,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // ─── Video & Playback Engine (Silverstack-Style Live 60fps Grading) ───
   const [isPlaying, setIsPlaying] = useState(isLiveMode);
   const [currentTime, setCurrentTime] = useState(0);
+  const scrubberInputRef = useRef(null);
+  const timecodeDisplayRef = useRef(null);
+  const uniformLocsRef = useRef(null);
   const [deckLinkMode, setDeckLinkMode] = useState(null);
   const deckLinkModeRef = useRef(null);
   useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
@@ -3434,18 +3437,33 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     uploadCurveTexture(gl, curvesRef.current);
     gl.activeTexture(gl.TEXTURE0);
 
-    if (cachedLutDataRef.current) {
-      uploadLutTexture(gl, cachedLutDataRef.current);
-    }
-
-    // Immediately upload first frame of video if video element is already buffered
-    const vid = videoRef.current;
-    if (vid && vid.readyState >= 2) {
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vid);
-      setTimeout(() => renderWebGL(), 10);
-    }
+    // Cache all uniform locations once on compile (eliminates 1500 driver string lookups/sec at 60fps)
+    uniformLocsRef.current = {
+      image: gl.getUniformLocation(program, 'u_image'),
+      lutTexture: gl.getUniformLocation(program, 'u_lutTexture'),
+      lutSize: gl.getUniformLocation(program, 'u_lutSize'),
+      lutEnabled: gl.getUniformLocation(program, 'u_lutEnabled'),
+      lutMix: gl.getUniformLocation(program, 'u_lutMix'),
+      curveTexture: gl.getUniformLocation(program, 'u_curveTexture'),
+      curveEnabled: gl.getUniformLocation(program, 'u_curveEnabled'),
+      exposure: gl.getUniformLocation(program, 'u_exposure'),
+      contrast: gl.getUniformLocation(program, 'u_contrast'),
+      pivot: gl.getUniformLocation(program, 'u_pivot'),
+      temperature: gl.getUniformLocation(program, 'u_temperature'),
+      tint: gl.getUniformLocation(program, 'u_tint'),
+      highlights: gl.getUniformLocation(program, 'u_highlights'),
+      shadows: gl.getUniformLocation(program, 'u_shadows'),
+      slope: gl.getUniformLocation(program, 'u_slope'),
+      offset: gl.getUniformLocation(program, 'u_offset'),
+      power: gl.getUniformLocation(program, 'u_power'),
+      saturation: gl.getUniformLocation(program, 'u_saturation'),
+      viewMode: gl.getUniformLocation(program, 'u_viewMode'),
+      logFormat: gl.getUniformLocation(program, 'u_logFormat'),
+      bypass: gl.getUniformLocation(program, 'u_bypass'),
+      zebraMode: gl.getUniformLocation(program, 'u_zebraMode'),
+      aPos: aPos,
+      aTex: aTex
+    };
 
     return true;
   }, [uploadCurveTexture, uploadLutTexture]);
@@ -3623,60 +3641,97 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     if (posBufferRef.current) {
       gl.bindBuffer(gl.ARRAY_BUFFER, posBufferRef.current);
-      const aPos = gl.getAttribLocation(program, 'a_position');
+      const aPos = uniformLocsRef.current?.aPos ?? gl.getAttribLocation(program, 'a_position');
       gl.enableVertexAttribArray(aPos);
       gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
     }
     if (texBufferRef.current) {
       gl.bindBuffer(gl.ARRAY_BUFFER, texBufferRef.current);
-      const aTex = gl.getAttribLocation(program, 'a_texCoord');
+      const aTex = uniformLocsRef.current?.aTex ?? gl.getAttribLocation(program, 'a_texCoord');
       gl.enableVertexAttribArray(aTex);
       gl.vertexAttribPointer(aTex, 2, gl.FLOAT, false, 0, 0);
     }
 
-    gl.uniform1i(gl.getUniformLocation(program, 'u_image'), 0);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_lutTexture'), 1);
-    gl.uniform1f(gl.getUniformLocation(program, 'u_lutSize'), customLutSize);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_lutEnabled'), (customLutEnabled && customLutSize > 1) ? 1 : 0);
-    gl.uniform1f(gl.getUniformLocation(program, 'u_lutMix'), customLutMix);
+    const locs = uniformLocsRef.current;
+    if (locs) {
+      gl.uniform1i(locs.image, 0);
+      gl.uniform1i(locs.lutTexture, 1);
+      gl.uniform1f(locs.lutSize, customLutSize);
+      gl.uniform1i(locs.lutEnabled, (customLutEnabled && customLutSize > 1) ? 1 : 0);
+      gl.uniform1f(locs.lutMix, customLutMix);
 
-    // Curves Texture & Uniform
-    gl.uniform1i(gl.getUniformLocation(program, 'u_curveTexture'), 2);
-    const isCurveActive = hasActiveCurves(curves);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_curveEnabled'), isCurveActive ? 1 : 0);
+      // Curves Texture & Uniform
+      gl.uniform1i(locs.curveTexture, 2);
+      const isCurveActive = hasActiveCurves(curves);
+      gl.uniform1i(locs.curveEnabled, isCurveActive ? 1 : 0);
 
-    gl.uniform1f(gl.getUniformLocation(program, 'u_exposure'), exposure);
-    gl.uniform1f(gl.getUniformLocation(program, 'u_contrast'), contrast);
-    gl.uniform1f(gl.getUniformLocation(program, 'u_pivot'), pivot);
-    gl.uniform1f(gl.getUniformLocation(program, 'u_temperature'), temperature);
-    gl.uniform1f(gl.getUniformLocation(program, 'u_tint'), tint);
-    gl.uniform1f(gl.getUniformLocation(program, 'u_highlights'), highlights);
-    gl.uniform1f(gl.getUniformLocation(program, 'u_shadows'), shadows);
+      gl.uniform1f(locs.exposure, exposure);
+      gl.uniform1f(locs.contrast, contrast);
+      gl.uniform1f(locs.pivot, pivot);
+      gl.uniform1f(locs.temperature, temperature);
+      gl.uniform1f(locs.tint, tint);
+      gl.uniform1f(locs.highlights, highlights);
+      gl.uniform1f(locs.shadows, shadows);
 
-    gl.uniform3f(gl.getUniformLocation(program, 'u_slope'), slope[0], slope[1], slope[2]);
-    gl.uniform3f(gl.getUniformLocation(program, 'u_offset'), offset[0], offset[1], offset[2]);
-    gl.uniform3f(gl.getUniformLocation(program, 'u_power'), power[0], power[1], power[2]);
-    gl.uniform1f(gl.getUniformLocation(program, 'u_saturation'), saturation);
+      gl.uniform3f(locs.slope, slope[0], slope[1], slope[2]);
+      gl.uniform3f(locs.offset, offset[0], offset[1], offset[2]);
+      gl.uniform3f(locs.power, power[0], power[1], power[2]);
+      gl.uniform1f(locs.saturation, saturation);
 
-    let modeCode = 0;
-    if (viewMode === 'log') modeCode = 1;
-    else if (viewMode === 'false_color') modeCode = 2;
-    else if (viewMode === 'zebra') modeCode = 3;
-    else if (viewMode === 'blue_only') modeCode = 4;
-    else if (viewMode === 'mono') modeCode = 5;
+      let modeCode = 0;
+      if (viewMode === 'log') modeCode = 1;
+      else if (viewMode === 'false_color') modeCode = 2;
+      else if (viewMode === 'zebra') modeCode = 3;
+      else if (viewMode === 'blue_only') modeCode = 4;
+      else if (viewMode === 'mono') modeCode = 5;
 
-    gl.uniform1i(gl.getUniformLocation(program, 'u_viewMode'), modeCode);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_logFormat'), LOG_FORMAT_INDEX[logFormat] ?? 3);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_bypass'), bypass ? 1 : 0);
+      gl.uniform1i(locs.viewMode, modeCode);
+      gl.uniform1i(locs.logFormat, LOG_FORMAT_INDEX[logFormat] ?? 3);
+      gl.uniform1i(locs.bypass, bypass ? 1 : 0);
 
-    let zMin = 0.95, zMax = 1.05;
-    if (zebraMode === 'skin') {
-      zMin = 0.68; zMax = 0.76;
-    } else if (zebraMode === 'gray') {
-      zMin = 0.38; zMax = 0.44;
+      let zMin = 0.95, zMax = 1.05;
+      if (zebraMode === 'skin') {
+        zMin = 0.68; zMax = 0.76;
+      } else if (zebraMode === 'gray') {
+        zMin = 0.38; zMax = 0.44;
+      }
+      gl.uniform1f(locs.zebraMin, zMin);
+      gl.uniform1f(locs.zebraMax, zMax);
+    } else {
+      gl.uniform1i(gl.getUniformLocation(program, 'u_image'), 0);
+      gl.uniform1i(gl.getUniformLocation(program, 'u_lutTexture'), 1);
+      gl.uniform1f(gl.getUniformLocation(program, 'u_lutSize'), customLutSize);
+      gl.uniform1i(gl.getUniformLocation(program, 'u_lutEnabled'), (customLutEnabled && customLutSize > 1) ? 1 : 0);
+      gl.uniform1f(gl.getUniformLocation(program, 'u_lutMix'), customLutMix);
+
+      gl.uniform1i(gl.getUniformLocation(program, 'u_curveTexture'), 2);
+      const isCurveActive = hasActiveCurves(curves);
+      gl.uniform1i(gl.getUniformLocation(program, 'u_curveEnabled'), isCurveActive ? 1 : 0);
+
+      gl.uniform1f(gl.getUniformLocation(program, 'u_exposure'), exposure);
+      gl.uniform1f(gl.getUniformLocation(program, 'u_contrast'), contrast);
+      gl.uniform1f(gl.getUniformLocation(program, 'u_pivot'), pivot);
+      gl.uniform1f(gl.getUniformLocation(program, 'u_temperature'), temperature);
+      gl.uniform1f(gl.getUniformLocation(program, 'u_tint'), tint);
+      gl.uniform1f(gl.getUniformLocation(program, 'u_highlights'), highlights);
+      gl.uniform1f(gl.getUniformLocation(program, 'u_shadows'), shadows);
+
+      gl.uniform3f(gl.getUniformLocation(program, 'u_slope'), slope[0], slope[1], slope[2]);
+      gl.uniform3f(gl.getUniformLocation(program, 'u_offset'), offset[0], offset[1], offset[2]);
+      gl.uniform3f(gl.getUniformLocation(program, 'u_power'), power[0], power[1], power[2]);
+      gl.uniform1f(gl.getUniformLocation(program, 'u_saturation'), saturation);
+
+      let modeCode = 0;
+      if (viewMode === 'log') modeCode = 1;
+      else if (viewMode === 'false_color') modeCode = 2;
+      else if (viewMode === 'zebra') modeCode = 3;
+      else if (viewMode === 'blue_only') modeCode = 4;
+      else if (viewMode === 'mono') modeCode = 5;
+
+      gl.uniform1i(gl.getUniformLocation(program, 'u_viewMode'), modeCode);
+      gl.uniform1i(gl.getUniformLocation(program, 'u_logFormat'), LOG_FORMAT_INDEX[logFormat] ?? 3);
+      gl.uniform1i(gl.getUniformLocation(program, 'u_bypass'), bypass ? 1 : 0);
     }
-    gl.uniform1f(gl.getUniformLocation(program, 'u_zebraMin'), zMin);
-    gl.uniform1f(gl.getUniformLocation(program, 'u_zebraMax'), zMax);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
@@ -3866,10 +3921,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             uploadSourceTexture(gl, video, true);
             if (renderWebGLRef.current) renderWebGLRef.current(true);
 
-            const now = performance.now();
-            if (!isLiveMode && now - lastTimecodeUpdate > 100) {
-              lastTimecodeUpdate = now;
-              setCurrentTime(video.currentTime);
+            // Direct DOM update (zero React re-render spikes during 60fps playout)
+            if (!isLiveMode) {
+              if (scrubberInputRef.current) {
+                scrubberInputRef.current.value = video.currentTime;
+                if (markIn === null && markOut === null && duration > 0) {
+                  const pct = (video.currentTime / duration) * 100;
+                  scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
+                }
+              }
+              if (timecodeDisplayRef.current) {
+                timecodeDisplayRef.current.textContent = formatTimecode(video.currentTime, clip?.start_tc, clipFps);
+              }
             }
 
             if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
@@ -6113,11 +6176,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   )}
 
                   <input
+                    ref={scrubberInputRef}
                     type="range"
                     min={0}
                     max={duration || 100}
                     step={1 / clipFps}
-                    value={currentTime}
+                    defaultValue={currentTime}
                     onChange={e => seekTo(parseFloat(e.target.value))}
                     style={{
                       position: 'relative',
@@ -6138,7 +6202,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
                 {/* Timecode & In/Out Readout */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontFamily: 'monospace', fontSize: '11px' }}>
-                  <span style={{ color: '#38bdf8', fontWeight: 800, background: '#12151b', padding: '3px 8px', borderRadius: '4px', border: '1px solid #334155' }}>
+                  <span ref={timecodeDisplayRef} style={{ color: '#38bdf8', fontWeight: 800, background: '#12151b', padding: '3px 8px', borderRadius: '4px', border: '1px solid #334155' }}>
                     {formatTimecode(currentTime, clip?.start_tc, clipFps)}
                   </span>
                   <span style={{ color: '#64748b' }}>/</span>
