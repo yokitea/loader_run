@@ -3787,7 +3787,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             if (!video.paused && activeMarkOut !== null && video.currentTime >= activeMarkOut) {
               if (isLoopingRef.current) {
                 const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-                video.currentTime = targetIn;
+                video.pause();
                 playVideo(targetIn);
               } else {
                 video.pause();
@@ -3979,6 +3979,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
     const currentPos = (typeof startPos === 'number') ? startPos : video.currentTime;
+
+    // Set video position first
+    video.currentTime = currentPos;
 
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       try {
@@ -4744,7 +4747,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             if (isLoopingRef.current) {
               const v = videoRef.current;
               if (v) {
-                v.currentTime = targetIn;
+                v.pause();
                 playVideo(targetIn);
               }
             } else {
