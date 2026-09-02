@@ -345,18 +345,22 @@ def export_json(clips_data, output_path, project_metadata=None, preserve_backend
     os.replace(tmp_path, output_path)
     print(f"Exported JSON metadata to: {output_path}")
 
-def export_edl(clips_data, output_path):
+def export_edl(clips_data, output_path, ok_only=False, project_metadata=None):
     """Generates a CMX 3600 EDL (Edit Decision List) for OK/good takes."""
+    if project_metadata is None: project_metadata = {}
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     
-    # Filter only OK takes
-    ok_clips = [c for c in clips_data if c.get("rating") == "OK"]
-    if not ok_clips:
-        # Fallback to all clips if no OK rating
+    # Filter only OK takes if ok_only is True
+    if ok_only:
+        ok_clips = [c for c in clips_data if c.get("rating") == "OK"]
+        if not ok_clips:
+            ok_clips = clips_data
+    else:
         ok_clips = clips_data
         
+    title = str(project_metadata.get("project_title", "LOADERFLOW_ROUGH_CUT")).upper().replace(" ", "_")
     lines = [
-        "TITLE: LOADERFLOW_ROUGH_CUT",
+        f"TITLE: {title}",
         "FCM: NON-DROP FRAME",
         ""
     ]
@@ -2258,7 +2262,7 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None, inc
 
 
 def export_ale(clips_data, output_path, project_metadata=None):
-    """Generates an Avid Log Exchange (ALE) file for metadata handoff."""
+    """Generates an official Avid Log Exchange (ALE) file for metadata handoff."""
     if project_metadata is None: project_metadata = {}
     d = os.path.dirname(output_path)
     if d: os.makedirs(d, exist_ok=True)
@@ -2270,37 +2274,58 @@ def export_ale(clips_data, output_path, project_metadata=None):
     lines = []
     lines.append("Heading")
     lines.append("FIELD_DELIM\tTABS")
-    lines.append(f"PROJECT\t{project_metadata.get('project_title', 'LoaderFlow')}")
     lines.append("VIDEO_FORMAT\t1080")
+    lines.append("FILM_FORMAT\t35mm")
     lines.append("AUDIO_FORMAT\t48kHz")
     lines.append(f"FPS\t{fps}")
+    lines.append(f"PROJECT\t{project_metadata.get('project_title', 'LoaderFlow')}")
     lines.append("")
     lines.append("Column")
     
-    columns = ["Name", "Tracks", "Start", "End", "FPS", "Resolution", "Scene", "Take", "Rating", "LUT", "Notes"]
+    columns = [
+        "Name", "Tracks", "Start", "End", "Duration", "FPS", 
+        "Tape", "Reel", "Camera", "Camera Model", "Resolution", 
+        "Scene", "Shot", "Take", "Rating", "LUT", "Look", 
+        "Audio Channels", "Comments", "Notes"
+    ]
     lines.append("\t".join(columns))
     lines.append("")
     lines.append("Data")
     
     for clip in clips_data:
         name = os.path.splitext(clip['name'])[0]
-        tracks = "V"
+        tracks = "VA1A2" if clip.get("audio_channels", 0) >= 2 else ("VA1" if clip.get("audio_channels", 0) == 1 else "V")
         start = clip.get('start_tc', '00:00:00:00')
         end = clip.get('end_tc', '00:00:00:00')
+        dur = clip.get('duration', clip.get('duration_str', ''))
         cfps = str(round(clip.get('fps', 24), 3))
-        res = clip.get('resolution', '')
+        tape = str(clip.get('card', clip.get('reel', name[:8]))).upper()
+        reel = str(clip.get('reel', clip.get('card', ''))).upper()
+        cam = str(clip.get('camera_label', clip.get('cam_label', clip.get('camera', '')))).upper()
+        cam_model = str(clip.get('camera_model', clip.get('camera_brand', '')))
+        res = str(clip.get('resolution', ''))
         scene = str(clip.get('scene', ''))
+        shot = str(clip.get('shot', ''))
         take = str(clip.get('take', ''))
         rating = str(clip.get('rating', ''))
-        lut = "LoaderFlow_LUT" if clip.get('rating') == 'OK' else ""  # Example mapping
+        lut = str(clip.get('lut', clip.get('look_lut', '')))
+        look = str(clip.get('look_name', ''))
+        audio_ch = str(clip.get('audio_channels', ''))
+        comments = str(clip.get('comments', '')).replace('\n', ' ').replace('\t', ' ')
         notes = str(clip.get('notes', '')).replace('\n', ' ').replace('\t', ' ')
         
-        row = [name, tracks, start, end, cfps, res, scene, take, rating, lut, notes]
+        row = [
+            name, tracks, start, end, dur, cfps,
+            tape, reel, cam, cam_model, res,
+            scene, shot, take, rating, lut, look,
+            audio_ch, comments, notes
+        ]
         lines.append("\t".join(row))
         
     with open(output_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
     print(f"Exported ALE to: {output_path}")
+
 
 def export_aaf(clips_data, output_path, ok_only=False):
     """Generates an AAF file using pyaaf2 for Avid Media Composer."""
@@ -2388,7 +2413,398 @@ def export_aaf(clips_data, output_path, ok_only=False):
 
     print(f"Exported AAF to: {output_path}")
 
+
+def export_otio(clips_data, output_path, ok_only=False, audio_clips_data=None, fps=24.0, project_metadata=None):
+    """
+    Generates an OpenTimelineIO (.otio) interchange timeline file.
+    Standardized schema: ASWF / Pixar OpenTimelineIO JSON format.
+    """
+    import json
+    import os
+    if project_metadata is None:
+        project_metadata = {}
+        
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    
+    target_clips = clips_data
+    if ok_only:
+        target_clips = [c for c in clips_data if c.get("rating") == "OK"]
+        if not target_clips:
+            target_clips = clips_data
+            
+    if not target_clips:
+        target_clips = []
+        
+    timeline_fps = float(fps)
+    if target_clips and target_clips[0].get("fps"):
+        try:
+            timeline_fps = float(target_clips[0]["fps"])
+        except (ValueError, TypeError):
+            timeline_fps = 24.0
+            
+    video_children = []
+    
+    for idx, c in enumerate(target_clips):
+        clip_name = c.get("name", f"Clip_{idx+1}")
+        stem = os.path.splitext(clip_name)[0]
+        clip_fps = float(c.get("fps") or timeline_fps)
+        dur_sec = float(c.get("duration_seconds", 0.0) or 0.0)
+        
+        mark_in_val = c.get("mark_in")
+        mark_out_val = c.get("mark_out")
+        in_sec = float(mark_in_val) if mark_in_val is not None else 0.0
+        out_sec = float(mark_out_val) if mark_out_val is not None else dur_sec
+        if out_sec <= in_sec or out_sec > dur_sec or out_sec <= 0:
+            in_sec = 0.0
+            out_sec = dur_sec
+            
+        effective_dur_sec = max(0.04, out_sec - in_sec) if out_sec > in_sec else max(0.04, dur_sec)
+        
+        in_frames = int(round(in_sec * clip_fps))
+        dur_frames = int(round(effective_dur_sec * clip_fps))
+        avail_frames = int(round((dur_sec or effective_dur_sec) * clip_fps))
+        
+        proxy_path = c.get("proxy_path") or ""
+        ingested_path = c.get("ingested_path") or c.get("path") or ""
+        target_media_path = proxy_path if (proxy_path and os.path.exists(proxy_path)) else ingested_path
+        
+        if target_media_path and not target_media_path.startswith("file://"):
+            media_url = "file://" + os.path.abspath(target_media_path).replace("\\", "/")
+        else:
+            media_url = target_media_path or ""
+            
+        markers = []
+        # Clapper Marker
+        clapper_t = c.get("mark_in_clapper")
+        if clapper_t is not None:
+            markers.append({
+                "OTIO_SCHEMA": "Marker.1",
+                "name": "Clapper Slate",
+                "color": "CYAN",
+                "marked_range": {
+                    "OTIO_SCHEMA": "TimeRange.1",
+                    "start_time": {
+                        "OTIO_SCHEMA": "RationalTime.1",
+                        "rate": clip_fps,
+                        "value": int(round(float(clapper_t) * clip_fps))
+                    },
+                    "duration": {
+                        "OTIO_SCHEMA": "RationalTime.1",
+                        "rate": clip_fps,
+                        "value": 1
+                    }
+                }
+            })
+            
+        # Poster Marker
+        poster_t = c.get("thumbnail_time")
+        if poster_t is not None:
+            markers.append({
+                "OTIO_SCHEMA": "Marker.1",
+                "name": "Poster Thumbnail",
+                "color": "YELLOW",
+                "marked_range": {
+                    "OTIO_SCHEMA": "TimeRange.1",
+                    "start_time": {
+                        "OTIO_SCHEMA": "RationalTime.1",
+                        "rate": clip_fps,
+                        "value": int(round(float(poster_t) * clip_fps))
+                    },
+                    "duration": {
+                        "OTIO_SCHEMA": "RationalTime.1",
+                        "rate": clip_fps,
+                        "value": 1
+                    }
+                }
+            })
+            
+        otio_clip = {
+            "OTIO_SCHEMA": "Clip.1",
+            "name": clip_name,
+            "source_range": {
+                "OTIO_SCHEMA": "TimeRange.1",
+                "start_time": {
+                    "OTIO_SCHEMA": "RationalTime.1",
+                    "rate": clip_fps,
+                    "value": in_frames
+                },
+                "duration": {
+                    "OTIO_SCHEMA": "RationalTime.1",
+                    "rate": clip_fps,
+                    "value": dur_frames
+                }
+            },
+            "media_reference": {
+                "OTIO_SCHEMA": "ExternalReference.1",
+                "name": stem,
+                "target_url": media_url,
+                "available_range": {
+                    "OTIO_SCHEMA": "TimeRange.1",
+                    "start_time": {
+                        "OTIO_SCHEMA": "RationalTime.1",
+                        "rate": clip_fps,
+                        "value": 0
+                    },
+                    "duration": {
+                        "OTIO_SCHEMA": "RationalTime.1",
+                        "rate": clip_fps,
+                        "value": avail_frames
+                    }
+                }
+            },
+            "markers": markers,
+            "metadata": {
+                "LoaderFlow": {
+                    "card": c.get("card", ""),
+                    "camera": c.get("camera") or c.get("cam_label", ""),
+                    "scene": c.get("scene", ""),
+                    "shot": c.get("shot", ""),
+                    "take": c.get("take", ""),
+                    "rating": c.get("rating", ""),
+                    "start_tc": c.get("start_tc", ""),
+                    "end_tc": c.get("end_tc", ""),
+                    "notes": c.get("notes", ""),
+                    "raw_path": ingested_path,
+                    "proxy_path": proxy_path,
+                    "sync_audio_path": c.get("sync_audio_path", "")
+                },
+                "ASC_CDL": {
+                    "slope": c.get("cdl_slope", [1.0, 1.0, 1.0]),
+                    "offset": c.get("cdl_offset", [0.0, 0.0, 0.0]),
+                    "power": c.get("cdl_power", [1.0, 1.0, 1.0]),
+                    "saturation": c.get("cdl_sat", 1.0)
+                }
+            }
+        }
+        video_children.append(otio_clip)
+        
+    otio_doc = {
+        "OTIO_SCHEMA": "Timeline.1",
+        "name": project_metadata.get("project_title", "LoaderFlow_Timeline"),
+        "global_start_time": {
+            "OTIO_SCHEMA": "RationalTime.1",
+            "rate": timeline_fps,
+            "value": int(round(3600 * timeline_fps))
+        },
+        "metadata": {
+            "LoaderFlow": {
+                "project_title": project_metadata.get("project_title", "LoaderFlow Project"),
+                "project_type": project_metadata.get("project_type", "series"),
+                "director": project_metadata.get("director", ""),
+                "dop": project_metadata.get("dop", ""),
+                "editor": project_metadata.get("editor", ""),
+                "shoot_date": project_metadata.get("shoot_date", ""),
+                "exported_by": "LoaderFlow Studio"
+            }
+        },
+        "tracks": {
+            "OTIO_SCHEMA": "Stack.1",
+            "name": "tracks",
+            "children": [
+                {
+                    "OTIO_SCHEMA": "Track.1",
+                    "name": "V1 - Video Track",
+                    "kind": "Video",
+                    "children": video_children
+                }
+            ]
+        }
+    }
+    
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(otio_doc, f, indent=2, ensure_ascii=False)
+        
+    print(f"Exported OpenTimelineIO to: {output_path}")
+    return output_path
+
+
+def extract_speedflow_3frame_stills(clips_data, dest_dir, progress_callback=None):
+    """
+    Extracts 3 key frames per clip (Clapperboard, In-Point, Out-Point)
+    and saves them in stills/speedflow_bridge/[CARD]/ for instant rough cut assembly in SpeedFlow.
+    """
+    import subprocess
+    import os
+    from cli.ingest import get_ffmpeg_path
+    
+    ffmpeg_bin = get_ffmpeg_path()
+    total_clips = len(clips_data)
+    results = {}
+    
+    for idx, c in enumerate(clips_data):
+        if progress_callback:
+            progress_callback(idx, total_clips, f"Extracting 3-frame stills for {c.get('name', 'clip')}...")
+            
+        clip_name = c.get("name", "")
+        stem = os.path.splitext(clip_name)[0]
+        card = c.get("card") or c.get("camera_brand") or "Card_01"
+        dur_sec = float(c.get("duration_seconds", 0.0) or 0.0)
+        
+        # Locate valid media source (prefer proxy for speed, fallback to ingested_raw)
+        media_src = c.get("proxy_path")
+        if not media_src or not os.path.exists(media_src):
+            media_src = c.get("ingested_path") or c.get("path")
+            
+        if not media_src or not os.path.exists(media_src):
+            continue
+            
+        # Target still output folder
+        sf_stills_dir = os.path.join(dest_dir, "stills", "speedflow_bridge", card)
+        os.makedirs(sf_stills_dir, exist_ok=True)
+        
+        clapper_path = os.path.join(sf_stills_dir, f"{stem}_clapper.jpg")
+        in_path = os.path.join(sf_stills_dir, f"{stem}_in.jpg")
+        out_path = os.path.join(sf_stills_dir, f"{stem}_out.jpg")
+        
+        # Frame 1: Clapperboard (detik 2.0 / 3.0 / mark_in_clapper)
+        clapper_time = c.get("mark_in_clapper")
+        if clapper_time is None or float(clapper_time) <= 0:
+            clapper_time = min(2.5, dur_sec * 0.1) if dur_sec > 2.0 else 0.0
+        else:
+            clapper_time = float(clapper_time)
+            
+        # Frame 2: In-point
+        in_time = c.get("mark_in")
+        if in_time is None:
+            in_time = min(5.0, dur_sec * 0.2) if dur_sec > 5.0 else 0.0
+        else:
+            in_time = float(in_time)
+            
+        # Frame 3: Out-point
+        out_time = c.get("mark_out")
+        if out_time is None:
+            out_time = max(0.0, dur_sec * 0.85) if dur_sec > 1.0 else dur_sec
+        else:
+            out_time = float(out_time)
+            
+        points = [
+            ("clapper", clapper_time, clapper_path),
+            ("in", in_time, in_path),
+            ("out", out_time, out_path)
+        ]
+        
+        clip_stills = {}
+        for tag, seek_t, target_file in points:
+            try:
+                cmd = [
+                    ffmpeg_bin, "-y",
+                    "-ss", f"{seek_t:.3f}",
+                    "-i", media_src,
+                    "-vframes", "1",
+                    "-vf", "scale=640:-1",
+                    "-q:v", "2",
+                    target_file
+                ]
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                if os.path.exists(target_file) and os.path.getsize(target_file) > 0:
+                    clip_stills[tag] = os.path.relpath(target_file, dest_dir).replace("\\", "/")
+            except Exception as e:
+                pass
+                
+        if clip_stills:
+            c["speedflow_stills"] = clip_stills
+            results[stem] = clip_stills
+            
+    return results
+
+
+def export_speedflow_manifest(clips_data, output_path, project_metadata=None):
+    """
+    Generates a speedflow_manifest.json and companion .sfproj bundle
+    for 1-click seamless rough cut assembly in SpeedFlow.
+    """
+    import json
+    import os
+    if project_metadata is None: project_metadata = {}
+    
+    dest_dir = os.path.dirname(os.path.abspath(output_path))
+    os.makedirs(dest_dir, exist_ok=True)
+    
+    speedflow_clips = []
+    for c in clips_data:
+        clip_name = c.get("name", "")
+        stem = os.path.splitext(clip_name)[0]
+        dur_sec = float(c.get("duration_seconds", 0.0) or 0.0)
+        
+        # 3-Point Still references
+        stills = c.get("speedflow_stills", {})
+        
+        sf_clip = {
+            "clip_id": c.get("clip_id") or f"{c.get('card', 'Unknown')}_{clip_name}",
+            "name": clip_name,
+            "card": c.get("card", ""),
+            "camera": c.get("camera") or c.get("cam_label", ""),
+            "camera_model": c.get("camera_model", ""),
+            "scene": c.get("scene", ""),
+            "shot": c.get("shot", ""),
+            "take": c.get("take", ""),
+            "episode": c.get("episode", ""),
+            "rating": c.get("rating", "NONE"),
+            "start_tc": c.get("start_tc", "00:00:00:00"),
+            "end_tc": c.get("end_tc", "00:00:00:00"),
+            "duration_seconds": dur_sec,
+            "fps": float(c.get("fps") or 24.0),
+            "resolution": c.get("resolution", "1920x1080"),
+            "mark_in": c.get("mark_in"),
+            "mark_out": c.get("mark_out"),
+            "mark_in_tc": c.get("mark_in_tc"),
+            "mark_out_tc": c.get("mark_out_tc"),
+            "mark_in_clapper": c.get("mark_in_clapper"),
+            "thumbnail_time": c.get("thumbnail_time"),
+            "raw_path": c.get("ingested_path") or c.get("path") or "",
+            "proxy_path": c.get("proxy_path") or "",
+            "sync_audio_path": c.get("sync_audio_path") or "",
+            "sync_offset": c.get("sync_offset", 0.0),
+            "stills": {
+                "poster": c.get("still_path") or c.get("proxy_still_path") or "",
+                "clapper": stills.get("clapper", ""),
+                "in": stills.get("in", ""),
+                "out": stills.get("out", "")
+            },
+            "color_grade": {
+                "slope": c.get("cdl_slope", [1.0, 1.0, 1.0]),
+                "offset": c.get("cdl_offset", [0.0, 0.0, 0.0]),
+                "power": c.get("cdl_power", [1.0, 1.0, 1.0]),
+                "saturation": c.get("cdl_sat", 1.0),
+                "lut": c.get("lut", "")
+            },
+            "notes": c.get("notes", "")
+        }
+        speedflow_clips.append(sf_clip)
+        
+    manifest_data = {
+        "application": "SpeedFlow",
+        "speedflow_schema": "2.0",
+        "exported_by": "LoaderFlow Studio",
+        "project_metadata": {
+            "project_title": project_metadata.get("project_title", "LoaderFlow Project"),
+            "project_type": project_metadata.get("project_type", "series"),
+            "director": project_metadata.get("director", ""),
+            "dop": project_metadata.get("dop", ""),
+            "editor": project_metadata.get("editor", ""),
+            "ph_studio": project_metadata.get("ph_studio", ""),
+            "shoot_date": project_metadata.get("shoot_date", ""),
+            "location": project_metadata.get("location", ""),
+            "total_clips": len(speedflow_clips)
+        },
+        "clips": speedflow_clips
+    }
+    
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(manifest_data, f, indent=2, ensure_ascii=False)
+        
+    # Also write timeline.sfproj if output is speedflow_manifest.json
+    if output_path.endswith("speedflow_manifest.json"):
+        sfproj_path = os.path.join(dest_dir, "timeline.sfproj")
+        with open(sfproj_path, "w", encoding="utf-8") as f:
+            json.dump(manifest_data, f, indent=2, ensure_ascii=False)
+            
+    print(f"Exported SpeedFlow Manifest to: {output_path}")
+    return output_path
+
+
 def export_gallery_report(clips_data, output_path, project_metadata=None):
+
     if project_metadata is None: project_metadata = {}
     
     import json

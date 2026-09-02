@@ -6613,6 +6613,8 @@ function App() {
                       else if (val === 'fcp_send') handleSendToFcp();
                       else if (val === 'davinci') handleResolve();
                       else if (val === 'fcp') handleOpenReport('fcpxml');
+                      else if (val === 'ale') handleOpenReport('ale');
+                      else if (val === 'edl') handleOpenReport('edl');
                       e.target.value = '';
                     }}
                     style={{ minWidth: '210px', padding: '0.38rem 0.75rem', borderRadius: '4px', background: '#1c1c1e', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem' }}
@@ -6622,9 +6624,12 @@ function App() {
                     <option value="fcp_send">🎬 Send to Final Cut Pro</option>
                     <option value="davinci">🎨 Send to DaVinci Resolve</option>
                     <option value="fcp">📄 Export XML / FCPXML Folder</option>
+                    <option value="ale">📋 Export Avid Log Exchange (.ale)</option>
+                    <option value="edl">🎞️ Export CMX 3600 EDL (.edl)</option>
                     <option value="folder">📁 Open Project in Finder</option>
                   </select>
                 </div>
+
 
               </div>
 

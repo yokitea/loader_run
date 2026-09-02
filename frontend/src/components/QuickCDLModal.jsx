@@ -2268,6 +2268,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [thumbnailTime, setThumbnailTime] = useState(safeClip?.thumbnail_time !== undefined && safeClip?.thumbnail_time !== null ? Number(safeClip.thumbnail_time) : null);
   const [isUpdatingMarks, setIsUpdatingMarks] = useState(false);
   const [isSettingThumb, setIsSettingThumb] = useState(false);
+  const [isExtractingSf, setIsExtractingSf] = useState(false);
   const markInRef = useRef(markIn);
   markInRef.current = markIn;
   const markOutRef = useRef(markOut);
@@ -4206,6 +4207,30 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [isSettingThumb, currentTime, clip?.start_tc, clipFps, destDir, clipId, clip, onLookSaved, renderWebGL]);
 
+  const handleExtractSpeedFlowStills = useCallback(async () => {
+    if (isExtractingSf || !destDir) return;
+    setIsExtractingSf(true);
+    setPlaybackToast('⚡ Extracting SpeedFlow 3-Frame grab (Clapper, In, Out)...');
+    try {
+      const res = await fetch(`${API}/api/speedflow/export`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dest_dir: destDir, extract_stills: true })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setPlaybackToast(`⚡ SpeedFlow 3-Frame Stills & Manifest Ready (${data.total_clips || 1} clips)!`);
+      } else {
+        setPlaybackToast(`❌ Failed extracting SpeedFlow stills: ${data.detail || 'Error'}`);
+      }
+    } catch (err) {
+      setPlaybackToast(`❌ Error: ${err.message}`);
+    } finally {
+      setIsExtractingSf(false);
+      setTimeout(() => setPlaybackToast(null), 3500);
+    }
+  }, [isExtractingSf, destDir]);
+
   // ─── Keyboard Navigation ───
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -4280,6 +4305,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       } else if (e.shiftKey && (e.key === 't' || e.key === 'T')) {
         e.preventDefault();
         handleSetThumbnailPoster();
+      } else if (e.shiftKey && (e.key === 's' || e.key === 'S')) {
+        e.preventDefault();
+        handleExtractSpeedFlowStills();
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'i' || e.key === 'I')) {
         e.preventDefault();
         handleSetMarkIn();
@@ -4304,7 +4332,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo, customLutEnabled, customLutMix, splitScreenMode, handleMatchShot, handleSetMarkIn, handleSetMarkOut, handleClearMarks, handleJumpToMarkIn, handleJumpToMarkOut, handleSetThumbnailPoster, markIn, markOut, persistMarks, togglePlayPause, stepFrame, seekTo, clipFps]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo, customLutEnabled, customLutMix, splitScreenMode, handleMatchShot, handleSetMarkIn, handleSetMarkOut, handleClearMarks, handleJumpToMarkIn, handleJumpToMarkOut, handleSetThumbnailPoster, handleExtractSpeedFlowStills, markIn, markOut, persistMarks, togglePlayPause, stepFrame, seekTo, clipFps]);
 
   // ─── Run EV analysis ───
   const runAnalysis = useCallback(async (forcedLogFormat) => {
@@ -5912,6 +5940,31 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   >
                     <span>📌</span>
                     <span>{isSettingThumb ? 'Updating...' : 'Set Thumb'}</span>
+                  </button>
+
+                  {/* ─── SpeedFlow 3-Frame Grab Button ─── */}
+                  <button
+                    onClick={handleExtractSpeedFlowStills}
+                    disabled={isExtractingSf}
+                    style={{
+                      background: isExtractingSf ? 'rgba(168, 85, 247, 0.3)' : '#181d26',
+                      border: '1px solid #a855f7',
+                      color: '#c084fc',
+                      borderRadius: '4px',
+                      padding: '4px 9px',
+                      cursor: isExtractingSf ? 'not-allowed' : 'pointer',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      boxShadow: '0 0 8px rgba(168, 85, 247, 0.25)',
+                      transition: 'all 0.15s'
+                    }}
+                    title="Extract SpeedFlow 3-Point Rough Cut Reference Stills (Clapper, In, Out) [Shift+S]"
+                  >
+                    <span>⚡</span>
+                    <span>{isExtractingSf ? 'Grabbing...' : 'SF Grab'}</span>
                   </button>
                 </div>
 

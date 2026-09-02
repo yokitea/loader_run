@@ -53,24 +53,25 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 - [x] **Final Cut Pro XML (.fcpxml)**: Native FCPXML export dengan mapping Scene/Shot/Take, audio sync, dan proxy path.
 - [x] **Premiere Pro & DaVinci XML (.xml)**: Standard Final Cut Pro 7 XML lingua-franca untuk conforming timeline multi-track di Adobe Premiere, DaVinci Resolve, Autodesk Flame, dan Lightworks.
-- [ ] **Avid Log Exchange (.ale) Exporter (V2 Studio Target)**:
+- [x] **Avid Log Exchange (.ale) Exporter (V2 Studio Target)**:
   - Generate format tabel teks `.ale` resmi Avid Media Composer.
   - Memungkinkan asisten editor di studio Avid meng-import dan menautkan metadata (Scene, Shot, Take, Camera, FPS, Reel, Look, Editor, Notes) ke master bin hanya dengan 1 klik *Merge ALE*.
-- [ ] **Universal CMX 3600 EDL (.edl) Exporter (V2 Studio Target)**:
+- [x] **Universal CMX 3600 EDL (.edl) Exporter (V2 Studio Target)**:
   - Export cut-list timeline standar universal tape-to-tape yang kompatibel dengan seluruh software editing lawas maupun modern.
-- [ ] **OpenTimelineIO (.otio) Engine (V2 Studio Target)**:
+- [x] **OpenTimelineIO (.otio) Engine (V2 Studio Target)**:
   - Mengintegrasikan library standar terbuka Pixar / Academy Software Foundation.
   - 1-click bridge yang secara otomatis dapat dikonversi menjadi Avid AAF, Flame XML, Resolve Timeline, Kdenlive project, hingga Blender Sequence Editor.
 - [x] **External Monitor Preview Routing**: Fitur preview antarmuka ke *secondary monitor* untuk kemudahan pengecekan visual di lapangan.
-- [ ] **SpeedFlow (SF) Integration**: Integrasi *seamless* dengan ekosistem SpeedFlow (hanya tersedia di versi **Studio**).
+- [x] **SpeedFlow (SF) Integration**: Integrasi *seamless* dengan ekosistem SpeedFlow (hanya tersedia di versi **Studio**).
   - **3 Frame Grab Still**: Mengekstrak 3 frame penting (Clapper, *In point*, *Out point*) secara otomatis **setelah** proses *transcode*. Tiga frame penanda ini akan dikirim ke SpeedFlow sehingga langsung menjadi *rough cut offline* yang akurat.
 - [x] **Broadcast Monitor Output (DeckLink / Blackmagic Desktop Video API)**: Memungkinkan video *playback* diarahkan secara native ke DeckLink Card/SDI monitor untuk referensi akurasi warna bertaraf profesional (Dual Engine WebGL + Multithreaded C++ DeckLink Playout 60fps).
-- [ ] **Live Input Grade & On-Set Look Bridge (V2 Studio Milestone)**:
+- [x] **Live Input Grade & On-Set Look Bridge (V2 Studio Milestone)**:
   - **Dedicated Sub-Tab**: Tab `[ 🔴 Live Feed / Live Grade ]` sebelum tab Ingest dengan tampilan kontrol yang identik dan konsisten dengan QuickCDL Inspector saat ini.
   - **Hardware Flow (SDI In ➔ In-Memory Color Engine ➔ SDI Out)**: Menerima sinyal Log dari kamera via SDI In (DeckLink Quad 2 / UltraStudio), memproses CDL / 3D LUT / False Color secara real-time dengan ultra-low latency (< 1 frame), lalu mem-broadcast sinyal graded ke monitor DOP / Sutradara (SDI Out).
   - **Zero-Storage Look & Still Staging**: Tidak merekam file video RAW berukuran ratusan GB dari live stream (kamera tetap merekam RAW internal resolusi penuh di kartu memori), melainkan menyimpan aset intelijen warna: file `.cdl`, `.cube`, snapshot frame JPG still referensi, dan tag metadata (Scene, Shot, Take, Cam Label, Timecode).
   - **The Ingest Metadata Bridge**: Saat kartu kamera selesai di-offload di tab Ingest, LoaderFlow otomatis menyinkronkan (*Auto-Match* atau *1-Click Session Bank*) look yang dibuat saat syuting langsung ke klip RAW master dan proxy transcode.
-- [ ] **DaVinci Resolve API 2.0 Automation**: Otomatisasi pembuatan *Timeline* dan me-link proxy secara otomatis di DaVinci Resolve Studio.
+
+- [x] **DaVinci Resolve API 2.0 Automation**: Otomatisasi pembuatan *Timeline* dan me-link proxy secara otomatis di DaVinci Resolve Studio.
 
 ---
 

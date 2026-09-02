@@ -120,7 +120,12 @@ sys.path.append(get_base_path())
 from cli.utils import add_ffmpeg_to_path, generate_proxy_filename, clean_ffmpeg_lut
 from cli.ingest import scan_and_ingest
 from cli.transcoder import transcode_video, grab_still_from_proxy
-from cli.exporters import export_json, export_edl, export_html_report, export_html_editor_report, export_fcpxml, export_pdf_report, export_ale, export_pdf_daily_report, export_pdf_editor_report, export_premiere_xml
+from cli.exporters import (
+    export_json, export_edl, export_html_report, export_html_editor_report,
+    export_fcpxml, export_pdf_report, export_ale, export_pdf_daily_report,
+    export_pdf_editor_report, export_premiere_xml, export_otio,
+    extract_speedflow_3frame_stills, export_speedflow_manifest
+)
 import shutil
 import atexit
 import subprocess
@@ -4785,6 +4790,8 @@ def run_export_organized_task(job_id: str, req: FcpExportRequest):
         # 1. Global NLE Timelines
         export_edl(clips, os.path.join(nle_exports_dir, "timeline.edl"))
         export_edl(clips, os.path.join(root_xml_dir, "timeline.edl"))
+        export_ale(clips, os.path.join(nle_exports_dir, "metadata.ale"), project_metadata)
+        export_ale(clips, os.path.join(root_xml_dir, "metadata.ale"), project_metadata)
         export_fcpxml(clips, os.path.join(nle_exports_dir, "timeline_ok.fcpxml"), ok_only=True, audio_clips_data=audio_clips)
         export_fcpxml(clips, os.path.join(root_xml_dir, "timeline_ok.fcpxml"), ok_only=True, audio_clips_data=audio_clips)
         export_fcpxml(clips, os.path.join(nle_exports_dir, "timeline_all.fcpxml"), ok_only=False, audio_clips_data=audio_clips)
@@ -5168,7 +5175,23 @@ def run_export_fcp(req: ExportFCPRequest):
     xml_all_path = os.path.join(req.target_dir, "timeline_all.xml")
     export_premiere_xml(clips, xml_all_path, ok_only=False, audio_clips_data=audio_clips)
     
-    return {"status": "success", "fcpxml_ok_path": fcpxml_ok_path, "fcpxml_all_path": fcpxml_all_path}
+    otio_ok_path = os.path.join(req.target_dir, "timeline_ok.otio")
+    export_otio(clips, otio_ok_path, ok_only=True, audio_clips_data=audio_clips, project_metadata=data.get("project_metadata", {}))
+    
+    otio_all_path = os.path.join(req.target_dir, "timeline_all.otio")
+    export_otio(clips, otio_all_path, ok_only=False, audio_clips_data=audio_clips, project_metadata=data.get("project_metadata", {}))
+    
+    sf_manifest_path = os.path.join(req.target_dir, "speedflow_manifest.json")
+    export_speedflow_manifest(clips, sf_manifest_path, data.get("project_metadata", {}))
+    
+    return {
+        "status": "success",
+        "fcpxml_ok_path": fcpxml_ok_path,
+        "fcpxml_all_path": fcpxml_all_path,
+        "otio_ok_path": otio_ok_path,
+        "otio_all_path": otio_all_path,
+        "speedflow_manifest_path": sf_manifest_path
+    }
 
 class FcpSendRequest(BaseModel):
     dest_dir: str
@@ -5214,6 +5237,78 @@ def send_to_fcp(req: FcpSendRequest):
             return {"status": "success", "file": target_file}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+class SpeedflowExportRequest(BaseModel):
+    dest_dir: str
+    extract_stills: bool = True
+
+@app.post("/api/speedflow/export")
+def run_speedflow_export(req: SpeedflowExportRequest):
+    metadata_path = os.path.join(req.dest_dir, "metadata.json")
+    if not os.path.exists(metadata_path):
+        raise HTTPException(status_code=404, detail="metadata.json not found")
+        
+    data = load_metadata_safe(req.dest_dir, "metadata.json")
+    clips = data.get("clips", [])
+    if not clips:
+        raise HTTPException(status_code=400, detail="No clips found in project")
+        
+    if req.extract_stills:
+        try:
+            extract_speedflow_3frame_stills(clips, req.dest_dir)
+            save_metadata_atomic(req.dest_dir, data, "metadata.json")
+        except Exception as e:
+            logger.warning(f"SpeedFlow 3-frame still extraction notice: {e}")
+            
+    sf_manifest_path = os.path.join(req.dest_dir, "speedflow_manifest.json")
+    sfproj_path = os.path.join(req.dest_dir, "timeline.sfproj")
+    nle_dir = os.path.join(req.dest_dir, "reports", "NLE")
+    os.makedirs(nle_dir, exist_ok=True)
+    
+    export_speedflow_manifest(clips, sf_manifest_path, data.get("project_metadata", {}))
+    export_speedflow_manifest(clips, os.path.join(nle_dir, "speedflow_manifest.json"), data.get("project_metadata", {}))
+    export_speedflow_manifest(clips, os.path.join(nle_dir, "timeline.sfproj"), data.get("project_metadata", {}))
+    
+    return {
+        "ok": True,
+        "manifest_path": sf_manifest_path,
+        "sfproj_path": sfproj_path,
+        "total_clips": len(clips)
+    }
+
+@app.post("/api/speedflow/launch")
+def run_speedflow_launch(req: SpeedflowExportRequest):
+    import subprocess
+    import sys
+    
+    res = run_speedflow_export(req)
+    sfproj_path = res.get("sfproj_path") or os.path.join(req.dest_dir, "timeline.sfproj")
+    
+    if sys.platform.startswith("darwin"):
+        speedflow_apps = [
+            "/Applications/SpeedFlow.app",
+            os.path.expanduser("~/Applications/SpeedFlow.app")
+        ]
+        app_path = next((p for p in speedflow_apps if os.path.exists(p)), None)
+        env = os.environ.copy()
+        env.pop("DYLD_LIBRARY_PATH", None)
+        env.pop("LD_LIBRARY_PATH", None)
+        if app_path:
+            subprocess.run(["open", "-a", app_path, sfproj_path], env=env)
+            return {"ok": True, "status": "launched", "app": app_path}
+        else:
+            subprocess.run(["open", "-R", sfproj_path], env=env)
+            return {"ok": True, "status": "revealed", "message": "SpeedFlow project revealed in Finder"}
+    elif sys.platform.startswith("win"):
+        try:
+            os.startfile(sfproj_path)
+            return {"ok": True, "status": "launched"}
+        except Exception:
+            return {"ok": True, "status": "revealed"}
+    else:
+        subprocess.run(["xdg-open", sfproj_path])
+        return {"ok": True, "status": "launched"}
+
 
 @app.get("/api/resolve/status")
 def check_resolve_status():
@@ -5654,9 +5749,11 @@ def open_report(req: ReportActionRequest):
         file_path = _find_report_file([os.path.join(html_dir, "gallery_report.html"), os.path.join(reports_dir, "gallery_report.html")])
     elif req.report_type == 'root_folder':
         file_path = req.dest_dir
-    elif req.report_type in ['fcpxml', 'fcp', 'xml', 'nle_timeline']:
+    elif req.report_type in ['fcpxml', 'fcp', 'xml', 'nle_timeline', 'nle_folder', 'edl', 'ale', 'otio']:
         xml_dir = os.path.join(req.dest_dir, "export_xml")
+        nle_dir = os.path.join(req.dest_dir, "reports", "NLE")
         os.makedirs(xml_dir, exist_ok=True)
+        os.makedirs(nle_dir, exist_ok=True)
         try:
             data = load_metadata_safe(req.dest_dir, "metadata.json")
             c_list = data.get("clips", [])
@@ -5669,13 +5766,36 @@ def open_report(req: ReportActionRequest):
             export_fcpxml(c_list, os.path.join(xml_dir, "timeline_ok.fcpxml"), ok_only=True, audio_clips_data=audio_c_list)
             export_premiere_xml(c_list, os.path.join(xml_dir, "timeline_all.xml"), ok_only=False, audio_clips_data=audio_c_list)
             export_premiere_xml(c_list, os.path.join(xml_dir, "timeline_ok.xml"), ok_only=True, audio_clips_data=audio_c_list)
+            export_edl(c_list, os.path.join(xml_dir, "timeline.edl"))
+            export_ale(c_list, os.path.join(xml_dir, "metadata.ale"), data.get("project_metadata", {}))
+            export_otio(c_list, os.path.join(xml_dir, "timeline_ok.otio"), ok_only=True, audio_clips_data=audio_c_list, project_metadata=data.get("project_metadata", {}))
+            export_otio(c_list, os.path.join(xml_dir, "timeline_all.otio"), ok_only=False, audio_clips_data=audio_c_list, project_metadata=data.get("project_metadata", {}))
+            export_speedflow_manifest(c_list, os.path.join(xml_dir, "speedflow_manifest.json"), data.get("project_metadata", {}))
+            
+            export_edl(c_list, os.path.join(nle_dir, "timeline.edl"))
+            export_ale(c_list, os.path.join(nle_dir, "metadata.ale"), data.get("project_metadata", {}))
+            export_otio(c_list, os.path.join(nle_dir, "timeline_ok.otio"), ok_only=True, audio_clips_data=audio_c_list, project_metadata=data.get("project_metadata", {}))
+            export_otio(c_list, os.path.join(nle_dir, "timeline_all.otio"), ok_only=False, audio_clips_data=audio_c_list, project_metadata=data.get("project_metadata", {}))
+            export_speedflow_manifest(c_list, os.path.join(nle_dir, "speedflow_manifest.json"), data.get("project_metadata", {}))
+            export_speedflow_manifest(c_list, os.path.join(nle_dir, "timeline.sfproj"), data.get("project_metadata", {}))
         except Exception as e:
-            logger.warning(f"Error updating XML exports in open_report: {e}")
-        file_path = xml_dir
+            logger.warning(f"Error updating NLE exports in open_report: {e}")
+
+        if req.report_type == 'edl':
+            file_path = os.path.join(xml_dir, "timeline.edl")
+        elif req.report_type == 'ale':
+            file_path = os.path.join(xml_dir, "metadata.ale")
+        elif req.report_type == 'otio':
+            file_path = os.path.join(xml_dir, "timeline_ok.otio")
+        else:
+            file_path = xml_dir
+    elif req.report_type == 'speedflow':
+        return run_speedflow_launch(SpeedflowExportRequest(dest_dir=req.dest_dir, extract_stills=True))
     elif req.report_type == 'davinci':
         return run_resolve(FcpExportRequest(dest_dir=req.dest_dir, target_dir=req.dest_dir))
     else:
         raise HTTPException(status_code=400, detail="Invalid report type")
+
 
     if not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="Path not found")

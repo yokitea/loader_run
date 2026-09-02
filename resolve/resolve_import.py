@@ -184,6 +184,24 @@ def import_metadata_to_resolve(metadata_folder):
             clip_item.SetMetadata("Take", str(take))
         if notes:
             clip_item.SetMetadata("Description", str(notes))
+        if c.get("shot"):
+            clip_item.SetMetadata("Shot", str(c["shot"]))
+        if c.get("camera") or c.get("cam_label"):
+            clip_item.SetMetadata("Camera", str(c.get("camera") or c.get("cam_label")))
+        if c.get("card"):
+            clip_item.SetMetadata("Reel", str(c["card"]))
+            
+        # CDL / Look Metadata
+        if c.get("cdl_slope") or c.get("cdl_offset") or c.get("cdl_power"):
+            slope_str = " ".join(f"{v:.4f}" for v in c.get("cdl_slope", [1.0, 1.0, 1.0]))
+            offset_str = " ".join(f"{v:.4f}" for v in c.get("cdl_offset", [0.0, 0.0, 0.0]))
+            power_str = " ".join(f"{v:.4f}" for v in c.get("cdl_power", [1.0, 1.0, 1.0]))
+            sat_str = f"{c.get('cdl_sat', 1.0):.4f}"
+            cdl_desc = f"ASC_SOP: ({slope_str}) ({offset_str}) ({power_str}) | ASC_SAT: {sat_str}"
+            try:
+                clip_item.SetMetadata("Comments", cdl_desc)
+            except Exception:
+                pass
             
         # Set Clip Colors and Good Take boolean
         if rating == "OK":
@@ -221,6 +239,7 @@ def import_metadata_to_resolve(metadata_folder):
             return (scene_val, take_val, c.get("start_tc", ""))
             
         ok_clips.sort(key=sort_key)
+        timeline_items = [imported_clips_map[os.path.abspath(c["proxy_path"])] for c in ok_clips if os.path.abspath(c["proxy_path"]) in imported_clips_map]
         
         print(f"Creating a Rough Cut Timeline with {len(timeline_items)} OK takes...")
         media_pool.SetCurrentFolder(root_folder)
