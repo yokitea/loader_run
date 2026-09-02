@@ -4071,8 +4071,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
     stopReverseLoop();
     setShuttleSpeed(0);
-    flowPlayer.pause();
     setIsPlaying(false);
+
+    // Step native flow player in RAM
+    if (flowPlayer && typeof flowPlayer.step === 'function') {
+      flowPlayer.step(frames);
+    }
 
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : 100;
     const actualTime = (shuttleSpeedRef.current >= 0 && video) ? video.currentTime : currentTime;
@@ -4084,17 +4088,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       video.currentTime = newTime;
     }
 
-    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      fetch(`${API}/api/decklink/pause`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ time: newTime, video_path: videoPath, still_path: null })
-      }).catch(() => {});
-    }
     if (deckLinkActive) {
       pushVideoFrameToDeckLink();
     }
-  }, [hasVideo, clipFps, flowPlayer, currentTime, duration, stopReverseLoop, deckLinkActive, videoPath, pushVideoFrameToDeckLink]);
+  }, [hasVideo, clipFps, flowPlayer, currentTime, duration, stopReverseLoop, deckLinkActive, pushVideoFrameToDeckLink]);
 
   const handleShuttleForward = useCallback(async () => {
     const video = videoRef.current;

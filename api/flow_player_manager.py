@@ -309,6 +309,13 @@ class FlowPlayerEngine:
             time.sleep(0.05)
         self._send_udp_cmd({"cmd": "set_speed", "rate": rate})
 
+    def step(self, delta: int = 1):
+        """Frame-accurate step forward (+1) or backward (-1) from memory cache."""
+        if not self.is_running():
+            self.start()
+            time.sleep(0.05)
+        self._send_udp_cmd({"cmd": "step", "delta": delta})
+
     def send_grade(self, params: dict):
         """Push color grade update (< 0.05ms, no playback interruption)."""
         if self.is_running():
@@ -347,6 +354,9 @@ class OpenRequest(BaseModel):
 class SeekRequest(BaseModel):
     time: float
 
+class StepRequest(BaseModel):
+    delta: int = 1
+
 class SpeedRequest(BaseModel):
     rate: float
 
@@ -368,6 +378,11 @@ def engine_pause():
 @router.post("/seek")
 def engine_seek(req: SeekRequest):
     _engine.seek(req.time)
+    return {"ok": True}
+
+@router.post("/step")
+def engine_step(req: StepRequest):
+    _engine.step(req.delta)
     return {"ok": True}
 
 @router.post("/set_speed")
@@ -405,6 +420,8 @@ async def flow_websocket(websocket: WebSocket):
                 cmd = data.get("cmd", "")
                 if cmd == "seek":
                     _engine.seek(float(data.get("time", 0)))
+                elif cmd == "step":
+                    _engine.step(int(data.get("delta", 1)))
                 elif cmd == "play":
                     _engine.play()
                 elif cmd == "pause":

@@ -189,6 +189,10 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
     setState(s => ({ ...s, playing: Math.abs(rate) > 0.01 }));
   }, [send]);
 
+  const step = useCallback((delta = 1) => {
+    send({ cmd: 'step', delta });
+  }, [send]);
+
   const sendGrade = useCallback((params) => {
     send({ cmd: 'grade', ...params });
   }, [send]);
@@ -199,6 +203,7 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
     play,
     pause,
     seek,
+    step,
     setSpeed,
     sendGrade,
     isConnected: state.connected,

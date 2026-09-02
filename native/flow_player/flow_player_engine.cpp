@@ -542,14 +542,74 @@ static void PrefetchThread(FlowCache& cache) {
         }
         lk.unlock();
 
-        if (!g_prefetch.active.load() || !dec.fmt_ctx || !g_player.playing.load()) {
+        if (!g_prefetch.active.load() || !dec.fmt_ctx) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
 
         int cur = g_player.current_frame.load();
         double speed = g_player.speed.load();
+        bool is_playing = g_player.playing.load();
         bool forward = (speed >= 0.0);
+
+        if (!is_playing) {
+            // ─── PAUSED / SCRUBBING MODE: Ensure current frame & surrounding +/- 16 frames are in RAM ───
+            int to_decode = -1;
+            // First priority: current playhead frame
+            {
+                CachedFrame* f = cache.get(cur);
+                std::lock_guard<std::mutex> fl(cache.get_mutex(cur));
+                if (!f->valid || f->frame_index != cur) {
+                    to_decode = cur;
+                }
+            }
+
+            // Second priority: bidirectional buffer around cur [cur-16 .. cur+16]
+            if (to_decode < 0) {
+                int look_start = std::max(0, cur - 16);
+                int look_end = std::min(dec.total_frames - 1, cur + 16);
+                for (int i = look_start; i <= look_end; ++i) {
+                    CachedFrame* f = cache.get(i);
+                    std::lock_guard<std::mutex> fl(cache.get_mutex(i));
+                    if (!f->valid || f->frame_index != i) {
+                        to_decode = i;
+                        break;
+                    }
+                }
+            }
+
+            if (to_decode < 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+
+            bool need_seek = (last_decoded_frame < 0) || (to_decode < last_decoded_frame) || (to_decode > last_decoded_frame + 15);
+            if (need_seek) {
+                double seek_time = (double)to_decode / (dec.fps > 0 ? dec.fps : 25.0);
+                dec.seek_to(seek_time);
+                last_decoded_frame = -1;
+            }
+
+            size_t fb = (size_t)dec.width * dec.height * 4;
+            std::vector<uint8_t> tmp(fb);
+            int actual_idx = -1;
+            if (!dec.decode_next_frame(tmp.data(), &actual_idx)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+
+            int frame_idx_to_store = (actual_idx >= 0 && actual_idx < dec.total_frames) ? actual_idx : to_decode;
+            CachedFrame* slot = cache.get(frame_idx_to_store);
+            {
+                std::lock_guard<std::mutex> fl(cache.get_mutex(frame_idx_to_store));
+                slot->data = std::move(tmp);
+                slot->frame_index = frame_idx_to_store;
+                slot->time_sec = (double)frame_idx_to_store / (dec.fps > 0 ? dec.fps : 25.0);
+                slot->valid = true;
+            }
+            last_decoded_frame = frame_idx_to_store;
+            continue;
+        }
 
         if (forward) {
             int to_decode = -1;
@@ -587,7 +647,7 @@ static void PrefetchThread(FlowCache& cache) {
             CachedFrame* slot = cache.get(frame_idx_to_store);
             {
                 std::lock_guard<std::mutex> fl(cache.get_mutex(frame_idx_to_store));
-                slot->data = tmp;
+                slot->data = std::move(tmp);
                 slot->frame_index = frame_idx_to_store;
                 slot->time_sec = (double)frame_idx_to_store / (dec.fps > 0 ? dec.fps : 25.0);
                 slot->valid = true;
@@ -684,11 +744,6 @@ static void PlaybackThread(FlowCache& cache) {
             g_player.seek_pending.store(false);
             pause_needs_render = true;
             last_rendered_frame = -1;
-            // Invalidate cache around new position
-            for (int si = 0; si < cache.slot_count; ++si) {
-                std::lock_guard<std::mutex> lk(cache.get_mutex(si));
-                cache.slots[si]->valid = false;
-            }
         }
 
         if (cache.width.load() == 0 || cache.height.load() == 0) {
@@ -867,11 +922,14 @@ static void UDPCommandThread(FlowCache& cache) {
             double t = ParseJsonDouble(json, "time", g_player.current_time.load());
             g_player.seek_target.store(t);
             g_player.seek_pending.store(true);
-            // Invalidate cache
-            for (int si = 0; si < cache.slot_count; ++si) {
-                std::lock_guard<std::mutex> lk(cache.get_mutex(si));
-                cache.slots[si]->valid = false;
-            }
+            g_prefetch.cv.notify_one();
+        } else if (cmd == "step") {
+            int delta = (int)ParseJsonDouble(json, "delta", 1.0);
+            int cur = g_player.current_frame.load();
+            int next_f = std::max(0, std::min(g_player.total_frames - 1, cur + delta));
+            double target_time = (double)next_f / (g_player.fps > 0 ? g_player.fps : 25.0);
+            g_player.seek_target.store(target_time);
+            g_player.seek_pending.store(true);
             g_prefetch.cv.notify_one();
         } else if (cmd == "set_speed") {
             double rate = ParseJsonDouble(json, "rate", 1.0);
