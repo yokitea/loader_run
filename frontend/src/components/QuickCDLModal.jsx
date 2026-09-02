@@ -2601,6 +2601,39 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, []);
 
+  // ─── Dimension-Aware Zero-Copy WebGL Texture Uploader (Prevents PiP/Split-Texture Artifacts) ───
+  const textureDimensionsRef = useRef({ width: 0, height: 0 });
+
+  const uploadSourceTexture = useCallback((gl, source, allowSubImage = true) => {
+    if (!gl || !source || !glTextureRef.current) return;
+    try {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+
+      const w = source.videoWidth || source.naturalWidth || source.width || 0;
+      const h = source.videoHeight || source.naturalHeight || source.height || 0;
+
+      const dims = textureDimensionsRef.current;
+      const sameDims = (dims.width === w && dims.height === h && w > 0 && h > 0);
+
+      if (allowSubImage && sameDims) {
+        try {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+          return;
+        } catch (subErr) {
+          // Fallback to full reallocation if driver reports size mismatch
+        }
+      }
+
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      if (w > 0 && h > 0) {
+        textureDimensionsRef.current = { width: w, height: h };
+      }
+    } catch (err) {
+      console.warn('uploadSourceTexture error:', err);
+    }
+  }, []);
+
   // ─── Unload / Clear Active 3D LUT ───
   const handleUnloadCube = useCallback(() => {
     setCustomLutName(null);
@@ -3565,17 +3598,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const video = videoRef.current;
       const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
 
-      if (isVideoReady && glTextureRef.current) {
-        try {
-          gl.activeTexture(gl.TEXTURE0);
-          gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-          try {
-            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
-          } catch (e) {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-          }
-        } catch (err) {}
-      } else if (isLiveMode && glTextureRef.current) {
+      if (isVideoReady) {
+        uploadSourceTexture(gl, video, true);
+      } else if (isLiveMode) {
         try {
           if (!testChartCanvasRef.current && typeof document !== 'undefined') {
             const c = document.createElement('canvas');
@@ -3587,9 +3612,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           if (tcCanvas) {
             const ctx = tcCanvas.getContext('2d');
             drawCinemaTestPattern(ctx, 1920, 1080, { cam: slateCam, scene: slateScene, shot: slateShot, take: slateTake });
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
+            uploadSourceTexture(gl, tcCanvas, false);
           }
         } catch (err) {}
       }
@@ -3798,9 +3821,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       const gl = glContextRef.current;
       if (gl && glTextureRef.current) {
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        uploadSourceTexture(gl, img, false);
         renderWebGL();
       }
       setScopeTrigger(prev => prev + 1);
@@ -3809,7 +3830,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       console.warn('[QuickCDL] Still image load failed:', displayStillUrl, e);
     };
     img.src = displayStillUrl;
-  }, [displayStillUrl, initWebGL, renderWebGL, hasVideo]);
+  }, [displayStillUrl, initWebGL, renderWebGL, hasVideo, uploadSourceTexture]);
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
   const initialVideoFramePaintedRef = useRef(false);
@@ -3842,13 +3863,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           initialVideoFramePaintedRef.current = true;
           lastRenderedTime = video.currentTime;
           try {
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-            try {
-              gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
-            } catch (e) {
-              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-            }
+            uploadSourceTexture(gl, video, true);
             if (renderWebGLRef.current) renderWebGLRef.current(true);
 
             const now = performance.now();
@@ -4006,20 +4021,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const gl = glContextRef.current;
     if (gl && glTextureRef.current) {
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-      try {
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
-      } catch (e) {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-      }
+      uploadSourceTexture(gl, video, true);
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
       if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
         pushVideoFrameToDeckLink();
       }
     }
-  }, [hasVideo, renderWebGL, deckLinkActive, duration, pushVideoFrameToDeckLink]);
+  }, [hasVideo, renderWebGL, deckLinkActive, duration, pushVideoFrameToDeckLink, uploadSourceTexture]);
 
   // ─── Frame Stepping & Simple Play/Pause ───
   const stepFrame = useCallback((frames) => {
@@ -4774,14 +4783,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           loop={false}
           onLoadedData={() => {
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
-              const gl = glContextRef.current;
-              gl.activeTexture(gl.TEXTURE0);
-              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-              try {
-                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
-              } catch (e) {
-                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
-              }
+              uploadSourceTexture(glContextRef.current, videoRef.current, false);
               renderWebGL();
             }
             setScopeTrigger(prev => prev + 1);
@@ -4797,14 +4799,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               }
             }
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
-              const gl = glContextRef.current;
-              gl.activeTexture(gl.TEXTURE0);
-              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-              try {
-                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
-              } catch (e) {
-                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
-              }
+              uploadSourceTexture(glContextRef.current, videoRef.current, false);
               renderWebGL();
             }
             setScopeTrigger(prev => prev + 1);
@@ -4844,14 +4839,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               } catch (err) {}
             }
             if (vid && glContextRef.current && glTextureRef.current) {
-              const gl = glContextRef.current;
-              gl.activeTexture(gl.TEXTURE0);
-              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-              try {
-                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, vid);
-              } catch (e) {
-                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vid);
-              }
+              uploadSourceTexture(glContextRef.current, vid, false);
               renderWebGL();
             }
             setScopeTrigger(prev => prev + 1);
@@ -4863,14 +4851,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           onPause={() => {
             setIsPlaying(false);
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
-              const gl = glContextRef.current;
-              gl.activeTexture(gl.TEXTURE0);
-              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-              try {
-                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
-              } catch (e) {
-                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
-              }
+              uploadSourceTexture(glContextRef.current, videoRef.current, false);
               renderWebGL();
             }
             setScopeTrigger(prev => prev + 1);
