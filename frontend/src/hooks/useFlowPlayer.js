@@ -19,10 +19,18 @@ import { useRef, useEffect, useCallback, useState } from 'react';
 const getFlowWsUrl = () => {
   if (typeof window !== 'undefined' && window.location) {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = window.location.host || 'localhost:8000';
+    const host = (window.location.port === '5173' || !window.location.host) ? 'localhost:8000' : window.location.host;
     return `${proto}//${host}/api/flow/ws`;
   }
   return 'ws://localhost:8000/api/flow/ws';
+};
+
+const getFlowApiUrl = () => {
+  if (typeof window !== 'undefined' && window.location) {
+    if (window.location.port === '5173') return 'http://localhost:8000';
+    return window.location.origin || 'http://localhost:8000';
+  }
+  return 'http://localhost:8000';
 };
 
 const RECONNECT_MS = 2000;
@@ -152,7 +160,7 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
     }
     // Also trigger HTTP POST /api/flow/open as instant reliable backup
     try {
-      fetch('http://localhost:8000/api/flow/open', {
+      fetch(`${getFlowApiUrl()}/api/flow/open`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path })

@@ -125,6 +125,15 @@ class FlowPlayerEngine:
             self._proc = subprocess.Popen(cmd, stderr=subprocess.PIPE)
             logger.info(f"[FlowPlayer] Engine started PID={self._proc.pid}")
 
+            # Continuously drain stderr in background thread to prevent pipe buffer deadlock
+            def _drain_stderr(proc):
+                try:
+                    for line in proc.stderr:
+                        if not line: break
+                except Exception:
+                    pass
+            threading.Thread(target=_drain_stderr, args=(self._proc,), daemon=True).start()
+
             # Accept engine connection
             try:
                 conn, _ = self._server_sock.accept()
