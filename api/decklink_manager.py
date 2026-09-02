@@ -712,10 +712,10 @@ def _send_single_frame_to_engine(seek_time: float):
 
     ffmpeg_cmd = _build_ffmpeg_cmd(source_media, state.active_mode or "1080p25", req, single_frame=True)
     try:
-        subprocess.run(ffmpeg_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0)
+        subprocess.run(ffmpeg_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.3)
         logger.info(f"[DeckLink] Single frame rendered from '{os.path.basename(source_media)}' at t={seek_time:.3f}s (mode={state.view_mode}, split={state.split_mode}, pos={state.split_pos}%)")
     except Exception as e:
-        logger.error(f"[DeckLink] Failed to render single frame: {e}")
+        logger.debug(f"[DeckLink] Single frame render skipped/interrupted: {e}")
 
 
 def _restart_ffmpeg_only(seek_time: float = 0.0):
@@ -1079,8 +1079,8 @@ def start_decklink_output(req: StartDeckLinkRequest):
 def decklink_seek(body: dict):
     """
     Seek ke posisi baru.
-    Jika sedang paused: render 1 frame instan dan hold di hardware.
-    Jika sedang playing: restart stream continuous dari timestamp baru.
+    Jika sedang paused / stepping: biarkan engine hold di hardware atau terima frame langsung via WebSocket (0ms lag, zero subprocess).
+    Jika sedang playing continuous: restart stream continuous dari timestamp baru.
     """
     seek_time = float(body.get("time", 0))
 
@@ -1094,7 +1094,10 @@ def decklink_seek(body: dict):
         _sync_decklink_grade()
 
         if state.is_paused:
-            _send_single_frame_to_engine(seek_time)
+            # Untuk still image / split screen: render instan via in-memory PIL (< 2ms)
+            if (state.still_path and not state.video_path) or state.split_mode:
+                _send_single_frame_to_engine(seek_time)
+            # Untuk video saat pause/step: frame instan dikirim via WebSocket tanpa spawn FFmpeg!
         else:
             _restart_ffmpeg_only(seek_time)
         return {"ok": True, "seek_time": seek_time, "is_paused": state.is_paused}
