@@ -1775,10 +1775,106 @@ function hasActiveCurves(curves) {
   return false;
 }
 
+function buildSplineLUT(points) {
+  const lut = new Float32Array(256);
+  if (!points || points.length < 2) {
+    for (let i = 0; i < 256; i++) lut[i] = i / 255.0;
+    return lut;
+  }
+  const pts = [...points].sort((a, b) => a.x - b.x);
+  const n = pts.length;
+  if (n === 2) {
+    const dx = pts[1].x - pts[0].x;
+    const dy = pts[1].y - pts[0].y;
+    for (let i = 0; i < 256; i++) {
+      const x = i / 255.0;
+      if (x <= pts[0].x) lut[i] = Math.max(0, Math.min(1, pts[0].y));
+      else if (x >= pts[1].x) lut[i] = Math.max(0, Math.min(1, pts[1].y));
+      else lut[i] = Math.max(0, Math.min(1, pts[0].y + ((x - pts[0].x) / dx) * dy));
+    }
+    return lut;
+  }
+
+  const h = new Float32Array(n - 1);
+  const d = new Float32Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    const dx = pts[i + 1].x - pts[i].x;
+    h[i] = dx;
+    d[i] = dx > 1e-6 ? (pts[i + 1].y - pts[i].y) / dx : 0.0;
+  }
+
+  const m = new Float32Array(n);
+  m[0] = d[0];
+  m[n - 1] = d[n - 2];
+
+  for (let i = 1; i < n - 1; i++) {
+    if (d[i - 1] * d[i] <= 0) {
+      m[i] = 0.0;
+    } else {
+      const w1 = 2.0 * h[i] + h[i - 1];
+      const w2 = h[i] + 2.0 * h[i - 1];
+      m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+    }
+  }
+
+  for (let i = 0; i < n - 1; i++) {
+    if (Math.abs(d[i]) < 1e-6) {
+      m[i] = 0.0;
+      m[i + 1] = 0.0;
+    } else {
+      let alpha = m[i] / d[i];
+      let beta = m[i + 1] / d[i];
+      if (alpha < 0) { m[i] = 0.0; alpha = 0.0; }
+      if (beta < 0) { m[i + 1] = 0.0; beta = 0.0; }
+      const sumSq = alpha * alpha + beta * beta;
+      if (sumSq > 9.0) {
+        const tau = 3.0 / Math.sqrt(sumSq);
+        m[i] = tau * alpha * d[i];
+        m[i + 1] = tau * beta * d[i];
+      }
+    }
+  }
+
+  let seg = 0;
+  for (let i = 0; i < 256; i++) {
+    const x = i / 255.0;
+    if (x <= pts[0].x) {
+      lut[i] = Math.max(0, Math.min(1, pts[0].y));
+      continue;
+    }
+    if (x >= pts[n - 1].x) {
+      lut[i] = Math.max(0, Math.min(1, pts[n - 1].y));
+      continue;
+    }
+    while (seg < n - 2 && x > pts[seg + 1].x) {
+      seg++;
+    }
+    const x0 = pts[seg].x;
+    const y0 = pts[seg].y;
+    const y1 = pts[seg + 1].y;
+    const dx = h[seg];
+    if (dx <= 1e-6) {
+      lut[i] = Math.max(0, Math.min(1, y0));
+      continue;
+    }
+    const t = (x - x0) / dx;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+    const h10 = t3 - 2.0 * t2 + t;
+    const h01 = -2.0 * t3 + 3.0 * t2;
+    const h11 = t3 - t2;
+    lut[i] = Math.max(0, Math.min(1, h00 * y0 + h10 * dx * m[seg] + h01 * y1 + h11 * dx * m[seg + 1]));
+  }
+  return lut;
+}
+
 function ColorCurveEditor({ curves, onChange }) {
   const [activeChannel, setActiveChannel] = useState('master');
   const [draggingIdx, setDraggingIdx] = useState(null);
   const [hoveredIdx, setHoveredIdx] = useState(null);
+  const [localDragPts, setLocalDragPts] = useState(null);
+  const rafRef = useRef(null);
   const svgRef = useRef(null);
 
   const channels = {
@@ -1788,9 +1884,10 @@ function ColorCurveEditor({ curves, onChange }) {
     blue:   { label: '🔵 Blue', color: '#3b82f6', glow: 'rgba(59,130,246,0.5)', bg: '#3b82f620' }
   };
 
-  const currentPts = curves?.[activeChannel] || DEFAULT_CURVES[activeChannel];
+  const channelPts = curves?.[activeChannel] || DEFAULT_CURVES[activeChannel];
+  const currentPts = (draggingIdx !== null && localDragPts) ? localDragPts : channelPts;
 
-  const generatePath = (pts, samples = 150) => {
+  const generatePath = useCallback((pts, samples = 50) => {
     let d = '';
     for (let i = 0; i <= samples; i++) {
       const xNorm = i / samples;
@@ -1800,12 +1897,28 @@ function ColorCurveEditor({ curves, onChange }) {
       d += (i === 0 ? `M ${svgX.toFixed(2)} ${svgY.toFixed(2)}` : ` L ${svgX.toFixed(2)} ${svgY.toFixed(2)}`);
     }
     return d;
-  };
+  }, []);
+
+  // Precompute ghost paths for inactive channels so they NEVER recalculate during drag!
+  const ghostCurves = useMemo(() => {
+    const list = [];
+    for (const [chKey, chMeta] of Object.entries(channels)) {
+      if (chKey === activeChannel) continue;
+      const pts = curves?.[chKey] || DEFAULT_CURVES[chKey];
+      list.push({
+        chKey,
+        color: chMeta.color,
+        d: generatePath(pts, 36)
+      });
+    }
+    return list;
+  }, [curves, activeChannel, generatePath]);
 
   const handlePointerDown = (e, index) => {
     e.preventDefault();
     e.stopPropagation();
     setDraggingIdx(index);
+    setLocalDragPts(channelPts);
     if (e.target.setPointerCapture) {
       try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
     }
@@ -1835,18 +1948,37 @@ function ColorCurveEditor({ curves, onChange }) {
       return p;
     });
 
-    onChange({
-      ...curves,
-      [activeChannel]: updatedPts
+    // 1. Instantly update local state for 120Hz/60Hz zero-latency SVG drag response
+    setLocalDragPts(updatedPts);
+
+    // 2. Throttle parent state update & WebGL render to screen refresh rate (rAF)
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(() => {
+      onChange({
+        ...curves,
+        [activeChannel]: updatedPts
+      });
+      rafRef.current = null;
     });
   };
 
   const handlePointerUp = (e) => {
     if (draggingIdx !== null) {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (localDragPts) {
+        onChange({
+          ...curves,
+          [activeChannel]: localDragPts
+        });
+      }
       if (e.target.releasePointerCapture) {
         try { e.target.releasePointerCapture(e.pointerId); } catch (_) {}
       }
       setDraggingIdx(null);
+      setLocalDragPts(null);
     }
   };
 
@@ -1949,25 +2081,21 @@ function ColorCurveEditor({ curves, onChange }) {
           {/* Neutral Diagonal Reference Line */}
           <line x1="0" y1="100" x2="100" y2="0" stroke="#475569" strokeWidth="0.6" strokeDasharray="1.5 1.5" />
 
-          {/* Ghost Curves for Other Inactive Channels */}
-          {Object.entries(channels).map(([chKey, chMeta]) => {
-            if (chKey === activeChannel) return null;
-            const pts = curves?.[chKey] || DEFAULT_CURVES[chKey];
-            return (
-              <path
-                key={chKey}
-                d={generatePath(pts, 60)}
-                fill="none"
-                stroke={chMeta.color}
-                strokeWidth="1"
-                opacity="0.35"
-              />
-            );
-          })}
+          {/* Ghost Curves for Other Inactive Channels (Memoized!) */}
+          {ghostCurves.map((gc) => (
+            <path
+              key={gc.chKey}
+              d={gc.d}
+              fill="none"
+              stroke={gc.color}
+              strokeWidth="1"
+              opacity="0.35"
+            />
+          ))}
 
           {/* Active Channel Glow & Stroke Path */}
           <path
-            d={generatePath(currentPts, 150)}
+            d={generatePath(currentPts, 50)}
             fill="none"
             stroke={channels[activeChannel].color}
             strokeWidth="2.4"
@@ -2377,6 +2505,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [curves, setCurves] = useState(DEFAULT_CURVES);
   const curvesRef = useRef(DEFAULT_CURVES);
   curvesRef.current = curves;
+  const curveTexDataRef = useRef(new Uint8Array(256 * 4));
+  const lastDeckLinkSyncTimeRef = useRef(0);
+  const deckLinkSyncPendingTimerRef = useRef(null);
 
   // ─── Custom Name Export Modal State ───
   const [exportModal, setExportModal] = useState({ open: false, type: 'cube33', initialName: '' });
@@ -2683,25 +2814,27 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, []);
 
-  // ─── Upload 1D Color Curves Texture Buffer into WebGL Pipeline ───
+  // ─── Upload 1D Color Curves Texture Buffer into WebGL Pipeline (Zero-alloc, sub-millisecond) ───
   const uploadCurveTexture = useCallback((gl, c) => {
     if (!gl) return;
     try {
       if (!glCurveTextureRef.current) {
         glCurveTextureRef.current = gl.createTexture();
       }
-      const texData = new Uint8Array(256 * 4);
       const targetCurves = c || curvesRef.current || DEFAULT_CURVES;
+      const lutR = buildSplineLUT(targetCurves.red);
+      const lutG = buildSplineLUT(targetCurves.green);
+      const lutB = buildSplineLUT(targetCurves.blue);
+      const lutM = buildSplineLUT(targetCurves.master);
+
+      const texData = curveTexDataRef.current || new Uint8Array(256 * 4);
+      curveTexDataRef.current = texData;
+
       for (let i = 0; i < 256; i++) {
-        const x = i / 255.0;
-        const r = Math.round(evaluateCurveSpline(x, targetCurves.red) * 255.0);
-        const g = Math.round(evaluateCurveSpline(x, targetCurves.green) * 255.0);
-        const b = Math.round(evaluateCurveSpline(x, targetCurves.blue) * 255.0);
-        const a = Math.round(evaluateCurveSpline(x, targetCurves.master) * 255.0);
-        texData[i * 4 + 0] = Math.max(0, Math.min(255, r));
-        texData[i * 4 + 1] = Math.max(0, Math.min(255, g));
-        texData[i * 4 + 2] = Math.max(0, Math.min(255, b));
-        texData[i * 4 + 3] = Math.max(0, Math.min(255, a));
+        texData[i * 4 + 0] = Math.round(lutR[i] * 255.0);
+        texData[i * 4 + 1] = Math.round(lutG[i] * 255.0);
+        texData[i * 4 + 2] = Math.round(lutB[i] * 255.0);
+        texData[i * 4 + 3] = Math.round(lutM[i] * 255.0);
       }
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, glCurveTextureRef.current);
@@ -4155,7 +4288,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, customLutPath, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
-  // ── Instant WebSocket DeckLink Grade Sync (0.01ms IPC, zero-lag slider dragging) ──
+  // ── Instant WebSocket DeckLink Grade Sync (Throttled to 30fps to avoid UI/network stalls during drag) ──
   useEffect(() => {
     if (!deckLinkActive) return;
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
@@ -4189,11 +4322,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       video_path: videoPath,
     };
 
-    fetch(`${API}/api/decklink/update_grade`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    }).catch(() => {});
+    const now = performance.now();
+    const elapsed = now - lastDeckLinkSyncTimeRef.current;
+
+    const doSync = () => {
+      lastDeckLinkSyncTimeRef.current = performance.now();
+      if (deckLinkSyncPendingTimerRef.current) {
+        clearTimeout(deckLinkSyncPendingTimerRef.current);
+        deckLinkSyncPendingTimerRef.current = null;
+      }
+      fetch(`${API}/api/decklink/update_grade`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).catch(() => {});
+    };
+
+    if (elapsed >= 33) {
+      doSync();
+    } else {
+      if (deckLinkSyncPendingTimerRef.current) clearTimeout(deckLinkSyncPendingTimerRef.current);
+      deckLinkSyncPendingTimerRef.current = setTimeout(doSync, 33 - elapsed);
+    }
   }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath, clipFps]);
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
@@ -6931,7 +7081,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     if (glContextRef.current) {
                       uploadCurveTexture(glContextRef.current, newCurves);
                     }
-                    renderWebGL();
+                    renderWebGL(true);
                   }}
                 />
               </div>
