@@ -170,6 +170,8 @@ class DeckLinkState:
         self.fps: float = 25.0
         # Mode flag — True = FFmpeg output bgra pix_fmt (engine pakai memcpy, lebih cepat)
         self.bgra_native: bool = True
+        # Track active WebSocket writer socket to prevent collisions with FFmpeg
+        self.active_ws_sock: Optional[socket.socket] = None
         # Dual-thread ring buffer: reader + writer
         self._reader_thread: Optional[threading.Thread] = None
         self._first_frame_event: threading.Event = threading.Event()
@@ -725,6 +727,10 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
         return
 
     _stop_ffmpeg_only()
+    if state.active_ws_sock:
+        try: state.active_ws_sock.close()
+        except Exception: pass
+        state.active_ws_sock = None
     time.sleep(0.06)  # Give Unix domain socket server time to accept fresh connection
     _send_udp_grade({"action": "flush_pipe"})
 
@@ -1260,13 +1266,11 @@ async def decklink_websocket_stream(websocket: WebSocket):
 
     def _writer_thread():
         nonlocal _diag_written, _diag_last_log
-        sock = None
         sock_path = "/tmp/loaderflow_decklink.sock"
 
         def _get_socket():
-            nonlocal sock
-            if sock:
-                return sock
+            if state.active_ws_sock:
+                return state.active_ws_sock
             try:
                 if sys.platform == "win32":
                     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1279,10 +1283,10 @@ async def decklink_websocket_stream(websocket: WebSocket):
                     s.settimeout(1.0)
                     s.connect(sock_path)
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16 * 1024 * 1024)
-                sock = s
-                return sock
+                state.active_ws_sock = s
+                return state.active_ws_sock
             except Exception:
-                sock = None
+                state.active_ws_sock = None
                 return None
 
         while not stop_event.is_set():
@@ -1290,10 +1294,11 @@ async def decklink_websocket_stream(websocket: WebSocket):
                 data = frame_q.get(timeout=0.05)
             except queue.Empty:
                 # If FFmpeg is running forward, ensure sock is closed immediately so FFmpeg has 100% exclusive access
-                if sock and state.ffmpeg_proc and state.ffmpeg_proc.poll() is None and not state.is_paused:
-                    try: sock.close()
-                    except Exception: pass
-                    sock = None
+                if state.ffmpeg_proc and state.ffmpeg_proc.poll() is None and not state.is_paused:
+                    if state.active_ws_sock:
+                        try: state.active_ws_sock.close()
+                        except Exception: pass
+                        state.active_ws_sock = None
                 continue
 
             if data is None:
@@ -1301,10 +1306,10 @@ async def decklink_websocket_stream(websocket: WebSocket):
 
             # If playing forward via FFmpeg, don't write WebSocket frames and close any open socket
             if state.ffmpeg_proc and state.ffmpeg_proc.poll() is None and not state.is_paused:
-                if sock:
-                    try: sock.close()
+                if state.active_ws_sock:
+                    try: state.active_ws_sock.close()
                     except Exception: pass
-                    sock = None
+                    state.active_ws_sock = None
                 continue
 
             if state.is_streaming and state.engine_proc:
@@ -1328,10 +1333,10 @@ async def decklink_websocket_stream(websocket: WebSocket):
                             )
                             _diag_last_log = now
                     except (BrokenPipeError, OSError):
-                        if sock:
-                            try: sock.close()
+                        if state.active_ws_sock:
+                            try: state.active_ws_sock.close()
                             except Exception: pass
-                        sock = None
+                        state.active_ws_sock = None
                 else:
                     # Fallback to stdin if socket not present
                     engine = state.engine_proc
@@ -1343,9 +1348,10 @@ async def decklink_websocket_stream(websocket: WebSocket):
                         except (BrokenPipeError, OSError):
                             pass
 
-        if sock:
-            try: sock.close()
+        if state.active_ws_sock:
+            try: state.active_ws_sock.close()
             except Exception: pass
+            state.active_ws_sock = None
 
     t = threading.Thread(target=_writer_thread, daemon=True, name="decklink-ws-writer")
     t.start()
