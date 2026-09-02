@@ -217,10 +217,11 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [ ] **Pure LOG Detection & Clean Micro-Proxy Engine**: Menghasilkan temporary clean LOG micro-proxy untuk mencegah *double-LUT* / *crushed shadow*.
 - [ ] **GPU-Accelerated WebGL/WebGPU Color Wheels**: Lift, Gamma, Gain, Offset, Saturation, Temp/Tint 60fps real-time.
 - [ ] **Hardware Video Scopes Real-Time**: Waveform RGB/Luma Parade, Vectorscope, Histogram.
-- [ ] **Export 3D LUT (.cube)**: Export grading menjadi file `.cube` 33x33x33 / 65x65x65.
-- [ ] **3-Point Marker Bridge ke SpeedFlow (Instant Rough-Cut)**: Poster frame (`P`), Mark In (`I`), Mark Out (`O`).
-- [ ] **NLE Pro Keyboard-First Navigation**: `J - K - L` Shuttle Playback, `Space`, Arrow frame-step.
-- [ ] Live preview on Broadcast Monitor via Decklink and other profesional Video Output 
+- [x] **Export 3D LUT (.cube)**: Export grading menjadi file `.cube` 33x33x33 / 65x65x65.
+- [x] **3-Point Marker Bridge ke SpeedFlow (Instant Rough-Cut)**: Poster frame (`P`), Mark In (`I`), Mark Out (`O`).
+- [x] **NLE Pro Keyboard-First Navigation**: `J - K - L` Shuttle Playback, `Space`, Arrow frame-step.
+- [x] **Live preview on Broadcast Monitor via DeckLink (The Bridge 2.0)**: Direct FFmpeg C API in-memory hardware scheduled SDI output (zero-pipe latency, multi-threaded SIMD color grading, instant VSYNC hold).
+
 
 ### 2. Professional Camera IDT & Two-Stage Color Science (Exposure Restoration First, Looks Second)
 - [ ] **Pre-bundled Official Camera Technical 3D LUT Library (Zero-Setup Out-of-the-Box)**:
