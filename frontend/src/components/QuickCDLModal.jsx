@@ -2313,6 +2313,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [isPlaying, setIsPlaying] = useState(isLiveMode);
   const [currentTime, setCurrentTime] = useState(0);
   const [deckLinkMode, setDeckLinkMode] = useState(null);
+  const deckLinkModeRef = useRef(null);
+  useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
+  const pendingSeekTargetRef = useRef(null);
   const [duration, setDuration] = useState(isLiveMode ? 0 : clipDuration);
   const [isLooping, setIsLooping] = useState(!isLiveMode);
   const [scopeTrigger, setScopeTrigger] = useState(0);
@@ -3494,6 +3497,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   const pushVideoFrameToDeckLink = useCallback(() => {
     if (!deckLinkActive) return;
+    if (deckLinkModeRef.current === 'ffmpeg_native') return;
     const ws = deckLinkWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     if (ws.bufferedAmount > 0) return;
@@ -3565,7 +3569,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         try {
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+          try {
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
+          } catch (e) {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+          }
         } catch (err) {}
       } else if (isLiveMode && glTextureRef.current) {
         try {
@@ -3830,17 +3838,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
 
       if (isVideoReady && gl && glTextureRef.current) {
-        if (isLiveMode || Math.abs(video.currentTime - lastRenderedTime) > 0.002 || !initialVideoFramePaintedRef.current) {
+        if (isLiveMode || Math.abs(video.currentTime - lastRenderedTime) > 0.001 || !initialVideoFramePaintedRef.current) {
           initialVideoFramePaintedRef.current = true;
           lastRenderedTime = video.currentTime;
           try {
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+            try {
+              gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
+            } catch (e) {
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+            }
             if (renderWebGLRef.current) renderWebGLRef.current(true);
 
             const now = performance.now();
-            if (!isLiveMode && now - lastTimecodeUpdate > 90) {
+            if (!isLiveMode && now - lastTimecodeUpdate > 100) {
               lastTimecodeUpdate = now;
               setCurrentTime(video.currentTime);
             }
@@ -3928,9 +3940,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, customLutPath, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
   // ── Instant WebSocket DeckLink Grade Sync (0.01ms IPC, zero-lag slider dragging) ──
-  const deckLinkModeRef = useRef(null);
-  useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
-
   useEffect(() => {
     if (!deckLinkActive) return;
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
@@ -3977,7 +3986,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!hasVideo || !video) return;
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (video.duration || 100);
     const safeTime = Math.max(0, Math.min(maxDur, seconds));
-    video.currentTime = safeTime;
     setCurrentTime(safeTime);
 
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
@@ -3988,14 +3996,26 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }).catch(() => {});
     }
 
+    if (video.seeking) {
+      pendingSeekTargetRef.current = safeTime;
+    } else {
+      try {
+        video.currentTime = safeTime;
+      } catch (err) {}
+    }
+
     const gl = glContextRef.current;
     if (gl && glTextureRef.current) {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      try {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      } catch (e) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      }
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
-      if (deckLinkActive) {
+      if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
         pushVideoFrameToDeckLink();
       }
     }
@@ -4757,7 +4777,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               const gl = glContextRef.current;
               gl.activeTexture(gl.TEXTURE0);
               gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              try {
+                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              } catch (e) {
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              }
               renderWebGL();
             }
             setScopeTrigger(prev => prev + 1);
@@ -4776,7 +4800,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               const gl = glContextRef.current;
               gl.activeTexture(gl.TEXTURE0);
               gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              try {
+                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              } catch (e) {
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              }
               renderWebGL();
             }
             setScopeTrigger(prev => prev + 1);
@@ -4807,15 +4835,27 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             }
           }}
           onSeeked={() => {
-            if (videoRef.current && glContextRef.current && glTextureRef.current) {
+            const vid = videoRef.current;
+            if (vid && pendingSeekTargetRef.current !== null) {
+              const nextTarget = pendingSeekTargetRef.current;
+              pendingSeekTargetRef.current = null;
+              try {
+                vid.currentTime = nextTarget;
+              } catch (err) {}
+            }
+            if (vid && glContextRef.current && glTextureRef.current) {
               const gl = glContextRef.current;
               gl.activeTexture(gl.TEXTURE0);
               gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              try {
+                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, vid);
+              } catch (e) {
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vid);
+              }
               renderWebGL();
             }
             setScopeTrigger(prev => prev + 1);
-            if (deckLinkActive && !isPlaying) {
+            if (deckLinkActive && !isPlaying && deckLinkModeRef.current !== 'ffmpeg_native') {
               pushVideoFrameToDeckLink();
             }
           }}
@@ -4826,7 +4866,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               const gl = glContextRef.current;
               gl.activeTexture(gl.TEXTURE0);
               gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              try {
+                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              } catch (e) {
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              }
               renderWebGL();
             }
             setScopeTrigger(prev => prev + 1);
