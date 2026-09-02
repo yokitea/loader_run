@@ -1209,8 +1209,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<bool> hasHeldRawFrame{false};
     std::mutex heldRawMutex;
 
+    std::mutex renderMutex;
+
     // Helper: Execute parallel grading on src -> dst
     auto RenderFrameParallel = [&](const uint8_t* srcBuf, uint8_t* dstBuf, const ColorParams& params) {
+        std::lock_guard<std::mutex> renderLock(renderMutex);
         PrimaryLookupTables luts;
         BuildPrimaryTables(params, luts);
 
@@ -1261,6 +1264,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     }
 
     std::atomic<bool> flushPipeRequested{false};
+    std::atomic<bool> isStreamIngesting{false};
 
     std::thread udpThread([&]() {
         if (udpSock < 0) return;
@@ -1310,10 +1314,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
                 }
 
-                // NOTE: Saat parameter grade berubah (Bypass, Exposure, dll), frame baru dari 
-                // FFmpeg akan otomatis melewati pipeline grading di Main Thread. 
-                // Jangan render ulang di UDP Thread karena ini menyebabkan RACE CONDITION
-                // dengan Main Thread (yang sedang mengisi slot buffer).
+                // Re-render instant frame if stream is PAUSED / IDLE (guaranteed thread-safe via renderMutex)
+                if (!isStreamIngesting.load(std::memory_order_acquire) && hasHeldRawFrame.load(std::memory_order_acquire)) {
+                    int currentlyDisplayed = displayedIndex.load(std::memory_order_acquire);
+                    if (currentlyDisplayed >= 0 && currentlyDisplayed < NUM_BUFFERS) {
+                        std::lock_guard<std::mutex> lk(heldRawMutex);
+                        RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[currentlyDisplayed], newParams);
+                    }
+                }
             }
         }
         close(udpSock);
@@ -1368,6 +1376,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
 
         // Each accepted connection is guaranteed by the OS kernel to start at Byte 0
+        isStreamIngesting.store(true, std::memory_order_release);
         while (g_running) {
             size_t bytesRead = 0;
             bool streamEnded = false;
@@ -1424,6 +1433,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 readyQueue.push(writeSlot);
             }
         }
+        isStreamIngesting.store(false, std::memory_order_release);
 
         if (clientFd >= 0 && clientFd != STDIN_FILENO) {
             close(clientFd);

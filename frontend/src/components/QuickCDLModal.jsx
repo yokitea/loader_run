@@ -2411,6 +2411,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setDeckLinkDevices(d.devices);
         if (d.active_session && d.active_session.is_streaming) {
           setDeckLinkActive(true);
+          const mode = d.active_session.mode || (d.active_session.video_path ? 'ffmpeg_native' : 'websocket_push');
+          setDeckLinkMode(mode);
           setSelectedDeckLinkIndex(d.active_session.device_index ?? 0);
           if (d.active_session.display_mode) {
             setSelectedDeckLinkMode(d.active_session.display_mode);
@@ -3896,15 +3898,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       video_path: videoPath,
     };
 
-    const timeoutId = setTimeout(() => {
-      fetch(`${API}/api/decklink/update_grade`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      }).catch(() => {});
-    }, 150);
-
-    return () => clearTimeout(timeoutId);
+    fetch(`${API}/api/decklink/update_grade`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).catch(() => {});
   }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath, clipFps]);
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
@@ -3984,47 +3982,46 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // Set video position first
     video.currentTime = currentPos;
 
-    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      try {
-        await fetch(`${API}/api/decklink/play`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            time: currentPos,
-            video_path: videoPath,
-            still_path: null,
-            loop: isLooping,
-            view_mode: viewMode,
-            bypass: bypass,
-            zebra_mode: zebraMode,
-            log_format: logFormat,
-            exposure: exposure,
-            contrast: contrast,
-            pivot: pivot,
-            temperature: temperature,
-            tint: tint,
-            highlights: highlights,
-            shadows: shadows,
-            cdl_slope: slope,
-            cdl_offset: offset,
-            cdl_power: power,
-            cdl_saturation: saturation,
-            lut_path: absLut,
-            lut_mix: customLutMix,
-            curves: curves,
-          })
-        });
-      } catch (err) {
-        console.warn('[DeckLink] Play request error:', err);
-      }
-    }
-
+    // Launch HTML5 video playback concurrently with DeckLink stream restart
     video.play().then(() => {
       setIsPlaying(true);
     }).catch((e) => {
       setPlaybackToast(`⚠️ Video play error: ${e.message}`);
       setTimeout(() => setPlaybackToast(null), 3000);
     });
+
+    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+      fetch(`${API}/api/decklink/play`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          time: currentPos,
+          video_path: videoPath,
+          still_path: null,
+          loop: isLooping,
+          view_mode: viewMode,
+          bypass: bypass,
+          zebra_mode: zebraMode,
+          log_format: logFormat,
+          exposure: exposure,
+          contrast: contrast,
+          pivot: pivot,
+          temperature: temperature,
+          tint: tint,
+          highlights: highlights,
+          shadows: shadows,
+          cdl_slope: slope,
+          cdl_offset: offset,
+          cdl_power: power,
+          cdl_saturation: saturation,
+          lut_path: absLut,
+          lut_mix: customLutMix,
+          curves: curves,
+        })
+      }).catch((err) => {
+        console.warn('[DeckLink] Play request error:', err);
+      });
+    }
   }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, isLooping]);
 
   const togglePlayPause = useCallback(async () => {
