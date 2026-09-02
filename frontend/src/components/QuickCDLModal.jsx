@@ -3332,13 +3332,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [uploadCurveTexture, uploadLutTexture]);
 
   // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor (Dual Engine) ───
-  // - Still Frame (forceSync=true): Direct synchronous gl.readPixels for 0ms instant display on open / grade change
-  // - Live Video Playback (forceSync=false): WebGL2 PBO Async DMA for 60fps/25fps silky smooth non-blocking playback
+  // ─── Direct Frame Push to DeckLink SDI (Still frames, Test Patterns, and Paused hold mode) ───
   const pushFrameToDeckLink = useCallback((forceSync = false) => {
     if (!deckLinkActive) return;
-    // IN FFMPEG NATIVE MODE: do NOT send raw WebGL frames over WebSocket!
-    // The C++ engine is running with --noflip --bgra for FFmpeg. WebGL produces bottom-up RGBA,
-    // which would appear upside down and corrupt the pipeline.
     if (deckLinkModeRef.current === 'ffmpeg_native') return;
 
     const gl = glContextRef.current;
@@ -3346,59 +3342,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const ws = deckLinkWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-
-    // High-performance hardware backpressure using native OS socket buffer (0ms roundtrip)
-    if (!forceSync && ws.bufferedAmount > 1920 * 1080 * 4 * 2) return;
+    
+    // Guard against buffer congestion
+    if (ws.bufferedAmount > 1920 * 1080 * 4 * 2) return;
 
     const FRAME_BYTES = 1920 * 1080 * 4;
 
-    // Mode 1: Still frame / Force Sync (for instant still on modal open & slider changes)
-    if (forceSync || !gl.PIXEL_PACK_BUFFER) {
-      if (!deckLinkBufferRef.current) {
-        deckLinkBufferRef.current = new Uint8Array(FRAME_BYTES);
-      }
-      const pixelBuffer = deckLinkBufferRef.current;
-      gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, pixelBuffer);
-      deckLinkInFlightRef.current++;
-      ws.send(pixelBuffer.buffer);
-      return;
+    if (!deckLinkBufferRef.current) {
+      deckLinkBufferRef.current = new Uint8Array(FRAME_BYTES);
     }
-
-    // Mode 2: Live Video Playback (WebGL2 Async PBO DMA — 0ms GPU pipeline stall)
-    if (!pbo0Ref.current) {
-      pbo0Ref.current = gl.createBuffer();
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo0Ref.current);
-      gl.bufferData(gl.PIXEL_PACK_BUFFER, FRAME_BYTES, gl.STREAM_READ);
-
-      pbo1Ref.current = gl.createBuffer();
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo1Ref.current);
-      gl.bufferData(gl.PIXEL_PACK_BUFFER, FRAME_BYTES, gl.STREAM_READ);
-
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-      deckLinkPboBuf0Ref.current = new Uint8Array(FRAME_BYTES);
-      deckLinkPboBuf1Ref.current = new Uint8Array(FRAME_BYTES);
-    }
-
-    const WRITE_PBO = pboFlipRef.current ? pbo1Ref.current : pbo0Ref.current;
-    const READ_PBO  = pboFlipRef.current ? pbo0Ref.current : pbo1Ref.current;
-    const TARGET_BUF = pboFlipRef.current ? deckLinkPboBuf0Ref.current : deckLinkPboBuf1Ref.current;
-    pboFlipRef.current = !pboFlipRef.current;
-
-    // 1. Asynchronous non-blocking GPU DMA into WRITE_PBO (0.05ms)
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, WRITE_PBO);
-    gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-
-    // 2. Read previous ready frame from READ_PBO and stream to SDI
-    if (pboReadyRef.current && TARGET_BUF) {
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, READ_PBO);
-      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, TARGET_BUF);
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-
-      deckLinkInFlightRef.current++;
-      ws.send(TARGET_BUF.buffer);
-    }
-    pboReadyRef.current = true;
+    const pixelBuffer = deckLinkBufferRef.current;
+    gl.readPixels(0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, pixelBuffer);
+    ws.send(pixelBuffer.buffer);
   }, [deckLinkActive]);
 
   // ─── Direct Video Frame Push to DeckLink SDI (Reverse Playback, J-K-L Shuttling & Scrubber) ───
@@ -3748,9 +3703,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
               gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
               if (renderWebGLRef.current) renderWebGLRef.current(true);
-              if (deckLinkActive) {
-                pushFrameToDeckLink(true);
-              }
             } catch (err) {}
           }
         } else if (!reverseFrameReceivedRef.current && videoRef.current && videoRef.current.readyState >= 2) {
