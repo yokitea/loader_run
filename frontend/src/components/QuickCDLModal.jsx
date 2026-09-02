@@ -3749,7 +3749,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
               if (renderWebGLRef.current) renderWebGLRef.current(true);
               if (deckLinkActive) {
-                pushFrameToDeckLink(true);
+                pushFrameToDeckLink(false);
               }
             } catch (err) {}
           }
@@ -3853,7 +3853,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         } catch (err) {}
       }
 
-      if (video && typeof video.requestVideoFrameCallback === 'function' && !video.paused) {
+      if (shuttleSpeedRef.current < 0) {
+        animId = requestAnimationFrame(updateFrame);
+      } else if (video && typeof video.requestVideoFrameCallback === 'function' && !video.paused) {
         rvfcId = video.requestVideoFrameCallback(updateFrame);
       } else {
         animId = requestAnimationFrame(updateFrame);
@@ -3936,12 +3938,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // CRITICAL: Only accept frames from Native Flow Engine when actively in reverse playback!
     if (shuttleSpeedRef.current >= 0) return;
     
-    // Double-buffered 2-frame FIFO queue to absorb TCP network jitter and render at smooth 60fps VSync
-    if (flowFrameQueueRef.current.length < 3) {
-      flowFrameQueueRef.current.push({ rgba, width, height });
-    } else {
-      flowFrameQueueRef.current[flowFrameQueueRef.current.length - 1] = { rgba, width, height };
+    // Drop Frame Policy: If queue >= 2, drop oldest frame to maintain 0ms live latency
+    if (flowFrameQueueRef.current.length >= 2) {
+      flowFrameQueueRef.current.shift();
     }
+    flowFrameQueueRef.current.push({ rgba, width, height });
   }, []);
 
   const flowPlayer = useFlowPlayer({
