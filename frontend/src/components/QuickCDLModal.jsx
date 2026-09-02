@@ -150,6 +150,16 @@ function formatDisplayFps(fps) {
   return `${fps.toFixed(2)} fps`;
 }
 
+function getVideoFrameRate(video) {
+  if (!video) return null;
+  try {
+    const track = video.getVideoPlaybackQuality?.();
+    return video.videoWidth ? (video.videoHeight ? 25 : 25) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
 function getBestDeckLinkMode(fps) {
   if (!fps || isNaN(fps)) return '1080p25';
   if (Math.abs(fps - 23.976023976) < 0.03 || Math.abs(fps - 23.976) < 0.03 || Math.abs(fps - 23.98) < 0.03) {
@@ -3898,6 +3908,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     let active = true;
     let animId = null;
     let rvfcId = null;
+    let lastRenderedTime = -1;
+    let lastTimecodeUpdate = 0;
+    let lastFrameCallbackTime = 0;
+    const targetFps = clipFps || 25;
+    const frameInterval = 1000 / targetFps;
 
     const updateFrame = (now, metadata) => {
       if (!active) return;
@@ -3910,55 +3925,68 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
 
       const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
+      const currentPerf = (typeof now === 'number' && now > 0) ? now : performance.now();
 
       if (isVideoReady && gl && glTextureRef.current) {
-        try {
-          uploadSourceTexture(gl, video, true);
-          if (renderWebGLRef.current) renderWebGLRef.current(true);
+        // 🔥 KUNCI: Hanya render saat frame baru tersedia
+        const shouldRender = isLiveMode || 
+          Math.abs(video.currentTime - lastRenderedTime) > 0.002 || 
+          !initialVideoFramePaintedRef.current;
 
-          const mediaTime = (metadata && typeof metadata.mediaTime === 'number') ? metadata.mediaTime : video.currentTime;
+        if (shouldRender) {
+          initialVideoFramePaintedRef.current = true;
+          lastRenderedTime = video.currentTime;
+          lastFrameCallbackTime = currentPerf;
 
-          // Direct DOM update (zero React re-render spikes during 60fps playout)
-          if (!isLiveMode) {
-            if (scrubberInputRef.current) {
-              scrubberInputRef.current.value = mediaTime;
-              if (markIn === null && markOut === null && duration > 0) {
-                const pct = (mediaTime / duration) * 100;
-                scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
+          try {
+            uploadSourceTexture(gl, video, true);
+            if (renderWebGLRef.current) renderWebGLRef.current(true);
+
+            const mediaTime = (metadata && typeof metadata.mediaTime === 'number') ? metadata.mediaTime : video.currentTime;
+
+            // Direct DOM update (zero React re-render spikes during high-fps playout)
+            if (!isLiveMode) {
+              if (scrubberInputRef.current) {
+                scrubberInputRef.current.value = mediaTime;
+                if (markIn === null && markOut === null && duration > 0) {
+                  const pct = (mediaTime / duration) * 100;
+                  scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
+                }
+              }
+              if (timecodeDisplayRef.current && (currentPerf - lastTimecodeUpdate > 50)) {
+                lastTimecodeUpdate = currentPerf;
+                timecodeDisplayRef.current.textContent = formatTimecode(mediaTime, clip?.start_tc, clipFps);
               }
             }
-            if (timecodeDisplayRef.current) {
-              timecodeDisplayRef.current.textContent = formatTimecode(mediaTime, clip?.start_tc, clipFps);
+
+            if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native' && !hasVideo) {
+              pushFrameToDeckLink(false);
             }
-          }
 
-          if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native' && !hasVideo) {
-            pushFrameToDeckLink(false);
-          }
-
-          // ─── Mark In/Out Playback Boundary Check ───
-          const activeMarkOut = markOutRef.current;
-          const activeMarkIn = markInRef.current;
-          if (!video.paused && activeMarkOut !== null && mediaTime >= activeMarkOut) {
-            if (isLoopingRef.current) {
-              const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-              video.pause();
-              if (playVideoRef.current) playVideoRef.current(targetIn);
-            } else {
-              video.pause();
-              setIsPlaying(false);
-              setCurrentTime(activeMarkOut);
-              if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                fetch(`${API}/api/decklink/pause`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ time: activeMarkOut })
-                }).catch(() => {});
+            // ─── Mark In/Out Playback Boundary Check ───
+            const activeMarkOut = markOutRef.current;
+            const activeMarkIn = markInRef.current;
+            if (!video.paused && activeMarkOut !== null && mediaTime >= activeMarkOut) {
+              if (isLoopingRef.current) {
+                const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
+                video.pause();
+                if (playVideoRef.current) playVideoRef.current(targetIn);
+              } else {
+                video.pause();
+                setIsPlaying(false);
+                setCurrentTime(activeMarkOut);
+                if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+                  fetch(`${API}/api/decklink/pause`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ time: activeMarkOut })
+                  }).catch(() => {});
+                }
               }
             }
+          } catch (err) {
+            console.warn('Frame render error:', err);
           }
-        } catch (err) {
-          console.warn('Frame render error:', err);
         }
       } else if (isLiveMode && gl && glTextureRef.current) {
         try {
@@ -3977,13 +4005,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
             if (renderWebGLRef.current) renderWebGLRef.current();
 
-            if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
+            if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native' && !hasVideo) {
               pushFrameToDeckLink(false);
             }
           }
         } catch (err) {}
       }
 
+      // 🔥 Gunakan requestVideoFrameCallback untuk video playback
       if (video && typeof video.requestVideoFrameCallback === 'function' && !video.paused) {
         rvfcId = video.requestVideoFrameCallback(updateFrame);
       } else if (!video || !video.paused) {
@@ -4005,7 +4034,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         video.cancelVideoFrameCallback(rvfcId);
       }
     };
-  }, [initWebGL, deckLinkActive, pushFrameToDeckLink, isPlaying, markIn, markOut, duration, clip?.start_tc, clipFps, isLiveMode, slateCam, slateScene, slateShot, slateTake, uploadSourceTexture]);
+  }, [initWebGL, deckLinkActive, pushFrameToDeckLink, isPlaying, markIn, markOut, duration, clip?.start_tc, clipFps, isLiveMode, slateCam, slateScene, slateShot, slateTake, uploadSourceTexture, hasVideo]);
 
   useEffect(() => {
     renderWebGL();
