@@ -4020,18 +4020,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
     }
 
-    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      fetch(`${API}/api/decklink/pause`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ time: currentTime, video_path: videoPath, still_path: null })
-      }).catch(() => {});
-    } else if (deckLinkActive) {
-      setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 50);
-    }
     setPlaybackToast('⏸️ Paused');
     setTimeout(() => setPlaybackToast(null), 1500);
-  }, [stopReverseLoop, flowPlayer, deckLinkActive, videoPath, currentTime, renderWebGL, pushFrameToDeckLink]);
+  }, [stopReverseLoop, flowPlayer]);
 
   const stepFrame = useCallback((frames) => {
     const video = videoRef.current;
@@ -4103,8 +4094,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     setShuttleSpeed(nextSpeed);
-    // In forward mode, HTML5 <video> provides hardware 60fps decoding. Keep C++ engine paused to prevent socket flooding.
-    flowPlayer.pause();
     setIsPlaying(true);
 
     if (video) {
@@ -4112,57 +4101,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (video.paused) video.play().catch(() => {});
     }
 
-    const actualTime = (shuttleSpeedRef.current >= 0 && video) ? video.currentTime : currentTime;
-
-    // DeckLink SDI Playback Coordination
-    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
-      if (nextSpeed === 1) {
-        try {
-          await fetch(`${API}/api/decklink/play`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              time: actualTime,
-              video_path: videoPath,
-              still_path: null,
-              loop: false,
-              view_mode: viewMode,
-              bypass: bypass,
-              zebra_mode: zebraMode,
-              log_format: logFormat,
-              exposure: exposure,
-              contrast: contrast,
-              pivot: pivot,
-              temperature: temperature,
-              tint: tint,
-              highlights: highlights,
-              shadows: shadows,
-              cdl_slope: slope,
-              cdl_offset: offset,
-              cdl_power: power,
-              cdl_saturation: saturation,
-              lut_path: absLut,
-              lut_mix: customLutMix,
-              curves: curves,
-            })
-          });
-        } catch (err) {
-          console.warn('[DeckLink] Play request error:', err);
-        }
-      } else {
-        fetch(`${API}/api/decklink/pause`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ time: actualTime, video_path: videoPath, still_path: null })
-        }).catch(() => {});
-      }
-    }
+    // Drive forward playback via unified C++ Flow Player Engine (direct RAM to WebGL + DeckLink SDI)
+    flowPlayer.setSpeed(nextSpeed);
 
     const toastMsg = nextSpeed === 1 ? '▶️ Play 1x' : `⏩ Shuttle ${nextSpeed}x`;
     setPlaybackToast(toastMsg);
     setTimeout(() => setPlaybackToast(null), 2000);
-  }, [hasVideo, flowPlayer, stopReverseLoop, handleStopShuttle, stepFrame, deckLinkActive, currentTime, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutEnabled, customLutPath, resolveAbsPath, customLutMix, curves]);
+  }, [hasVideo, flowPlayer, stopReverseLoop, handleStopShuttle, stepFrame]);
 
   const handleShuttleReverse = useCallback(() => {
     const video = videoRef.current;

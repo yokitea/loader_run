@@ -1058,5 +1058,6 @@ int main(int argc, char* argv[]) {
     if (playback_t.joinable()) playback_t.join();
     if (udp_t.joinable()) udp_t.join();
     if (g_sock_fd >= 0) close(g_sock_fd);
+    if (g_decklink_sock_fd >= 0) close(g_decklink_sock_fd);
     return 0;
 }
