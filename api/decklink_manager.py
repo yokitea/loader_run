@@ -1110,11 +1110,14 @@ def decklink_pause(body: dict):
     """
     with state.lock:
         current_time = float(body.get("time", state.last_known_time))
+        state.last_known_time = current_time
 
         if not state.is_streaming or not state.engine_proc:
             return {"ok": False, "error": "Not streaming"}
 
-        state.last_known_time = current_time
+        if state.is_paused:
+            return {"ok": True, "paused": True, "time": current_time, "already_paused": True}
+
         _stop_ffmpeg_only()
         state.is_paused = True
         logger.info(f"[DeckLink] Paused at t={current_time:.3f}s — engine holding last frame")
