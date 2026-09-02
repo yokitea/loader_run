@@ -130,12 +130,22 @@ struct VideoDecoder {
             return false;
         }
 
-        // Setup SwsContext with SWS_FAST_BILINEAR or SWS_BILINEAR for high quality fast scaling to target_width x target_height BGRA
+        // Setup SwsContext with SWS_BILINEAR for high quality fast scaling to target_width x target_height BGRA
         sws_ctx = sws_getContext(
             codec_ctx->width, codec_ctx->height, codec_ctx->pix_fmt,
             target_width, target_height, AV_PIX_FMT_BGRA,
             SWS_BILINEAR, nullptr, nullptr, nullptr
         );
+
+        if (sws_ctx) {
+            int in_full = (codec_ctx->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
+            int out_full = 1; // BGRA for DeckLink hardware is full range [0..255]
+            int brightness = 0, contrast = 1 << 16, saturation = 1 << 16;
+            bool isBt709 = (codec_ctx->colorspace == AVCOL_SPC_BT709 || codec_ctx->height >= 720);
+            const int* inv_table = sws_getCoefficients(isBt709 ? SWS_CS_ITU709 : SWS_CS_ITU601);
+            const int* table = sws_getCoefficients(SWS_CS_DEFAULT);
+            sws_setColorspaceDetails(sws_ctx, inv_table, in_full, table, out_full, brightness, contrast, saturation);
+        }
 
         packet = av_packet_alloc();
         raw_frame = av_frame_alloc();
@@ -1605,15 +1615,17 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 // 3. Color Grading & Look Updates
                 ColorParams newParams;
                 std::string newLutPath;
+                bool hasLutField = (jsonStr.find("\"lut_path\"") != std::string::npos);
                 {
                     std::lock_guard<std::mutex> lock(paramsMutex);
                     newParams = currentParams;
+                    newLutPath = currentParams.lut_path;
                     ParseColorParamsJson(jsonStr, newParams, newLutPath);
                     currentParams = newParams;
                 }
 
-                // If LUT path changed, load or unload it
-                {
+                // Only load/clear LUT if "lut_path" was explicitly provided in the packet
+                if (hasLutField) {
                     std::lock_guard<std::mutex> lk(lutMutex);
                     if (currentLUT.loaded_path != newLutPath) {
                         if (newLutPath.empty()) {

@@ -177,7 +177,7 @@ class DeckLinkState:
 
 state = DeckLinkState()
 
-def _sync_decklink_grade():
+def _sync_decklink_grade(action: str = None, extra: dict = None):
     """Kirim snapshot lengkap seluruh parameter color grading & view assists dari state ke C++ engine via UDP."""
     grade_payload = {
         "time": state.last_known_time,
@@ -193,14 +193,19 @@ def _sync_decklink_grade():
         "tint": state.tint,
         "highlights": state.highlights,
         "shadows": state.shadows,
-        "cdl_slope": state.cdl_slope or [1.0, 1.0, 1.0],
-        "cdl_offset": state.cdl_offset or [0.0, 0.0, 0.0],
-        "cdl_power": state.cdl_power or [1.0, 1.0, 1.0],
+        "cdl_slope": state.cdl_slope if state.cdl_slope is not None else [1.0, 1.0, 1.0],
+        "cdl_offset": state.cdl_offset if state.cdl_offset is not None else [0.0, 0.0, 0.0],
+        "cdl_power": state.cdl_power if state.cdl_power is not None else [1.0, 1.0, 1.0],
         "cdl_saturation": state.cdl_saturation if state.cdl_saturation is not None else 1.0,
         "lut_path": state.lut_path or "",
         "lut_mix": state.lut_mix if state.lut_mix is not None else 1.0,
         "curves": state.curves,
+        "video_path": state.video_path or "",
     }
+    if action:
+        grade_payload["action"] = action
+    if extra:
+        grade_payload.update(extra)
     _send_udp_grade(grade_payload)
 
 LOG_FORMAT_INDEX = {
@@ -1090,12 +1095,12 @@ def decklink_seek(body: dict):
             return {"ok": False, "error": "Not in FFmpeg native mode"}
 
         state.last_known_time = seek_time
-        _sync_decklink_grade()
 
         if state.video_path:
-            _send_udp_grade({"action": "seek", "time": seek_time})
+            _sync_decklink_grade(action="seek", extra={"time": seek_time})
             logger.info(f"[DeckLink] Native C++ seek to t={seek_time:.3f}s")
         else:
+            _sync_decklink_grade()
             _send_single_frame_to_engine(seek_time)
 
         return {"ok": True, "seek_time": seek_time, "is_paused": state.is_paused}
@@ -1115,7 +1120,7 @@ def decklink_pause(body: dict):
         state.last_known_time = current_time
         state.is_paused = True
         _stop_ffmpeg_only()
-        _send_udp_grade({"action": "pause", "time": current_time, "video_path": state.video_path or ""})
+        _sync_decklink_grade(action="pause", extra={"time": current_time, "video_path": state.video_path or ""})
         logger.info(f"[DeckLink] Paused at t={current_time:.3f}s — C++ engine holding frame on hardware VSYNC")
         return {"ok": True, "paused": True, "time": current_time}
 
@@ -1162,8 +1167,7 @@ def decklink_play(body: dict):
         state.last_known_time = start_time
         state.is_paused = False
         _stop_ffmpeg_only()
-        _sync_decklink_grade()
-        _send_udp_grade({"action": "play", "time": start_time, "video_path": state.video_path})
+        _sync_decklink_grade(action="play", extra={"time": start_time, "video_path": state.video_path})
         logger.info(f"[DeckLink] Direct C++ Engine Playing from t={start_time:.3f}s (mode={state.view_mode}): {state.video_path}")
         return {"ok": True, "playing": True, "time": start_time, "fps": state.fps}
 

@@ -1361,14 +1361,16 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
                 ColorParams newParams;
                 std::string newLutPath;
+                bool hasLutField = (jsonStr.find("\"lut_path\"") != std::string::npos);
                 {
                     std::lock_guard<std::mutex> lock(paramsMutex);
                     newParams = currentParams;
+                    newLutPath = currentParams.lut_path;
                     ParseColorParamsJson(jsonStr, newParams, newLutPath);
                     currentParams = newParams;
                 }
 
-                {
+                if (hasLutField) {
                     std::lock_guard<std::mutex> lk(lutMutex);
                     if (currentLUT.loaded_path != newLutPath) {
                         if (newLutPath.empty()) {
