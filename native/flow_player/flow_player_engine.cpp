@@ -66,7 +66,7 @@ extern "C" {
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
-#define FLOW_CACHE_SLOTS     128        // Circular frame cache slots (128 × ~2MB = ~256MB)
+#define FLOW_CACHE_SLOTS     64         // Circular frame cache slots (64 × 8.29MB = ~530MB)
 #define FLOW_UDP_PORT        9098       // UDP IPC command receiver
 #define FLOW_SOCK_PATH       "/tmp/loaderflow_flow.sock"
 #define FLOW_SENTINEL        0xFFFFFFFF // Metadata frame sentinel
@@ -324,17 +324,17 @@ struct AVDecoder {
         int orig_h = cod_ctx->height;
         if (orig_w <= 0 || orig_h <= 0) { close(); return false; }
 
-        // Optimize GUI IPC bandwidth: Max 960px width for uncompressed RGBA streaming
+        // Full HD 1080p GUI IPC resolution (Max 1920px width)
         int target_w = orig_w;
         int target_h = orig_h;
-        if (target_w > 960) {
-            target_w = 960;
-            target_h = orig_h * 960 / orig_w;
+        if (target_w > 1920) {
+            target_w = 1920;
+            target_h = orig_h * 1920 / orig_w;
             target_w = (target_w / 2) * 2;
             target_h = (target_h / 2) * 2;
         }
 
-        // Software scaler to RGBA output at optimized resolution
+        // Software scaler to RGBA output at native 1080p resolution
         sws_ctx = sws_getContext(orig_w, orig_h, cod_ctx->pix_fmt,
                                  target_w, target_h, AV_PIX_FMT_RGBA,
                                  SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
