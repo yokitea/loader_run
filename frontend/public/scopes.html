@@ -225,6 +225,7 @@
 
     <div class="header-right">
       <button class="action-btn" id="btn-zoom" onclick="cycleVectorscopeZoom()" style="display: none;">🔍 1x Zoom</button>
+      <div class="source-badge" id="source-badge" style="font-family: monospace; font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 3px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3);">🔵 GPU WEBGL</div>
       <div class="fps-badge" id="fps-counter">60 FPS</div>
       <button class="action-btn" onclick="toggleFullscreen()">⛶ Fullscreen</button>
     </div>
@@ -392,6 +393,22 @@
 
       if (data.clipName) {
         document.getElementById('clip-info').innerText = `${data.clipName} — ${data.resolution || 'ProRes'} (${data.timecode || '00:00:00:00'})`;
+      }
+
+      // Signal Origin Badge Update
+      const sourceBadge = document.getElementById('source-badge');
+      if (sourceBadge) {
+        if (data.source === 'SDI_HARDWARE' || data.isDeckLink) {
+          sourceBadge.innerHTML = '🟢 SDI BROADCAST (10-BIT)';
+          sourceBadge.style.color = '#22c55e';
+          sourceBadge.style.background = 'rgba(34, 197, 94, 0.15)';
+          sourceBadge.style.borderColor = 'rgba(34, 197, 94, 0.3)';
+        } else {
+          sourceBadge.innerHTML = '🔵 GPU WEBGL (POST-GRADE)';
+          sourceBadge.style.color = '#38bdf8';
+          sourceBadge.style.background = 'rgba(56, 189, 248, 0.15)';
+          sourceBadge.style.borderColor = 'rgba(56, 189, 248, 0.3)';
+        }
       }
 
       if (data.type === 'FRAME_DATA_COMPACT' && data.raw) {

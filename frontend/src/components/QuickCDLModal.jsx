@@ -765,14 +765,15 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     const gradedG = gradedGRef.current;
     const gradedB = gradedBRef.current;
 
-    const expMult = Math.pow(2.0, exposure);
+    const isPostGradedCanvas = (source && source.tagName === 'CANVAS');
 
     for (let i = 0; i < len; i++) {
       let r = data[i * 4] / 255.0;
       let g = data[i * 4 + 1] / 255.0;
       let b = data[i * 4 + 2] / 255.0;
 
-      if (!bypass) {
+      // Only perform CPU math approximation if source was NOT the WebGL post-grade canvas
+      if (!isPostGradedCanvas && !bypass) {
         if (temperature !== 0 || tint !== 0) {
           r *= (1.0 + temperature * 0.4 + tint * 0.2);
           g *= (1.0 - tint * 0.4);
@@ -846,6 +847,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
           try {
             scopesChannelRef.current.postMessage({
               type: 'FRAME_DATA',
+              source: 'GPU_WEBGL',
               clipName: clip?.name || '',
               timecode: clip?.start_tc || '',
               resolution: clip?.resolution || '',
@@ -7092,8 +7094,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
-            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? (testChartCanvasRef.current || canvasRef.current) : (loadedImageElement || canvasRef.current))}
-            fallbackSource={isLiveMode ? (testChartCanvasRef.current || canvasRef.current) : (loadedImageElement || canvasRef.current)}
+            renderSource={canvasRef.current || (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? testChartCanvasRef.current : loadedImageElement))}
+            fallbackSource={canvasRef.current || (isLiveMode ? testChartCanvasRef.current : loadedImageElement)}
             isLiveMode={isLiveMode}
             exposure={exposure}
             contrast={contrast}
