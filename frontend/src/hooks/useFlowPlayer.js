@@ -38,6 +38,7 @@ const RECONNECT_MS = 2000;
 export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
   const wsRef = useRef(null);
   const reconnT = useRef(null);
+  const disposedRef = useRef(false);
   const dimRef = useRef({ w: 1920, h: 1080 });
   const pendingOpenRef = useRef(null);
   const onFrameRef = useRef(onFrame);
@@ -75,6 +76,7 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
   }, []);
 
   const connect = useCallback(() => {
+    if (disposedRef.current) return;
     if (wsRef.current?.readyState === WebSocket.OPEN || wsRef.current?.readyState === WebSocket.CONNECTING) return;
     setState(s => ({ ...s, status: 'connecting', connected: false }));
 
@@ -83,6 +85,7 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
       const url = getFlowWsUrl();
       ws = new WebSocket(url);
     } catch (err) {
+      if (disposedRef.current) return;
       setState(s => ({ ...s, status: 'error' }));
       reconnT.current = setTimeout(connect, RECONNECT_MS);
       return;
@@ -92,6 +95,10 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
     wsRef.current = ws;
 
     ws.onopen = () => {
+      if (disposedRef.current) {
+        try { ws.close(); } catch (_) {}
+        return;
+      }
       setState(s => ({ ...s, connected: true, status: 'ready' }));
       // Flush pending open command if file was requested before socket opened
       if (pendingOpenRef.current) {
@@ -102,6 +109,7 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
     };
 
     ws.onmessage = (ev) => {
+      if (disposedRef.current) return;
       if (ev.data instanceof ArrayBuffer) {
         handleBinaryFrame(ev.data);
       } else {
@@ -132,21 +140,29 @@ export function useFlowPlayer({ onFrame, onMetadata, onTimecode } = {}) {
     };
 
     ws.onerror = () => {
+      if (disposedRef.current) return;
       setState(s => ({ ...s, status: 'error' }));
     };
 
     ws.onclose = () => {
+      if (disposedRef.current) return;
       setState(s => ({ ...s, connected: false, status: 'disconnected' }));
       reconnT.current = setTimeout(connect, RECONNECT_MS);
     };
   }, [handleBinaryFrame]);
 
   useEffect(() => {
+    disposedRef.current = false;
     connect();
     return () => {
+      disposedRef.current = true;
       clearTimeout(reconnT.current);
       if (wsRef.current) {
-        try { wsRef.current.close(); } catch (_) {}
+        try {
+          wsRef.current.onclose = null;
+          wsRef.current.close();
+        } catch (_) {}
+        wsRef.current = null;
       }
     };
   }, [connect]);
