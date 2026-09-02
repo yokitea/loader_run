@@ -3732,9 +3732,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       // When playing in reverse (shuttleSpeed < 0), frames come exclusively from Native Flow Player WebSocket!
       if (shuttleSpeedRef.current < 0) {
-        if (pendingFlowFrameRef.current) {
-          const { rgba, width, height } = pendingFlowFrameRef.current;
-          pendingFlowFrameRef.current = null;
+        if (flowFrameQueueRef.current.length > 0) {
+          const { rgba, width, height } = flowFrameQueueRef.current.shift();
           
           let gl = glContextRef.current;
           if (gl && glTextureRef.current) {
@@ -3914,15 +3913,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath]);
 
-  const pendingFlowFrameRef = useRef(null);
+  const flowFrameQueueRef = useRef([]);
 
   const handleFlowFrame = useCallback((rgba, width, height) => {
     // CRITICAL: Only accept frames from Native Flow Engine when actively in reverse playback!
     if (shuttleSpeedRef.current >= 0) return;
     
-    // Store in ref to be painted by requestAnimationFrame at exactly 60Hz VSync!
-    // This completely eliminates WebGL rendering jitter caused by WebSocket/TCP asynchronous bursts.
-    pendingFlowFrameRef.current = { rgba, width, height };
+    // Double-buffered 2-frame FIFO queue to absorb TCP network jitter and render at smooth 60fps VSync
+    if (flowFrameQueueRef.current.length < 3) {
+      flowFrameQueueRef.current.push({ rgba, width, height });
+    } else {
+      flowFrameQueueRef.current[flowFrameQueueRef.current.length - 1] = { rgba, width, height };
+    }
   }, []);
 
   const flowPlayer = useFlowPlayer({
