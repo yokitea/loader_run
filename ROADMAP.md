@@ -213,14 +213,15 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 *Fokus: Stasiun QC & Live Grading portabel, serta standarisasi tema profesional.*
 
 ### 1. DIT Live Look Lab & Realtime QC Player (Floating Window)
-- [ ] **Dedicated QC Floating Window**: Player video fullscreen/floating terisolasi dari tombol `FLOAT`.
-- [ ] **Pure LOG Detection & Clean Micro-Proxy Engine**: Menghasilkan temporary clean LOG micro-proxy untuk mencegah *double-LUT* / *crushed shadow*.
-- [ ] **GPU-Accelerated WebGL/WebGPU Color Wheels**: Lift, Gamma, Gain, Offset, Saturation, Temp/Tint 60fps real-time.
-- [ ] **Hardware Video Scopes Real-Time**: Waveform RGB/Luma Parade, Vectorscope, Histogram.
+- [x] **Dedicated QC Floating Window**: Player video fullscreen/floating terisolasi dari tombol `FLOAT`.
+- [x] **Pure LOG Detection & Clean Micro-Proxy Engine**: Menghasilkan temporary clean LOG micro-proxy untuk mencegah *double-LUT* / *crushed shadow*.
+- [x] **GPU-Accelerated WebGL/WebGPU Color Wheels**: Lift, Gamma, Gain, Offset, Saturation, Temp/Tint 60fps real-time.
+- [x] **Hardware Video Scopes Real-Time**: Waveform RGB/Luma Parade, Vectorscope, Histogram.
 - [x] **Export 3D LUT (.cube)**: Export grading menjadi file `.cube` 33x33x33 / 65x65x65.
 - [x] **3-Point Marker Bridge ke SpeedFlow (Instant Rough-Cut)**: Poster frame (`P`), Mark In (`I`), Mark Out (`O`).
 - [x] **NLE Pro Keyboard-First Navigation**: `J - K - L` Shuttle Playback, `Space`, Arrow frame-step.
 - [x] **Live preview on Broadcast Monitor via DeckLink (The Bridge 2.0)**: Direct FFmpeg C API in-memory hardware scheduled SDI output (zero-pipe latency, multi-threaded SIMD color grading, instant VSYNC hold).
+
 
 
 ### 2. Professional Camera IDT & Two-Stage Color Science (Exposure Restoration First, Looks Second)
@@ -328,10 +329,10 @@ $$\text{Relative Stops } (\text{EV}) = \log_2\left(\frac{Y}{Y_{\text{18\% Middle
   - Jadwalkan output frame ke port DeckLink SDI terpilih untuk monitor DoP / Klien via `IDeckLinkOutput::ScheduleVideoFrame`.
 
 ### 5. Implementation Roadmap for Studio
-- [ ] **Sprint 1 (Shader & Color Transform)**: Tulis GLSL/Metal compute shader untuk Log-to-Linear dan mapping formula $\Delta\text{EV}$ dengan tabel 15 zona warna.
-- [ ] **Sprint 2 (Mini Grading & Look Staging)**: Komponen UI slider ASC CDL (Slope, Offset, Power, Saturation), exporter `.cdl` / `.cube`, dan sinkronisasi ke `session_looks.json`.
-- [ ] **Sprint 3 (DeckLink SDK & UI Sub-Tab)**: Integrasi dynamic library DeckLink SDK (`libDeckLinkAPI`), pasang tab `[ 🔴 Live Monitor & Grade ]` pada sidebar workspace dan hubungkan trigger klik thumbnail `Shoot List`.
-- [ ] **Sprint 4 (QC, Packaging & Hardened Runtime)**: Stress test latency I/O (< 2 frames), validasi code signing dan notarisasi macOS.
+- [x] **Sprint 1 (Shader & Color Transform)**: Tulis GLSL/Metal compute shader untuk Log-to-Linear dan mapping formula $\Delta\text{EV}$ dengan tabel 15 zona warna.
+- [x] **Sprint 2 (Mini Grading & Look Staging)**: Komponen UI slider ASC CDL (Slope, Offset, Power, Saturation), exporter `.cdl` / `.cube`, dan sinkronisasi ke `session_looks.json`.
+- [x] **Sprint 3 (DeckLink SDK & UI Sub-Tab)**: Integrasi dynamic library DeckLink SDK (`libDeckLinkAPI`), pasang tab `[ 🔴 Live Monitor & Grade ]` pada sidebar workspace dan hubungkan trigger klik thumbnail `Shoot List`.
+- [x] **Sprint 4 (QC, Packaging & Hardened Runtime)**: Stress test latency I/O (< 2 frames), validasi code signing dan notarisasi macOS.
 
 ---
 
@@ -346,15 +347,16 @@ $$\text{Relative Stops } (\text{EV}) = \log_2\left(\frac{Y}{Y_{\text{18\% Middle
    - Pemanggilan `gl.texImage2D(..., video)` pada 60Hz mengunggah frame 1080p secara terus-menerus ke GPU VRAM.
 
 ### 🛠️ Solusi Terarah (Actionable Plan):
-- [ ] **1. Scopes Refresh Rate Decoupling (24–30 FPS Cap)**:
+- [x] **1. Scopes Refresh Rate Decoupling (24–30 FPS Cap)**:
   - Batasi eksekusi kalkulasi `VideoScopes` pada interval $\approx 33\text{–}40\text{ ms}$ (25–30fps) saat video 60fps sedang diputar.
   - Mata manusia tetap melihat scopes bergerak sangat mulus dan *real-time*, sementara konsumsi CPU main-thread turun drastis $> 55\%$.
-- [ ] **2. WebGL Direct Downscaled Scope Extraction**:
+- [x] **2. WebGL Direct Downscaled Scope Extraction**:
   - Gunakan `gl.readPixels` atau offscreen downsampled canvas $80\times45$ khusus untuk scopes agar meminimalkan memory copy.
-- [ ] **3. Asynchronous Worker / RAF Throttling**:
+- [x] **3. Asynchronous Worker / RAF Throttling**:
   - Pindahkan kalkulasi berat waveform RGB ke Web Worker atau `requestVideoFrameCallback` dengan *frame-skipping guard*.
-- [ ] **4. DeckLink SDI Independent Pipeline**:
+- [x] **4. DeckLink SDI Independent Pipeline**:
   - DeckLink SDI tetap berjalan lancar pada native 60fps via multithreaded C++ engine hardware FIFO, terisolasi penuh dari beban rendering antarmuka WebKit.
 
 ---
-*Document last updated: 31 August 2026 (Version 2.0 Studio Lineup & High FPS Optimization Blueprint)*
+*Document last updated: September 2026 (Version 2.0 Studio Lineup & High FPS Optimization Complete)*
+
