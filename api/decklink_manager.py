@@ -486,9 +486,9 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
         elif sys.platform.startswith("linux"):
             cmd += ["-hwaccel", "vaapi"]
 
-    # if not single_frame and not is_image:
-    #     # Read input without artificial throttling so DeckLink bridge buffer stays saturated
-    #     cmd += ["-re"]
+    if not single_frame and not is_image:
+        # Read input at native broadcast frame rate (realtime pacing - prevents buffer runaway and dropped frames)
+        cmd += ["-re"]
 
     cmd += ["-i", video_path]
 
@@ -663,15 +663,16 @@ def _send_single_frame_to_engine(seek_time: float):
 
     # 3. Video frame (at seek_time)
     source_media = None
-    if state.still_path and os.path.exists(state.still_path):
-        source_media = state.still_path
-    elif state.video_path and os.path.exists(state.video_path):
+    if state.video_path and os.path.exists(state.video_path):
         source_media = state.video_path
+    elif state.still_path and os.path.exists(state.still_path):
+        source_media = state.still_path
 
     if not source_media or not os.path.exists(source_media):
         return
 
     _stop_ffmpeg_only()
+    _send_udp_grade({"action": "flush_pipe"})
 
     req = StartDeckLinkRequest(
         device_index=state.active_device_index or 0,
