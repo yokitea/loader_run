@@ -399,16 +399,22 @@ struct LUTCube {
 
             if (s.empty() || s[0] == '#') continue;
 
-            if (s.find("LUT_3D_SIZE") == 0) {
-                std::istringstream iss(s.substr(11));
-                iss >> parsed_size;
-                if (parsed_size > 0 && parsed_size <= 129) {
-                    parsed_table.reserve(parsed_size * parsed_size * parsed_size * 3);
+            std::string upper_s = s;
+            std::transform(upper_s.begin(), upper_s.end(), upper_s.begin(), [](unsigned char c){ return std::toupper(c); });
+
+            if (upper_s.find("LUT_3D_SIZE") == 0 || upper_s.find("3DLUTSIZE") == 0 || upper_s.find("3D_LUT_SIZE") == 0 || upper_s.find("LUT3DSIZE") == 0) {
+                size_t space_pos = s.find_first_of(" \t");
+                if (space_pos != std::string::npos) {
+                    std::istringstream iss(s.substr(space_pos));
+                    iss >> parsed_size;
+                    if (parsed_size > 0 && parsed_size <= 129) {
+                        parsed_table.reserve(parsed_size * parsed_size * parsed_size * 3);
+                    }
                 }
                 continue;
             }
 
-            if (s.find("TITLE") == 0 || s.find("DOMAIN_") == 0 || s.find("LUT_1D_SIZE") == 0) {
+            if (upper_s.find("TITLE") == 0 || upper_s.find("DOMAIN_") == 0 || upper_s.find("LUT_1D_SIZE") == 0 || upper_s.find("1DLUTSIZE") == 0) {
                 continue;
             }
 

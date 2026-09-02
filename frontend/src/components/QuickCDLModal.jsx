@@ -213,15 +213,15 @@ function parseCubeFile(text) {
       continue;
     }
     
-    if (upper.startsWith('LUT_3D_SIZE')) {
-      const parts = line.split(/\s+/);
+    if (upper.startsWith('LUT_3D_SIZE') || upper.startsWith('3DLUTSIZE') || upper.startsWith('3D_LUT_SIZE') || upper.startsWith('LUT3DSIZE')) {
+      const parts = line.trim().split(/\s+/);
       size = parseInt(parts[1], 10);
       continue;
     }
     
-    if (upper.startsWith('LUT_1D_SIZE')) {
+    if (upper.startsWith('LUT_1D_SIZE') || upper.startsWith('1DLUTSIZE') || upper.startsWith('1D_LUT_SIZE') || upper.startsWith('LUT1DSIZE')) {
       is1D = true;
-      const parts = line.split(/\s+/);
+      const parts = line.trim().split(/\s+/);
       size = parseInt(parts[1], 10);
       continue;
     }
@@ -6943,7 +6943,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 if (fmt.includes('arri') || fmt.includes('logc')) {
                   match = availableLuts.find(l => {
                     const nl = l.name.toLowerCase();
-                    return nl.includes('arri') && (nl.includes('rec709') || nl.includes('gamma24_rec709'));
+                    return nl.includes('arri') && (nl.includes('rec709') || nl.includes('rec 709') || nl.includes('709') || nl.includes('gamma24_rec709') || nl.includes('logc'));
                   });
                 } else if (fmt.includes('sony') || fmt.includes('slog')) {
                   match = availableLuts.find(l => {
