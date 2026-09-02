@@ -904,7 +904,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     }
 
     const canvas = scopeCanvasRef.current;
-    if (!canvas) return;
+    if (!canvas || isExtMonitorOpenRef.current) return;
     const ctx = canvas.getContext('2d');
     const cW = canvas.width;
     const cH = canvas.height;
@@ -1378,6 +1378,44 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
           </div>
         </div>
       </>
+    );
+  }
+
+  // ─── External 2nd Monitor Mode (Docked placeholder, hides canvas from GUI) ───
+  if (isExtMonitorOpen) {
+    return (
+      <div style={{
+        background: 'var(--card-bg)',
+        padding: '10px 12px',
+        borderRadius: '8px',
+        border: '1px dashed rgba(34, 197, 94, 0.4)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px'
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#22c55e', letterSpacing: '0.08em', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <span style={{ display: 'inline-block', width: '7px', height: '7px', borderRadius: '50%', background: '#22c55e', boxShadow: '0 0 6px #22c55e' }}></span>
+            VIDEO SCOPES 🖥️ 2ND SCREEN ACTIVE
+          </span>
+          {toolbarJSX}
+        </div>
+        <div style={{
+          textAlign: 'center',
+          color: '#94a3b8',
+          fontSize: '0.68rem',
+          padding: '10px 8px',
+          background: 'rgba(34, 197, 94, 0.05)',
+          borderRadius: '6px',
+          border: '1px solid rgba(34, 197, 94, 0.15)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: '6px'
+        }}>
+          <span>🖥️ Video Scopes dialihkan ke Monitor Kedua</span>
+        </div>
+      </div>
     );
   }
 
