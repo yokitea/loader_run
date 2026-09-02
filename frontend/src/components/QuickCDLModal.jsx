@@ -3749,7 +3749,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
               if (renderWebGLRef.current) renderWebGLRef.current(true);
               if (deckLinkActive) {
-                pushFrameToDeckLink(false);
+                pushFrameToDeckLink(true);
               }
             } catch (err) {}
           }
@@ -3938,11 +3938,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // CRITICAL: Only accept frames from Native Flow Engine when actively in reverse playback!
     if (shuttleSpeedRef.current >= 0) return;
     
-    // Drop Frame Policy: If queue >= 2, drop oldest frame to maintain 0ms live latency
-    if (flowFrameQueueRef.current.length >= 2) {
-      flowFrameQueueRef.current.shift();
-    }
-    flowFrameQueueRef.current.push({ rgba, width, height });
+    // Simple & Stable: Store single latest frame to avoid buffer starvation and race conditions with DeckLink
+    flowFrameQueueRef.current[0] = { rgba, width, height };
   }, []);
 
   const flowPlayer = useFlowPlayer({
