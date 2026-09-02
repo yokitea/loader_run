@@ -477,11 +477,6 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
     if not is_image and req.start_time and req.start_time > 0:
         cmd += ["-ss", f"{req.start_time:.3f}", "-accurate_seek"]
 
-    if not single_frame and not is_image:
-        # Avoid -stream_loop on macOS videotoolbox as it causes hardware decoder deadlocks at loop boundary
-        if req.loop and sys.platform != "darwin":
-            cmd += ["-stream_loop", "-1"]
-
     # Hardware acceleration per platform (videos only, not for still images)
     if not is_image:
         if sys.platform == "darwin":
