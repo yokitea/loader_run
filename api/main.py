@@ -1722,7 +1722,7 @@ def list_luts():
     if os.path.exists(lut_dir):
         for root, _, files in os.walk(lut_dir):
             for file in files:
-                if file.lower().endswith((".cube", ".dat", ".3dl")):
+                if file.lower().endswith((".cube", ".dat", ".3dl")) and not file.startswith("._"):
                     full_path = os.path.join(root, file)
                     rel_path = os.path.relpath(full_path, lut_dir).replace('\\', '/')
                     brand = "Custom"
