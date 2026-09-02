@@ -441,5 +441,3 @@ async def flow_websocket(websocket: WebSocket):
             _engine._ws_clients.discard(websocket)
             remaining_clients = len(_engine._ws_clients)
         logger.info(f"[FlowPlayer WS] Client disconnected. Total: {remaining_clients}")
-        if remaining_clients == 0 and _engine.is_running():
-            _engine.pause()

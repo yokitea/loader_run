@@ -3335,6 +3335,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // ─── Direct Frame Push to DeckLink SDI (Still frames, Test Patterns, and Paused hold mode) ───
   const pushFrameToDeckLink = useCallback((forceSync = false) => {
     if (!deckLinkActive) return;
+    if (shuttleSpeedRef.current < 0) return; // HARD GUARD: Never send frames to DeckLink while in reverse playback
     if (deckLinkModeRef.current === 'ffmpeg_native') return;
 
     const gl = glContextRef.current;
@@ -3356,9 +3357,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     ws.send(pixelBuffer.buffer);
   }, [deckLinkActive]);
 
-  // ─── Direct Video Frame Push to DeckLink SDI (Reverse Playback, J-K-L Shuttling & Scrubber) ───
+  // ─── Direct Video Frame Push to DeckLink SDI (Forward Playback & Scrubber) ───
   // Extracts top-to-bottom raw uncompressed 1920x1080 BGRA frames from <video> and pipes directly
-  // to /tmp/loaderflow_decklink.sock via WebSocket for instantaneous (<1ms) SDI sync in reverse & paused modes.
+  // to /tmp/loaderflow_decklink.sock via WebSocket for instantaneous (<1ms) SDI sync in paused modes.
   const offscreenCanvasRef = useRef(null);
   const offscreenCtxRef = useRef(null);
   const bgraBufferRef = useRef(null);
@@ -3366,6 +3367,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   const pushVideoFrameToDeckLink = useCallback(() => {
     if (!deckLinkActive) return;
+    if (shuttleSpeedRef.current < 0) return; // HARD GUARD: Never push video frames to DeckLink while in reverse
     const ws = deckLinkWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     if (ws.bufferedAmount > 0) return;
