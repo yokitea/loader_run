@@ -2319,9 +2319,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const deckLinkModeRef = useRef(null);
   useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
   const pendingSeekTargetRef = useRef(null);
-  const masterClockStartPerfRef = useRef(0);
-  const masterClockStartMediaRef = useRef(0);
-  const lastClockSyncRef = useRef(0);
   const [duration, setDuration] = useState(isLiveMode ? 0 : clipDuration);
   const [isLooping, setIsLooping] = useState(!isLiveMode);
   const [scopeTrigger, setScopeTrigger] = useState(0);
@@ -3901,10 +3898,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     let active = true;
     let animId = null;
     let rvfcId = null;
-    let lastRenderedTime = -1;
-    let lastTimecodeUpdate = 0;
 
-    const updateFrame = () => {
+    const updateFrame = (now, metadata) => {
       if (!active) return;
       const video = videoRef.current;
       let gl = glContextRef.current;
@@ -3917,69 +3912,53 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
 
       if (isVideoReady && gl && glTextureRef.current) {
-        // Master Playback Clock Lock (Locks HTML5 video strictly to real-time wall clock at footage FPS)
-        if (!video.paused && !isLiveMode && masterClockStartPerfRef.current > 0) {
-          const nowPerf = performance.now();
-          const elapsedSec = (nowPerf - masterClockStartPerfRef.current) / 1000.0;
-          const expectedMediaTime = masterClockStartMediaRef.current + elapsedSec;
-          const drift = video.currentTime - expectedMediaTime;
+        try {
+          uploadSourceTexture(gl, video, true);
+          if (renderWebGLRef.current) renderWebGLRef.current(true);
 
-          if (Math.abs(drift) > 0.04 && (nowPerf - lastClockSyncRef.current) > 250) {
-            lastClockSyncRef.current = nowPerf;
-            try {
-              video.currentTime = Math.max(0, Math.min((duration || 1000), expectedMediaTime));
-            } catch (e) {}
+          const mediaTime = (metadata && typeof metadata.mediaTime === 'number') ? metadata.mediaTime : video.currentTime;
+
+          // Direct DOM update (zero React re-render spikes during 60fps playout)
+          if (!isLiveMode) {
+            if (scrubberInputRef.current) {
+              scrubberInputRef.current.value = mediaTime;
+              if (markIn === null && markOut === null && duration > 0) {
+                const pct = (mediaTime / duration) * 100;
+                scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
+              }
+            }
+            if (timecodeDisplayRef.current) {
+              timecodeDisplayRef.current.textContent = formatTimecode(mediaTime, clip?.start_tc, clipFps);
+            }
           }
-        }
 
-        if (isLiveMode || Math.abs(video.currentTime - lastRenderedTime) > 0.001 || !initialVideoFramePaintedRef.current) {
-          initialVideoFramePaintedRef.current = true;
-          lastRenderedTime = video.currentTime;
-          try {
-            uploadSourceTexture(gl, video, true);
-            if (renderWebGLRef.current) renderWebGLRef.current(true);
-
-            // Direct DOM update (zero React re-render spikes during 60fps playout)
-            if (!isLiveMode) {
-              if (scrubberInputRef.current) {
-                scrubberInputRef.current.value = video.currentTime;
-                if (markIn === null && markOut === null && duration > 0) {
-                  const pct = (video.currentTime / duration) * 100;
-                  scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
-                }
-              }
-              if (timecodeDisplayRef.current) {
-                timecodeDisplayRef.current.textContent = formatTimecode(video.currentTime, clip?.start_tc, clipFps);
-              }
-            }
-
-            if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
-              pushFrameToDeckLink(false);
-            }
-
-            // ─── Mark In/Out Playback Boundary Check ───
-            const activeMarkOut = markOutRef.current;
-            const activeMarkIn = markInRef.current;
-            if (!video.paused && activeMarkOut !== null && video.currentTime >= activeMarkOut) {
-              if (isLoopingRef.current) {
-                const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-                video.pause();
-                playVideo(targetIn);
-              } else {
-                video.pause();
-                setIsPlaying(false);
-                if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                  fetch(`${API}/api/decklink/pause`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ time: activeMarkOut })
-                  }).catch(() => {});
-                }
-              }
-            }
-          } catch (err) {
-            console.warn('Frame render error:', err);
+          if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
+            pushFrameToDeckLink(false);
           }
+
+          // ─── Mark In/Out Playback Boundary Check ───
+          const activeMarkOut = markOutRef.current;
+          const activeMarkIn = markInRef.current;
+          if (!video.paused && activeMarkOut !== null && mediaTime >= activeMarkOut) {
+            if (isLoopingRef.current) {
+              const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
+              video.pause();
+              playVideo(targetIn);
+            } else {
+              video.pause();
+              setIsPlaying(false);
+              setCurrentTime(activeMarkOut);
+              if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+                fetch(`${API}/api/decklink/pause`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ time: activeMarkOut })
+                }).catch(() => {});
+              }
+            }
+          }
+        } catch (err) {
+          console.warn('Frame render error:', err);
         }
       } else if (isLiveMode && gl && glTextureRef.current) {
         try {
@@ -4007,7 +3986,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       if (video && typeof video.requestVideoFrameCallback === 'function' && !video.paused) {
         rvfcId = video.requestVideoFrameCallback(updateFrame);
-      } else {
+      } else if (!video || !video.paused) {
         animId = requestAnimationFrame(updateFrame);
       }
     };
@@ -4026,7 +4005,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         video.cancelVideoFrameCallback(rvfcId);
       }
     };
-  }, [initWebGL, deckLinkActive, pushFrameToDeckLink, isPlaying]);
+  }, [initWebGL, deckLinkActive, pushFrameToDeckLink, isPlaying, markIn, markOut, duration, clip?.start_tc, clipFps, isLiveMode, slateCam, slateScene, slateShot, slateTake, playVideo, uploadSourceTexture]);
 
   useEffect(() => {
     renderWebGL();
@@ -4084,10 +4063,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const safeTime = Math.max(0, Math.min(maxDur, seconds));
     setCurrentTime(safeTime);
 
-    masterClockStartPerfRef.current = performance.now();
-    masterClockStartMediaRef.current = safeTime;
-    lastClockSyncRef.current = performance.now();
-
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       fetch(`${API}/api/decklink/seek`, {
         method: 'POST',
@@ -4131,10 +4106,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     video.currentTime = newTime;
     setCurrentTime(newTime);
 
-    masterClockStartPerfRef.current = performance.now();
-    masterClockStartMediaRef.current = newTime;
-    lastClockSyncRef.current = performance.now();
-
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       fetch(`${API}/api/decklink/pause`, {
         method: 'POST',
@@ -4163,12 +4134,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
     const currentPos = (typeof startPos === 'number') ? startPos : video.currentTime;
 
-    // Set video position and master playback clock
+    // Set video position
     video.currentTime = currentPos;
     video.playbackRate = 1.0;
-    masterClockStartPerfRef.current = performance.now();
-    masterClockStartMediaRef.current = currentPos;
-    lastClockSyncRef.current = performance.now();
 
     // Launch HTML5 video playback concurrently with DeckLink stream restart
     video.play().then(() => {
