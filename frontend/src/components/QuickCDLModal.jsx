@@ -3462,31 +3462,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [deckLinkActive]);
 
-  // ─── Direct Flow Player Frame Push to DeckLink SDI (Reverse Playback) ───
-  const pushFlowFrameToDeckLink = useCallback((rgba) => {
-    if (!deckLinkActive) return;
-    const ws = deckLinkWsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    if (ws.bufferedAmount > 0) return;
-    if (!rgba || rgba.length !== 1920 * 1080 * 4) return;
-
-    if (!bgraBufferRef.current || bgraBufferRef.current.length !== rgba.length) {
-      bgraBufferRef.current = new Uint8Array(rgba.length);
-    }
-    const bgra = bgraBufferRef.current;
-
-    // Fast 32-bit swap RGBA -> BGRA (< 0.1ms on CPU)
-    const src32 = new Uint32Array(rgba.buffer, rgba.byteOffset, 1920 * 1080);
-    const dst32 = new Uint32Array(bgra.buffer);
-    const totalPixels = 1920 * 1080;
-    for (let i = 0; i < totalPixels; i++) {
-      const p = src32[i];
-      dst32[i] = ((p & 0x00FF0000) >> 16) | ((p & 0x000000FF) << 16) | (p & 0xFF00FF00);
-    }
-
-    ws.send(bgra.buffer);
-  }, [deckLinkActive]);
-
   // ─── Render WebGL Frame (Instant 60fps GPU Shader) ───
   const renderWebGL = useCallback((customTextureUploaded = false) => {
     const gl = glContextRef.current;
@@ -3768,10 +3743,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
               gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
               if (renderWebGLRef.current) renderWebGLRef.current(true);
-              
-              if (deckLinkActive) {
-                pushFlowFrameToDeckLink(rgba);
-              }
             } catch (err) {}
           }
         }
@@ -3886,7 +3857,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         video.cancelVideoFrameCallback(rvfcId);
       }
     };
-  }, [initWebGL, deckLinkActive, pushFrameToDeckLink, pushFlowFrameToDeckLink, isPlaying]);
+  }, [initWebGL, deckLinkActive, pushFrameToDeckLink, isPlaying]);
 
   useEffect(() => {
     renderWebGL();
