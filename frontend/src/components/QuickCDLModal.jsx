@@ -1876,6 +1876,11 @@ function ColorCurveEditor({ curves, onChange }) {
   const [localDragPts, setLocalDragPts] = useState(null);
   const rafRef = useRef(null);
   const svgRef = useRef(null);
+  // Use refs for values needed inside PointerMove closure to avoid stale state
+  const draggingIdxRef = useRef(null);
+  const localDragPtsRef = useRef(null);
+  const activeChannelRef = useRef('master');
+  activeChannelRef.current = activeChannel;
 
   const channels = {
     master: { label: '⚪ Master (RGB)', color: '#f8fafc', glow: 'rgba(255,255,255,0.4)', bg: '#ffffff15' },
@@ -1917,15 +1922,25 @@ function ColorCurveEditor({ curves, onChange }) {
   const handlePointerDown = (e, index) => {
     e.preventDefault();
     e.stopPropagation();
+    const pts = curves?.[activeChannelRef.current] || DEFAULT_CURVES[activeChannelRef.current];
+    draggingIdxRef.current = index;
+    localDragPtsRef.current = pts;
     setDraggingIdx(index);
-    setLocalDragPts(channelPts);
-    if (e.target.setPointerCapture) {
-      try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
+    setLocalDragPts(pts);
+    setHoveredIdx(null); // Clear hover immediately — prevents ghost attraction during drag
+    // Capture pointer on the SVG container so move events don't leak to other g elements
+    if (svgRef.current && svgRef.current.setPointerCapture) {
+      try { svgRef.current.setPointerCapture(e.pointerId); } catch (_) {}
     }
   };
 
   const handlePointerMove = (e) => {
-    if (draggingIdx === null || !svgRef.current) return;
+    // Read from refs — NOT from state — to avoid stale closure values during drag
+    const dIdx = draggingIdxRef.current;
+    if (dIdx === null || !svgRef.current) return;
+    const pts = localDragPtsRef.current;
+    if (!pts) return;
+
     const rect = svgRef.current.getBoundingClientRect();
     const rawX = (e.clientX - rect.left) / rect.width;
     const rawY = 1.0 - ((e.clientY - rect.top) / rect.height);
@@ -1933,20 +1948,23 @@ function ColorCurveEditor({ curves, onChange }) {
     const clampedY = Math.max(0.0, Math.min(1.0, rawY));
     let clampedX = Math.max(0.0, Math.min(1.0, rawX));
 
-    if (draggingIdx === 0) clampedX = 0.0;
-    else if (draggingIdx === currentPts.length - 1) clampedX = 1.0;
+    if (dIdx === 0) clampedX = 0.0;
+    else if (dIdx === pts.length - 1) clampedX = 1.0;
     else {
-      const minX = (currentPts[draggingIdx - 1]?.x ?? 0) + 0.03;
-      const maxX = (currentPts[draggingIdx + 1]?.x ?? 1) - 0.03;
+      const minX = (pts[dIdx - 1]?.x ?? 0) + 0.03;
+      const maxX = (pts[dIdx + 1]?.x ?? 1) - 0.03;
       clampedX = Math.max(minX, Math.min(maxX, clampedX));
     }
 
-    const updatedPts = currentPts.map((p, idx) => {
-      if (idx === draggingIdx) {
+    const updatedPts = pts.map((p, idx) => {
+      if (idx === dIdx) {
         return { x: parseFloat(clampedX.toFixed(3)), y: parseFloat(clampedY.toFixed(3)) };
       }
       return p;
     });
+
+    // Update ref immediately — next PointerMove will use fresh data, no stale closure
+    localDragPtsRef.current = updatedPts;
 
     // 1. Instantly update local state for 120Hz/60Hz zero-latency SVG drag response
     setLocalDragPts(updatedPts);
@@ -1956,27 +1974,31 @@ function ColorCurveEditor({ curves, onChange }) {
     rafRef.current = requestAnimationFrame(() => {
       onChange({
         ...curves,
-        [activeChannel]: updatedPts
+        [activeChannelRef.current]: updatedPts
       });
       rafRef.current = null;
     });
   };
 
   const handlePointerUp = (e) => {
-    if (draggingIdx !== null) {
+    const dIdx = draggingIdxRef.current;
+    if (dIdx !== null) {
       if (rafRef.current) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
-      if (localDragPts) {
+      const finalPts = localDragPtsRef.current;
+      if (finalPts) {
         onChange({
           ...curves,
-          [activeChannel]: localDragPts
+          [activeChannelRef.current]: finalPts
         });
       }
-      if (e.target.releasePointerCapture) {
-        try { e.target.releasePointerCapture(e.pointerId); } catch (_) {}
+      if (svgRef.current && svgRef.current.releasePointerCapture) {
+        try { svgRef.current.releasePointerCapture(e.pointerId); } catch (_) {}
       }
+      draggingIdxRef.current = null;
+      localDragPtsRef.current = null;
       setDraggingIdx(null);
       setLocalDragPts(null);
     }
@@ -2110,15 +2132,18 @@ function ColorCurveEditor({ curves, onChange }) {
             const cx = p.x * 100;
             const cy = (1.0 - p.y) * 100;
             const isDragging = draggingIdx === idx;
-            const isHovered = hoveredIdx === idx;
+            // Suppress hover highlight on ALL points while any drag is in progress
+            // This prevents ghost "attraction" where nearby nodes jump toward mouse
+            const isHovered = draggingIdx === null && hoveredIdx === idx;
 
             return (
               <g
                 key={idx}
                 onPointerDown={(e) => handlePointerDown(e, idx)}
-                onPointerEnter={() => setHoveredIdx(idx)}
-                onPointerLeave={() => setHoveredIdx(null)}
-                style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
+                // Only register hover events when NOT dragging anything
+                onPointerEnter={draggingIdx === null ? () => setHoveredIdx(idx) : undefined}
+                onPointerLeave={draggingIdx === null ? () => setHoveredIdx(null) : undefined}
+                style={{ cursor: isDragging ? 'grabbing' : 'grab', pointerEvents: (draggingIdx !== null && !isDragging) ? 'none' : 'auto' }}
               >
                 {/* Outer Ring on Hover / Drag */}
                 {(isDragging || isHovered) && (
