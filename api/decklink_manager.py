@@ -491,9 +491,9 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
         elif sys.platform.startswith("linux"):
             cmd += ["-hwaccel", "vaapi"]
 
-    if not single_frame and not is_image:
-        # Read input at native broadcast frame rate (realtime pacing - prevents buffer runaway)
-        cmd += ["-re"]
+    # if not single_frame and not is_image:
+    #     # Read input without artificial throttling so DeckLink bridge buffer stays saturated
+    #     cmd += ["-re"]
 
     cmd += ["-i", video_path]
 
