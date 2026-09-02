@@ -734,9 +734,10 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       (videoElement && !videoElement.paused && !videoElement.ended) ||
       (source && source.tagName === 'VIDEO' && !source.paused && !source.ended)
     );
-    // Half-Resolution during active Playback (160x90), Full-Resolution during Still / Pause / Scrubbing (320x180)
-    const sW = isActivelyPlaying ? 160 : 320;
-    const sH = isActivelyPlaying ? 90 : 180;
+    const isPlayingVideo = isActivelyPlaying;
+    // Half-Resolution during active Playback (80x45), Full-Resolution during Still / Pause / Scrubbing (240x135)
+    const sW = isActivelyPlaying ? 80 : 240;
+    const sH = isActivelyPlaying ? 45 : 135;
 
     if (!sampleCanvas) {
       sampleCanvas = document.createElement('canvas');
@@ -929,23 +930,25 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       ctx.fillText(' 40', 6, cH - 10 - 0.4 * (cH - 20) + 3);
       ctx.fillText('  0', 6, cH - 10 - 0.0 * (cH - 20) + 3);
 
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.4)';
       const plotW = cW - 40;
-      const xStep = isPlayingVideo ? 2 : 1;
-      const yStep = isPlayingVideo ? 2 : 1;
+      const xStep = 1;
+      const yStep = 1;
+      const dotW = Math.max(1.5, (plotW / w) * 1.15);
       for (let x = 0; x < w; x += xStep) {
         const screenX = 30 + (x / w) * plotW;
         for (let y = 0; y < h; y += yStep) {
           const idx = y * w + x;
           const luma = 0.2126 * gradedR[idx] + 0.7152 * gradedG[idx] + 0.0722 * gradedB[idx];
           const screenY = cH - 10 - Math.max(0, Math.min(1, luma)) * (cH - 20);
-          ctx.fillRect(screenX, screenY, isExpanded ? 2.0 : 1.5, isExpanded ? 2.0 : 1.5);
+          ctx.fillRect(screenX, screenY, dotW, isExpanded ? 2.0 : 1.5);
         }
       }
     } else if (scopeMode === 'parade') {
       const colW = (cW - 30) / 3;
-      const xStep = isPlayingVideo ? 2 : 1;
-      const yStep = isPlayingVideo ? 2 : 1;
+      const xStep = 1;
+      const yStep = 1;
+      const paradeDotW = Math.max(1.2, ((colW - 8) / w) * 1.15);
 
       ctx.lineWidth = 1;
       ctx.strokeStyle = 'rgba(255,255,255,0.08)';
@@ -977,20 +980,20 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
         for (let y = 0; y < h; y += yStep) {
           const idx = y * w + x;
 
-          ctx.fillStyle = 'rgba(248, 113, 113, 0.35)';
+          ctx.fillStyle = 'rgba(248, 113, 113, 0.4)';
           const rx = 10 + (x / w) * (colW - 8);
           const ry = cH - 10 - Math.max(0, Math.min(1, gradedR[idx])) * (cH - 24);
-          ctx.fillRect(rx, ry, isExpanded ? 1.6 : 1.2, isExpanded ? 1.6 : 1.2);
+          ctx.fillRect(rx, ry, paradeDotW, isExpanded ? 1.8 : 1.4);
 
-          ctx.fillStyle = 'rgba(74, 222, 128, 0.35)';
+          ctx.fillStyle = 'rgba(74, 222, 128, 0.4)';
           const gx = 10 + colW + (x / w) * (colW - 8);
           const gy = cH - 10 - Math.max(0, Math.min(1, gradedG[idx])) * (cH - 24);
-          ctx.fillRect(gx, gy, isExpanded ? 1.6 : 1.2, isExpanded ? 1.6 : 1.2);
+          ctx.fillRect(gx, gy, paradeDotW, isExpanded ? 1.8 : 1.4);
 
-          ctx.fillStyle = 'rgba(96, 165, 250, 0.35)';
+          ctx.fillStyle = 'rgba(96, 165, 250, 0.4)';
           const bx = 10 + colW * 2 + (x / w) * (colW - 8);
           const by = cH - 10 - Math.max(0, Math.min(1, gradedB[idx])) * (cH - 24);
-          ctx.fillRect(bx, by, isExpanded ? 1.6 : 1.2, isExpanded ? 1.6 : 1.2);
+          ctx.fillRect(bx, by, paradeDotW, isExpanded ? 1.8 : 1.4);
         }
       }
     } else if (scopeMode === 'vectorscope') {

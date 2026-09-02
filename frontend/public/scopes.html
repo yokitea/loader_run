@@ -540,9 +540,10 @@
 
       ctx.fillStyle = 'rgba(56, 189, 248, 0.42)';
       const plotW = cW - 44;
-      const xStep = 1; // Never skip horizontal columns to maintain continuous trace
-      const yStep = frameH > 100 ? 2 : 1;
-      const dotW = Math.max(1.8, (plotW / frameW) * 1.15);
+      const isHalf = frameW <= 100;
+      const xStep = 1;
+      const yStep = isHalf ? 1 : 2;
+      const dotW = isHalf ? Math.max(2.2, (plotW / frameW) * 0.95) : 1.6;
 
       for (let x = 0; x < frameW; x += xStep) {
         const screenX = 34 + (x / frameW) * plotW;
@@ -550,7 +551,7 @@
           const idx = y * frameW + x;
           const luma = 0.2126 * gradedR[idx] + 0.7152 * gradedG[idx] + 0.0722 * gradedB[idx];
           const screenY = cH - 14 - Math.max(0, Math.min(1, luma)) * (cH - 28);
-          ctx.fillRect(screenX, screenY, dotW, 2.0);
+          ctx.fillRect(screenX, screenY, dotW, isHalf ? 2.2 : 1.6);
         }
       }
     }
@@ -592,9 +593,10 @@
       ctx.fillStyle = '#60a5fa';
       ctx.fillText('BLUE', 10 + colW * 2.4, 16);
 
+      const isHalf = frameW <= 100;
       const xStep = 1;
-      const yStep = frameH > 100 ? 2 : 1;
-      const paradeDotW = Math.max(1.5, ((colW - 8) / frameW) * 1.15);
+      const yStep = isHalf ? 1 : 2;
+      const paradeDotW = isHalf ? Math.max(1.8, ((colW - 8) / frameW) * 0.95) : 1.4;
 
       for (let x = 0; x < frameW; x += xStep) {
         const xFrac = x / frameW;
@@ -607,15 +609,15 @@
 
           ctx.fillStyle = 'rgba(248, 113, 113, 0.38)';
           const ry = cH - 14 - Math.max(0, Math.min(1, gradedR[idx])) * (cH - 32);
-          ctx.fillRect(rx, ry, paradeDotW, 1.8);
+          ctx.fillRect(rx, ry, paradeDotW, isHalf ? 2.0 : 1.5);
 
           ctx.fillStyle = 'rgba(74, 222, 128, 0.38)';
           const gy = cH - 14 - Math.max(0, Math.min(1, gradedG[idx])) * (cH - 32);
-          ctx.fillRect(gx, gy, paradeDotW, 1.8);
+          ctx.fillRect(gx, gy, paradeDotW, isHalf ? 2.0 : 1.5);
 
           ctx.fillStyle = 'rgba(96, 165, 250, 0.38)';
           const by = cH - 14 - Math.max(0, Math.min(1, gradedB[idx])) * (cH - 32);
-          ctx.fillRect(bx, by, paradeDotW, 1.8);
+          ctx.fillRect(bx, by, paradeDotW, isHalf ? 2.0 : 1.5);
         }
       }
     }
