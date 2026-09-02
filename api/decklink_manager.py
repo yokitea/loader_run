@@ -954,9 +954,12 @@ def start_decklink_output(req: StartDeckLinkRequest):
         cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode]
         if is_ffmpeg_native:
             cmd_engine += ["--noflip", "--udp-port", str(UDP_IPC_PORT)]
-            logger.info(f"[DeckLink] Engine mode: FFmpeg native (The Bridge v3 UDP IPC {UDP_IPC_PORT}): {' '.join(cmd_engine)}")
+            if req.video_path and os.path.exists(req.video_path):
+                cmd_engine += ["--video", req.video_path]
+            logger.info(f"[DeckLink] Engine mode: FFmpeg native (The Bridge 2.0 C++ Decoder UDP IPC {UDP_IPC_PORT}): {' '.join(cmd_engine)}")
         else:
             logger.info(f"[DeckLink] Engine mode: WebSocket Push (flip+rgba default): {' '.join(cmd_engine)}")
+
 
         try:
             engine_proc = subprocess.Popen(
@@ -1024,21 +1027,20 @@ def start_decklink_output(req: StartDeckLinkRequest):
                 _sync_decklink_grade()
 
                 if req.is_paused or not req.video_path:
-                    # Mulai dalam kondisi PAUSED / Still hold — render 1 frame instan dan hold pada hardware VSYNC
-                    _send_single_frame_to_engine(req.start_time)
-                    logger.info(f"[DeckLink] Started in PAUSED hold mode at t={req.start_time:.3f}s (mode={state.view_mode})")
+                    # Mulai dalam kondisi PAUSED / Still hold — hold pada hardware VSYNC
+                    state.is_paused = True
+                    if req.video_path:
+                        _send_udp_grade({"action": "pause", "time": req.start_time, "video_path": req.video_path})
+                        logger.info(f"[DeckLink] Started in C++ PAUSED hold mode at t={req.start_time:.3f}s: {req.video_path}")
+                    else:
+                        _send_single_frame_to_engine(req.start_time)
+                        logger.info(f"[DeckLink] Started in Still hold mode at t={req.start_time:.3f}s (mode={state.view_mode})")
                 else:
-                    # Mulai langsung playback continuous
-                    ffmpeg_cmd = _build_ffmpeg_cmd(req.video_path, req.display_mode, req, single_frame=False)
-                    logger.info(f"[DeckLink] FFmpeg native playing (bgra={req.bgra_native}, mode={state.view_mode}): {' '.join(ffmpeg_cmd)}")
-
-                    ffmpeg_proc = subprocess.Popen(
-                        ffmpeg_cmd,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL
-                    )
-                    state.ffmpeg_proc = ffmpeg_proc
+                    # Mulai langsung playback continuous via direct in-memory C++ decoding
+                    state.is_paused = False
                     state.play_start_time = time.monotonic()
+                    _send_udp_grade({"action": "play", "time": req.start_time, "video_path": req.video_path})
+                    logger.info(f"[DeckLink] C++ Native Video Playing (0ms GPU/pipe overhead, mode={state.view_mode}): {req.video_path}")
 
                 return {
                     "ok": True,
@@ -1072,8 +1074,8 @@ def start_decklink_output(req: StartDeckLinkRequest):
 def decklink_seek(body: dict):
     """
     Seek ke posisi baru.
-    Jika sedang paused: render 1 frame instan dan hold di hardware.
-    Jika sedang playing: restart stream continuous dari timestamp baru.
+    Jika video_path aktif: kirim UDP seek ke C++ engine untuk dekode instan 0ms.
+    Jika still_path aktif: render 1 frame instan dan push ke memory socket.
     """
     seek_time = float(body.get("time", 0))
 
@@ -1086,17 +1088,19 @@ def decklink_seek(body: dict):
         state.last_known_time = seek_time
         _sync_decklink_grade()
 
-        if state.is_paused:
-            _send_single_frame_to_engine(seek_time)
+        if state.video_path:
+            _send_udp_grade({"action": "seek", "time": seek_time})
+            logger.info(f"[DeckLink] Native C++ seek to t={seek_time:.3f}s")
         else:
-            _restart_ffmpeg_only(seek_time)
+            _send_single_frame_to_engine(seek_time)
+
         return {"ok": True, "seek_time": seek_time, "is_paused": state.is_paused}
 
 
 @router.post("/pause")
 def decklink_pause(body: dict):
     """
-    Pause: matikan FFmpeg. Engine tetap hidup dan hold last frame pada VSYNC hardware.
+    Pause: kirim perintah pause ke C++ engine via UDP. Engine tetap hidup dan hold frame pada VSYNC hardware.
     """
     with state.lock:
         current_time = float(body.get("time", state.last_known_time))
@@ -1105,16 +1109,17 @@ def decklink_pause(body: dict):
             return {"ok": False, "error": "Not streaming"}
 
         state.last_known_time = current_time
-        _stop_ffmpeg_only()
         state.is_paused = True
-        logger.info(f"[DeckLink] Paused at t={current_time:.3f}s — engine holding last frame")
+        _stop_ffmpeg_only()
+        _send_udp_grade({"action": "pause", "time": current_time, "video_path": state.video_path or ""})
+        logger.info(f"[DeckLink] Paused at t={current_time:.3f}s — C++ engine holding frame on hardware VSYNC")
         return {"ok": True, "paused": True, "time": current_time}
 
 
 @router.post("/play")
 def decklink_play(body: dict):
     """
-    Play: mulai atau restart FFmpeg dari posisi yang dikirim frontend.
+    Play: mulai continuous playback langsung di dalam C++ engine via UDP (0ms OS pipe stall).
     """
     with state.lock:
         start_time = float(body.get("time", state.last_known_time))
@@ -1152,10 +1157,12 @@ def decklink_play(body: dict):
 
         state.last_known_time = start_time
         state.is_paused = False
+        _stop_ffmpeg_only()
         _sync_decklink_grade()
-        _restart_ffmpeg_only(start_time)
-        logger.info(f"[DeckLink] Playing from t={start_time:.3f}s (mode={state.view_mode}): {state.video_path}")
+        _send_udp_grade({"action": "play", "time": start_time, "video_path": state.video_path})
+        logger.info(f"[DeckLink] Direct C++ Engine Playing from t={start_time:.3f}s (mode={state.view_mode}): {state.video_path}")
         return {"ok": True, "playing": True, "time": start_time, "fps": state.fps}
+
 
 
 def _apply_grade_payload(body: dict) -> bool:

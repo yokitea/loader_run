@@ -3637,13 +3637,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         const currentPos = videoRef.current ? videoRef.current.currentTime : 0;
 
         const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
+        const resolvedVideo = hasVideo && videoPath ? (resolveAbsPath(videoPath) || videoPath) : null;
         const payload = {
           device_index: selectedDeckLinkIndex,
           display_mode: selectedDeckLinkMode,
-          // In Live Grade Inspector (QuickCDLModal), stream directly from WebGL2 PBO canvas via WebSocket Push
-          // for instant 0ms latency, zero-lag slider response, and 1:1 match with on-screen view assists (False Color, Zebra, CDL)
-          video_path: null,
-          still_path: null,
+          // When proxy video exists, route to Native C++ Decoder (The Bridge 2.0) for zero-latency broadcast sync
+          // When only still exists, route still_path for instant memory socket hold
+          video_path: resolvedVideo,
+          still_path: resolvedVideo ? null : activeStill,
           loop: isLooping,
           start_time: currentPos,
           is_paused: !isCurrentlyPlaying,
