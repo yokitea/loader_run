@@ -1348,7 +1348,7 @@ async def decklink_websocket_stream(websocket: WebSocket):
                             engine.stdin.write(data)
                             engine.stdin.flush()
                             _diag_written += 1
-                        except (BrokenPipeError, OSError):
+                        except (BrokenPipeError, OSError, ValueError, AttributeError):
                             pass
 
         if state.active_ws_sock:

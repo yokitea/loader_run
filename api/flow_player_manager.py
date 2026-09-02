@@ -434,7 +434,7 @@ async def flow_websocket(websocket: WebSocket):
                     _engine.open_file(data.get("path", ""))
             except Exception as e:
                 logger.debug(f"[FlowPlayer WS] Command parse error: {e}")
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, RuntimeError, Exception):
         pass
     finally:
         async with _engine._ws_lock:
