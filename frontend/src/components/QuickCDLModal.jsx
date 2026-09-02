@@ -694,8 +694,8 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       let source = renderSource || fallbackSource;
       const isVideoPlaying = source && source.tagName === 'VIDEO' && !source.paused && !source.ended;
       
-      // Throttle scopes calculation during playback to ~25fps (40ms) to conserve CPU for smooth 60fps video
-      if (!isVideoPlaying || now - lastDrawTime >= 40) {
+      // Throttle scopes calculation during active playback to ~10fps (100ms) to conserve 100% GPU bandwidth for smooth 60fps video
+      if (!isVideoPlaying || now - lastDrawTime >= 100) {
         lastDrawTime = now;
         draw();
       }
@@ -714,8 +714,8 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
 
     let sampleCanvas = sampleCanvasRef.current;
     const isPlayingVideo = source && source.tagName === 'VIDEO' && !source.paused;
-    const sW = isPlayingVideo ? 80 : 160;
-    const sH = isPlayingVideo ? 45 : 90;
+    const sW = isPlayingVideo ? 48 : 160;
+    const sH = isPlayingVideo ? 27 : 90;
 
     if (!sampleCanvas) {
       sampleCanvas = document.createElement('canvas');
@@ -2611,14 +2611,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const uploadSourceTexture = useCallback((gl, source, allowSubImage = true) => {
     if (!gl || !source || !glTextureRef.current) return;
     try {
+      const w = source.videoWidth || source.naturalWidth || source.width || 0;
+      const h = source.videoHeight || source.naturalHeight || source.height || 0;
+      if (w <= 0 || h <= 0) return;
+
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
 
-      const w = source.videoWidth || source.naturalWidth || source.width || 0;
-      const h = source.videoHeight || source.naturalHeight || source.height || 0;
-
       const dims = textureDimensionsRef.current;
-      const sameDims = (dims.width === w && dims.height === h && w > 0 && h > 0);
+      const sameDims = (dims.width === w && dims.height === h);
 
       if (allowSubImage && sameDims) {
         try {
@@ -2630,9 +2631,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
 
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-      if (w > 0 && h > 0) {
-        textureDimensionsRef.current = { width: w, height: h };
-      }
+      textureDimensionsRef.current = { width: w, height: h };
     } catch (err) {
       console.warn('uploadSourceTexture error:', err);
     }
@@ -3933,7 +3932,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             }
           }
 
-          if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
+          if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native' && !hasVideo) {
             pushFrameToDeckLink(false);
           }
 
