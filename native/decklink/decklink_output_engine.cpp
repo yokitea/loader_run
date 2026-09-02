@@ -1095,16 +1095,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
                 }
 
-                // 2. Select next slot to display (Drain stale frames on seek so latency is always minimal)
+                // 2. Select next slot to display
                 int prevHeld = displayedIdx->load(std::memory_order_relaxed);
                 if (!readyQ->empty()) {
-                    while (readyQ->size() > 2) {
-                        int staleSlot = readyQ->front();
-                        readyQ->pop();
-                        if (staleSlot >= 0 && staleSlot != prevHeld && inFlightArr[staleSlot] == 0) {
-                            freeQ->push(staleSlot);
-                        }
-                    }
                     slotToDisplay = readyQ->front();
                     readyQ->pop();
                     displayedIdx->store(slotToDisplay, std::memory_order_release);
@@ -1336,14 +1329,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 continue;
             }
 
-            // Set 300ms socket receive timeout so idle connections release socket quickly and never block accept()
-            struct timeval tvTimeout;
-            tvTimeout.tv_sec = 0;
-            tvTimeout.tv_usec = 300000;
-            setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tvTimeout, sizeof(tvTimeout));
-
-            // Set socket receive buffer to 16MB for smooth streaming without backpressure
-            int rcvBufSize = 16 * 1024 * 1024;
+            // Set socket receive buffer to hold 1 frame without runaway buffer latency
+            int rcvBufSize = (int)frameSize;
             setsockopt(clientFd, SOL_SOCKET, SO_RCVBUF, &rcvBufSize, sizeof(rcvBufSize));
         } else {
             clientFd = STDIN_FILENO;
@@ -1352,23 +1339,24 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         // Each accepted connection is guaranteed by the OS kernel to start at Byte 0
         while (g_running) {
             size_t bytesRead = 0;
+            bool streamEnded = false;
             while (bytesRead < frameSize && g_running) {
                 ssize_t r = read(clientFd, rawReadBuf.data() + bytesRead, frameSize - bytesRead);
                 if (r < 0) {
                     if (errno == EINTR) {
                         continue;
                     }
-                    // Socket timeout (EAGAIN/EWOULDBLOCK) or actual error -> close client and return to accept()
+                    streamEnded = true;
                     break;
                 } else if (r == 0) {
-                    // Clean EOF (client closed connection)
+                    // Clean EOF (client finished or closed connection)
+                    streamEnded = true;
                     break;
                 }
                 bytesRead += r;
             }
 
-            if (bytesRead != frameSize) {
-                // Partial frame or timeout -> discard cleanly and return to accept()
+            if (streamEnded || bytesRead != frameSize || !g_running) {
                 break;
             }
 
@@ -1379,11 +1367,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 hasHeldRawFrame.store(true, std::memory_order_release);
             }
 
-            // Get a free slot to render into (with 30ms timeout to prevent deadlock)
+            // Get a free slot to render into (wait until slot is available - natural backpressure)
             int writeSlot = -1;
             {
                 std::unique_lock<std::mutex> lock(queueMutex);
-                queueCv.wait_for(lock, std::chrono::milliseconds(30), [&]() { return !g_running || !freeSlots.empty(); });
+                queueCv.wait(lock, [&]() { return !g_running || !freeSlots.empty(); });
                 if (!g_running || freeSlots.empty()) break;
                 writeSlot = freeSlots.front();
                 freeSlots.pop();
