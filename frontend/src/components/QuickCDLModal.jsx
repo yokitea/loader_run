@@ -2317,6 +2317,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const uniformLocsRef = useRef(null);
   const [deckLinkMode, setDeckLinkMode] = useState(null);
   const deckLinkModeRef = useRef(null);
+  const playVideoRef = useRef(null);
   useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
   const pendingSeekTargetRef = useRef(null);
   const [duration, setDuration] = useState(isLiveMode ? 0 : clipDuration);
@@ -3943,7 +3944,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             if (isLoopingRef.current) {
               const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
               video.pause();
-              playVideo(targetIn);
+              if (playVideoRef.current) playVideoRef.current(targetIn);
             } else {
               video.pause();
               setIsPlaying(false);
@@ -4005,7 +4006,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         video.cancelVideoFrameCallback(rvfcId);
       }
     };
-  }, [initWebGL, deckLinkActive, pushFrameToDeckLink, isPlaying, markIn, markOut, duration, clip?.start_tc, clipFps, isLiveMode, slateCam, slateScene, slateShot, slateTake, playVideo, uploadSourceTexture]);
+  }, [initWebGL, deckLinkActive, pushFrameToDeckLink, isPlaying, markIn, markOut, duration, clip?.start_tc, clipFps, isLiveMode, slateCam, slateScene, slateShot, slateTake, uploadSourceTexture]);
 
   useEffect(() => {
     renderWebGL();
@@ -4179,6 +4180,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       });
     }
   }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, isLooping]);
+
+  useEffect(() => {
+    playVideoRef.current = playVideo;
+  }, [playVideo]);
 
   const togglePlayPause = useCallback(async () => {
     const video = videoRef.current;
