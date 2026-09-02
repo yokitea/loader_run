@@ -3692,33 +3692,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const updateFrame = () => {
       if (!active) return;
 
-      // When playing in reverse (shuttleSpeed < 0), frames come exclusively from Native Flow Player WebSocket!
+      // When playing in reverse (shuttleSpeed < 0), playback is driven by the smooth stepReverse RAF loop
       if (shuttleSpeedRef.current < 0) {
-        if (flowFrameQueueRef.current.length > 0) {
-          const { rgba, width, height } = flowFrameQueueRef.current.shift();
-          reverseFrameReceivedRef.current = true;
-          
-          let gl = glContextRef.current;
-          if (gl && glTextureRef.current) {
-            try {
-              gl.activeTexture(gl.TEXTURE0);
-              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
-              if (renderWebGLRef.current) renderWebGLRef.current(true);
-            } catch (err) {}
-          }
-        } else if (!reverseFrameReceivedRef.current && videoRef.current && videoRef.current.readyState >= 2) {
-          // Smooth fallback to last frame while waiting for the first C++ reverse frame
-          let gl = glContextRef.current;
-          if (gl && glTextureRef.current) {
-            try {
-              gl.activeTexture(gl.TEXTURE0);
-              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
-              if (renderWebGLRef.current) renderWebGLRef.current(true);
-            } catch (err) {}
-          }
-        }
         animId = requestAnimationFrame(updateFrame);
         return;
       }
@@ -4088,7 +4063,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   const handleShuttleReverse = useCallback(() => {
     const video = videoRef.current;
-    if (!hasVideo) {
+    if (!hasVideo || !video) {
       setPlaybackToast('ℹ️ Playback requires a proxy video file.');
       setTimeout(() => setPlaybackToast(null), 3000);
       return;
@@ -4100,13 +4075,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       return;
     }
 
+    // Safety: keep Flow Player paused so it never stalls or blocks
+    flowPlayer.pause();
+    flowPlayer.setSpeed(0);
+
     let nextSpeed = -1;
     const cur = shuttleSpeedRef.current;
     if (cur > 0) {
       if (cur >= 2) {
         nextSpeed = Math.floor(cur / 2);
         setShuttleSpeed(nextSpeed);
-        flowPlayer.setSpeed(nextSpeed);
         setPlaybackToast(`⏩ Shuttle ${nextSpeed}x`);
         setTimeout(() => setPlaybackToast(null), 2000);
         return;
@@ -4125,21 +4103,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       nextSpeed = -16;
     }
 
-    const actualTime = video ? video.currentTime : currentTimeRef.current;
-    if (video) video.pause();
+    video.pause();
     setIsPlaying(true);
-    
-    // ONLY seek C++ engine if we are transitioning into reverse from forward/stop.
-    // If we are already in reverse and just changing speeds (-1x to -2x), DO NOT SEEK to avoid dumping the GOP cache!
-    if (shuttleSpeedRef.current >= 0) {
-      reverseFrameReceivedRef.current = false;
-      flowPlayer.seek(actualTime);
-    }
-    
     setShuttleSpeed(nextSpeed);
     stopReverseLoop();
-    flowPlayer.setSpeed(nextSpeed);
 
+    const actualTime = video.currentTime;
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       fetch(`${API}/api/decklink/pause`, {
         method: 'POST',
@@ -4148,10 +4117,44 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }).catch(() => {});
     }
 
+    const speedMag = Math.abs(nextSpeed);
+    let lastTime = performance.now();
+
+    const stepReverse = () => {
+      if (shuttleSpeedRef.current >= 0) return;
+      const now = performance.now();
+      const dt = (now - lastTime) / 1000;
+      lastTime = now;
+
+      const currentT = video.currentTime;
+      const activeMarkIn = markInRef.current !== null ? markInRef.current : 0;
+      const nextT = Math.max(activeMarkIn, currentT - (dt * speedMag));
+      video.currentTime = nextT;
+      currentTimeRef.current = nextT;
+      setCurrentTime(nextT);
+
+      const gl = glContextRef.current;
+      if (gl && glTextureRef.current) {
+        try {
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+          if (renderWebGLRef.current) renderWebGLRef.current();
+        } catch (e) {}
+      }
+
+      if (nextT <= activeMarkIn) {
+        handleStopShuttle();
+        return;
+      }
+      reverseRafRef.current = requestAnimationFrame(stepReverse);
+    };
+
+    reverseRafRef.current = requestAnimationFrame(stepReverse);
     const toastMsg = nextSpeed === -1 ? '◀️ Reverse 1x' : `⏪ Shuttle ${Math.abs(nextSpeed)}x Reverse`;
     setPlaybackToast(toastMsg);
     setTimeout(() => setPlaybackToast(null), 2000);
-  }, [hasVideo, flowPlayer, stopReverseLoop, stepFrame, deckLinkActive, videoPath]);
+  }, [hasVideo, flowPlayer, stopReverseLoop, handleStopShuttle, stepFrame, deckLinkActive, videoPath]);
 
   const togglePlayPause = useCallback(async () => {
     const video = videoRef.current;

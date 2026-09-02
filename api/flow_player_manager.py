@@ -138,7 +138,8 @@ class FlowPlayerEngine:
             try:
                 conn, _ = self._server_sock.accept()
                 self._client_sock = conn
-                self._client_sock.setblocking(False)
+                self._client_sock.setblocking(True)
+                self._client_sock.settimeout(1.0)
                 logger.info("[FlowPlayer] Engine connected via Unix socket")
             except socket.timeout:
                 logger.error("[FlowPlayer] Engine did not connect in time")
@@ -214,8 +215,7 @@ class FlowPlayerEngine:
                     logger.warning("[FlowPlayer] Engine socket disconnected")
                     break
                 recv_buf.extend(chunk)
-            except BlockingIOError:
-                time.sleep(0.001)
+            except socket.timeout:
                 continue
             except Exception as e:
                 if self._running:
