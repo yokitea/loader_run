@@ -1672,10 +1672,10 @@ function PrimarySlider({ label, value, min, max, step, defaultValue = 0, unit = 
 // ─── Interactive Hollywood Color Curve Editor Component ───
 
 const DEFAULT_CURVES = {
-  master: [{ x: 0.0, y: 0.0 }, { x: 1.0, y: 1.0 }],
-  red:    [{ x: 0.0, y: 0.0 }, { x: 1.0, y: 1.0 }],
-  green:  [{ x: 0.0, y: 0.0 }, { x: 1.0, y: 1.0 }],
-  blue:   [{ x: 0.0, y: 0.0 }, { x: 1.0, y: 1.0 }],
+  master: [{ x: 0.0, y: 0.0 }, { x: 0.25, y: 0.25 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.75 }, { x: 1.0, y: 1.0 }],
+  red:    [{ x: 0.0, y: 0.0 }, { x: 0.25, y: 0.25 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.75 }, { x: 1.0, y: 1.0 }],
+  green:  [{ x: 0.0, y: 0.0 }, { x: 0.25, y: 0.25 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.75 }, { x: 1.0, y: 1.0 }],
+  blue:   [{ x: 0.0, y: 0.0 }, { x: 0.25, y: 0.25 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.75 }, { x: 1.0, y: 1.0 }],
 };
 
 function evaluateCurveSpline(val, points) {
@@ -1685,7 +1685,6 @@ function evaluateCurveSpline(val, points) {
   if (val >= pts[pts.length - 1].x) return Math.max(0, Math.min(1, pts[pts.length - 1].y));
 
   const n = pts.length;
-  // If exactly 2 points, perfectly pure linear interpolation
   if (n === 2) {
     const dx = pts[1].x - pts[0].x;
     if (dx <= 1e-6) return pts[0].y;
@@ -1693,6 +1692,50 @@ function evaluateCurveSpline(val, points) {
     return Math.max(0, Math.min(1, pts[0].y + t * (pts[1].y - pts[0].y)));
   }
 
+  // 1. Calculate step sizes (h) and chord slopes (d)
+  const h = [];
+  const d = [];
+  for (let i = 0; i < n - 1; i++) {
+    const dx = pts[i + 1].x - pts[i].x;
+    h.push(dx);
+    d.push(dx > 1e-6 ? (pts[i + 1].y - pts[i].y) / dx : 0.0);
+  }
+
+  // 2. Shape-preserving weighted harmonic tangents (Fritsch-Butland / PCHIP)
+  const m = new Array(n).fill(0.0);
+  m[0] = d[0];
+  m[n - 1] = d[n - 2];
+
+  for (let i = 1; i < n - 1; i++) {
+    if (d[i - 1] * d[i] <= 0) {
+      m[i] = 0.0;
+    } else {
+      const w1 = 2.0 * h[i] + h[i - 1];
+      const w2 = h[i] + 2.0 * h[i - 1];
+      m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+    }
+  }
+
+  // 3. Fritsch-Carlson condition to eliminate any overshoot, loops, or spikes
+  for (let i = 0; i < n - 1; i++) {
+    if (Math.abs(d[i]) < 1e-6) {
+      m[i] = 0.0;
+      m[i + 1] = 0.0;
+    } else {
+      let alpha = m[i] / d[i];
+      let beta = m[i + 1] / d[i];
+      if (alpha < 0) { m[i] = 0.0; alpha = 0.0; }
+      if (beta < 0) { m[i + 1] = 0.0; beta = 0.0; }
+      const sumSq = alpha * alpha + beta * beta;
+      if (sumSq > 9.0) {
+        const tau = 3.0 / Math.sqrt(sumSq);
+        m[i] = tau * alpha * d[i];
+        m[i + 1] = tau * beta * d[i];
+      }
+    }
+  }
+
+  // 4. Find active segment
   let idx = 0;
   for (let i = 0; i < n - 1; i++) {
     if (pts[i].x <= val && val <= pts[i + 1].x) {
@@ -1703,39 +1746,9 @@ function evaluateCurveSpline(val, points) {
 
   const x0 = pts[idx].x, y0 = pts[idx].y;
   const x1 = pts[idx + 1].x, y1 = pts[idx + 1].y;
-  const dx = x1 - x0;
+  const dx = h[idx];
   if (dx <= 1e-6) return Math.max(0, Math.min(1, y0));
 
-  // Compute secants (chord slopes)
-  const secants = [];
-  for (let i = 0; i < n - 1; i++) {
-    const segDx = pts[i + 1].x - pts[i].x;
-    secants.push(segDx > 1e-6 ? (pts[i + 1].y - pts[i].y) / segDx : 0);
-  }
-
-  // Smooth Catmull-Rom / Centripetal Tangents for internal points
-  const tangents = new Array(n).fill(0);
-  for (let i = 1; i < n - 1; i++) {
-    const spanX = pts[i + 1].x - pts[i - 1].x;
-    const spanY = pts[i + 1].y - pts[i - 1].y;
-    let m = spanX > 1e-6 ? spanY / spanX : 0;
-    // Gentle monotonic dampening to prevent overshoot
-    if (secants[i - 1] * secants[i] <= 0) {
-      m = 0; // Local extremum: flat tangent
-    } else {
-      const maxSlope = 3.0 * Math.min(Math.abs(secants[i - 1]), Math.abs(secants[i]));
-      if (Math.abs(m) > maxSlope) {
-        m = Math.sign(m) * maxSlope;
-      }
-    }
-    tangents[i] = m;
-  }
-
-  // Natural parabolic boundary tangents for fluid, supple ends
-  tangents[0] = Math.max(0, 1.5 * secants[0] - 0.5 * tangents[1]);
-  tangents[n - 1] = Math.max(0, 1.5 * secants[n - 2] - 0.5 * tangents[n - 2]);
-
-  // Cubic Hermite evaluation
   const t = (val - x0) / dx;
   const t2 = t * t;
   const t3 = t2 * t;
@@ -1745,7 +1758,7 @@ function evaluateCurveSpline(val, points) {
   const h01 = -2.0 * t3 + 3.0 * t2;
   const h11 = t3 - t2;
 
-  const outY = h00 * y0 + h10 * dx * tangents[idx] + h01 * y1 + h11 * dx * tangents[idx + 1];
+  const outY = h00 * y0 + h10 * dx * m[idx] + h01 * y1 + h11 * dx * m[idx + 1];
   return Math.max(0, Math.min(1, outY));
 }
 
@@ -1766,7 +1779,6 @@ function ColorCurveEditor({ curves, onChange }) {
   const [activeChannel, setActiveChannel] = useState('master');
   const [draggingIdx, setDraggingIdx] = useState(null);
   const [hoveredIdx, setHoveredIdx] = useState(null);
-  const hasMovedRef = useRef(false);
   const svgRef = useRef(null);
 
   const channels = {
@@ -1778,7 +1790,7 @@ function ColorCurveEditor({ curves, onChange }) {
 
   const currentPts = curves?.[activeChannel] || DEFAULT_CURVES[activeChannel];
 
-  const generatePath = (pts, samples = 200) => {
+  const generatePath = (pts, samples = 150) => {
     let d = '';
     for (let i = 0; i <= samples; i++) {
       const xNorm = i / samples;
@@ -1794,7 +1806,6 @@ function ColorCurveEditor({ curves, onChange }) {
     e.preventDefault();
     e.stopPropagation();
     setDraggingIdx(index);
-    hasMovedRef.current = false;
     if (e.target.setPointerCapture) {
       try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
     }
@@ -1802,7 +1813,6 @@ function ColorCurveEditor({ curves, onChange }) {
 
   const handlePointerMove = (e) => {
     if (draggingIdx === null || !svgRef.current) return;
-    hasMovedRef.current = true;
     const rect = svgRef.current.getBoundingClientRect();
     const rawX = (e.clientX - rect.left) / rect.width;
     const rawY = 1.0 - ((e.clientY - rect.top) / rect.height);
@@ -1813,8 +1823,8 @@ function ColorCurveEditor({ curves, onChange }) {
     if (draggingIdx === 0) clampedX = 0.0;
     else if (draggingIdx === currentPts.length - 1) clampedX = 1.0;
     else {
-      const minX = (currentPts[draggingIdx - 1]?.x ?? 0) + 0.02;
-      const maxX = (currentPts[draggingIdx + 1]?.x ?? 1) - 0.02;
+      const minX = (currentPts[draggingIdx - 1]?.x ?? 0) + 0.03;
+      const maxX = (currentPts[draggingIdx + 1]?.x ?? 1) - 0.03;
       clampedX = Math.max(minX, Math.min(maxX, clampedX));
     }
 
@@ -1837,70 +1847,37 @@ function ColorCurveEditor({ curves, onChange }) {
         try { e.target.releasePointerCapture(e.pointerId); } catch (_) {}
       }
       setDraggingIdx(null);
-      setTimeout(() => { hasMovedRef.current = false; }, 50);
     }
-  };
-
-  const handleCanvasClick = (e) => {
-    if (draggingIdx !== null || hasMovedRef.current) return;
-    if (!svgRef.current) return;
-    const rect = svgRef.current.getBoundingClientRect();
-    const rawX = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / rect.width));
-    const rawY = Math.max(0.0, Math.min(1.0, 1.0 - ((e.clientY - rect.top) / rect.height)));
-
-    // Prevent adding point right on top of existing point
-    const isTooClose = currentPts.some(p => Math.abs(p.x - rawX) < 0.035);
-    if (isTooClose) return;
-
-    const newPts = [...currentPts, { x: parseFloat(rawX.toFixed(3)), y: parseFloat(rawY.toFixed(3)) }]
-      .sort((a, b) => a.x - b.x);
-
-    onChange({
-      ...curves,
-      [activeChannel]: newPts
-    });
-  };
-
-  const handleDeletePoint = (e, index) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (index === 0 || index === currentPts.length - 1) return; // Cannot delete endpoints
-    const newPts = currentPts.filter((_, idx) => idx !== index);
-    onChange({
-      ...curves,
-      [activeChannel]: newPts
-    });
-    setHoveredIdx(null);
   };
 
   const applyPreset = (presetKey) => {
     let newCurves = { ...curves };
     if (presetKey === 'flat') {
       newCurves[activeChannel] = [
-        { x: 0.0, y: 0.0 }, { x: 1.0, y: 1.0 }
+        { x: 0.0, y: 0.0 }, { x: 0.25, y: 0.25 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.75 }, { x: 1.0, y: 1.0 }
       ];
     } else if (presetKey === 'scurve') {
       newCurves.master = [
-        { x: 0.0, y: 0.0 }, { x: 0.25, y: 0.18 }, { x: 0.75, y: 0.82 }, { x: 1.0, y: 1.0 }
+        { x: 0.0, y: 0.0 }, { x: 0.25, y: 0.18 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.82 }, { x: 1.0, y: 1.0 }
       ];
     } else if (presetKey === 'strong_scurve') {
       newCurves.master = [
-        { x: 0.0, y: 0.03 }, { x: 0.25, y: 0.16 }, { x: 0.75, y: 0.84 }, { x: 1.0, y: 0.97 }
+        { x: 0.0, y: 0.04 }, { x: 0.25, y: 0.18 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.82 }, { x: 1.0, y: 0.96 }
       ];
     } else if (presetKey === 'highlight_knee') {
       newCurves.master = [
-        { x: 0.0, y: 0.0 }, { x: 0.65, y: 0.65 }, { x: 1.0, y: 0.88 }
+        { x: 0.0, y: 0.0 }, { x: 0.25, y: 0.25 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.70 }, { x: 1.0, y: 0.88 }
       ];
     } else if (presetKey === 'shadow_lift') {
       newCurves.master = [
-        { x: 0.0, y: 0.08 }, { x: 0.35, y: 0.35 }, { x: 1.0, y: 1.0 }
+        { x: 0.0, y: 0.08 }, { x: 0.25, y: 0.30 }, { x: 0.50, y: 0.50 }, { x: 0.75, y: 0.75 }, { x: 1.0, y: 1.0 }
       ];
     } else if (presetKey === 'film_warmth') {
       newCurves.red = [
-        { x: 0.0, y: 0.0 }, { x: 0.35, y: 0.38 }, { x: 1.0, y: 1.0 }
+        { x: 0.0, y: 0.0 }, { x: 0.25, y: 0.26 }, { x: 0.50, y: 0.52 }, { x: 0.75, y: 0.77 }, { x: 1.0, y: 1.0 }
       ];
       newCurves.blue = [
-        { x: 0.0, y: 0.05 }, { x: 0.65, y: 0.62 }, { x: 1.0, y: 0.95 }
+        { x: 0.0, y: 0.05 }, { x: 0.25, y: 0.24 }, { x: 0.50, y: 0.48 }, { x: 0.75, y: 0.73 }, { x: 1.0, y: 0.95 }
       ];
     }
     onChange(newCurves);
@@ -1936,7 +1913,7 @@ function ColorCurveEditor({ curves, onChange }) {
 
         {/* Readout Indicator */}
         <div style={{ fontSize: '0.66rem', fontFamily: 'monospace', color: activePt ? channels[activeChannel].color : '#64748b', fontWeight: 600 }}>
-          {activePt ? `In: ${(activePt.x * 100).toFixed(0)}%  Out: ${(activePt.y * 100).toFixed(0)}%` : 'Klik kurva utk tambah point • Double-klik utk hapus'}
+          {activePt ? `In: ${(activePt.x * 100).toFixed(0)}%  Out: ${(activePt.y * 100).toFixed(0)}%` : 'Drag titik untuk grading warna'}
         </div>
       </div>
 
@@ -1952,7 +1929,6 @@ function ColorCurveEditor({ curves, onChange }) {
           overflow: 'hidden',
           touchAction: 'none'
         }}
-        onClick={handleCanvasClick}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
       >
@@ -1960,7 +1936,7 @@ function ColorCurveEditor({ curves, onChange }) {
           ref={svgRef}
           viewBox="0 0 100 100"
           preserveAspectRatio="none"
-          style={{ width: '100%', height: '100%', cursor: draggingIdx !== null ? 'grabbing' : 'crosshair' }}
+          style={{ width: '100%', height: '100%', cursor: draggingIdx !== null ? 'grabbing' : 'default' }}
         >
           {/* Grid lines (25, 50, 75 IRE) */}
           <line x1="0" y1="25" x2="100" y2="25" stroke="#1e293b" strokeWidth="0.5" strokeDasharray="1 1" />
@@ -1980,7 +1956,7 @@ function ColorCurveEditor({ curves, onChange }) {
             return (
               <path
                 key={chKey}
-                d={generatePath(pts, 120)}
+                d={generatePath(pts, 60)}
                 fill="none"
                 stroke={chMeta.color}
                 strokeWidth="1"
@@ -1991,7 +1967,7 @@ function ColorCurveEditor({ curves, onChange }) {
 
           {/* Active Channel Glow & Stroke Path */}
           <path
-            d={generatePath(currentPts, 200)}
+            d={generatePath(currentPts, 150)}
             fill="none"
             stroke={channels[activeChannel].color}
             strokeWidth="2.4"
@@ -2007,7 +1983,6 @@ function ColorCurveEditor({ curves, onChange }) {
             const cy = (1.0 - p.y) * 100;
             const isDragging = draggingIdx === idx;
             const isHovered = hoveredIdx === idx;
-            const isEndpoint = (idx === 0 || idx === currentPts.length - 1);
 
             return (
               <g
@@ -2015,17 +1990,14 @@ function ColorCurveEditor({ curves, onChange }) {
                 onPointerDown={(e) => handlePointerDown(e, idx)}
                 onPointerEnter={() => setHoveredIdx(idx)}
                 onPointerLeave={() => setHoveredIdx(null)}
-                onContextMenu={(e) => handleDeletePoint(e, idx)}
-                onDoubleClick={(e) => handleDeletePoint(e, idx)}
-                style={{ cursor: isDragging ? 'grabbing' : (isEndpoint ? 'grab' : 'pointer') }}
+                style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
               >
-                <title>{isEndpoint ? `Endpoint ${idx === 0 ? 'Black' : 'White'}` : `Point ${idx}: In ${(p.x * 100).toFixed(0)}%, Out ${(p.y * 100).toFixed(0)}% (Double-click atau Right-click utk hapus)`}</title>
                 {/* Outer Ring on Hover / Drag */}
                 {(isDragging || isHovered) && (
                   <circle
                     cx={cx}
                     cy={cy}
-                    r={isEndpoint ? 5.0 : 6.0}
+                    r={5.5}
                     fill="none"
                     stroke={channels[activeChannel].color}
                     strokeWidth="1"

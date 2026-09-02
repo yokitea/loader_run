@@ -320,43 +320,58 @@ static inline float EvaluateCurve1D(float val, const std::vector<CurvePoint>& pt
         return std::max(0.0f, std::min(1.0f, pts[0].y + t * (pts[1].y - pts[0].y)));
     }
 
+    std::vector<float> h(n - 1);
+    std::vector<float> d(n - 1);
+    for (size_t i = 0; i < n - 1; ++i) {
+        float dx = pts[i + 1].x - pts[i].x;
+        h[i] = dx;
+        d[i] = (dx > 1e-6f) ? ((pts[i + 1].y - pts[i].y) / dx) : 0.0f;
+    }
+
+    std::vector<float> m(n, 0.0f);
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+
+    for (size_t i = 1; i < n - 1; ++i) {
+        if (d[i - 1] * d[i] <= 0.0f) {
+            m[i] = 0.0f;
+        } else {
+            float w1 = 2.0f * h[i] + h[i - 1];
+            float w2 = h[i] + 2.0f * h[i - 1];
+            m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+        }
+    }
+
+    for (size_t i = 0; i < n - 1; ++i) {
+        if (std::abs(d[i]) < 1e-6f) {
+            m[i] = 0.0f;
+            m[i + 1] = 0.0f;
+        } else {
+            float alpha = m[i] / d[i];
+            float beta = m[i + 1] / d[i];
+            if (alpha < 0.0f) { m[i] = 0.0f; alpha = 0.0f; }
+            if (beta < 0.0f) { m[i + 1] = 0.0f; beta = 0.0f; }
+            float sumSq = alpha * alpha + beta * beta;
+            if (sumSq > 9.0f) {
+                float tau = 3.0f / std::sqrt(sumSq);
+                m[i] = tau * alpha * d[i];
+                m[i + 1] = tau * beta * d[i];
+            }
+        }
+    }
+
     size_t idx = 0;
     for (size_t i = 0; i < n - 1; ++i) {
-        if (pts[i].x <= val && val <= pts[i+1].x) {
+        if (pts[i].x <= val && val <= pts[i + 1].x) {
             idx = i;
             break;
         }
     }
 
     float x0 = pts[idx].x, y0 = pts[idx].y;
-    float x1 = pts[idx + 1].x, y1 = pts[idx + 1].y;
-    float dx = x1 - x0;
+    float y1 = pts[idx + 1].y;
+    float dx = h[idx];
     if (dx <= 1e-6f) return std::max(0.0f, std::min(1.0f, y0));
-
-    std::vector<float> secants(n - 1);
-    for (size_t i = 0; i < n - 1; ++i) {
-        float seg_dx = pts[i+1].x - pts[i].x;
-        secants[i] = (seg_dx > 1e-6f) ? ((pts[i+1].y - pts[i].y) / seg_dx) : 0.0f;
-    }
-
-    std::vector<float> tangents(n, 0.0f);
-    for (size_t i = 1; i < n - 1; ++i) {
-        float spanX = pts[i+1].x - pts[i-1].x;
-        float spanY = pts[i+1].y - pts[i-1].y;
-        float m = (spanX > 1e-6f) ? (spanY / spanX) : 0.0f;
-        if (secants[i-1] * secants[i] <= 0.0f) {
-            m = 0.0f;
-        } else {
-            float maxSlope = 3.0f * std::min(std::abs(secants[i-1]), std::abs(secants[i]));
-            if (std::abs(m) > maxSlope) {
-                m = (m > 0.0f ? 1.0f : -1.0f) * maxSlope;
-            }
-        }
-        tangents[i] = m;
-    }
-
-    tangents[0] = std::max(0.0f, 1.5f * secants[0] - 0.5f * tangents[1]);
-    tangents[n - 1] = std::max(0.0f, 1.5f * secants[n - 2] - 0.5f * tangents[n - 2]);
 
     float t = (val - x0) / dx;
     float t2 = t * t;
@@ -367,7 +382,7 @@ static inline float EvaluateCurve1D(float val, const std::vector<CurvePoint>& pt
     float h01 = -2.0f * t3 + 3.0f * t2;
     float h11 = t3 - t2;
 
-    float out_y = h00 * y0 + h10 * dx * tangents[idx] + h01 * y1 + h11 * dx * tangents[idx + 1];
+    float out_y = h00 * y0 + h10 * dx * m[idx] + h01 * y1 + h11 * dx * m[idx + 1];
     return std::max(0.0f, std::min(1.0f, out_y));
 }
 
