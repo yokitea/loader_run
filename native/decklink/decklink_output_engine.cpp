@@ -117,6 +117,8 @@ struct CurvePoint {
 };
 
 struct ColorParams {
+    double time = 0.0;
+    int64_t frame = 0;
     std::string view_mode = "lut1";      // "lut1", "log", "false_color", "zebra", "blue_only", "mono"
     bool bypass = false;
     std::string zebra_mode = "highlights"; // "highlights", "skin", "gray"
@@ -796,6 +798,39 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
             arr[0] = a; arr[1] = b; arr[2] = c;
         }
     };
+
+    auto get_int64 = [&](const std::string& key, int64_t default_val) -> int64_t {
+        size_t pos = json.find("\"" + key + "\"");
+        if (pos == std::string::npos) return default_val;
+        size_t colon = json.find(":", pos);
+        if (colon == std::string::npos) return default_val;
+        size_t val_start = json.find_first_not_of(" \t\r\n", colon + 1);
+        if (val_start == std::string::npos) return default_val;
+        if (json.substr(val_start, 4) == "null") return default_val;
+        try {
+            return std::stoll(json.substr(val_start));
+        } catch (...) {
+            return default_val;
+        }
+    };
+
+    auto get_double = [&](const std::string& key, double default_val) -> double {
+        size_t pos = json.find("\"" + key + "\"");
+        if (pos == std::string::npos) return default_val;
+        size_t colon = json.find(":", pos);
+        if (colon == std::string::npos) return default_val;
+        size_t val_start = json.find_first_not_of(" \t\r\n", colon + 1);
+        if (val_start == std::string::npos) return default_val;
+        if (json.substr(val_start, 4) == "null") return default_val;
+        try {
+            return std::stod(json.substr(val_start));
+        } catch (...) {
+            return default_val;
+        }
+    };
+
+    if (json.find("\"time\"") != std::string::npos)  p.time = get_double("time", p.time);
+    if (json.find("\"frame\"") != std::string::npos) p.frame = get_int64("frame", p.frame);
 
     if (json.find("\"bypass\"") != std::string::npos) p.bypass = get_bool("bypass", p.bypass);
     

@@ -3867,8 +3867,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!deckLinkActive) return;
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
     const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
+    const video = videoRef.current;
+    const currTime = video ? video.currentTime : 0;
+    const currFrame = Math.round(currTime * (clipFps || 24));
 
     const payload = {
+      time: currTime,
+      frame: currFrame,
       view_mode: viewMode,
       bypass: bypass,
       zebra_mode: zebraMode,
@@ -3896,7 +3901,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     }).catch(() => {});
-  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath]);
+  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath, clipFps]);
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
   const seekTo = useCallback((seconds) => {

@@ -163,6 +163,7 @@ class DeckLinkState:
         self.lut_mix: float = 1.0
         self.curves: Optional[dict] = None
         self.last_known_time: float = 0.0
+        self.last_known_frame: int = 0
         # Tracking for Master-Slave Sync
         self.play_start_time: float = 0.0
         self.play_start_offset: float = 0.0
@@ -179,6 +180,8 @@ state = DeckLinkState()
 def _sync_decklink_grade():
     """Kirim snapshot lengkap seluruh parameter color grading & view assists dari state ke C++ engine via UDP."""
     grade_payload = {
+        "time": state.last_known_time,
+        "frame": state.last_known_frame,
         "view_mode": state.view_mode,
         "bypass": state.bypass,
         "zebra_mode": state.zebra_mode,
@@ -1210,7 +1213,15 @@ def _apply_grade_payload(body: dict) -> bool:
             if new_vid != state.video_path:
                 state.video_path = new_vid
                 has_media_change = True
-        if "time" in body and body["time"] is not None: state.last_known_time = float(body["time"])
+        if "time" in body and body["time"] is not None: 
+            state.last_known_time = float(body["time"])
+            if "frame" in body and body["frame"] is not None:
+                state.last_known_frame = int(body["frame"])
+            else:
+                state.last_known_frame = int(round(state.last_known_time * state.fps))
+        elif "frame" in body and body["frame"] is not None:
+            state.last_known_frame = int(body["frame"])
+            state.last_known_time = float(state.last_known_frame / max(1.0, state.fps))
 
         _sync_decklink_grade()
 
