@@ -179,6 +179,9 @@ struct VideoDecoder {
 
                 if (raw_frame->best_effort_timestamp != AV_NOPTS_VALUE && stream) {
                     current_pts_sec = (double)raw_frame->best_effort_timestamp * av_q2d(stream->time_base);
+                } else {
+                    double fps = getFramerate();
+                    current_pts_sec += (fps > 1.0 ? 1.0 / fps : 0.04);
                 }
                 return true;
             } else if (ret == AVERROR_EOF) {
@@ -198,6 +201,9 @@ struct VideoDecoder {
                               codec_ctx->height, dst_data, dst_linesize);
                     if (raw_frame->best_effort_timestamp != AV_NOPTS_VALUE && stream) {
                         current_pts_sec = (double)raw_frame->best_effort_timestamp * av_q2d(stream->time_base);
+                    } else {
+                        double fps = getFramerate();
+                        current_pts_sec += (fps > 1.0 ? 1.0 / fps : 0.04);
                     }
                     return true;
                 }
@@ -1665,6 +1671,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         using clock = std::chrono::steady_clock;
         clock::time_point playStartTime = clock::now();
         double playStartPts = 0.0;
+        int64_t framesPlayed = 0;
         bool needClockReset = true;
 
         while (g_running) {
@@ -1715,6 +1722,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         // Reset wall clock baseline for smooth continuous playback after seek
                         playStartTime = clock::now();
                         playStartPts = videoDecoder.current_pts_sec;
+                        framesPlayed = 0;
                         needClockReset = false;
                     }
                 }
@@ -1733,6 +1741,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             if (needClockReset) {
                 playStartTime = clock::now();
                 playStartPts = videoDecoder.current_pts_sec;
+                framesPlayed = 0;
                 needClockReset = false;
             }
 
@@ -1743,12 +1752,15 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             {
                 std::lock_guard<std::mutex> lk(decoderMutex);
                 fileFps = videoDecoder.getFramerate();
-                if (fileFps <= 0.0 || std::isnan(fileFps)) fileFps = (double)timeScale / (double)frameDuration;
+                if (fileFps <= 1.0 || std::isnan(fileFps) || fileFps > 240.0) {
+                    fileFps = (double)timeScale / (double)frameDuration;
+                }
                 gotFrame = videoDecoder.decodeNextFrame(rawVideoBuf.data());
                 framePts = videoDecoder.current_pts_sec;
             }
 
             if (gotFrame) {
+                framesPlayed++;
                 {
                     std::lock_guard<std::mutex> hlk(heldRawMutex);
                     std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
@@ -1756,11 +1768,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 }
 
                 // 4. Precise Framerate Clock Pacing (Wall-Clock Synchronization)
+                double frameDur = 1.0 / fileFps;
                 double ptsElapsed = framePts - playStartPts;
-                if (ptsElapsed < 0.0 || ptsElapsed > 3600.0) {
-                    playStartTime = clock::now();
-                    playStartPts = framePts;
-                    ptsElapsed = 0.0;
+                if (ptsElapsed < 0.0 || ptsElapsed > 3600.0 || std::abs(ptsElapsed - ((double)framesPlayed * frameDur)) > 2.0) {
+                    ptsElapsed = (double)framesPlayed * frameDur;
                 }
 
                 auto targetWallClock = playStartTime + std::chrono::duration<double>(ptsElapsed);
@@ -1777,12 +1788,12 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     continue;
                 }
 
-                // 5. Acquire Free Hardware Buffer Slot
+                // 5. Acquire Free Hardware Buffer Slot (Keep max 2 queued frames for tight 0ms realtime pacing)
                 int writeSlot = -1;
                 {
                     std::unique_lock<std::mutex> lock(queueMutex);
                     queueCv.wait(lock, [&]() {
-                        return !g_running || !freeSlots.empty() || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                        return !g_running || (!freeSlots.empty() && readyQueue.size() < 2) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
                     });
                     if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) continue;
                     if (!freeSlots.empty()) {
