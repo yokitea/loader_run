@@ -2238,6 +2238,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // ─── Video & Playback Engine (Silverstack-Style Live 60fps Grading) ───
   const [isPlaying, setIsPlaying] = useState(isLiveMode);
   const [currentTime, setCurrentTime] = useState(0);
+  const currentTimeRef = useRef(0);
+  currentTimeRef.current = currentTime;
+  const reverseFrameReceivedRef = useRef(false);
   const [deckLinkMode, setDeckLinkMode] = useState(null);
   const [duration, setDuration] = useState(isLiveMode ? 0 : clipDuration);
   const [isLooping, setIsLooping] = useState(!isLiveMode);
@@ -3736,6 +3739,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (shuttleSpeedRef.current < 0) {
         if (flowFrameQueueRef.current.length > 0) {
           const { rgba, width, height } = flowFrameQueueRef.current.shift();
+          reverseFrameReceivedRef.current = true;
           
           let gl = glContextRef.current;
           if (gl && glTextureRef.current) {
@@ -3747,6 +3751,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               if (deckLinkActive) {
                 pushFrameToDeckLink(true);
               }
+            } catch (err) {}
+          }
+        } else if (!reverseFrameReceivedRef.current && videoRef.current && videoRef.current.readyState >= 2) {
+          // Smooth fallback to last frame while waiting for the first C++ reverse frame
+          let gl = glContextRef.current;
+          if (gl && glTextureRef.current) {
+            try {
+              gl.activeTexture(gl.TEXTURE0);
+              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoRef.current);
+              if (renderWebGLRef.current) renderWebGLRef.current(true);
             } catch (err) {}
           }
         }
@@ -3934,6 +3949,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     onTimecode: (t) => {
       // ONLY update timecode from Native Flow Engine when actively in reverse!
       if (shuttleSpeedRef.current < 0) {
+        currentTimeRef.current = t;
         setCurrentTime(t);
       }
     },
@@ -3976,11 +3992,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!hasVideo) return;
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : 100;
     const safeTime = Math.max(0, Math.min(maxDur, seconds));
+    currentTimeRef.current = safeTime;
     setCurrentTime(safeTime);
-    const video = videoRef.current;
-    if (video) video.currentTime = safeTime;
+
     if (shuttleSpeedRef.current < 0) {
       flowPlayer.seek(safeTime);
+    } else {
+      const video = videoRef.current;
+      if (video) video.currentTime = safeTime;
     }
 
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
@@ -4012,6 +4031,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const wasReverse = shuttleSpeedRef.current < 0;
     stopReverseLoop();
     setShuttleSpeed(0);
+    reverseFrameReceivedRef.current = false;
     flowPlayer.pause();
     setIsPlaying(false);
     setScopeTrigger(prev => prev + 1);
@@ -4021,7 +4041,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       video.pause();
       video.playbackRate = 1.0;
       if (wasReverse) {
-        video.currentTime = currentTime;
+        video.currentTime = currentTimeRef.current;
       }
     }
 
@@ -4153,13 +4173,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       nextSpeed = -16;
     }
 
-    const actualTime = (shuttleSpeedRef.current >= 0 && video) ? video.currentTime : currentTime;
+    const actualTime = video ? video.currentTime : currentTimeRef.current;
     if (video) video.pause();
     setIsPlaying(true);
     
     // ONLY seek C++ engine if we are transitioning into reverse from forward/stop.
     // If we are already in reverse and just changing speeds (-1x to -2x), DO NOT SEEK to avoid dumping the GOP cache!
     if (shuttleSpeedRef.current >= 0) {
+      reverseFrameReceivedRef.current = false;
       flowPlayer.seek(actualTime);
     }
     
@@ -4178,7 +4199,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const toastMsg = nextSpeed === -1 ? '◀️ Reverse 1x' : `⏪ Shuttle ${Math.abs(nextSpeed)}x Reverse`;
     setPlaybackToast(toastMsg);
     setTimeout(() => setPlaybackToast(null), 2000);
-  }, [hasVideo, flowPlayer, stopReverseLoop, stepFrame, deckLinkActive, currentTime, videoPath]);
+  }, [hasVideo, flowPlayer, stopReverseLoop, stepFrame, deckLinkActive, videoPath]);
 
   const togglePlayPause = useCallback(async () => {
     const video = videoRef.current;
