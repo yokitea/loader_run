@@ -224,27 +224,29 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 
 ### 2. Professional Camera IDT & Two-Stage Color Science (Exposure Restoration First, Looks Second)
-- [ ] **Pre-bundled Official Camera Technical 3D LUT Library (Zero-Setup Out-of-the-Box)**:
+- [x] **Pre-bundled Official Camera Technical 3D LUT Library (Zero-Setup Out-of-the-Box)**:
   - **ARRI**: LogC3 & LogC4 (Reveal Color Science) $\to$ Rec.709
   - **Sony**: S-Log3 / S-Gamut3.Cine $\to$ s709 & LC-709TypeA
   - **RED**: Log3G10 / REDWideGamutRGB $\to$ IPP2 Rec.709
   - **Blackmagic**: BMDFILM Gen5 $\to$ Extended Video / Rec.709
   - **Canon**: C-Log2 & C-Log3 (Cinema Gamut) $\to$ Rec.709
   - **Panasonic / DJI / Fuji / Nikon**: V-Log, D-Log, F-Log2, N-Log $\to$ Rec.709
-- [ ] **Field Exposure Restoration & Pre-LUT CDL Balance (Stops $\pm 2$ EV, Slope/Offset/Power)**:
+- [x] **Field Exposure Restoration & Pre-LUT CDL Balance (Stops $\pm 2$ EV, Slope/Offset/Power)**:
   - Restorasi exposure cepat di domain Log SEBELUM dikonversi ke Rec.709/Creative Look. Mencegah *crushed shadow*, *muddy skin tones*, dan *clipping*.
-- [ ] **2-Stage Dual-Slot Color Pipeline**:
+- [x] **2-Stage Dual-Slot Color Pipeline**:
   - `[Slot 1: Auto-Detected Technical Camera IDT (Rec.709)]` $\to$ `[Slot 2: Creative Show Look / Film Print Emulation (Opsional)]`.
-- [ ] **ASC CDL & DaVinci Resolve Grade Sync (`.cdl` / `.edl` CDL metadata tags)**:
+- [x] **ASC CDL & DaVinci Resolve Grade Sync (`.cdl` / `.edl` CDL metadata tags)**:
   - Ekspor parameter koreksi exposure & balance lapangan langsung ke studio Colorist DaVinci Resolve secara non-destruktif.
 
+
 ### 3. Multi-Theme Suite & Studio Colour Grading Ergonomics
-- [ ] **1-Click Logo Theme Switcher (Instant Realtime UX)**: Klik langsung pada Logo LoaderFlow (kiri atas sidebar) untuk rotasi/ganti tema secara instan secara *real-time* tanpa perlu buka menu Preference/Settings. Disertai tooltip info tema aktif & persistensi otomatis ke local config.
-- [ ] **LoaderFlow Cinema Dark (`#141416` / `#18181b` - Current Signature Dark)**: Tema gelap bawaan yang sekarang sudah aktif, gagah, nyaman, dan menjadi identitas utama LoaderFlow.
-- [ ] **Pro Slate Grey Theme (`#12151b` / `#161b22`)**: Opsi standar abu-abu netral 18% (Resolve/Avid cinema standard) anti-eye-fatigue untuk ruang editing gelap.
-- [ ] **OLED Deep Black (`#000000` / `#0f0f11`)**: Opsi hitam pekat hemat daya laptop & zero light-spill saat di samping monitor grading.
-- [ ] **Outdoor Soft Light Grey Mode (`#B4B8C0` / `#9DA2AB`)**: Opsi abu-abu terang sejuk non-glare (bukan putih murni yang menyilaukan mata dan boros baterai) dengan kontras tinggi untuk kondisi kerja di bawah sinar matahari lapangan.
-- [ ] **Zero-Overhead CSS Token Switching**: Beralih tema instan secara mulus tanpa reload halaman via CSS tokens.
+- [x] **1-Click Logo Theme Switcher (Instant Realtime UX)**: Klik langsung pada Logo LoaderFlow (kiri atas sidebar) untuk rotasi/ganti tema secara instan secara *real-time* tanpa perlu buka menu Preference/Settings. Disertai tooltip info tema aktif & persistensi otomatis ke local config.
+- [x] **LoaderFlow Cinema Dark (`#141416` / `#18181b` - Current Signature Dark)**: Tema gelap bawaan yang sekarang sudah aktif, gagah, nyaman, dan menjadi identitas utama LoaderFlow.
+- [x] **Pro Slate Grey Theme (`#12151b` / `#161b22`)**: Opsi standar abu-abu netral 18% (Resolve/Avid cinema standard) anti-eye-fatigue untuk ruang editing gelap.
+- [x] **OLED Deep Black (`#000000` / `#0f0f11`)**: Opsi hitam pekat hemat daya laptop & zero light-spill saat di samping monitor grading.
+- [x] **Outdoor Soft Light Grey Mode (`#B4B8C0` / `#9DA2AB` / `#2b3340`)**: Opsi abu-abu terang sejuk non-glare (bukan putih murni yang menyilaukan mata dan boros baterai) dengan kontras tinggi untuk kondisi kerja di bawah sinar matahari lapangan.
+- [x] **Zero-Overhead CSS Token Switching**: Beralih tema instan secara mulus tanpa reload halaman via CSS tokens.
+
 
 ---
 

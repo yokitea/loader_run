@@ -6680,6 +6680,68 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
             {/* LUT Dropdown & FilePicker Controls (Identical to Stills / Transcode template) */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              {/* 1-Click Auto Camera Technical IDT Shortcut */}
+              {(() => {
+                if (!availableLuts || availableLuts.length === 0) return null;
+                const fmt = logFormat || '';
+                let match = null;
+                if (fmt.includes('arri') || fmt.includes('logc')) {
+                  match = availableLuts.find(l => {
+                    const nl = l.name.toLowerCase();
+                    return nl.includes('arri') && (nl.includes('rec709') || nl.includes('gamma24_rec709'));
+                  });
+                } else if (fmt.includes('sony') || fmt.includes('slog')) {
+                  match = availableLuts.find(l => {
+                    const nl = l.name.toLowerCase();
+                    return nl.includes('sony') && (nl.includes('lc-709typea') || nl.includes('lc-709') || nl.includes('709'));
+                  });
+                } else if (fmt.includes('red') || fmt.includes('log3g10')) {
+                  match = availableLuts.find(l => {
+                    const nl = l.name.toLowerCase();
+                    return nl.includes('red') && (nl.includes('rec709') || nl.includes('rwg') || nl.includes('ipp2'));
+                  });
+                } else if (fmt.includes('bmd') || fmt.includes('blackmagic')) {
+                  match = availableLuts.find(l => {
+                    const nl = l.name.toLowerCase();
+                    return nl.includes('blackmagic') && (nl.includes('extended video') || nl.includes('video') || nl.includes('rec709'));
+                  });
+                } else if (fmt.includes('canon') || fmt.includes('clog')) {
+                  match = availableLuts.find(l => l.name.toLowerCase().includes('canon') && l.name.toLowerCase().includes('709'));
+                } else if (fmt.includes('dji') || fmt.includes('dlog')) {
+                  match = availableLuts.find(l => l.name.toLowerCase().includes('dji') && l.name.toLowerCase().includes('709'));
+                } else if (fmt.includes('panasonic') || fmt.includes('vlog')) {
+                  match = availableLuts.find(l => l.name.toLowerCase().includes('panasonic') && l.name.toLowerCase().includes('709'));
+                } else if (fmt.includes('fuji') || fmt.includes('flog')) {
+                  match = availableLuts.find(l => l.name.toLowerCase().includes('fuji') && l.name.toLowerCase().includes('709'));
+                }
+                if (!match) return null;
+                const isCurrentMatch = customLutEnabled && customLutPath === match.path;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectLutPath(match.path)}
+                    style={{
+                      padding: '4px 8px',
+                      fontSize: '0.68rem',
+                      fontWeight: 700,
+                      borderRadius: '5px',
+                      border: isCurrentMatch ? '1px solid #10b981' : '1px solid rgba(56, 189, 248, 0.4)',
+                      background: isCurrentMatch ? 'rgba(16, 185, 129, 0.15)' : 'rgba(56, 189, 248, 0.12)',
+                      color: isCurrentMatch ? '#34d399' : '#38bdf8',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      transition: 'all 0.15s ease'
+                    }}
+                    title={`1-Click auto-detect and apply official Rec.709 IDT for ${fmt.toUpperCase()}`}
+                  >
+                    <span>⚡ Auto IDT ({fmt.toUpperCase()} ➔ Rec.709)</span>
+                    <span style={{ fontSize: '0.6rem', opacity: 0.85 }}>{isCurrentMatch ? '✓ ACTIVE' : 'Apply'}</span>
+                  </button>
+                );
+              })()}
+
               <select
                 onFocus={() => fetchLuts()}
                 onMouseDown={() => fetchLuts()}
@@ -6708,11 +6770,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 }}
               >
                 <option value="none">None (Optional)</option>
-                {availableLuts.map((l, i) => (
-                  <option key={i} value={l.path}>{l.name}</option>
-                ))}
+                {(() => {
+                  const groups = {};
+                  availableLuts.forEach(l => {
+                    const b = l.brand || 'Custom';
+                    if (!groups[b]) groups[b] = [];
+                    groups[b].push(l);
+                  });
+                  return Object.entries(groups).map(([groupName, luts]) => (
+                    <optgroup key={groupName} label={groupName.toUpperCase() === 'CUSTOM' ? '📁 CUSTOM / SHOW LOOKS' : `🎬 ${groupName.toUpperCase()} TECHNICAL IDTs`}>
+                      {luts.map((l, i) => (
+                        <option key={i} value={l.path}>{l.name.includes('/') ? l.name.split('/').slice(1).join('/') : l.name}</option>
+                      ))}
+                    </optgroup>
+                  ));
+                })()}
                 <option value="custom_file">Custom LUT File...</option>
               </select>
+
 
               {customLutPath && !availableLuts.find(l => l.path === customLutPath) && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.25rem' }}>
