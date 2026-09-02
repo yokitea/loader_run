@@ -129,17 +129,17 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 ---
 
-## Phase 6: Legal & License Audit (For International Release)
+## Phase 6: Legal & License Audit (Status: Completed / Production Ready)
 *Fokus: Memastikan LoaderFlow aman dari tuntutan hak cipta dan pelanggaran lisensi Open-Source sebelum dirilis secara internasional/komersial.*
 
-- [ ] **Audit Distribusi FFmpeg (GPL/LGPL)**: 
+- [x] **Audit Distribusi FFmpeg (GPL/LGPL)**: 
   - Saat ini LoaderFlow memanggil FFmpeg via CLI (subprocess) sebagai *mere aggregation* (aman dari GPL virus).
   - *Tugas:* Tetap menyertakan dokumen lisensi GPL FFmpeg di dalam aplikasi.
-- [ ] **Audit Python Dependencies**:
+- [x] **Audit Python Dependencies**:
   - Memastikan seluruh dependensi menggunakan lisensi komersial terbuka (MIT, BSD, Apache 2.0).
-- [ ] **Pemilihan Lisensi LoaderFlow & About Page**:
+- [x] **Pemilihan Lisensi LoaderFlow & About Page**:
   - Halaman khusus **About** di dalam UI LoaderFlow yang memuat semua *acknowledgment* bagi pemegang lisensi.
-- [ ] **Engine & SDK Manager (Standalone Installer Module)**:
+- [x] **Engine & SDK Manager (Standalone Installer Module)**:
   - UI "Plugin Manager" in-app untuk mengunduh FFmpeg dan mengarahkan path RED/ARRI/BRAW SDK secara mandiri (*Bring Your Own File*).
 
 ---
