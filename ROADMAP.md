@@ -10,7 +10,7 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [x] **Data Integrity (Checksum)**: Menambahkan verifikasi *hash* (xxHash/MD5) saat *copy* file (Ingest) untuk memastikan 100% data bit-for-bit sama antara Card dan Master Drive.
 - [x] **Thermal & Transcode Optimization**: Memantau laporan *overheating* atau performa GPU yang *stuck* saat FFmpeg melakukan proses transcode di Mac Intel tua. *(Note: Untuk Mac dengan prosesor Apple Silicon / M-Series, default setting akan diubah menjadi full GPU acceleration tanpa batasan thermal, karena arsitektur M-Series jauh lebih efisien).*
 - [x] **UX/UI Polish & Assets**: Merapikan UI, implementasi ikon baru, *Splash Screen*, dan tata letak tombol Transcode.
-- [ ] **Hardware-Aware Bus Topology & Adaptive Ingest Engine (Public Release Candidate)**:
+- [x] **Hardware-Aware Bus Topology & Adaptive Ingest Engine (Public Release Candidate)**:
   - Deteksi otomatis bus interface (USB, Thunderbolt, PCIe NVMe, SATA) via 10ms native plist inspection.
   - **Shared USB Bus Safety Switcher**: Deteksi otomatis bottleneck controller USB saat beberapa drive berbagi bus USB yang sama (misal di iMac 2015 / USB Hub).
   - **Smart Segregated / Parallel Dynamic Ingest**: Memilih otomatis mode copy optimal untuk mencegah controller crash/disconnect dan drop speed pada Mac lama.
@@ -25,12 +25,12 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 - [x] **Auto Color Space Transform (CST)**: Normalisasi warna Rec.709 otomatis untuk kamera standar (Sony S-Log3, Canon Log, dll via FFmpeg zscale) dan RAW format (RED, ARRI, BRAW).
 - [x] **Audio Syncing**: Sinkronisasi file audio (WAV) dengan metadata Timecode video.
 - [x] **Project Management**: Manajemen histori "Recent Projects".
-- [ ] **Project Overview Dashboard & Executive Report Cover (Official Release Milestone)**:
+- [x] **Project Overview Dashboard & Executive Report Cover (Official Release Milestone)**:
   - **Read-Only Telemetry**: Total Cards, Total Clips & Master Size, Total Duration, Proxy Readiness %, Metadata Completeness %, dan Canonical Folder Health.
   - **Single Interactive Action**: Hero Thumbnail Still Picker untuk cover laporan.
   - **Zero-Scrollbar Layout**: Desain ultra-clean berstandar studio yang muat utuh pada ukuran window default.
   - **Executive Cover & Closing Summary Template**: Halaman 1 Cover putih minimalis (Judul Film, Hero Still, Jenis Laporan, Crew Credits) & Halaman Terakhir Production Overview Summary tanpa mengubah workflow pembuatan PDF yang sudah ada.
-- [ ] **UI/UX Final Polish**: Menyisir ulang dan mengganti icon/emoji in-app agar terlihat lebih elegan, premium, dan konsisten secara visual.
+- [x] **UI/UX Final Polish**: Menyisir ulang dan mengganti icon/emoji in-app agar terlihat lebih elegan, premium, dan konsisten secara visual.
 
 ---
 

@@ -683,11 +683,11 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
         if (pos == std::string::npos) return "";
         size_t colon = json.find(":", pos);
         if (colon == std::string::npos) return "";
-        size_t q1 = json.find("\"", colon);
-        if (q1 == std::string::npos) return "";
-        size_t q2 = json.find("\"", q1 + 1);
+        size_t val_start = json.find_first_not_of(" \t\r\n", colon + 1);
+        if (val_start == std::string::npos || json[val_start] != '"') return "";
+        size_t q2 = json.find("\"", val_start + 1);
         if (q2 == std::string::npos) return "";
-        return json.substr(q1 + 1, q2 - q1 - 1);
+        return json.substr(val_start + 1, q2 - val_start - 1);
     };
 
     auto get_float = [&](const std::string& key, float default_val) -> float {
@@ -720,8 +720,11 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
     auto get_float_arr3 = [&](const std::string& key, float arr[3]) {
         size_t pos = json.find("\"" + key + "\"");
         if (pos == std::string::npos) return;
-        size_t b1 = json.find("[", pos);
-        if (b1 == std::string::npos) return;
+        size_t colon = json.find(":", pos);
+        if (colon == std::string::npos) return;
+        size_t val_start = json.find_first_not_of(" \t\r\n", colon + 1);
+        if (val_start == std::string::npos || json[val_start] != '[') return;
+        size_t b1 = val_start;
         size_t b2 = json.find("]", b1);
         if (b2 == std::string::npos) return;
         std::string inner = json.substr(b1 + 1, b2 - b1 - 1);
@@ -777,8 +780,11 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
     auto get_curve_pts = [&](const std::string& ch_name, std::vector<CurvePoint>& out_pts) {
         size_t pos = json.find("\"" + ch_name + "\"");
         if (pos == std::string::npos) return;
-        size_t b1 = json.find("[", pos);
-        if (b1 == std::string::npos) return;
+        size_t colon = json.find(":", pos);
+        if (colon == std::string::npos) return;
+        size_t val_start = json.find_first_not_of(" \t\r\n", colon + 1);
+        if (val_start == std::string::npos || json[val_start] != '[') return;
+        size_t b1 = val_start;
         size_t b2 = json.find("]", b1);
         if (b2 == std::string::npos) return;
         std::string inner = json.substr(b1, b2 - b1 + 1);
@@ -820,8 +826,8 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
         get_curve_pts("blue", p.curve_b);
     }
 
-    std::string lp = get_string("lut_path");
     if (json.find("\"lut_path\"") != std::string::npos) {
+        std::string lp = get_string("lut_path");
         p.lut_path = lp;
         out_new_lut_path = lp;
     }

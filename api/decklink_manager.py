@@ -925,12 +925,16 @@ def start_decklink_output(req: StartDeckLinkRequest):
 
             _sync_decklink_grade()
 
-            if req.is_paused or not req.video_path:
+            if req.video_path:
+                if req.is_paused:
+                    _send_udp_grade({"action": "pause", "time": req.start_time, "video_path": req.video_path})
+                    logger.info(f"[DeckLink] Fast-path video paused at t={req.start_time:.3f}s: {req.video_path}")
+                else:
+                    _send_udp_grade({"action": "play", "time": req.start_time, "video_path": req.video_path})
+                    logger.info(f"[DeckLink] Fast-path video stream playing at t={req.start_time:.3f}s: {req.video_path}")
+            else:
                 _send_single_frame_to_engine(req.start_time)
                 logger.info(f"[DeckLink] Fast-path still/split updated at pos={state.split_pos}% (mode={state.view_mode})")
-            else:
-                _restart_ffmpeg_only(req.start_time)
-                logger.info(f"[DeckLink] Fast-path video stream restarted at t={req.start_time:.3f}s")
 
             return {
                 "ok": True,

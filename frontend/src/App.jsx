@@ -3289,6 +3289,46 @@ function App() {
     const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));
     const sortedViews = [...(validActive.length > 0 ? validActive : ['lut1'])].sort((a, b) => (orderMap[a] || 0) - (orderMap[b] || 0));
 
+    // Resolve saved CDL / Look for this clip
+    const look = sessionLooks[previewStillModalClip.id || previewStillModalClip.name] ||
+                 sessionLooks[previewStillModalClip.id] ||
+                 sessionLooks[previewStillModalClip.name] ||
+                 (previewStillModalClip.name ? sessionLooks[previewStillModalClip.name.replace(/\.[^/.]+$/, '')] : null);
+
+    const gradeProps = look ? {
+      exposure: look.exposure ?? 0.0,
+      contrast: look.contrast ?? 1.0,
+      pivot: look.pivot ?? 0.18,
+      temperature: look.temperature ?? 0.0,
+      tint: look.tint ?? 0.0,
+      highlights: look.highlights ?? 0.0,
+      shadows: look.shadows ?? 0.0,
+      cdl_slope: look.slope || look.cdl_slope || [1.0, 1.0, 1.0],
+      cdl_offset: look.offset || look.cdl_offset || [0.0, 0.0, 0.0],
+      cdl_power: look.power || look.cdl_power || [1.0, 1.0, 1.0],
+      cdl_saturation: look.saturation ?? 1.0,
+      lut_path: look.custom_lut_path || null,
+      lut_mix: look.custom_lut_mix ?? 1.0,
+      curves: look.curves || null,
+      log_format: look.log_format || null,
+    } : {
+      exposure: 0.0,
+      contrast: 1.0,
+      pivot: 0.18,
+      temperature: 0.0,
+      tint: 0.0,
+      highlights: 0.0,
+      shadows: 0.0,
+      cdl_slope: [1.0, 1.0, 1.0],
+      cdl_offset: [0.0, 0.0, 0.0],
+      cdl_power: [1.0, 1.0, 1.0],
+      cdl_saturation: 1.0,
+      lut_path: null,
+      lut_mix: 1.0,
+      curves: null,
+      log_format: null,
+    };
+
     if (previewStillSplitActive && sortedViews.length >= 2) {
       // Split Screen comparison mode
       const leftKey = sortedViews[0];
@@ -3309,7 +3349,8 @@ function App() {
             split_pos: previewStillSplitPos,
             is_paused: true,
             start_time: 0.0,
-            view_mode: 'lut1'
+            view_mode: 'lut1',
+            ...gradeProps
           })
         }).catch(e => console.warn('[DeckLink Modal] Sync split error:', e));
         return;
@@ -3318,9 +3359,14 @@ function App() {
 
     const primaryView = sortedViews[0] || 'lut1';
     let activeStill = null;
-    if (primaryView === 'lut1') activeStill = lut1Src || logSrc || previewStillModalClip.still_path;
-    else if (primaryView === 'lut2') activeStill = lut2Src || logSrc || previewStillModalClip.still_path;
-    else activeStill = logSrc || lut1Src || previewStillModalClip.still_path;
+    if (primaryView === 'lut1') {
+      // If clip is graded from RAW/Log, feed logSrc so engine renders the custom CDL faithfully
+      activeStill = (look && logSrc) ? logSrc : (lut1Src || logSrc || previewStillModalClip.still_path);
+    } else if (primaryView === 'lut2') {
+      activeStill = lut2Src || logSrc || previewStillModalClip.still_path;
+    } else {
+      activeStill = logSrc || lut1Src || previewStillModalClip.still_path;
+    }
 
     if (!activeStill) return;
 
@@ -3333,10 +3379,11 @@ function App() {
         split_mode: false,
         is_paused: true,
         start_time: 0.0,
-        view_mode: primaryView === 'log' ? 'log' : 'lut1'
+        view_mode: primaryView === 'log' ? 'log' : 'lut1',
+        ...gradeProps
       })
     }).catch(e => console.warn('[DeckLink Modal] Sync error:', e));
-  }, [deckLinkModalActive, previewStillModalClip, previewStillActiveViews, previewStillSplitActive, previewStillSplitPos]);
+  }, [deckLinkModalActive, previewStillModalClip, previewStillActiveViews, previewStillSplitActive, previewStillSplitPos, sessionLooks]);
 
   useEffect(() => {
     if (!previewStillModalClip && deckLinkModalActive) {
@@ -3360,6 +3407,45 @@ function App() {
         const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));
         const sortedViews = [...(validActive.length > 0 ? validActive : ['lut1'])].sort((a, b) => (orderMap[a] || 0) - (orderMap[b] || 0));
 
+        const look = sessionLooks[previewStillModalClip.id || previewStillModalClip.name] ||
+                     sessionLooks[previewStillModalClip.id] ||
+                     sessionLooks[previewStillModalClip.name] ||
+                     (previewStillModalClip.name ? sessionLooks[previewStillModalClip.name.replace(/\.[^/.]+$/, '')] : null);
+
+        const gradeProps = look ? {
+          exposure: look.exposure ?? 0.0,
+          contrast: look.contrast ?? 1.0,
+          pivot: look.pivot ?? 0.18,
+          temperature: look.temperature ?? 0.0,
+          tint: look.tint ?? 0.0,
+          highlights: look.highlights ?? 0.0,
+          shadows: look.shadows ?? 0.0,
+          cdl_slope: look.slope || look.cdl_slope || [1.0, 1.0, 1.0],
+          cdl_offset: look.offset || look.cdl_offset || [0.0, 0.0, 0.0],
+          cdl_power: look.power || look.cdl_power || [1.0, 1.0, 1.0],
+          cdl_saturation: look.saturation ?? 1.0,
+          lut_path: look.custom_lut_path || null,
+          lut_mix: look.custom_lut_mix ?? 1.0,
+          curves: look.curves || null,
+          log_format: look.log_format || null,
+        } : {
+          exposure: 0.0,
+          contrast: 1.0,
+          pivot: 0.18,
+          temperature: 0.0,
+          tint: 0.0,
+          highlights: 0.0,
+          shadows: 0.0,
+          cdl_slope: [1.0, 1.0, 1.0],
+          cdl_offset: [0.0, 0.0, 0.0],
+          cdl_power: [1.0, 1.0, 1.0],
+          cdl_saturation: 1.0,
+          lut_path: null,
+          lut_mix: 1.0,
+          curves: null,
+          log_format: null,
+        };
+
         if (previewStillSplitActive && sortedViews.length >= 2) {
           const leftKey = sortedViews[0];
           const rightKey = sortedViews[1];
@@ -3379,7 +3465,8 @@ function App() {
                 split_pos: previewStillSplitPos,
                 is_paused: true,
                 start_time: 0.0,
-                view_mode: 'lut1'
+                view_mode: 'lut1',
+                ...gradeProps
               })
             });
             setDeckLinkModalActive(true);
@@ -3389,9 +3476,13 @@ function App() {
 
         const primaryView = sortedViews[0] || 'lut1';
         let activeStill = null;
-        if (primaryView === 'lut1') activeStill = lut1Src || logSrc || previewStillModalClip.still_path;
-        else if (primaryView === 'lut2') activeStill = lut2Src || logSrc || previewStillModalClip.still_path;
-        else activeStill = logSrc || lut1Src || previewStillModalClip.still_path;
+        if (primaryView === 'lut1') {
+          activeStill = (look && logSrc) ? logSrc : (lut1Src || logSrc || previewStillModalClip.still_path);
+        } else if (primaryView === 'lut2') {
+          activeStill = lut2Src || logSrc || previewStillModalClip.still_path;
+        } else {
+          activeStill = logSrc || lut1Src || previewStillModalClip.still_path;
+        }
 
         if (activeStill) {
           await fetch('http://127.0.0.1:8000/api/decklink/start', {
@@ -3403,7 +3494,8 @@ function App() {
               split_mode: false,
               is_paused: true,
               start_time: 0.0,
-              view_mode: primaryView === 'log' ? 'log' : 'lut1'
+              view_mode: primaryView === 'log' ? 'log' : 'lut1',
+              ...gradeProps
             })
           });
           setDeckLinkModalActive(true);
