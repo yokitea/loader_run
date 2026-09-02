@@ -511,6 +511,7 @@ def _build_ffmpeg_cmd(video_path: str, display_mode: str, req: StartDeckLinkRequ
         "-f", "rawvideo",
         "-pix_fmt", "bgra",
         "-an",           # no audio
+        "-queue_size", "1024",
         socket_target
     ]
     return cmd
