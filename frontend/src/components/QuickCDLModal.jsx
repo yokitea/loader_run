@@ -3896,11 +3896,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       video_path: videoPath,
     };
 
-    fetch(`${API}/api/decklink/update_grade`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    }).catch(() => {});
+    const timeoutId = setTimeout(() => {
+      fetch(`${API}/api/decklink/update_grade`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).catch(() => {});
+    }, 150);
+
+    return () => clearTimeout(timeoutId);
   }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath, clipFps]);
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───

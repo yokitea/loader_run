@@ -1310,14 +1310,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
                 }
 
-                // Instant re-render if we have a held frame (paused / instant grade)
-                if (hasHeldRawFrame.load(std::memory_order_acquire)) {
-                    int currentlyDisplayed = displayedIndex.load(std::memory_order_acquire);
-                    if (currentlyDisplayed >= 0 && currentlyDisplayed < NUM_BUFFERS) {
-                        std::lock_guard<std::mutex> lk(heldRawMutex);
-                        RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[currentlyDisplayed], newParams);
-                    }
-                }
+                // NOTE: Saat parameter grade berubah (Bypass, Exposure, dll), frame baru dari 
+                // FFmpeg akan otomatis melewati pipeline grading di Main Thread. 
+                // Jangan render ulang di UDP Thread karena ini menyebabkan RACE CONDITION
+                // dengan Main Thread (yang sedang mengisi slot buffer).
             }
         }
         close(udpSock);
