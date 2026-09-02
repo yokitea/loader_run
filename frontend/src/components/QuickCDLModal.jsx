@@ -2402,6 +2402,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   useEffect(() => {
     probeDeckLink();
+    const t = setTimeout(probeDeckLink, 600);
+    return () => clearTimeout(t);
   }, [probeDeckLink]);
 
   // ─── Multi-Cam Split Screen & Color Matcher ───
