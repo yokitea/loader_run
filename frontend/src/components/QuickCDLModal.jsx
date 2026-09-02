@@ -3921,6 +3921,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     video.currentTime = safeTime;
     setCurrentTime(safeTime);
 
+    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+      fetch(`${API}/api/decklink/seek`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ time: safeTime })
+      }).catch(() => {});
+    }
+
     const gl = glContextRef.current;
     if (gl && glTextureRef.current) {
       gl.activeTexture(gl.TEXTURE0);
@@ -4007,7 +4015,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               time: currentPos,
               video_path: videoPath,
               still_path: null,
-              loop: false,
+              loop: isLooping,
               view_mode: viewMode,
               bypass: bypass,
               zebra_mode: zebraMode,
@@ -4042,7 +4050,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setPlaybackToast('▶️ Play');
       setTimeout(() => setPlaybackToast(null), 1500);
     }
-  }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves]);
+  }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, isLooping]);
 
   // ─── Mark 3-Point Functions (In / Out & Thumbnail Poster) ───
   const persistMarks = useCallback(async (newIn, newOut) => {
