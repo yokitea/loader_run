@@ -3788,13 +3788,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               if (isLoopingRef.current) {
                 const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
                 video.currentTime = targetIn;
-                if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                  fetch(`${API}/api/decklink/seek`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ time: targetIn })
-                  }).catch(() => {});
-                }
+                playVideo(targetIn);
               } else {
                 video.pause();
                 setIsPlaying(false);
@@ -3979,6 +3973,56 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [hasVideo, clipFps, deckLinkActive, videoPath, renderWebGL, duration, pushVideoFrameToDeckLink]);
 
+  const playVideo = useCallback(async (startPos = null) => {
+    const video = videoRef.current;
+    if (!hasVideo || !video) return;
+
+    const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
+    const currentPos = (typeof startPos === 'number') ? startPos : video.currentTime;
+
+    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+      try {
+        await fetch(`${API}/api/decklink/play`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            time: currentPos,
+            video_path: videoPath,
+            still_path: null,
+            loop: isLooping,
+            view_mode: viewMode,
+            bypass: bypass,
+            zebra_mode: zebraMode,
+            log_format: logFormat,
+            exposure: exposure,
+            contrast: contrast,
+            pivot: pivot,
+            temperature: temperature,
+            tint: tint,
+            highlights: highlights,
+            shadows: shadows,
+            cdl_slope: slope,
+            cdl_offset: offset,
+            cdl_power: power,
+            cdl_saturation: saturation,
+            lut_path: absLut,
+            lut_mix: customLutMix,
+            curves: curves,
+          })
+        });
+      } catch (err) {
+        console.warn('[DeckLink] Play request error:', err);
+      }
+    }
+
+    video.play().then(() => {
+      setIsPlaying(true);
+    }).catch((e) => {
+      setPlaybackToast(`⚠️ Video play error: ${e.message}`);
+      setTimeout(() => setPlaybackToast(null), 3000);
+    });
+  }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, isLooping]);
+
   const togglePlayPause = useCallback(async () => {
     const video = videoRef.current;
     if (!hasVideo || !video) {
@@ -4002,55 +4046,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setPlaybackToast('⏸️ Paused');
       setTimeout(() => setPlaybackToast(null), 1500);
     } else {
-      // Play 1x
-      const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
-      const currentPos = video.currentTime;
-
-      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-        try {
-          await fetch(`${API}/api/decklink/play`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              time: currentPos,
-              video_path: videoPath,
-              still_path: null,
-              loop: isLooping,
-              view_mode: viewMode,
-              bypass: bypass,
-              zebra_mode: zebraMode,
-              log_format: logFormat,
-              exposure: exposure,
-              contrast: contrast,
-              pivot: pivot,
-              temperature: temperature,
-              tint: tint,
-              highlights: highlights,
-              shadows: shadows,
-              cdl_slope: slope,
-              cdl_offset: offset,
-              cdl_power: power,
-              cdl_saturation: saturation,
-              lut_path: absLut,
-              lut_mix: customLutMix,
-              curves: curves,
-            })
-          });
-        } catch (err) {
-          console.warn('[DeckLink] Play request error:', err);
-        }
-      }
-
-      video.play().then(() => {
-        setIsPlaying(true);
-      }).catch((e) => {
-        setPlaybackToast(`⚠️ Video play error: ${e.message}`);
-        setTimeout(() => setPlaybackToast(null), 3000);
-      });
+      // Play
+      await playVideo();
       setPlaybackToast('▶️ Play');
       setTimeout(() => setPlaybackToast(null), 1500);
     }
-  }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, isLooping]);
+  }, [hasVideo, deckLinkActive, videoPath, playVideo]);
 
   // ─── Mark 3-Point Functions (In / Out & Thumbnail Poster) ───
   const persistMarks = useCallback(async (newIn, newOut) => {
@@ -4744,14 +4745,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               const v = videoRef.current;
               if (v) {
                 v.currentTime = targetIn;
-                v.play().catch(() => {});
-                if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                  fetch(`${API}/api/decklink/seek`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ time: targetIn })
-                  }).catch(() => {});
-                }
+                playVideo(targetIn);
               }
             } else {
               setIsPlaying(false);

@@ -722,8 +722,8 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
         return
 
     _stop_ffmpeg_only()
-    time.sleep(0.06)  # Give Unix domain socket server time to accept fresh connection
     _send_udp_grade({"action": "flush_pipe"})
+    time.sleep(0.1)  # Give Unix domain socket server and engine time to flush and accept fresh connection
 
     # Rebuild FFmpeg command dengan CDL/LUT/Assists terkini dari state
     req = StartDeckLinkRequest(
