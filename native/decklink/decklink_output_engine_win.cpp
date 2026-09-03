@@ -785,10 +785,10 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
             }
 
             if (is_log) {
-                // Pure flat log (untouched) -> Output is RGBA for DeckLink hardware on Windows (byte 0=R, 1=G, 2=B)
-                dRow[off + 0] = r_raw;
+                // Pure flat log (untouched) -> Output is always BGRA for DeckLink hardware
+                dRow[off + 0] = b_raw;
                 dRow[off + 1] = g_raw;
-                dRow[off + 2] = b_raw;
+                dRow[off + 2] = r_raw;
                 dRow[off + 3] = 255;
                 continue;
             }
@@ -933,10 +933,9 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                 }
             }
 
-            // Output to DeckLink hardware frame buffer on Windows (byte 0=R, 1=G, 2=B)
-            dRow[off + 0] = ClampToByte(r);
+            dRow[off + 0] = ClampToByte(b);
             dRow[off + 1] = ClampToByte(g);
-            dRow[off + 2] = ClampToByte(b);
+            dRow[off + 2] = ClampToByte(r);
             dRow[off + 3] = 255;
         }
     }
@@ -1303,8 +1302,8 @@ static void GenerateColorBars(uint8_t* buf, int w, int h) {
         for (int x = 0; x < w; ++x) {
             int bi = std::min(x / bw, 6);
             int off = (y * w + x) * 4;
-            buf[off+0] = colors[bi][0]; buf[off+1] = colors[bi][1];
-            buf[off+2] = colors[bi][2]; buf[off+3] = colors[bi][3];
+            buf[off+0] = colors[bi][2]; buf[off+1] = colors[bi][1];
+            buf[off+2] = colors[bi][0]; buf[off+3] = colors[bi][3];
         }
     }
 }
