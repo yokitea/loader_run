@@ -1834,8 +1834,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 if (jsonStr.find("\"sync_offset_frames\"") != std::string::npos) {
                     double newOffset = extract_double("sync_offset_frames", 1.0);
                     // Allow bidirectional calibration: negative pulls SDI forward to match GUI, positive delays SDI
-                    if (newOffset < -20.0) newOffset = -20.0;
-                    if (newOffset > 20.0) newOffset = 20.0;
+                    if (newOffset < -30.0) newOffset = -30.0;
+                    if (newOffset > 30.0) newOffset = 30.0;
                     syncOffsetFrames.store(newOffset, std::memory_order_release);
                 }
 

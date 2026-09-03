@@ -2581,7 +2581,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     try {
       const saved = localStorage.getItem('loaderflow_sdi_sync_offset');
       const parsed = saved !== null ? parseFloat(saved) : 0.0;
-      return (isNaN(parsed) || Math.abs(parsed) > 10.0) ? 0.0 : parsed;
+      return (isNaN(parsed) || Math.abs(parsed) > 30.0) ? 0.0 : parsed;
     } catch (_) { return 0.0; }
   });
   const deckLinkBufferRef = useRef(null);
@@ -5563,13 +5563,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 padding: '1px 6px',
                 height: '22px',
                 boxSizing: 'border-box'
-              }} title="SDI Frame Sync Calibration (-2 to +12 frames offset to lock computer display and SDI broadcast monitor)">
+              }} title="SDI Frame Sync Calibration (-30 to +30 frames offset to lock computer display and SDI broadcast monitor)">
                 <span style={{ fontSize: '0.6rem', fontWeight: 700, color: '#64748b' }}>SYNC</span>
                 <input
                   type="range"
-                  min="-10"
-                  max="10"
-                  step="0.25"
+                  min="-30"
+                  max="30"
+                  step="0.5"
                   value={sdiSyncOffset}
                   onChange={(e) => {
                     const val = parseFloat(e.target.value);

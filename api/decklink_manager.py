@@ -989,7 +989,7 @@ def start_decklink_output(req: StartDeckLinkRequest):
             if req.lut_mix is not None: state.lut_mix = req.lut_mix
             if req.curves is not None: state.curves = req.curves
             if req.sync_offset_frames is not None:
-                state.sync_offset_frames = max(-20.0, min(20.0, float(req.sync_offset_frames)))
+                state.sync_offset_frames = max(-30.0, min(30.0, float(req.sync_offset_frames)))
             state.last_known_time = req.start_time
             state.is_paused = req.is_paused
 
@@ -1110,7 +1110,7 @@ def start_decklink_output(req: StartDeckLinkRequest):
                 state.lut_mix        = req.lut_mix
                 state.curves         = req.curves
                 if req.sync_offset_frames is not None:
-                    state.sync_offset_frames = max(-20.0, min(20.0, float(req.sync_offset_frames)))
+                    state.sync_offset_frames = max(-30.0, min(30.0, float(req.sync_offset_frames)))
                 state.last_known_time = req.start_time
                 state.is_paused      = req.is_paused
 
@@ -1341,7 +1341,7 @@ def _apply_grade_payload(body: dict) -> bool:
         # Hot-update SDI sync offset (from UI slider)
         if "sync_offset_frames" in body and body["sync_offset_frames"] is not None:
             new_offset = float(body["sync_offset_frames"])
-            state.sync_offset_frames = max(-20.0, min(20.0, new_offset))
+            state.sync_offset_frames = max(-30.0, min(30.0, new_offset))
 
         _sync_decklink_grade()
 
