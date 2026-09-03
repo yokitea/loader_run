@@ -13,6 +13,13 @@ import json
 import tempfile
 import shutil
 
+if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
 def run_pre_build_suite():
     print("=" * 60)
     print("🔍 RUNNING LOADERFLOW PRE-BUILD REGRESSION TEST SUITE")
