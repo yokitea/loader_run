@@ -451,7 +451,24 @@ struct LUTCube {
 
         if (parsed_size > 0 && (int)parsed_table.size() == parsed_size * parsed_size * parsed_size * 3) {
             size = parsed_size;
-            table = std::move(parsed_table);
+            bool is_dat = (path.size() >= 4 && (_stricmp(path.c_str() + path.size() - 4, ".dat") == 0));
+            if (is_dat) {
+                // Transpose DaVinci Resolve .dat (r outer, b inner) to standard Adobe .cube layout (b outer, r inner)
+                table.resize(parsed_table.size());
+                for (int b = 0; b < size; ++b) {
+                    for (int g = 0; g < size; ++g) {
+                        for (int r = 0; r < size; ++r) {
+                            int dst_idx = ((b * size + g) * size + r) * 3;
+                            int src_idx = ((r * size + g) * size + b) * 3;
+                            table[dst_idx + 0] = parsed_table[src_idx + 0];
+                            table[dst_idx + 1] = parsed_table[src_idx + 1];
+                            table[dst_idx + 2] = parsed_table[src_idx + 2];
+                        }
+                    }
+                }
+            } else {
+                table = std::move(parsed_table);
+            }
             loaded_path = path;
             return true;
         }

@@ -195,12 +195,13 @@ function getBestDeckLinkMode(fps) {
   return '1080p25';
 }
 
-// ─── 3D LUT (.cube) Parser & Texture Atlas Generator ───
-function parseCubeFile(text) {
+// ─── 3D LUT (.cube & .dat) Parser & Texture Atlas Generator ───
+function parseCubeFile(text, filePath = '') {
   const lines = text.split(/\r?\n/);
   let size = 0;
   let is1D = false;
   const rawData = [];
+  const isDatFormat = (filePath && filePath.toLowerCase().endsWith('.dat')) || (text.includes('3DLUTSIZE') && !text.includes('LUT_3D_SIZE'));
   
   for (let rawLine of lines) {
     // Strip comments and extra whitespace
@@ -281,7 +282,6 @@ function parseCubeFile(text) {
   const height = size;
   const textureData = new Uint8Array(width * height * 4);
 
-  let pointIdx = 0;
   for (let b = 0; b < size; b++) {
     for (let g = 0; g < size; g++) {
       for (let r = 0; r < size; r++) {
@@ -289,15 +289,20 @@ function parseCubeFile(text) {
         const y = g;
         const outIdx = (y * width + x) * 4;
 
-        const pr = Math.max(0, Math.min(255, Math.round(rawData[pointIdx * 3 + 0] * 255)));
-        const pg = Math.max(0, Math.min(255, Math.round(rawData[pointIdx * 3 + 1] * 255)));
-        const pb = Math.max(0, Math.min(255, Math.round(rawData[pointIdx * 3 + 2] * 255)));
+        // In standard .cube (Adobe/Iridas): B is outer, G middle, R inner
+        // In DaVinci Resolve .dat: R is outer, G middle, B inner
+        const rawPtIdx = isDatFormat
+          ? ((r * size + g) * size + b) * 3
+          : ((b * size + g) * size + r) * 3;
+
+        const pr = Math.max(0, Math.min(255, Math.round(rawData[rawPtIdx + 0] * 255)));
+        const pg = Math.max(0, Math.min(255, Math.round(rawData[rawPtIdx + 1] * 255)));
+        const pb = Math.max(0, Math.min(255, Math.round(rawData[rawPtIdx + 2] * 255)));
 
         textureData[outIdx + 0] = pr;
         textureData[outIdx + 1] = pg;
         textureData[outIdx + 2] = pb;
         textureData[outIdx + 3] = 255;
-        pointIdx++;
       }
     }
   }
@@ -2950,7 +2955,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const res = await fetch(`${API}/api/file?path=${encodeURIComponent(lutPath)}`);
       if (!res.ok) throw new Error(`Could not read LUT file: ${res.statusText}`);
       const text = await res.text();
-      const parsed = parseCubeFile(text);
+      const parsed = parseCubeFile(text, lutPath);
       const gl = glContextRef.current;
       if (gl) {
         uploadLutTexture(gl, parsed);
@@ -7321,10 +7326,30 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 const fmt = logFormat || '';
                 let match = null;
                 if (fmt.includes('arri') || fmt.includes('logc')) {
-                  match = availableLuts.find(l => {
-                    const nl = l.name.toLowerCase();
-                    return nl.includes('arri') && (nl.includes('rec709') || nl.includes('rec 709') || nl.includes('709') || nl.includes('gamma24_rec709') || nl.includes('logc'));
-                  });
+                  const isC4 = fmt.includes('logc4') || fmt.includes('c4');
+                  if (isC4) {
+                    match = availableLuts.find(l => {
+                      const nl = l.name.toLowerCase();
+                      return nl.endsWith('.cube') && nl.includes('arri') && (nl.includes('logc4') || nl.includes('c4')) && (nl.includes('709') || nl.includes('rec709'));
+                    });
+                  } else {
+                    match = availableLuts.find(l => {
+                      const nl = l.name.toLowerCase();
+                      return nl.endsWith('.cube') && nl.includes('arri') && (nl.includes('logc3') || nl.includes('c3') || (!nl.includes('c4') && !nl.includes('logc4'))) && (nl.includes('709') || nl.includes('rec709'));
+                    });
+                  }
+                  if (!match) {
+                    match = availableLuts.find(l => {
+                      const nl = l.name.toLowerCase();
+                      return nl.endsWith('.cube') && nl.includes('arri') && (nl.includes('709') || nl.includes('rec709'));
+                    });
+                  }
+                  if (!match) {
+                    match = availableLuts.find(l => {
+                      const nl = l.name.toLowerCase();
+                      return nl.includes('arri') && (nl.includes('709') || nl.includes('rec709'));
+                    });
+                  }
                 } else if (fmt.includes('sony') || fmt.includes('slog')) {
                   match = availableLuts.find(l => {
                     const nl = l.name.toLowerCase();
