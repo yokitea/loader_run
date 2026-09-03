@@ -162,37 +162,24 @@ function getVideoFrameRate(video) {
 
 function getBestDeckLinkMode(fps) {
   if (!fps || isNaN(fps)) return '1080p25';
-  if (Math.abs(fps - 23.976023976) < 0.03 || Math.abs(fps - 23.976) < 0.03 || Math.abs(fps - 23.98) < 0.03) {
-    return '1080p2398';
-  }
-  if (Math.abs(fps - 24.0) < 0.03) {
-    return '1080p24';
-  }
-  if (Math.abs(fps - 25.0) < 0.03) {
-    return '1080p25';
-  }
-  if (Math.abs(fps - 29.97002997) < 0.03 || Math.abs(fps - 29.97) < 0.03) {
-    return '1080p2997';
-  }
-  if (Math.abs(fps - 30.0) < 0.03) {
-    return '1080p30';
-  }
-  if (Math.abs(fps - 50.0) < 0.03) {
-    return '1080p50';
-  }
-  if (Math.abs(fps - 59.94005994) < 0.03 || Math.abs(fps - 59.94) < 0.03) {
-    return '1080p5994';
-  }
-  if (Math.abs(fps - 60.0) < 0.03) {
-    return '1080p60';
-  }
-  if (fps > 55) return '1080p5994';
-  if (fps > 45) return '1080p50';
-  if (fps > 27 && fps < 30.5) return '1080p2997';
-  if (fps > 24.5 && fps < 26) return '1080p25';
-  if (fps >= 23.5 && fps <= 24.5) return '1080p24';
-  if (fps < 24) return '1080p2398';
-  return '1080p25';
+  const f = parseFloat(fps);
+  if (Math.abs(f - 60.0) < 0.05) return '1080p60';
+  if (Math.abs(f - 59.94) < 0.05 || Math.abs(f - 59.94005994) < 0.05) return '1080p5994';
+  if (Math.abs(f - 50.0) < 0.05) return '1080p50';
+  if (Math.abs(f - 30.0) < 0.05) return '1080p30';
+  if (Math.abs(f - 29.97) < 0.05 || Math.abs(f - 29.97002997) < 0.05) return '1080p2997';
+  if (Math.abs(f - 25.0) < 0.05) return '1080p25';
+  if (Math.abs(f - 24.0) < 0.05) return '1080p24';
+  if (Math.abs(f - 23.976) < 0.05 || Math.abs(f - 23.98) < 0.05) return '1080p2398';
+
+  if (f >= 59.98) return '1080p60';
+  if (f > 55.0) return '1080p5994';
+  if (f > 45.0) return '1080p50';
+  if (f >= 29.98) return '1080p30';
+  if (f > 27.0) return '1080p2997';
+  if (f > 24.5) return '1080p25';
+  if (f >= 23.99) return '1080p24';
+  return '1080p2398';
 }
 
 // ─── 3D LUT (.cube & .dat) Parser & Texture Atlas Generator ───
