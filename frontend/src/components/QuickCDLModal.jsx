@@ -4491,28 +4491,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
     };
 
-    let playbackStarted = false;
-    const handlePlaying = () => {
-      if (playbackStarted) return;
-      playbackStarted = true;
-      video.removeEventListener('playing', handlePlaying);
-      startDeckLinkPlayback(video.currentTime);
-    };
-
-    video.addEventListener('playing', handlePlaying, { once: true });
-
-    // Safety fallback timer if playing event was already dispatched
-    setTimeout(() => {
-      if (!playbackStarted && !video.paused) {
-        handlePlaying();
-      }
-    }, 120);
+    // Launch DeckLink SDI playback in parallel with WebKit video.play so both engines start synchronously
+    startDeckLinkPlayback(currentPos);
 
     // Launch HTML5 video playback
     video.play().then(() => {
       setIsPlaying(true);
     }).catch((e) => {
-      video.removeEventListener('playing', handlePlaying);
       setPlaybackToast(`⚠️ Video play error: ${e.message}`);
       setTimeout(() => setPlaybackToast(null), 3000);
     });
@@ -5580,8 +5565,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 <span style={{ fontSize: '0.6rem', fontWeight: 700, color: '#64748b' }}>SYNC</span>
                 <input
                   type="range"
-                  min="-2"
-                  max="12"
+                  min="-20"
+                  max="20"
                   step="0.25"
                   value={sdiSyncOffset}
                   onChange={(e) => {
@@ -5597,7 +5582,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     }
                   }}
                   style={{
-                    width: '46px',
+                    width: '56px',
                     height: '4px',
                     cursor: 'pointer',
                     accentColor: '#38bdf8'

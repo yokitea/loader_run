@@ -1702,9 +1702,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 // 2b. Hot-Reload sync offset — always, regardless of action (enables live slider control)
                 if (jsonStr.find("\"sync_offset_frames\"") != std::string::npos) {
                     double newOffset = extract_double("sync_offset_frames", 1.0);
-                    // Clamp to safe range 0–16 frames
-                    if (newOffset < 0.0) newOffset = 0.0;
-                    if (newOffset > 16.0) newOffset = 16.0;
+                    // Allow bidirectional calibration: negative pulls SDI forward to match GUI, positive delays SDI
+                    if (newOffset < -20.0) newOffset = -20.0;
+                    if (newOffset > 20.0) newOffset = 20.0;
                     syncOffsetFrames.store(newOffset, std::memory_order_release);
                 }
 
