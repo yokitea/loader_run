@@ -6242,6 +6242,31 @@ def get_file(path: str, dest_dir: Optional[str] = None):
         if resolved and os.path.exists(resolved):
             return FileResponse(resolved)
 
+    # 4. Cross-platform / volume-agnostic fallback for 3D LUT (.cube) files
+    if path.lower().endswith('.cube') or 'loaderflow_luts' in path.lower():
+        clean_fwd = path.replace('\\', '/')
+        rel_sub = None
+        for m in ['LoaderFlow_LUTs/', 'loaderflow_luts/']:
+            if m.lower() in clean_fwd.lower():
+                idx = clean_fwd.lower().index(m.lower())
+                rel_sub = clean_fwd[idx + len(m):]
+                break
+        search_dirs = [
+            os.path.expanduser('~/Videos/LoaderFlow_LUTs'),
+            os.path.expanduser('~/Movies/LoaderFlow_LUTs'),
+            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'presets', 'LoaderFlow_LUTs'),
+        ]
+        if dest_dir:
+            search_dirs.insert(0, os.path.join(dest_dir, 'LoaderFlow_LUTs'))
+        for base in search_dirs:
+            if rel_sub:
+                cand = os.path.join(base, rel_sub.replace('/', os.sep))
+                if os.path.exists(cand):
+                    return FileResponse(cand)
+            base_cand = os.path.join(base, os.path.basename(path))
+            if os.path.exists(base_cand):
+                return FileResponse(base_cand)
+
     raise HTTPException(status_code=404, detail="File not found")
 
 @app.post("/api/workspace/optimize-stills")

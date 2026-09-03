@@ -201,7 +201,7 @@ def _sync_decklink_grade(action: str = None, extra: dict = None):
         "cdl_offset": state.cdl_offset if state.cdl_offset is not None else [0.0, 0.0, 0.0],
         "cdl_power": state.cdl_power if state.cdl_power is not None else [1.0, 1.0, 1.0],
         "cdl_saturation": state.cdl_saturation if state.cdl_saturation is not None else 1.0,
-        "lut_path": state.lut_path or "",
+        "lut_path": resolve_decklink_lut_path(state.lut_path) or "",
         "lut_mix": state.lut_mix if state.lut_mix is not None else 1.0,
         "curves": state.curves,
         "video_path": state.video_path or "",
@@ -583,6 +583,43 @@ def resolve_decklink_media_path(path: Optional[str], dest_dir: Optional[str] = N
         logger.debug(f"[DeckLink] resolve_still fallback failed: {e}")
         
     return clean_path
+
+def resolve_decklink_lut_path(path: Optional[str], dest_dir: Optional[str] = None) -> Optional[str]:
+    """Resolve cross-platform (Mac <-> Windows) 3D LUT paths to local filesystem."""
+    if not path or not isinstance(path, str):
+        return None
+    clean = path.strip()
+    if not clean:
+        return None
+    if os.path.exists(clean):
+        return os.path.abspath(clean)
+
+    clean_fwd = clean.replace("\\", "/")
+    rel_sub = None
+    for m in ["LoaderFlow_LUTs/", "loaderflow_luts/"]:
+        if m.lower() in clean_fwd.lower():
+            idx = clean_fwd.lower().index(m.lower())
+            rel_sub = clean_fwd[idx + len(m):]
+            break
+
+    search_dirs = [
+        os.path.expanduser("~/Videos/LoaderFlow_LUTs"),
+        os.path.expanduser("~/Movies/LoaderFlow_LUTs"),
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "presets", "LoaderFlow_LUTs"),
+    ]
+    if dest_dir:
+        search_dirs.insert(0, os.path.join(dest_dir, "LoaderFlow_LUTs"))
+
+    for base in search_dirs:
+        if rel_sub:
+            cand = os.path.join(base, rel_sub.replace("/", os.sep))
+            if os.path.exists(cand):
+                return os.path.abspath(cand)
+        base_cand = os.path.join(base, os.path.basename(clean))
+        if os.path.exists(base_cand):
+            return os.path.abspath(base_cand)
+
+    return clean
 
 def _render_and_send_still_to_socket(still_path: str = None, left_path: str = None, right_path: str = None, split_pos: float = 50.0) -> bool:
     """
@@ -1189,7 +1226,7 @@ def decklink_play(body: dict):
         if "cdl_offset" in body and body["cdl_offset"]:         state.cdl_offset     = body["cdl_offset"]
         if "cdl_power" in body and body["cdl_power"]:           state.cdl_power      = body["cdl_power"]
         if "cdl_saturation" in body and body["cdl_saturation"]: state.cdl_saturation = float(body["cdl_saturation"])
-        if "lut_path" in body:                                  state.lut_path       = body["lut_path"]
+        if "lut_path" in body:                                  state.lut_path       = resolve_decklink_lut_path(body["lut_path"])
         if "lut_mix" in body and body["lut_mix"] is not None:  state.lut_mix        = float(body["lut_mix"])
         if "curves" in body:                                   state.curves         = body["curves"]
 
@@ -1230,7 +1267,7 @@ def _apply_grade_payload(body: dict) -> bool:
         if "cdl_offset" in body:     state.cdl_offset     = body["cdl_offset"]
         if "cdl_power" in body:      state.cdl_power      = body["cdl_power"]
         if "cdl_saturation" in body: state.cdl_saturation = float(body["cdl_saturation"]) if body["cdl_saturation"] is not None else None
-        if "lut_path" in body:       state.lut_path       = body["lut_path"]
+        if "lut_path" in body:       state.lut_path       = resolve_decklink_lut_path(body["lut_path"])
         if "lut_mix" in body and body["lut_mix"] is not None: state.lut_mix = float(body["lut_mix"])
         if "curves" in body:         state.curves         = body["curves"]
         
