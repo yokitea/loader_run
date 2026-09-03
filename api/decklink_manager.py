@@ -1341,6 +1341,72 @@ def decklink_update_grade(body: dict = Body(...)):
     applied = _apply_grade_payload(body)
     return {"ok": applied, "applied": applied, "mode": "udp_live_ipc"}
 
+@router.websocket("/live_feed")
+async def decklink_live_feed_stream(websocket: WebSocket):
+    """
+    Master C++ Engine Live Feed Streamer (The Bridge v4):
+    Bridges pre-graded 960x540 RGBA frames directly from the C++ Engine (TCP 9097)
+    into the browser WebGL canvas via zero-latency binary WebSocket.
+    """
+    await websocket.accept()
+    loop = asyncio.get_running_loop()
+
+    reader_sock = None
+    try:
+        reader_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        reader_sock.settimeout(0.5)
+        connected = False
+        for _ in range(15):
+            try:
+                reader_sock.connect(("127.0.0.1", 9097))
+                connected = True
+                break
+            except Exception:
+                await asyncio.sleep(0.05)
+
+        if not connected:
+            await websocket.close()
+            return
+
+        reader_sock.setblocking(False)
+        reader_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+        FRAME_BODY_SIZE = 960 * 540 * 4
+        HEADER_SIZE = 16
+        TOTAL_SIZE = HEADER_SIZE + FRAME_BODY_SIZE
+
+        buf = bytearray()
+
+        while True:
+            try:
+                chunk = await loop.sock_recv(reader_sock, 512 * 1024)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+
+                while len(buf) >= TOTAL_SIZE:
+                    if buf[0] == 0x4C and buf[1] == 0x46 and buf[2] == 0x53 and buf[3] == 0x54: # 'LFST'
+                        frame_bytes = bytes(buf[:TOTAL_SIZE])
+                        del buf[:TOTAL_SIZE]
+                        await websocket.send_bytes(frame_bytes)
+                    else:
+                        idx = buf.find(b'LFST', 1)
+                        if idx != -1:
+                            del buf[:idx]
+                        else:
+                            del buf[:-4]
+                            break
+            except (WebSocketDisconnect, asyncio.CancelledError):
+                break
+            except Exception:
+                break
+    finally:
+        if reader_sock:
+            try:
+                reader_sock.close()
+            except Exception:
+                pass
+
 @router.websocket("/ws")
 async def decklink_websocket_stream(websocket: WebSocket):
     """
