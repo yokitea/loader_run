@@ -742,8 +742,8 @@ public:
     explicit FrameThreadPool(size_t numThreads = 0) {
         if (numThreads == 0) {
             numThreads = std::thread::hardware_concurrency();
-            if (numThreads < 4) numThreads = 4;
-            if (numThreads > 16) numThreads = 16;
+            if (numThreads == 0) numThreads = 4; // safe fallback if OS doesn't report core count
+            if (numThreads > 16) numThreads = 16; // clamp ceiling to prevent micro-slice synchronization overhead
         }
         num_threads_ = numThreads;
         stop_ = false;
