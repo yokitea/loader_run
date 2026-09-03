@@ -696,6 +696,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     const sW = isActivelyPlaying ? 80 : 240;
     const sH = isActivelyPlaying ? 45 : 135;
 
+    let sampleCanvas = sampleCanvasRef.current;
     if (!sampleCanvas) {
       sampleCanvas = document.createElement('canvas');
       sampleCanvas.width = sW;
@@ -753,6 +754,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
         }
 
         if (exposure !== 0) {
+          const expMult = Math.pow(2.0, exposure);
           r *= expMult;
           g *= expMult;
           b *= expMult;
@@ -7583,9 +7585,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
-            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (selectedInputDeviceId === 'ip_camera_dahua' && ipCamImgRef.current ? ipCamImgRef.current : (isLiveMode ? testChartCanvasRef.current : loadedImageElement))}
-            fallbackSource={selectedInputDeviceId === 'ip_camera_dahua' && ipCamImgRef.current ? ipCamImgRef.current : (isLiveMode ? testChartCanvasRef.current : loadedImageElement)}
-            videoElement={videoRef.current}
+            renderSource={selectedInputDeviceId === 'ip_camera_dahua' ? ipCamImgRef.current : (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? testChartCanvasRef.current : loadedImageElement))}
+            fallbackSource={selectedInputDeviceId === 'ip_camera_dahua' ? ipCamImgRef.current : (isLiveMode ? testChartCanvasRef.current : loadedImageElement)}
+            videoElement={selectedInputDeviceId === 'ip_camera_dahua' ? null : videoRef.current}
             isLiveMode={isLiveMode}
             exposure={exposure}
             contrast={contrast}
