@@ -3608,8 +3608,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const canvas = canvasRef.current;
     if (!canvas) return false;
 
-    canvas.width = 1920;
-    canvas.height = 1080;
+    canvas.width = 960;
+    canvas.height = 540;
 
     // WebGL2 Context with zero-copy hardware swapchain (eliminates framebuffer copy stalls)
     const glAttribs = {
@@ -4166,8 +4166,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       const canvas = canvasRef.current;
       if (canvas) {
-        canvas.width = 1920;
-        canvas.height = 1080;
+        canvas.width = 960;
+        canvas.height = 540;
       }
 
       if (!glContextRef.current) {
@@ -5903,8 +5903,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }}>
             <canvas
               ref={canvasRef}
-              width={1920}
-              height={1080}
+              width={960}
+              height={540}
               style={{
                 width: '100%',
                 height: '100%',
