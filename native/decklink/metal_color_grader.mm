@@ -207,7 +207,7 @@ kernel void metal_color_grade_kernel(texture2d<float, access::read> inTex [[text
         }
     }
 
-    // Write BGRA for DeckLink hardware playout
+    // Write BGRA for DeckLink hardware playout (Red in .b, Blue in .r)
     outTex.write(float4(clamp(b, 0.0f, 1.0f), clamp(g, 0.0f, 1.0f), clamp(r, 0.0f, 1.0f), 1.0f), gid);
 }
 )";
@@ -226,6 +226,7 @@ struct MetalColorGrader::Impl {
     id<MTLBuffer> lut1d_r = nil;
     id<MTLBuffer> lut1d_g = nil;
     id<MTLBuffer> lut1d_b = nil;
+    id<MTLBuffer> readbackBuffer = nil;
 
     int curWidth = 0;
     int curHeight = 0;
@@ -305,25 +306,32 @@ bool MetalColorGrader::init(int width, int height) {
         pImpl->curWidth = width;
         pImpl->curHeight = height;
 
-        MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                       width:width
-                                                                                      height:height
-                                                                                   mipmapped:NO];
-        desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-        pImpl->inTexture = [dev newTextureWithDescriptor:desc];
-        pImpl->outTexture = [dev newTextureWithDescriptor:desc];
+        MTLTextureDescriptor* inDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                          width:width
+                                                                                         height:height
+                                                                                      mipmapped:NO];
+        inDesc.usage = MTLTextureUsageShaderRead;
+        pImpl->inTexture = [dev newTextureWithDescriptor:inDesc];
 
-        // Allocate Uniform & 1D LUT Buffers
+        MTLTextureDescriptor* outDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                           width:width
+                                                                                          height:height
+                                                                                       mipmapped:NO];
+        outDesc.usage = MTLTextureUsageShaderWrite;
+        pImpl->outTexture = [dev newTextureWithDescriptor:outDesc];
+
+        // Allocate Uniform & 1D LUT Buffers & Readback Buffer
         pImpl->uniformBuffer = [dev newBufferWithLength:sizeof(Impl::ShaderUniforms) options:MTLResourceStorageModeShared];
         pImpl->lut1d_r = [dev newBufferWithLength:256 * sizeof(float) options:MTLResourceStorageModeShared];
         pImpl->lut1d_g = [dev newBufferWithLength:256 * sizeof(float) options:MTLResourceStorageModeShared];
         pImpl->lut1d_b = [dev newBufferWithLength:256 * sizeof(float) options:MTLResourceStorageModeShared];
+        pImpl->readbackBuffer = [dev newBufferWithLength:width * height * 4 options:MTLResourceStorageModeShared];
 
         // Default 2x2x2 Identity 3D LUT
         updateLut(nullptr, 0);
 
         pImpl->initialized = true;
-        std::cout << "[MetalColorGrader] INITIALIZED on GPU: " << pImpl->deviceName << " (" << width << "x" << height << ")" << std::endl;
+        std::cerr << "[MetalColorGrader] INITIALIZED on GPU: " << pImpl->deviceName << " (" << width << "x" << height << ")" << std::endl;
         return true;
     }
 }
@@ -378,18 +386,26 @@ void MetalColorGrader::updateLut(const float* lutData, int lutSize) {
 }
 
 bool MetalColorGrader::render(const uint8_t* srcBgra, uint8_t* dstBgra, int width, int height, bool noFlip, const MetalColorParams& params) {
-    if (!pImpl || !pImpl->initialized) return false;
+    if (!pImpl || !pImpl->initialized || !srcBgra || !dstBgra) return false;
 
     @autoreleasepool {
         // Reallocate textures if dimensions change
         if (width != pImpl->curWidth || height != pImpl->curHeight) {
-            MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                           width:width
-                                                                                          height:height
-                                                                                       mipmapped:NO];
-            desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-            pImpl->inTexture = [pImpl->device newTextureWithDescriptor:desc];
-            pImpl->outTexture = [pImpl->device newTextureWithDescriptor:desc];
+            MTLTextureDescriptor* inDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                              width:width
+                                                                                             height:height
+                                                                                          mipmapped:NO];
+            inDesc.usage = MTLTextureUsageShaderRead;
+            pImpl->inTexture = [pImpl->device newTextureWithDescriptor:inDesc];
+
+            MTLTextureDescriptor* outDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                               width:width
+                                                                                              height:height
+                                                                                           mipmapped:NO];
+            outDesc.usage = MTLTextureUsageShaderWrite;
+            pImpl->outTexture = [pImpl->device newTextureWithDescriptor:outDesc];
+            pImpl->readbackBuffer = [pImpl->device newBufferWithLength:width * height * 4 options:MTLResourceStorageModeShared];
+
             pImpl->curWidth = width;
             pImpl->curHeight = height;
         }
@@ -436,14 +452,24 @@ bool MetalColorGrader::render(const uint8_t* srcBgra, uint8_t* dstBgra, int widt
         [enc dispatchThreadgroups:gridSize threadsPerThreadgroup:tgSize];
         [enc endEncoding];
 
+        // Blit readback from private GPU texture to shared host memory buffer
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        [blit copyFromTexture:pImpl->outTexture
+                  sourceSlice:0
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake(width, height, 1)
+                     toBuffer:pImpl->readbackBuffer
+            destinationOffset:0
+        destinationBytesPerRow:width * 4
+        destinationBytesPerImage:width * height * 4];
+        [blit endEncoding];
+
         [cb commit];
         [cb waitUntilCompleted];
 
-        // Readback graded frame to Blackmagic buffer
-        [pImpl->outTexture getBytes:dstBgra
-                        bytesPerRow:width * 4
-                         fromRegion:MTLRegionMake2D(0, 0, width, height)
-                        mipmapLevel:0];
+        // Copy directly into Blackmagic DeckLink hardware frame buffer
+        memcpy(dstBgra, [pImpl->readbackBuffer contents], width * height * 4);
 
         return true;
     }
