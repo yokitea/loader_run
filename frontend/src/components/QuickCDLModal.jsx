@@ -660,38 +660,33 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     const renderLoop = () => {
       if (isDisposed) return;
       const now = performance.now();
-      let source = renderSource || fallbackSource;
-      const isVideoPlaying = Boolean(
-        isPlaying ||
-        isLiveMode ||
-        (videoElement && !videoElement.paused && !videoElement.ended) ||
-        (source && source.tagName === 'VIDEO' && !source.paused && !source.ended)
-      );
-      
-      // During active video playback, Scopes are completely silenced so WebGL playback has 100% of the GPU & CPU thread
-      // When paused, scrubbing, or adjusting sliders, scopes update immediately
-      if (!isVideoPlaying) {
+
+      // Continuous real-time scope updates throttled to ~22fps (45ms) for super-smooth, light execution
+      if (now - lastDrawTime >= 45) {
+        lastDrawTime = now;
         draw();
       }
+
+      animId = requestAnimationFrame(renderLoop);
     };
 
     const draw = () => {
-      let source = renderSource;
+      let source = null;
+      if (videoElement && videoElement.readyState >= 2 && videoElement.videoWidth > 0) {
+        source = videoElement;
+      } else if (renderSource) {
+        source = renderSource;
+      } else if (fallbackSource) {
+        source = fallbackSource;
+      }
+      if (!source) return;
+
       const isActivelyPlaying = Boolean(
         isPlaying ||
         isLiveMode ||
         (videoElement && !videoElement.paused && !videoElement.ended) ||
         (source && source.tagName === 'VIDEO' && !source.paused && !source.ended)
       );
-
-      // During active playback, sample directly from videoElement to avoid stalling the main WebGL canvas command buffer
-      if (isActivelyPlaying && videoElement && videoElement.readyState >= 2 && videoElement.videoWidth > 0) {
-        source = videoElement;
-      } else if (source && source.tagName === 'VIDEO' && (source.readyState < 2 || source.videoWidth === 0)) {
-        source = fallbackSource;
-      }
-      if (!source) source = fallbackSource;
-      if (!source) return;
     const isPlayingVideo = isActivelyPlaying;
     // Half-Resolution during active Playback (80x45), Full-Resolution during Still / Pause / Scrubbing (240x135)
     const sW = isActivelyPlaying ? 80 : 240;
@@ -7464,8 +7459,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
-            renderSource={canvasRef.current || (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? testChartCanvasRef.current : loadedImageElement))}
-            fallbackSource={canvasRef.current || (isLiveMode ? testChartCanvasRef.current : loadedImageElement)}
+            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? testChartCanvasRef.current : loadedImageElement)}
+            fallbackSource={isLiveMode ? testChartCanvasRef.current : loadedImageElement}
             videoElement={videoRef.current}
             isLiveMode={isLiveMode}
             exposure={exposure}
