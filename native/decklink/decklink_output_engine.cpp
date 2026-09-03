@@ -1600,6 +1600,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<bool> shouldSeek{false};
     std::atomic<double> targetSeekTime{0.0};
     std::atomic<double> syncOffsetFrames{0.0}; // Default 0 frame offset (perfect center alignment). Tunable via "sync_offset_frames"
+    std::atomic<double> currentAppliedOffsetFrames{0.0};
     std::atomic<double> masterSyncTime{-1.0};
     std::atomic<bool> hasMasterSync{false};
     std::atomic<bool> hasDecoderVideo{false};
@@ -1725,8 +1726,16 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     isLooping.store(loopVal, std::memory_order_release);
                     double seekT = extract_double("time", -1.0);
                     if (seekT >= 0.0) {
-                        targetSeekTime.store(seekT, std::memory_order_release);
+                        double fFps = 25.0;
+                        {
+                            std::lock_guard<std::mutex> lk(decoderMutex);
+                            fFps = videoDecoder.getFramerate();
+                        }
+                        if (fFps <= 1.0 || std::isnan(fFps)) fFps = 60.0;
+                        double offsetSec = syncOffsetFrames.load(std::memory_order_acquire) * (1.0 / fFps);
+                        targetSeekTime.store(std::max(0.0, seekT + offsetSec), std::memory_order_release);
                         shouldSeek.store(true, std::memory_order_release);
+                        currentAppliedOffsetFrames.store(syncOffsetFrames.load(std::memory_order_acquire), std::memory_order_release);
                     }
                     isPlaying.store(true, std::memory_order_release);
                     playbackCv.notify_all();
@@ -1736,16 +1745,32 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     isPlaying.store(false, std::memory_order_release);
                     double seekT = extract_double("time", -1.0);
                     if (seekT >= 0.0) {
-                        targetSeekTime.store(seekT, std::memory_order_release);
+                        double fFps = 25.0;
+                        {
+                            std::lock_guard<std::mutex> lk(decoderMutex);
+                            fFps = videoDecoder.getFramerate();
+                        }
+                        if (fFps <= 1.0 || std::isnan(fFps)) fFps = 60.0;
+                        double offsetSec = syncOffsetFrames.load(std::memory_order_acquire) * (1.0 / fFps);
+                        targetSeekTime.store(std::max(0.0, seekT + offsetSec), std::memory_order_release);
                         shouldSeek.store(true, std::memory_order_release);
+                        currentAppliedOffsetFrames.store(syncOffsetFrames.load(std::memory_order_acquire), std::memory_order_release);
                     }
                     playbackCv.notify_all();
                     queueCv.notify_all();
                 } else if (jsonStr.find("\"action\":\"seek\"") != std::string::npos ||
                            jsonStr.find("\"action\": \"seek\"") != std::string::npos) {
                     double seekT = extract_double("time", 0.0);
-                    targetSeekTime.store(seekT, std::memory_order_release);
+                    double fFps = 25.0;
+                    {
+                        std::lock_guard<std::mutex> lk(decoderMutex);
+                        fFps = videoDecoder.getFramerate();
+                    }
+                    if (fFps <= 1.0 || std::isnan(fFps)) fFps = 60.0;
+                    double offsetSec = syncOffsetFrames.load(std::memory_order_acquire) * (1.0 / fFps);
+                    targetSeekTime.store(std::max(0.0, seekT + offsetSec), std::memory_order_release);
                     shouldSeek.store(true, std::memory_order_release);
+                    currentAppliedOffsetFrames.store(syncOffsetFrames.load(std::memory_order_acquire), std::memory_order_release);
                     playbackCv.notify_all();
                     queueCv.notify_all();
                 } else if (jsonStr.find("\"action\":\"sync\"") != std::string::npos ||
@@ -1900,6 +1925,27 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 playStartPts = videoDecoder.current_pts_sec;
                 framesPlayed = 0;
                 needClockReset = false;
+            }
+
+            // 2b. Live Dynamic Frame Nudge when SYNC slider is adjusted during active playback
+            {
+                double targetOffset = syncOffsetFrames.load(std::memory_order_acquire);
+                double appliedOffset = currentAppliedOffsetFrames.load(std::memory_order_relaxed);
+                double delta = targetOffset - appliedOffset;
+                if (delta >= 1.0) {
+                    int advanceCount = std::min(4, (int)delta);
+                    std::lock_guard<std::mutex> lk(decoderMutex);
+                    for (int i = 0; i < advanceCount; ++i) {
+                        videoDecoder.decodeNextFrame(rawVideoBuf.data());
+                    }
+                    currentAppliedOffsetFrames.store(currentAppliedOffsetFrames.load() + (double)advanceCount);
+                } else if (delta <= -1.0) {
+                    int delayCount = std::min(4, (int)(-delta));
+                    double fFps = videoDecoder.getFramerate();
+                    if (fFps <= 1.0 || std::isnan(fFps)) fFps = 60.0;
+                    std::this_thread::sleep_for(std::chrono::milliseconds((int)(delayCount * (1000.0 / fFps))));
+                    currentAppliedOffsetFrames.store(currentAppliedOffsetFrames.load() - (double)delayCount);
+                }
             }
 
             // 3. Decode Next Video Frame
