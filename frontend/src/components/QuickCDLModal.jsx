@@ -7351,28 +7351,69 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     });
                   }
                 } else if (fmt.includes('sony') || fmt.includes('slog')) {
-                  match = availableLuts.find(l => {
-                    const nl = l.name.toLowerCase();
-                    return nl.includes('sony') && (nl.includes('lc-709typea') || nl.includes('lc-709') || nl.includes('709'));
-                  });
+                  const isSlog2 = fmt.includes('slog2') || fmt.includes('s_log2');
+                  if (isSlog2) {
+                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('slog2') && l.name.toLowerCase().includes('709'));
+                  }
+                  if (!match) {
+                    // S-Log3: Prioritize official Sony S-Log3 to Rec709 or LC-709TypeA (must NOT pick S-Log2)
+                    match = availableLuts.find(l => {
+                      const nl = l.name.toLowerCase();
+                      return nl.endsWith('.cube') && !nl.includes('slog2') && (nl.includes('sony_slog3_sgamut3cine_to_rec709') || nl.includes('lc-709typea'));
+                    });
+                  }
+                  if (!match) {
+                    match = availableLuts.find(l => {
+                      const nl = l.name.toLowerCase();
+                      return nl.endsWith('.cube') && !nl.includes('slog2') && nl.includes('sony') && (nl.includes('lc-709') || nl.includes('709'));
+                    });
+                  }
                 } else if (fmt.includes('red') || fmt.includes('log3g10')) {
+                  // Prefer official clean IPP2 Rec709 IDT over creative high-contrast LUTs
                   match = availableLuts.find(l => {
                     const nl = l.name.toLowerCase();
-                    return nl.includes('red') && (nl.includes('rec709') || nl.includes('rwg') || nl.includes('ipp2'));
+                    return nl.endsWith('.cube') && (nl.includes('red_ipp2_log3g10_rwg_to_rec709') || (nl.includes('red') && !nl.includes('high_contrast') && nl.includes('rec709')));
                   });
+                  if (!match) {
+                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('red') && (l.name.toLowerCase().includes('rec709') || l.name.toLowerCase().includes('rwg') || l.name.toLowerCase().includes('ipp2')));
+                  }
                 } else if (fmt.includes('bmd') || fmt.includes('blackmagic')) {
-                  match = availableLuts.find(l => {
-                    const nl = l.name.toLowerCase();
-                    return nl.includes('blackmagic') && (nl.includes('extended video') || nl.includes('video') || nl.includes('rec709'));
-                  });
+                  const isGen5 = fmt.includes('gen5') || fmt.includes('gen 5');
+                  if (isGen5) {
+                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('gen5'));
+                  }
+                  if (!match) {
+                    // Prefer true Rec709 over Extended Video:
+                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('blackmagic') && l.name.toLowerCase().includes('rec709'));
+                  }
+                  if (!match) {
+                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('blackmagic') && (l.name.toLowerCase().includes('extended video') || l.name.toLowerCase().includes('video')));
+                  }
                 } else if (fmt.includes('canon') || fmt.includes('clog')) {
-                  match = availableLuts.find(l => l.name.toLowerCase().includes('canon') && l.name.toLowerCase().includes('709'));
+                  const isClog2 = fmt.includes('clog2') || fmt.includes('c_log2');
+                  if (isClog2) {
+                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('canon') && l.name.toLowerCase().includes('clog2') && l.name.toLowerCase().includes('709'));
+                  }
+                  if (!match) {
+                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('canon') && l.name.toLowerCase().includes('709'));
+                  }
                 } else if (fmt.includes('dji') || fmt.includes('dlog')) {
-                  match = availableLuts.find(l => l.name.toLowerCase().includes('dji') && l.name.toLowerCase().includes('709'));
+                  const isDlogM = fmt.includes('dlog_m') || fmt.includes('dlogm') || fmt.includes('d-log m');
+                  if (isDlogM) {
+                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('dji') && (l.name.toLowerCase().includes('d-log m') || l.name.toLowerCase().includes('dlog-m')) && l.name.toLowerCase().includes('709'));
+                  } else {
+                    // Full D-Log (Zenmuse X9 / Ronin 4D / Inspire 3):
+                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('dji') && !l.name.toLowerCase().includes('d-log m') && !l.name.toLowerCase().includes('dlog-m') && l.name.toLowerCase().includes('dlog') && l.name.toLowerCase().includes('709'));
+                  }
+                  if (!match) {
+                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('dji') && l.name.toLowerCase().includes('709'));
+                  }
                 } else if (fmt.includes('panasonic') || fmt.includes('vlog')) {
-                  match = availableLuts.find(l => l.name.toLowerCase().includes('panasonic') && l.name.toLowerCase().includes('709'));
+                  match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && (l.name.toLowerCase().includes('panasonic') || l.name.toLowerCase().includes('vlog')) && l.name.toLowerCase().includes('709'));
                 } else if (fmt.includes('fuji') || fmt.includes('flog')) {
-                  match = availableLuts.find(l => l.name.toLowerCase().includes('fuji') && l.name.toLowerCase().includes('709'));
+                  match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('fuji') && l.name.toLowerCase().includes('709'));
+                } else if (fmt.includes('nikon') || fmt.includes('nlog')) {
+                  match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('nikon') && l.name.toLowerCase().includes('709'));
                 }
                 if (!match) return null;
                 const isCurrentMatch = customLutEnabled && customLutPath === match.path;
