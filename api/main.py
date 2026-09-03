@@ -362,6 +362,37 @@ class SetThumbnailFrameRequest(BaseModel):
     time_pos: float = 0.0
     image_base64: Optional[str] = None
 
+def resolve_dest_path(p: str, dest_dir: str) -> str:
+    """
+    Volume-Agnostic Path Resolver:
+    Ensures that any file path (stills, proxies, raw) is re-anchored to the currently active dest_dir,
+    even if the project was created on Linux (/run/media/...), Windows (D:\...), or a different Mac volume (/Volumes/...).
+    """
+    if not p or not dest_dir:
+        return p or ""
+    clean_p = str(p).replace("\\", "/")
+    clean_dest = str(dest_dir).replace("\\", "/").rstrip("/")
+
+    # If the path is already inside dest_dir, normalize and keep it
+    if clean_p.startswith(clean_dest + "/"):
+        return os.path.normpath(clean_p)
+
+    # Check common canonical project subdirectories:
+    for sub in ["stills", "proxies", "ingested_raw", "ingested_audio", "reports", "cdl_exports"]:
+        idx = clean_p.find(f"/{sub}/")
+        if idx != -1:
+            rel_part = clean_p[idx + 1:]
+            return os.path.normpath(os.path.join(clean_dest, rel_part))
+
+    # If not absolute or points to a foreign/non-existent root, test relative to dest_dir
+    if not os.path.isabs(clean_p) or not os.path.exists(clean_p):
+        rel = clean_p.lstrip("/")
+        candidate = os.path.join(clean_dest, rel)
+        if os.path.exists(candidate):
+            return candidate
+
+    return os.path.normpath(clean_p)
+
 @app.post("/api/clip/set_thumbnail_frame")
 async def clip_set_thumbnail_frame(body: SetThumbnailFrameRequest):
     """
@@ -387,19 +418,19 @@ async def clip_set_thumbnail_frame(body: SetThumbnailFrameRequest):
     for sf in ["still_path", "proxy_still_path", "preview_still_path", "lut1_still"]:
         p = target_clip.get(sf)
         if p:
-            abs_p = p if os.path.isabs(p) else os.path.join(dest_dir, p)
+            abs_p = resolve_dest_path(p, dest_dir)
             target_still_paths.add(abs_p)
             
     if isinstance(target_clip.get("still_paths"), dict):
         p = target_clip["still_paths"].get("lut1")
         if p:
-            abs_p = p if os.path.isabs(p) else os.path.join(dest_dir, p)
+            abs_p = resolve_dest_path(p, dest_dir)
             target_still_paths.add(abs_p)
             
     if isinstance(target_clip.get("preview_still_paths"), dict):
         p = target_clip["preview_still_paths"].get("lut1")
         if p:
-            abs_p = p if os.path.isabs(p) else os.path.join(dest_dir, p)
+            abs_p = resolve_dest_path(p, dest_dir)
             target_still_paths.add(abs_p)
             
     # Also add default canonical still path if none exists
@@ -432,7 +463,7 @@ async def clip_set_thumbnail_frame(body: SetThumbnailFrameRequest):
         # Fallback to FFmpeg frame extraction at time_pos
         video_src = target_clip.get("proxy_path") or target_clip.get("proxy_path_symlink") or target_clip.get("ingested_path") or target_clip.get("path")
         if video_src:
-            abs_v = video_src if os.path.isabs(video_src) else os.path.join(dest_dir, video_src)
+            abs_v = resolve_dest_path(video_src, dest_dir)
             if os.path.exists(abs_v):
                 from cli.ingest import get_ffmpeg_path
                 for sp in target_still_paths:
