@@ -5992,8 +5992,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }}>
             <canvas
               ref={canvasRef}
-              width={960}
-              height={540}
+              width={1920}
+              height={1080}
               style={{
                 width: '100%',
                 height: '100%',

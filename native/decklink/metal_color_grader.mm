@@ -94,7 +94,8 @@ kernel void metal_color_grade_kernel(texture2d<float, access::read> inTex [[text
                                      uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= inTex.get_width() || gid.y >= inTex.get_height()) return;
 
-    float4 inCol = inTex.read(gid);
+    uint2 inCoord = u.no_flip ? gid : uint2(gid.x, inTex.get_height() - 1 - gid.y);
+    float4 inCol = inTex.read(inCoord);
 
     // Interpret raw bytes based on no_flip (BGRA vs RGBA)
     float r_raw, g_raw, b_raw;
