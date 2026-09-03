@@ -25,7 +25,7 @@ const HOST = '127.0.0.1';
 // ─── Check Backend Readiness ───
 function checkBackendReady() {
   return new Promise((resolve) => {
-    const req = http.get(`http://${HOST}:${PORT}/api/config`, (res) => {
+    const req = http.get(`http://${HOST}:${PORT}/api/system/edition`, (res) => {
       resolve(res.statusCode === 200);
     });
     req.on('error', () => resolve(false));
@@ -62,7 +62,7 @@ function startPythonBackend() {
     console.log('[Electron] Launching Python FastAPI backend on port 8000...');
     const pythonExe = process.platform === 'win32' ? 'python' : 'python3';
     
-    pythonProcess = spawn(pythonExe, ['-m', 'uvicorn', 'api.main:app', '--host', HOST, '--port', String(PORT), '--access-log', 'False'], {
+    pythonProcess = spawn(pythonExe, ['-m', 'uvicorn', 'api.main:app', '--host', HOST, '--port', String(PORT), '--no-access-log'], {
       cwd: rootDir,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, PYTHONUNBUFFERED: '1' }
