@@ -1425,7 +1425,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
           justifyContent: 'center',
           gap: '6px'
         }}>
-          <span>🖥️ Video Scopes dialihkan ke Monitor Kedua</span>
+          <span>🖥️ Video Scopes Routed to Secondary Display</span>
         </div>
       </div>
     );
