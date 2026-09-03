@@ -3967,11 +3967,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!gl || !program) return;
 
     if (!skipTextureUpload) {
-      // Sample from live video if ready, or test chart pattern fallback
+      // Sample from IP Camera, live video, or test chart pattern fallback
       const video = videoRef.current;
       const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
 
-      if (isVideoReady) {
+      if (selectedInputDeviceId === 'ip_camera_dahua' && ipCamImgRef.current && ipCamImgRef.current.complete && ipCamImgRef.current.naturalWidth > 0) {
+        uploadSourceTexture(gl, ipCamImgRef.current, false);
+      } else if (isVideoReady) {
         uploadSourceTexture(gl, video, true);
       } else if (isLiveMode) {
         try {
@@ -5221,6 +5223,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }}
         pickFile={true}
       />
+
+      {/* Hidden IP Camera Image Element for MJPEG Stream */}
+      {isLiveMode && (
+        <img
+          ref={ipCamImgRef}
+          src={selectedInputDeviceId === 'ip_camera_dahua' ? `${API}/api/decklink/live/ip_camera_mjpeg` : undefined}
+          crossOrigin="anonymous"
+          style={{ display: 'none' }}
+          onLoad={() => {
+            if (glContextRef.current && glTextureRef.current && ipCamImgRef.current) {
+              uploadSourceTexture(glContextRef.current, ipCamImgRef.current, false);
+              renderWebGL();
+            }
+            setScopeTrigger(prev => prev + 1);
+          }}
+        />
+      )}
 
       {/* Hidden Video element for WebGL Realtime 60fps Texture Pipeline */}
       {hasVideo && (
