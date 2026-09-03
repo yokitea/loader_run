@@ -1189,6 +1189,16 @@ def decklink_seek(body: dict):
         return {"ok": True, "seek_time": seek_time, "is_paused": state.is_paused}
 
 
+@router.post("/sync")
+def decklink_sync(body: dict):
+    """Heartbeat sync from GUI WebKit player to keep C++ engine in phase-lock."""
+    if not state.is_streaming or not state.engine_proc:
+        return {"ok": False}
+    current_time = float(body.get("time", 0))
+    _send_udp_grade({"action": "sync", "time": current_time, "sync_offset_frames": state.sync_offset_frames})
+    return {"ok": True}
+
+
 @router.post("/pause")
 def decklink_pause(body: dict):
     """

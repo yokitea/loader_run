@@ -2580,8 +2580,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [sdiSyncOffset, setSdiSyncOffset] = useState(() => {
     try {
       const saved = localStorage.getItem('loaderflow_sdi_sync_offset');
-      return saved !== null ? parseFloat(saved) : 1.0;
-    } catch (_) { return 1.0; }
+      const parsed = saved !== null ? parseFloat(saved) : 0.0;
+      return (isNaN(parsed) || Math.abs(parsed) > 10.0) ? 0.0 : parsed;
+    } catch (_) { return 0.0; }
   });
   const deckLinkBufferRef = useRef(null);
   const deckLinkPboBuf0Ref = useRef(null);
@@ -4207,6 +4208,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     let animId = null;
     let lastTimecodeUpdate = 0;
     let lastScrubberUpdate = 0;
+    let lastPllSyncUpdate = 0;
 
     const renderLoop = () => {
       if (!active) return;
@@ -4240,6 +4242,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
               }
             }
+          }
+        }
+
+        // ─── Phase-Locked Loop (PLL) Heartbeat to C++ DeckLink Engine (Every 250ms) ───
+        if (now - lastPllSyncUpdate > 250) {
+          lastPllSyncUpdate = now;
+          if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+            fetch(`${API}/api/decklink/sync`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ time: currTime })
+            }).catch(() => {});
           }
         }
 
@@ -4492,9 +4506,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     };
 
     // Launch DeckLink SDI playback in parallel with WebKit video.play so both engines start synchronously
-    const fps = (typeof clipFps === 'number' && clipFps > 0) ? clipFps : 24.0;
-    const sdiStartTime = Math.max(0, currentPos + (sdiSyncOffset / fps));
-    startDeckLinkPlayback(sdiStartTime);
+    startDeckLinkPlayback(currentPos);
 
     // Launch HTML5 video playback
     video.play().then(() => {
@@ -5567,8 +5579,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 <span style={{ fontSize: '0.6rem', fontWeight: 700, color: '#64748b' }}>SYNC</span>
                 <input
                   type="range"
-                  min="-20"
-                  max="20"
+                  min="-10"
+                  max="10"
                   step="0.25"
                   value={sdiSyncOffset}
                   onChange={(e) => {
@@ -5581,16 +5593,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ sync_offset_frames: val })
                       }).catch(() => {});
-                      if (isPlaying && videoRef.current) {
-                        const cur = videoRef.current.currentTime;
-                        const fps = (typeof clipFps === 'number' && clipFps > 0) ? clipFps : 24.0;
-                        const sdiTarget = Math.max(0, cur + (val / fps));
-                        fetch(`${API}/api/decklink/seek`, {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ time: sdiTarget })
-                        }).catch(() => {});
-                      }
                     }
                   }}
                   style={{

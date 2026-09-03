@@ -1550,7 +1550,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<bool> isLooping{false};
     std::atomic<bool> shouldSeek{false};
     std::atomic<double> targetSeekTime{0.0};
-    std::atomic<double> syncOffsetFrames{1.0}; // Default 1 frame delay — tight realtime pacing. Tunable via "sync_offset_frames" UDP field (0–8 frames)
+    std::atomic<double> syncOffsetFrames{0.0}; // Default 0 frame offset (perfect center alignment). Tunable via "sync_offset_frames"
+    std::atomic<double> masterSyncTime{-1.0};
+    std::atomic<bool> hasMasterSync{false};
     std::atomic<bool> hasDecoderVideo{false};
     std::string activeVideoPath = initialVideoPath;
 
@@ -1697,6 +1699,13 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     shouldSeek.store(true, std::memory_order_release);
                     playbackCv.notify_all();
                     queueCv.notify_all();
+                } else if (jsonStr.find("\"action\":\"sync\"") != std::string::npos ||
+                           jsonStr.find("\"action\": \"sync\"") != std::string::npos) {
+                    double syncT = extract_double("time", -1.0);
+                    if (syncT >= 0.0) {
+                        masterSyncTime.store(syncT, std::memory_order_release);
+                        hasMasterSync.store(true, std::memory_order_release);
+                    }
                 }
 
                 // 2b. Hot-Reload sync offset — always, regardless of action (enables live slider control)
@@ -1836,6 +1845,38 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 playStartPts = videoDecoder.current_pts_sec;
                 framesPlayed = 0;
                 needClockReset = false;
+            }
+
+            // 2c. Dynamic Phase-Locked Loop (PLL) Master Sync against GUI WebKit Player
+            if (hasMasterSync.exchange(false, std::memory_order_acq_rel)) {
+                double masterT = masterSyncTime.load(std::memory_order_acquire);
+                if (masterT >= 0.0 && isPlaying.load(std::memory_order_relaxed)) {
+                    double deckLinkT = videoDecoder.current_pts_sec;
+                    double fFps = videoDecoder.getFramerate();
+                    if (fFps <= 1.0 || std::isnan(fFps)) fFps = 60.0;
+                    double frameDur = 1.0 / fFps;
+                    double syncOffsetSec = syncOffsetFrames.load(std::memory_order_relaxed) * frameDur;
+                    double targetT = masterT + syncOffsetSec;
+                    double drift = targetT - deckLinkT;
+
+                    if (std::abs(drift) > 1.0) {
+                        // Major drift (scrub or jump): seek directly
+                        std::lock_guard<std::mutex> lk(decoderMutex);
+                        videoDecoder.seek(targetT);
+                        playStartPts = videoDecoder.current_pts_sec;
+                        framesPlayed = 0;
+                    } else if (drift > 1.5 * frameDur) {
+                        // DeckLink is lagging behind GUI: decode extra frame(s) to catch up instantly
+                        int skipCount = std::min(4, (int)(drift * fFps));
+                        std::lock_guard<std::mutex> lk(decoderMutex);
+                        for (int k = 0; k < skipCount; ++k) {
+                            videoDecoder.decodeNextFrame(rawVideoBuf.data());
+                        }
+                    } else if (drift < -1.5 * frameDur) {
+                        // DeckLink is ahead of GUI: brief micro-pause to let GUI catch up
+                        std::this_thread::sleep_for(std::chrono::milliseconds((int)(1000.0 / fFps)));
+                    }
+                }
             }
 
             // 3. Decode Next Video Frame
