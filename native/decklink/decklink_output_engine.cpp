@@ -1354,8 +1354,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         return 1;
     }
 
-    // ─── Pre-allocate responsive low-latency 6-buffer pool (butter-smooth broadcast playback) ───
-    constexpr int NUM_BUFFERS = 6;
+    // ─── Pre-allocate responsive low-latency 8-buffer pool (butter-smooth broadcast playback) ───
+    constexpr int NUM_BUFFERS = 8;
     IDeckLinkMutableVideoFrame_v14_2_1* videoFrames[NUM_BUFFERS] = {nullptr};
     uint8_t* frameDataPtrs[NUM_BUFFERS] = {nullptr};
     const size_t frameSize = width * height * 4;
@@ -1854,35 +1854,12 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     hasHeldRawFrame.store(true, std::memory_order_release);
                 }
 
-                // 4. Precise Framerate Clock Pacing (Wall-Clock Synchronization)
-                double frameDur = 1.0 / fileFps;
-                double ptsElapsed = framePts - playStartPts;
-                if (ptsElapsed < 0.0 || ptsElapsed > 3600.0 || std::abs(ptsElapsed - ((double)framesPlayed * frameDur)) > 2.0) {
-                    ptsElapsed = (double)framesPlayed * frameDur;
-                }
-
-                // Synchronize DeckLink hardware presentation with WebKit/macOS WindowServer display latency (default 4 frames)
-                double syncOffsetSec = syncOffsetFrames.load(std::memory_order_relaxed) * frameDur;
-                auto targetWallClock = playStartTime + std::chrono::duration<double>(ptsElapsed + syncOffsetSec);
-                auto now = clock::now();
-
-                if (targetWallClock > now) {
-                    std::unique_lock<std::mutex> plk(playbackCvMutex);
-                    playbackCv.wait_until(plk, targetWallClock, [&]() {
-                        return !g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
-                    });
-                }
-
-                if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) {
-                    continue;
-                }
-
-                // 5. Acquire Free Hardware Buffer Slot (Keep max 2 queued frames for tight 0ms realtime pacing)
+                // 4. Acquire Free Hardware Buffer Slot (Maintain 3-frame pipeline for flawless 60fps playout)
                 int writeSlot = -1;
                 {
                     std::unique_lock<std::mutex> lock(queueMutex);
                     queueCv.wait(lock, [&]() {
-                        return !g_running || (!freeSlots.empty() && readyQueue.size() < 2) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                        return !g_running || (!freeSlots.empty() && readyQueue.size() < 3) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
                     });
                     if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) continue;
                     if (!freeSlots.empty()) {
@@ -1898,7 +1875,34 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         activeParams = currentParams;
                     }
 
+                    // Render ahead of presentation deadline so frame is 100% ready in memory!
                     RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+
+                    // 5. Precise Framerate Clock Pacing (Wall-Clock Synchronization)
+                    double frameDur = 1.0 / fileFps;
+                    double ptsElapsed = framePts - playStartPts;
+                    if (ptsElapsed < 0.0 || ptsElapsed > 3600.0 || std::abs(ptsElapsed - ((double)framesPlayed * frameDur)) > 2.0) {
+                        ptsElapsed = (double)framesPlayed * frameDur;
+                    }
+
+                    // Synchronize DeckLink hardware presentation with WebKit/macOS WindowServer display latency
+                    double syncOffsetSec = syncOffsetFrames.load(std::memory_order_relaxed) * frameDur;
+                    auto targetWallClock = playStartTime + std::chrono::duration<double>(ptsElapsed + syncOffsetSec);
+                    auto now = clock::now();
+
+                    if (targetWallClock > now) {
+                        std::unique_lock<std::mutex> plk(playbackCvMutex);
+                        playbackCv.wait_until(plk, targetWallClock, [&]() {
+                            return !g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                        });
+                    }
+
+                    if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) {
+                        std::lock_guard<std::mutex> lock(queueMutex);
+                        freeSlots.push(writeSlot);
+                        queueCv.notify_all();
+                        continue;
+                    }
 
                     {
                         std::lock_guard<std::mutex> lock(queueMutex);
