@@ -5556,15 +5556,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               <div style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: '4px',
+                gap: '5px',
                 background: 'rgba(255, 255, 255, 0.04)',
                 border: '1px solid rgba(255, 255, 255, 0.08)',
                 borderRadius: '3px',
                 padding: '1px 6px',
                 height: '22px',
-                boxSizing: 'border-box'
+                boxSizing: 'border-box',
+                flexShrink: 0
               }} title="SDI Frame Sync Calibration (-30 to +30 frames offset to lock computer display and SDI broadcast monitor)">
-                <span style={{ fontSize: '0.6rem', fontWeight: 700, color: '#64748b' }}>SYNC</span>
+                <span style={{ fontSize: '0.6rem', fontWeight: 700, color: '#64748b', flexShrink: 0 }}>SYNC</span>
                 <input
                   type="range"
                   min="-30"
@@ -5587,11 +5588,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     width: '56px',
                     height: '4px',
                     cursor: 'pointer',
-                    accentColor: '#38bdf8'
+                    accentColor: '#38bdf8',
+                    flexShrink: 0
                   }}
                 />
-                <span style={{ minWidth: '16px', textAlign: 'right', fontWeight: 700, color: '#38bdf8', fontSize: '0.62rem' }}>
-                  {sdiSyncOffset}f
+                <span style={{
+                  width: '40px',
+                  minWidth: '40px',
+                  textAlign: 'right',
+                  fontWeight: 700,
+                  color: '#38bdf8',
+                  fontSize: '0.62rem',
+                  fontVariantNumeric: 'tabular-nums',
+                  fontFamily: 'monospace',
+                  display: 'inline-block',
+                  flexShrink: 0
+                }}>
+                  {sdiSyncOffset > 0 ? `+${sdiSyncOffset}` : sdiSyncOffset}f
                 </span>
               </div>
 
