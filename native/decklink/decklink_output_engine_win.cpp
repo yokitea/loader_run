@@ -831,7 +831,7 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                     float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
                     r = std::max(0.0f, std::min(1.0f, luma + params.saturation * (r - luma)));
                     g = std::max(0.0f, std::min(1.0f, luma + params.saturation * (g - luma)));
-                    b = std::max(0.0f, std::min(1.0f, luma + params.saturation * (g - luma)));
+                    b = std::max(0.0f, std::min(1.0f, luma + params.saturation * (b - luma)));
                 }
 
                 if (has_lut && !is_false_color) {
