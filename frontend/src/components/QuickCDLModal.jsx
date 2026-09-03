@@ -717,15 +717,10 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
         (source && source.tagName === 'VIDEO' && !source.paused && !source.ended)
       );
       
-      // During active video playback, throttle scopes to ~3fps (300ms) so WebGL playback has 100% of the GPU and main thread
-      // When paused or still, draw immediately on every interaction
-      const scopeInterval = isVideoPlaying ? 300 : 33;
-      if (!isVideoPlaying || now - lastDrawTime >= scopeInterval) {
-        lastDrawTime = now;
+      // During active video playback, Scopes are completely silenced so WebGL playback has 100% of the GPU & CPU thread
+      // When paused, scrubbing, or adjusting sliders, scopes update immediately
+      if (!isVideoPlaying) {
         draw();
-      }
-      if (isLiveMode || isVideoPlaying || isPlaying) {
-        animId = requestAnimationFrame(renderLoop);
       }
     };
 
@@ -862,12 +857,11 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       gradedB[i] = b;
     }
 
-    // Broadcast frame data to external monitor scopes window via BroadcastChannel & WebSocket
-    const shouldBroadcast = isExtMonitorOpenRef.current || (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN);
+    // Broadcast frame data to external monitor scopes window via BroadcastChannel & WebSocket (Paused/Still mode only)
+    const shouldBroadcast = !isActivelyPlaying && (isExtMonitorOpenRef.current || (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN));
     if (shouldBroadcast) {
       const now = performance.now();
-      // Throttle only during active video playback (30fps); send immediately for stills/paused/scrubbing/grading
-      if (!isPlaying || (now - lastScopeBroadcastRef.current >= 33)) {
+      if (now - lastScopeBroadcastRef.current >= 33) {
         lastScopeBroadcastRef.current = now;
 
         // 1. BroadcastChannel (Ultra-fast structured clone with TypedArray, < 0.05ms overhead)
@@ -876,7 +870,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
             scopesChannelRef.current.postMessage({
               type: 'FRAME_DATA',
               source: 'GPU_WEBGL',
-              isHalfRes: isActivelyPlaying,
+              isHalfRes: false,
               clipName: clip?.name || '',
               timecode: clip?.start_tc || '',
               resolution: clip?.resolution || '',
@@ -906,7 +900,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
             scopesSocketRef.current.send(JSON.stringify({
               type: 'FRAME_DATA_COMPACT',
               source: 'GPU_WEBGL',
-              isHalfRes: isActivelyPlaying,
+              isHalfRes: false,
               clipName: clip?.name || '',
               timecode: clip?.start_tc || '',
               resolution: clip?.resolution || '',
@@ -2913,10 +2907,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, []);
 
-  // ─── Dimension-Aware Zero-Copy WebGL Texture Uploader (Prevents PiP/Split-Texture Artifacts) ───
-  const textureDimensionsRef = useRef({ width: 0, height: 0 });
-
-  const uploadSourceTexture = useCallback((gl, source, allowSubImage = true) => {
+  // ─── Dimension-Aware Direct WebGL Texture Uploader ───
+  const uploadSourceTexture = useCallback((gl, source) => {
     if (!gl || !source || !glTextureRef.current) return;
     try {
       const w = source.videoWidth || source.naturalWidth || source.width || 0;
@@ -2925,21 +2917,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-
-      const dims = textureDimensionsRef.current;
-      const sameDims = (dims.width === w && dims.height === h);
-
-      if (allowSubImage && sameDims) {
-        try {
-          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
-          return;
-        } catch (subErr) {
-          // Fallback to full reallocation if driver reports size mismatch
-        }
-      }
-
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-      textureDimensionsRef.current = { width: w, height: h };
     } catch (err) {
       console.warn('uploadSourceTexture error:', err);
     }
