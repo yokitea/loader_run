@@ -8122,7 +8122,13 @@ function App() {
                     <Row label="Model" value={metaData.camera_model} />
                     <Row label="Company" value={metaData.camera_company} />
                     <Row label="Log Profile" value={metaData.log_profile} />
+                    <Row label="Color Science" value={metaData.color_science} />
                     <Row label="Timecode" value={metaData.timecode} />
+                    <Row label="ISO" value={metaData.iso} />
+                    <Row label="Shutter" value={metaData.shutter} />
+                    <Row label="Aperture" value={metaData.aperture} />
+                    <Row label="White Balance" value={metaData.white_balance} />
+                    <Row label="Lens" value={metaData.lens} />
                   </Section>
 
                   <Section title="📦 Format">

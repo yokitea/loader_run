@@ -2238,7 +2238,8 @@ def get_clip_raw_metadata(path: str, dest_dir: Optional[str] = None, clip_name: 
 
     path = target_path
     import subprocess, json as _json
-    from cli.ingest import get_ffprobe_path, detect_camera_info
+    from api.config_manager import get_ffprobe_path
+    from cli.ingest import detect_camera_info
 
     def safe_float(v, fallback=0.0):
         try: return float(v)
@@ -2360,7 +2361,7 @@ def get_clip_raw_metadata(path: str, dest_dir: Optional[str] = None, clip_name: 
     # Video stream info
     v_codec = v_resolution = v_fps = v_color_space = v_color_primaries = v_color_transfer = v_pix_fmt = v_bitrate = ""
     if video_stream:
-        v_codec = video_stream.get("codec_name", "") or video_stream.get("codec_tag_string", "")
+        v_codec = video_stream.get("tags", {}).get("encoder") or video_stream.get("codec_name", "") or video_stream.get("codec_tag_string", "")
         w = video_stream.get("width", 0)
         h = video_stream.get("height", 0)
         v_resolution = f"{w}x{h}" if w and h else "Unknown"
@@ -2393,6 +2394,24 @@ def get_clip_raw_metadata(path: str, dest_dir: Optional[str] = None, clip_name: 
                 timecode = tc
                 break
 
+    # Shooting metadata (Blackmagic, RED, ARRI, Sony, Canon)
+    iso = str(fmt_tags.get("com.blackmagic-design.camera.iso") or fmt_tags.get("iso", ""))
+    shutter = str(fmt_tags.get("com.blackmagic-design.camera.shutterAngle") or fmt_tags.get("shutter", "") or fmt_tags.get("shutter_speed", ""))
+    aperture = str(fmt_tags.get("com.blackmagic-design.camera.aperture") or fmt_tags.get("aperture", ""))
+    wb = str(fmt_tags.get("com.blackmagic-design.camera.whiteBalanceKelvin") or fmt_tags.get("white_balance", ""))
+    wb_tint = str(fmt_tags.get("com.blackmagic-design.camera.whiteBalanceTint", ""))
+    if wb and wb_tint:
+        wb = f"{wb}K (Tint {wb_tint})"
+    elif wb and not wb.endswith("K"):
+        wb = f"{wb}K"
+    lens = str(fmt_tags.get("com.blackmagic-design.camera.lensType") or fmt_tags.get("lens", "") or fmt_tags.get("lens_model", ""))
+    focal_length = str(fmt_tags.get("com.blackmagic-design.camera.lensFocalLength") or fmt_tags.get("focal_length", ""))
+    if lens and focal_length and focal_length not in lens:
+        lens = f"{lens} ({focal_length})"
+    elif not lens and focal_length:
+        lens = focal_length
+    color_science = str(fmt_tags.get("com.blackmagic-design.camera.colorScience") or fmt_tags.get("color_science", ""))
+
     # Build enriched raw_format_tags — include Apple ProApps camera data
     enriched_tags = {k: v for k, v in fmt_tags.items() if v}
 
@@ -2408,6 +2427,12 @@ def get_clip_raw_metadata(path: str, dest_dir: Optional[str] = None, clip_name: 
         "camera_company": company,
         "camera_model": product,
         "timecode": timecode,
+        "iso": iso,
+        "shutter": shutter,
+        "aperture": aperture,
+        "white_balance": wb,
+        "lens": lens,
+        "color_science": color_science,
         "video_codec": v_codec,
         "resolution": v_resolution,
         "fps": v_fps,
@@ -7113,7 +7138,8 @@ def reingest_folder(req: FolderManageRequest):
         
     existing_clips = meta_data.get("clips", [])
     video_exts = ('.mp4', '.mov', '.braw', '.mxf', '.r3d', '.ari', '.arx', '.crm')
-    from cli.ingest import detect_camera_info, get_ffprobe_path, extract_quick_thumbnail
+    from api.config_manager import get_ffprobe_path
+    from cli.ingest import detect_camera_info, extract_quick_thumbnail
     
     scan_target = req.folder_path
     if not os.path.exists(scan_target):
