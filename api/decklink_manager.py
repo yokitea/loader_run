@@ -1061,6 +1061,17 @@ def start_decklink_output(req: StartDeckLinkRequest):
                 _stop_all_procs()
                 raise RuntimeError("DeckLink engine timed out waiting for READY signal")
 
+            # Continuously drain stdout & stderr so OS pipe buffers never fill up and stall the engine
+            def _drain_decklink_pipe(pipe):
+                try:
+                    while pipe and pipe.read(4096):
+                        pass
+                except Exception:
+                    pass
+
+            threading.Thread(target=_drain_decklink_pipe, args=(engine_proc.stdout,), daemon=True).start()
+            threading.Thread(target=_drain_decklink_pipe, args=(engine_proc.stderr,), daemon=True).start()
+
             state.engine_proc = engine_proc
             state.active_device_index = req.device_index
             state.active_mode = req.display_mode
