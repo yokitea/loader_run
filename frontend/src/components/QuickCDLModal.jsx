@@ -2593,10 +2593,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const pboReadyRef = useRef(false);
   const lastDeckLinkPushTimeRef = useRef(0);
   const gradeDebounceRef = useRef(null);
+  const ipCamImgRef = useRef(null);
 
   // ─── Close handler: stop Camera Stream + DeckLink + close scope monitor ───
   const handleClose = useCallback(async () => {
-    // 0. Stop live webcam / capture card tracks
+    // 0. Stop live webcam / capture card tracks & IP camera
+    if (ipCamImgRef.current) {
+      try { ipCamImgRef.current.src = ''; } catch (e) {}
+      ipCamImgRef.current = null;
+    }
     if (liveStreamRef.current) {
       try {
         liveStreamRef.current.getTracks().forEach(t => t.stop());
@@ -3023,6 +3028,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       } catch (e) {}
 
       allInputs.push({
+        deviceId: 'ip_camera_dahua',
+        name: '📹 Dahua IP Camera / CCTV (192.168.1.108)',
+        is_ip_camera: true,
+        rtsp_url: 'rtsp://admin:Bond0707@192.168.1.108:554/cam/realmonitor?channel=1&subtype=0'
+      });
+
+      allInputs.push({
         deviceId: 'default_dummy',
         name: '📺 Cinema SMPTE Color Bars (Test Generator)',
         is_dummy: true
@@ -3054,10 +3066,53 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const startCamera = async () => {
       if (!selectedInputDeviceId || selectedInputDeviceId === 'default_dummy') {
+        if (ipCamImgRef.current) {
+          try { ipCamImgRef.current.src = ''; } catch (_) {}
+          ipCamImgRef.current = null;
+        }
         liveStreamRef.current = null;
         if (videoRef.current) videoRef.current.srcObject = null;
         if (renderWebGLRef.current) renderWebGLRef.current();
         return;
+      }
+
+      // Handle IP Camera / CCTV Stream
+      if (selectedInputDeviceId === 'ip_camera_dahua') {
+        liveStreamRef.current = null;
+        if (videoRef.current) videoRef.current.srcObject = null;
+
+        if (!ipCamImgRef.current) {
+          ipCamImgRef.current = new Image();
+          ipCamImgRef.current.crossOrigin = 'anonymous';
+        }
+        const img = ipCamImgRef.current;
+        img.onload = () => {
+          if (isDisposed) return;
+          if (renderWebGLRef.current) renderWebGLRef.current();
+          setScopeTrigger(prev => prev + 1);
+        };
+        img.src = `${API}/api/decklink/live/ip_camera_mjpeg?t=${Date.now()}`;
+        setIsPlaying(true);
+        setDuration(0);
+
+        // If DeckLink SDI Output is active, instruct DeckLink C++ engine to stream CCTV directly to SDI!
+        if (deckLinkActive) {
+          fetch(`${API}/api/decklink/play`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              video_path: 'rtsp://admin:Bond0707@192.168.1.108:554/cam/realmonitor?channel=1&subtype=0',
+              loop: true,
+              time: 0
+            })
+          }).catch(() => {});
+        }
+        return;
+      }
+
+      if (ipCamImgRef.current) {
+        try { ipCamImgRef.current.src = ''; } catch (_) {}
+        ipCamImgRef.current = null;
       }
 
       let targetDeviceId = selectedInputDeviceId;
@@ -4268,20 +4323,27 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       } else if (isLiveMode && gl && glTextureRef.current) {
         try {
-          if (!testChartCanvasRef.current && typeof document !== 'undefined') {
-            const c = document.createElement('canvas');
-            c.width = 1920;
-            c.height = 1080;
-            testChartCanvasRef.current = c;
-          }
-          const tcCanvas = testChartCanvasRef.current;
-          if (tcCanvas) {
-            const ctx = tcCanvas.getContext('2d');
-            drawCinemaTestPattern(ctx, 1920, 1080, { cam: slateCam, scene: slateScene, shot: slateShot, take: slateTake });
+          if (selectedInputDeviceId === 'ip_camera_dahua' && ipCamImgRef.current && ipCamImgRef.current.complete && ipCamImgRef.current.naturalWidth > 0) {
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ipCamImgRef.current);
             if (renderWebGLRef.current) renderWebGLRef.current();
+          } else {
+            if (!testChartCanvasRef.current && typeof document !== 'undefined') {
+              const c = document.createElement('canvas');
+              c.width = 1920;
+              c.height = 1080;
+              testChartCanvasRef.current = c;
+            }
+            const tcCanvas = testChartCanvasRef.current;
+            if (tcCanvas) {
+              const ctx = tcCanvas.getContext('2d');
+              drawCinemaTestPattern(ctx, 1920, 1080, { cam: slateCam, scene: slateScene, shot: slateShot, take: slateTake });
+              gl.activeTexture(gl.TEXTURE0);
+              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
+              if (renderWebGLRef.current) renderWebGLRef.current();
+            }
           }
         } catch (err) {}
       }
@@ -7492,8 +7554,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
-            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? testChartCanvasRef.current : loadedImageElement)}
-            fallbackSource={isLiveMode ? testChartCanvasRef.current : loadedImageElement}
+            renderSource={hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (selectedInputDeviceId === 'ip_camera_dahua' && ipCamImgRef.current ? ipCamImgRef.current : (isLiveMode ? testChartCanvasRef.current : loadedImageElement))}
+            fallbackSource={selectedInputDeviceId === 'ip_camera_dahua' && ipCamImgRef.current ? ipCamImgRef.current : (isLiveMode ? testChartCanvasRef.current : loadedImageElement)}
             videoElement={videoRef.current}
             isLiveMode={isLiveMode}
             exposure={exposure}

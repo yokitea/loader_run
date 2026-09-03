@@ -1905,3 +1905,39 @@ def delete_session_look(look_id: str, project_path: Optional[str] = None):
         logger.error(f"[DeckLink Live] Error deleting look from session bank: {e}")
         return {"ok": False, "error": str(e)}
 
+
+@router.get("/live/ip_camera_mjpeg")
+def stream_ip_camera_mjpeg(rtsp_url: Optional[str] = None):
+    """
+    Ultra-low latency MJPEG proxy relay for IP camera / CCTV RTSP stream into browser WebGL / canvas.
+    """
+    target_url = rtsp_url or "rtsp://admin:Bond0707@192.168.1.108:554/cam/realmonitor?channel=1&subtype=0"
+
+    def _gen_mjpeg():
+        ffmpeg_bin = "/usr/local/opt/ffmpeg/bin/ffmpeg" if os.path.exists("/usr/local/opt/ffmpeg/bin/ffmpeg") else "ffmpeg"
+        cmd = [
+            ffmpeg_bin,
+            "-rtsp_transport", "tcp",
+            "-i", target_url,
+            "-an",
+            "-c:v", "mjpeg",
+            "-q:v", "4",
+            "-r", "25",
+            "-f", "mpjpeg",
+            "-"
+        ]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1024*64)
+        try:
+            while True:
+                chunk = proc.stdout.read(4096)
+                if not chunk:
+                    break
+                yield chunk
+        except Exception:
+            pass
+        finally:
+            proc.kill()
+
+    return StreamingResponse(_gen_mjpeg(), media_type="multipart/x-mixed-replace; boundary=--ffmpeg")
+
+

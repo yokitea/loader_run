@@ -82,10 +82,20 @@ struct VideoDecoder {
         target_width = outW;
         target_height = outH;
 
-        if (avformat_open_input(&fmt_ctx, path.c_str(), nullptr, nullptr) < 0) {
+        AVDictionary* opts = nullptr;
+        if (path.rfind("rtsp://", 0) == 0 || path.rfind("http://", 0) == 0) {
+            av_dict_set(&opts, "rtsp_transport", "tcp", 0);
+            av_dict_set(&opts, "stimeout", "3000000", 0); // 3 sec timeout
+            av_dict_set(&opts, "max_delay", "500000", 0); // 500ms max delay
+            av_dict_set(&opts, "fflags", "nobuffer", 0);
+        }
+
+        if (avformat_open_input(&fmt_ctx, path.c_str(), nullptr, &opts) < 0) {
+            if (opts) av_dict_free(&opts);
             std::cerr << "[VideoDecoder] Failed to open: " << path << std::endl;
             return false;
         }
+        if (opts) av_dict_free(&opts);
 
         if (avformat_find_stream_info(fmt_ctx, nullptr) < 0) {
             std::cerr << "[VideoDecoder] Failed to find stream info: " << path << std::endl;
