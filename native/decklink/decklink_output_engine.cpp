@@ -115,12 +115,12 @@ struct VideoDecoder {
             return false;
         }
 
-        // Cap decoder threads to 4 to preserve CPU cores for WebKit GUI & macOS WindowServer
-        codec_ctx->thread_count = 4;
-        if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
+        // Enable multithreaded slice/frame decoding for 60fps throughput
+        codec_ctx->thread_count = 0; // auto detect all CPU cores
+        if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
+            codec_ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+        } else if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
             codec_ctx->thread_type = FF_THREAD_SLICE;
-        } else if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
-            codec_ctx->thread_type = FF_THREAD_FRAME;
         }
 
         if (avcodec_open2(codec_ctx, codec, nullptr) < 0) {
@@ -741,9 +741,9 @@ class FrameThreadPool {
 public:
     explicit FrameThreadPool(size_t numThreads = 0) {
         if (numThreads == 0) {
-            // 4 threads is the sweet spot for 1080p SIMD color grading (<0.3ms per frame)
-            // leaving remaining CPU cores completely free for WebKit GUI & WindowServer
-            numThreads = 4;
+            numThreads = std::thread::hardware_concurrency();
+            if (numThreads < 4) numThreads = 4;
+            if (numThreads > 16) numThreads = 16;
         }
         num_threads_ = numThreads;
         stop_ = false;
@@ -752,9 +752,6 @@ public:
 
         for (size_t i = 0; i < num_threads_; ++i) {
             workers_.emplace_back([this, i]() {
-#ifdef __APPLE__
-                pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
-#endif
                 uint64_t my_gen = 0;
                 while (true) {
                     {
@@ -1767,9 +1764,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
     // Dedicated Thread for Direct C++ Video Playback (Paced at Real-Time Framerate with 0ms Stall)
     std::thread videoPlaybackThread([&]() {
-#ifdef __APPLE__
-        pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
-#endif
         using clock = std::chrono::steady_clock;
         clock::time_point playStartTime = clock::now();
         double playStartPts = 0.0;
