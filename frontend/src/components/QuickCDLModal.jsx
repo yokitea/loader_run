@@ -237,11 +237,9 @@ function parseCubeFile(text, filePath = '') {
   }
 
   if (is1D && size > 1 && rawData.length >= size * 3) {
-    // Expand 1D LUT (e.g. 1024 points) into a standard 33x33x33 3D LUT for WebGL interpolation
+    // Expand 1D LUT (e.g. 1024 points) into a standard 33x33x33 3D LUT for WebGL2 native 3D texture
     const lut3DSize = 33;
-    const width = lut3DSize * lut3DSize;
-    const height = lut3DSize;
-    const textureData = new Uint8Array(width * height * 4);
+    const raw3DData = new Uint8Array(lut3DSize * lut3DSize * lut3DSize * 4);
     
     const sample1D = (val, ch) => {
       const pos = Math.max(0, Math.min(size - 1, val * (size - 1)));
@@ -256,38 +254,31 @@ function parseCubeFile(text, filePath = '') {
     for (let b = 0; b < lut3DSize; b++) {
       for (let g = 0; g < lut3DSize; g++) {
         for (let r = 0; r < lut3DSize; r++) {
-          const x = b * lut3DSize + r;
-          const y = g;
-          const outIdx = (y * width + x) * 4;
-          
+          const outIdx = ((b * lut3DSize + g) * lut3DSize + r) * 4;
           const inR = r / (lut3DSize - 1);
           const inG = g / (lut3DSize - 1);
           const inB = b / (lut3DSize - 1);
           
-          textureData[outIdx + 0] = Math.max(0, Math.min(255, Math.round(sample1D(inR, 0) * 255)));
-          textureData[outIdx + 1] = Math.max(0, Math.min(255, Math.round(sample1D(inG, 1) * 255)));
-          textureData[outIdx + 2] = Math.max(0, Math.min(255, Math.round(sample1D(inB, 2) * 255)));
-          textureData[outIdx + 3] = 255;
+          raw3DData[outIdx + 0] = Math.max(0, Math.min(255, Math.round(sample1D(inR, 0) * 255)));
+          raw3DData[outIdx + 1] = Math.max(0, Math.min(255, Math.round(sample1D(inG, 1) * 255)));
+          raw3DData[outIdx + 2] = Math.max(0, Math.min(255, Math.round(sample1D(inB, 2) * 255)));
+          raw3DData[outIdx + 3] = 255;
         }
       }
     }
-    return { size: lut3DSize, width, height, textureData };
+    return { size: lut3DSize, raw3DData };
   }
 
   if (!size || size < 2 || rawData.length < size * size * size * 3) {
     throw new Error('Format file .cube tidak valid (membutuhkan LUT_3D_SIZE dan data point RGB).');
   }
 
-  const width = size * size;
-  const height = size;
-  const textureData = new Uint8Array(width * height * 4);
+  const raw3DData = new Uint8Array(size * size * size * 4);
 
   for (let b = 0; b < size; b++) {
     for (let g = 0; g < size; g++) {
       for (let r = 0; r < size; r++) {
-        const x = b * size + r;
-        const y = g;
-        const outIdx = (y * width + x) * 4;
+        const outIdx = ((b * size + g) * size + r) * 4;
 
         // In standard .cube (Adobe/Iridas): B is outer, G middle, R inner
         // In DaVinci Resolve .dat: R is outer, G middle, B inner
@@ -299,36 +290,38 @@ function parseCubeFile(text, filePath = '') {
         const pg = Math.max(0, Math.min(255, Math.round(rawData[rawPtIdx + 1] * 255)));
         const pb = Math.max(0, Math.min(255, Math.round(rawData[rawPtIdx + 2] * 255)));
 
-        textureData[outIdx + 0] = pr;
-        textureData[outIdx + 1] = pg;
-        textureData[outIdx + 2] = pb;
-        textureData[outIdx + 3] = 255;
+        raw3DData[outIdx + 0] = pr;
+        raw3DData[outIdx + 1] = pg;
+        raw3DData[outIdx + 2] = pb;
+        raw3DData[outIdx + 3] = 255;
       }
     }
   }
 
-  return { size, width, height, textureData };
+  return { size, raw3DData };
 }
 
-// ─── WebGL Shaders for 60fps Real-Time ASC CDL, 3D LUT Interpolation, Assists & Scopes ───
-const VS_SOURCE = `
-attribute vec2 a_position;
-attribute vec2 a_texCoord;
-varying vec2 v_texCoord;
+// ─── WebGL2 Shaders for 60fps Real-Time ASC CDL, Hardware 3D LUT, Assists & Scopes ───
+const VS_SOURCE = `#version 300 es
+in vec2 a_position;
+in vec2 a_texCoord;
+out vec2 v_texCoord;
 void main() {
     gl_Position = vec4(a_position, 0.0, 1.0);
     v_texCoord = a_texCoord;
 }
 `;
 
-const FS_SOURCE = `
+const FS_SOURCE = `#version 300 es
 precision highp float;
-varying vec2 v_texCoord;
+precision highp sampler3D;
+in vec2 v_texCoord;
+out vec4 fragColor;
+
 uniform sampler2D u_image;
 
-// 3D LUT Texture Layer
-uniform sampler2D u_lutTexture;
-uniform float u_lutSize;
+// Native WebGL2 Hardware 3D LUT Texture Layer (0ms Trilinear GPU Silicon Sampling)
+uniform sampler3D u_lut3D;
 uniform int u_lutEnabled;
 uniform float u_lutMix;
 
@@ -352,12 +345,11 @@ uniform vec3 u_power;         // Gamma
 uniform float u_saturation;   // Global Saturation
 
 // Monitor Assists
-// 0: Look, 1: LOG, 2: False Color, 3: Zebra, 4: Blue Only, 5: Monochrome
 uniform int u_viewMode;
 uniform int u_logFormat;
 uniform int u_bypass;
-uniform float u_zebraMin;     // e.g. 0.95 (Highlights) or 0.68 (Skin)
-uniform float u_zebraMax;     // e.g. 1.05 (Highlights) or 0.76 (Skin)
+uniform float u_zebraMin;
+uniform float u_zebraMax;
 
 float decodeLog(float v, int fmt) {
     v = clamp(v, 0.0, 1.0);
@@ -388,11 +380,11 @@ float decodeLog(float v, int fmt) {
         if (v < 0.09286) return max(0.0, -(pow(10.0, (0.09286 - v) / 0.24136)) * 0.135529 + 0.135529);
         return max(0.0, (pow(10.0, (v - 0.24136)) * 0.135529 - 0.135529));
     }
-    if (fmt == 7) { // DJI D-Log (Ronin 4D, Inspire 3, Mavic 3 Pro)
+    if (fmt == 7) { // DJI D-Log
         if (v <= 0.14) return max(0.0, (v - 0.0929) / 6.025);
         return max(0.0, (pow(10.0, (v - 0.398) / 0.261) - 0.0054) / 0.9946);
     }
-    if (fmt == 8) { // DJI D-Log M (Pocket 3, Action 4/5, Air 3)
+    if (fmt == 8) { // DJI D-Log M
         if (v < 0.08) return max(0.0, v / 1.5);
         return max(0.0, pow(max(0.0, (v - 0.06) / 0.94), 2.4));
     }
@@ -408,42 +400,24 @@ float decodeLog(float v, int fmt) {
 }
 
 vec3 getFalseColor(float ev) {
-    if (ev >= 5.0) return vec3(1.0, 1.0, 1.0);       // Clip White (+5 EV and above)
-    if (ev >= 3.0) return vec3(0.902, 0.0, 0.0);       // Over Danger (+3 to +5 EV)
-    if (ev >= 1.5) return vec3(1.0, 0.647, 0.0);       // Skin Highlight (+1.5 to +3 EV)
-    if (ev >= 0.5) return vec3(0.950, 0.550, 0.650);   // Skin Pink (+0.5 to +1.5 EV)
-    if (ev >= -0.5) return vec3(0.200, 0.800, 0.200);  // 18% Middle Gray Green (-0.5 to +0.5 EV)
-    if (ev >= -1.5) return vec3(0.200, 0.700, 0.900);  // Lower Mid Light Cyan (-1.5 to -0.5 EV)
-    if (ev >= -3.0) return vec3(0.100, 0.300, 0.800);  // Shadow Blue / Aspal (-3.0 to -1.5 EV)
-    if (ev >= -5.0) return vec3(0.400, 0.100, 0.500);  // Deep Shadow Purple (-5.0 to -3.0 EV)
-    return vec3(0.0, 0.0, 0.0);                        // Clip Black (below -5.0 EV)
-}
-
-vec3 sample3DLUT(sampler2D lut, vec3 color, float size) {
-    color = clamp(color, 0.0, 1.0);
-    float blue = color.b * (size - 1.0);
-    
-    float slice0 = floor(blue);
-    float slice1 = min(size - 1.0, slice0 + 1.0);
-    float f = fract(blue);
-    
-    float u0 = (slice0 * size + color.r * (size - 1.0) + 0.5) / (size * size);
-    float u1 = (slice1 * size + color.r * (size - 1.0) + 0.5) / (size * size);
-    float v = (color.g * (size - 1.0) + 0.5) / size;
-    
-    vec3 col0 = texture2D(lut, vec2(u0, v)).rgb;
-    vec3 col1 = texture2D(lut, vec2(u1, v)).rgb;
-    
-    return mix(col0, col1, f);
+    if (ev >= 5.0) return vec3(1.0, 1.0, 1.0);
+    if (ev >= 3.0) return vec3(0.902, 0.0, 0.0);
+    if (ev >= 1.5) return vec3(1.0, 0.647, 0.0);
+    if (ev >= 0.5) return vec3(0.950, 0.550, 0.650);
+    if (ev >= -0.5) return vec3(0.200, 0.800, 0.200);
+    if (ev >= -1.5) return vec3(0.200, 0.700, 0.900);
+    if (ev >= -3.0) return vec3(0.100, 0.300, 0.800);
+    if (ev >= -5.0) return vec3(0.400, 0.100, 0.500);
+    return vec3(0.0, 0.0, 0.0);
 }
 
 void main() {
     vec2 flipped_uv = vec2(v_texCoord.x, 1.0 - v_texCoord.y);
-    vec4 color = texture2D(u_image, flipped_uv);
+    vec4 color = texture(u_image, flipped_uv);
     vec3 cdl = color.rgb;
 
     if (u_bypass == 0 && u_viewMode != 1) {
-        // 1. White Balance: Temperature & Tint
+        // 1. White Balance
         if (u_temperature != 0.0 || u_tint != 0.0) {
             cdl.r *= (1.0 + u_temperature * 0.4 + u_tint * 0.2);
             cdl.g *= (1.0 - u_tint * 0.4);
@@ -451,7 +425,7 @@ void main() {
             cdl = clamp(cdl, 0.0, 1.0);
         }
 
-        // 2. Exposure (Stops multiplier)
+        // 2. Exposure
         if (u_exposure != 0.0) {
             cdl *= pow(2.0, u_exposure);
         }
@@ -472,7 +446,7 @@ void main() {
         if (u_power.b != 1.0 && cdl.b > 0.0) cdl.b = pow(cdl.b, u_power.b);
         cdl = clamp(cdl, 0.0, 1.0);
 
-        // 6. Highlights Rolloff & Shadows Lift / Recovery
+        // 6. Highlights & Shadows
         float avgLuma = (cdl.r + cdl.g + cdl.b) * 0.33333333;
         if (u_shadows != 0.0) {
             float sToe = clamp(1.0 - avgLuma * 1.6, 0.0, 1.0);
@@ -487,28 +461,27 @@ void main() {
             cdl = clamp(cdl, 0.0, 1.0);
         }
 
-        // 7. Saturation (Rec.709 luma weighted)
+        // 7. Saturation
         if (u_saturation != 1.0) {
-            float luma = 0.2126 * cdl.r + 0.7152 * cdl.g + 0.0722 * cdl.b;
-            cdl = clamp(luma + u_saturation * (cdl - luma), 0.0, 1.0);
+            float lumaVal = 0.2126 * cdl.r + 0.7152 * cdl.g + 0.0722 * cdl.b;
+            cdl = clamp(lumaVal + u_saturation * (cdl - lumaVal), 0.0, 1.0);
         }
 
         // 7.5 RGB & Master Color Curves Layer
         if (u_curveEnabled == 1 && u_viewMode != 1 && u_viewMode != 2) {
             vec3 curved;
-            curved.r = texture2D(u_curveTexture, vec2(cdl.r, 0.5)).r;
-            curved.g = texture2D(u_curveTexture, vec2(cdl.g, 0.5)).g;
-            curved.b = texture2D(u_curveTexture, vec2(cdl.b, 0.5)).b;
-            // Apply Master Luma curve (alpha channel)
-            curved.r = texture2D(u_curveTexture, vec2(curved.r, 0.5)).a;
-            curved.g = texture2D(u_curveTexture, vec2(curved.g, 0.5)).a;
-            curved.b = texture2D(u_curveTexture, vec2(curved.b, 0.5)).a;
+            curved.r = texture(u_curveTexture, vec2(cdl.r, 0.5)).r;
+            curved.g = texture(u_curveTexture, vec2(cdl.g, 0.5)).g;
+            curved.b = texture(u_curveTexture, vec2(cdl.b, 0.5)).b;
+            curved.r = texture(u_curveTexture, vec2(curved.r, 0.5)).a;
+            curved.g = texture(u_curveTexture, vec2(curved.g, 0.5)).a;
+            curved.b = texture(u_curveTexture, vec2(curved.b, 0.5)).a;
             cdl = clamp(curved, 0.0, 1.0);
         }
 
-        // 8. Custom 3D LUT (.cube) Interpolation Layer (Only in Look / Zebra / Blue / Mono, NOT in False Color or LOG)
-        if (u_lutEnabled == 1 && u_lutSize > 1.0 && u_viewMode != 1 && u_viewMode != 2) {
-            vec3 lutCol = sample3DLUT(u_lutTexture, cdl, u_lutSize);
+        // 8. Native Hardware 3D LUT (Zero-cost Hardware Trilinear Sampling in Silicon)
+        if (u_lutEnabled == 1 && u_viewMode != 1 && u_viewMode != 2) {
+            vec3 lutCol = texture(u_lut3D, cdl).rgb;
             cdl = mix(cdl, lutCol, u_lutMix);
             cdl = clamp(cdl, 0.0, 1.0);
         }
@@ -517,32 +490,23 @@ void main() {
     float luma = 0.2126 * cdl.r + 0.7152 * cdl.g + 0.0722 * cdl.b;
 
     if (u_viewMode == 2) {
-        // ⚡ Stop-Based False Color View
         float lin = decodeLog(luma, u_logFormat);
         float ev = (lin <= 0.00001) ? -12.0 : (log2(lin / 0.18));
         vec3 fc = getFalseColor(ev);
-        gl_FragColor = vec4(fc, 1.0);
+        fragColor = vec4(fc, 1.0);
     } else if (u_viewMode == 3) {
-        // 🦓 Zebra Stripes Overlay (45-degree diagonal pattern, strictly on active image content)
         if (luma >= u_zebraMin && luma <= u_zebraMax && luma > 0.02) {
             float stripe = sin((gl_FragCoord.x + gl_FragCoord.y) * 0.45);
-            if (stripe > 0.0) {
-                gl_FragColor = vec4(1.0, 1.0, 1.0, 1.0);
-            } else {
-                gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
-            }
+            fragColor = (stripe > 0.0) ? vec4(1.0, 1.0, 1.0, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
         } else {
-            gl_FragColor = vec4(cdl * 0.85, 1.0);
+            fragColor = vec4(cdl * 0.85, 1.0);
         }
     } else if (u_viewMode == 4) {
-        // 💙 Blue Only Monitor Mode
-        gl_FragColor = vec4(cdl.b, cdl.b, cdl.b, 1.0);
+        fragColor = vec4(cdl.b, cdl.b, cdl.b, 1.0);
     } else if (u_viewMode == 5) {
-        // ⬛ Monochrome / Grayscale Luma Mode
-        gl_FragColor = vec4(luma, luma, luma, 1.0);
+        fragColor = vec4(luma, luma, luma, 1.0);
     } else {
-        // Standard Graded / Log RGB Output
-        gl_FragColor = vec4(cdl, 1.0);
+        fragColor = vec4(cdl, 1.0);
     }
 }
 `;
@@ -2840,7 +2804,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     return destDir ? `${destDir}/${p}`.replace(/\\/g, '/') : p;
   }, [destDir]);
 
-  // ─── Upload 3D LUT Texture Buffer into WebGL Pipeline ───
+  // ─── Upload Native 3D LUT Texture Buffer into WebGL2 Pipeline (Hardware Trilinear) ───
   const uploadLutTexture = useCallback((gl, lutData) => {
     if (!gl || !lutData) return;
     try {
@@ -2848,22 +2812,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         glLutTextureRef.current = gl.createTexture();
       }
       gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, glLutTextureRef.current);
+      gl.bindTexture(gl.TEXTURE_3D, glLutTextureRef.current);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texImage2D(
-        gl.TEXTURE_2D,
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage3D(
+        gl.TEXTURE_3D,
         0,
         gl.RGBA,
-        lutData.width,
-        lutData.height,
+        lutData.size,
+        lutData.size,
+        lutData.size,
         0,
         gl.RGBA,
         gl.UNSIGNED_BYTE,
-        lutData.textureData
+        lutData.raw3DData
       );
       gl.activeTexture(gl.TEXTURE0);
     } catch (e) {
@@ -3738,15 +3704,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([10, 12, 16, 255]));
     glTextureRef.current = texture;
 
-    // Texture Unit 1: 3D LUT Atlas Texture
+    // Texture Unit 1: Native Hardware 3D LUT Texture (3D Trilinear Filtered)
     const lutTexture = gl.createTexture();
     gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, lutTexture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0,0,0,255]));
+    gl.bindTexture(gl.TEXTURE_3D, lutTexture);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0,0,0,255]));
     glLutTextureRef.current = lutTexture;
 
     // Texture Unit 2: 1D 256x1 RGBA Curves Texture
@@ -3764,8 +3731,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // Cache all uniform locations once on compile (eliminates 1500 driver string lookups/sec at 60fps)
     uniformLocsRef.current = {
       image: gl.getUniformLocation(program, 'u_image'),
-      lutTexture: gl.getUniformLocation(program, 'u_lutTexture'),
-      lutSize: gl.getUniformLocation(program, 'u_lutSize'),
+      lut3D: gl.getUniformLocation(program, 'u_lut3D'),
       lutEnabled: gl.getUniformLocation(program, 'u_lutEnabled'),
       lutMix: gl.getUniformLocation(program, 'u_lutMix'),
       curveTexture: gl.getUniformLocation(program, 'u_curveTexture'),
@@ -3980,9 +3946,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const locs = uniformLocsRef.current;
     if (locs) {
       gl.uniform1i(locs.image, 0);
-      gl.uniform1i(locs.lutTexture, 1);
-      gl.uniform1f(locs.lutSize, customLutSize);
-      gl.uniform1i(locs.lutEnabled, (customLutEnabled && customLutSize > 1) ? 1 : 0);
+      gl.uniform1i(locs.lut3D, 1);
+      gl.uniform1i(locs.lutEnabled, customLutEnabled ? 1 : 0);
       gl.uniform1f(locs.lutMix, customLutMix);
 
       // Curves Texture & Uniform
