@@ -661,8 +661,14 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       if (isDisposed) return;
       const now = performance.now();
 
-      // Continuous real-time scope updates throttled to ~22fps (45ms) for super-smooth, light execution
-      if (now - lastDrawTime >= 45) {
+      const isActivelyPlaying = Boolean(
+        isPlaying ||
+        isLiveMode ||
+        (videoElement && !videoElement.paused && !videoElement.ended)
+      );
+      // Throttle scopes to ~15fps (66ms) during playback to reserve 100% GPU for 60fps video, 30fps (33ms) when paused
+      const interval = isActivelyPlaying ? 66 : 33;
+      if (now - lastDrawTime >= interval) {
         lastDrawTime = now;
         draw();
       }
@@ -2855,7 +2861,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, []);
 
-  // ─── Dimension-Aware Direct WebGL Texture Uploader ───
+  // ─── Dimension-Aware Direct WebGL Texture Uploader (Zero-Allocation texSubImage2D) ───
+  const texAllocatedRef = useRef({ w: 0, h: 0 });
   const uploadSourceTexture = useCallback((gl, source) => {
     if (!gl || !source || !glTextureRef.current) return;
     try {
@@ -2865,7 +2872,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+
+      if (texAllocatedRef.current.w !== w || texAllocatedRef.current.h !== h) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        texAllocatedRef.current = { w, h };
+      } else {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      }
     } catch (err) {
       console.warn('uploadSourceTexture error:', err);
     }
