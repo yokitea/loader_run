@@ -1939,6 +1939,14 @@ def stream_ip_camera_mjpeg(rtsp_url: Optional[str] = None):
         finally:
             proc.kill()
 
-    return StreamingResponse(_gen_mjpeg(), media_type="multipart/x-mixed-replace; boundary=ffmpeg")
+    return StreamingResponse(
+        _gen_mjpeg(),
+        media_type="multipart/x-mixed-replace; boundary=ffmpeg",
+        headers={
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, OPTIONS",
+            "Cache-Control": "no-cache, no-store, must-revalidate"
+        }
+    )
 
 

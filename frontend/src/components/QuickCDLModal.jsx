@@ -681,6 +681,10 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       }
       if (!source) return;
 
+      if (source && source.tagName === 'IMG' && (!source.complete || source.naturalWidth === 0)) {
+        return;
+      }
+
       const isActivelyPlaying = Boolean(
         isPlaying ||
         isLiveMode ||
