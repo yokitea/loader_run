@@ -2591,8 +2591,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [deckLinkDevices, setDeckLinkDevices] = useState([]);
   const [deckLinkActive, setDeckLinkActive] = useState(false);
   const deckLinkWsRef = useRef(null);
-  const deckLinkFeedWsRef = useRef(null);
-  const isMasterFeedActiveRef = useRef(false);
   const deckLinkInFlightRef = useRef(0);
   const [selectedDeckLinkIndex, setSelectedDeckLinkIndex] = useState(0);
   const [selectedDeckLinkMode, setSelectedDeckLinkMode] = useState('1080p25');
@@ -2671,7 +2669,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     let ws = null;
-    let feedWs = null;
     let isDisposed = false;
     const connectDeckLinkWs = () => {
       if (isDisposed || !deckLinkActive) return;
@@ -2679,7 +2676,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsHost = window.location.hostname || 'localhost';
         const wsPort = window.location.port ? `:${window.location.port}` : (window.location.protocol === 'http:' ? ':8000' : '');
-        
         ws = new WebSocket(`${wsProto}//${wsHost}${wsPort}/api/decklink/ws`);
         ws.binaryType = 'arraybuffer';
         deckLinkWsRef.current = ws;
@@ -2702,40 +2698,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         ws.onerror = () => {
           try { ws.close(); } catch (e) {}
         };
-
-        // Master C++ Engine Live Feed Receiver (Zero-Latency Frame Synced Stream)
-        feedWs = new WebSocket(`${wsProto}//${wsHost}${wsPort}/api/decklink/live_feed`);
-        feedWs.binaryType = 'arraybuffer';
-        deckLinkFeedWsRef.current = feedWs;
-        feedWs.onmessage = (msg) => {
-          if (msg.data instanceof ArrayBuffer) {
-            const buf = msg.data;
-            if (buf.byteLength >= 16 + 960 * 540 * 4) {
-              const view = new DataView(buf);
-              const w = view.getUint32(4, true);
-              const h = view.getUint32(8, true);
-              const ptsMs = view.getUint32(12, true);
-              const pixelData = new Uint8Array(buf, 16, w * h * 4);
-
-              isMasterFeedActiveRef.current = true;
-              const gl = glContextRef.current;
-              if (gl && glTextureRef.current) {
-                gl.activeTexture(gl.TEXTURE0);
-                gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixelData);
-                if (renderWebGLRef.current) renderWebGLRef.current(true);
-              }
-              const ptsSec = ptsMs / 1000.0;
-              if (ptsSec >= 0 && typeof setVideoTimeRef !== 'undefined') {
-                setCurrentTime(ptsSec);
-              }
-            }
-          }
-        };
-        feedWs.onclose = () => {
-          deckLinkFeedWsRef.current = null;
-          isMasterFeedActiveRef.current = false;
-        };
       } catch (e) {
         if (!isDisposed && deckLinkActive) {
           setTimeout(connectDeckLinkWs, 1000);
@@ -2750,11 +2712,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         try { deckLinkWsRef.current.close(); } catch (e) {}
         deckLinkWsRef.current = null;
       }
-      if (deckLinkFeedWsRef.current) {
-        try { deckLinkFeedWsRef.current.close(); } catch (e) {}
-        deckLinkFeedWsRef.current = null;
-      }
-      isMasterFeedActiveRef.current = false;
     };
   }, [deckLinkActive]);
 
@@ -4020,7 +3977,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       gl.uniform1i(locs.viewMode, modeCode);
       gl.uniform1i(locs.logFormat, LOG_FORMAT_INDEX[logFormat] ?? 3);
-      gl.uniform1i(locs.bypass, (bypass || (isMasterFeedActiveRef.current && deckLinkActive)) ? 1 : 0);
+      gl.uniform1i(locs.bypass, bypass ? 1 : 0);
 
       let zMin = 0.95, zMax = 1.05;
       if (zebraMode === 'skin') {

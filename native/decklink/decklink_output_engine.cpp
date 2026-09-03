@@ -36,10 +36,8 @@
 #include <atomic>
 #include <condition_variable>
 #include <chrono>
-#include <sys/socket.h>
 #include <sys/un.h>
 #include <netinet/in.h>
-#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -55,134 +53,6 @@ extern "C" {
 #include "DeckLinkAPI.h"
 #include "DeckLinkAPIVideoOutput_v14_2_1.h"
 #include "DeckLinkAPIVideoInput_v14_2_1.h"
-
-// ─── Fast Downsampler & Format Converter (0.05ms on CPU) ────────────────────
-inline void FastDownsample2x(const uint8_t* src, uint8_t* dst, int srcW, int srcH) {
-    int dstW = srcW / 2;
-    int dstH = srcH / 2;
-    for (int y = 0; y < dstH; ++y) {
-        const uint32_t* srcRow = (const uint32_t*)(src + (y * 2) * srcW * 4);
-        uint32_t* dstRow = (uint32_t*)(dst + y * dstW * 4);
-        for (int x = 0; x < dstW; ++x) {
-            uint32_t bgra = srcRow[x * 2];
-            uint32_t b = (bgra & 0x000000FF);
-            uint32_t g = (bgra & 0x0000FF00);
-            uint32_t r = (bgra & 0x00FF0000) >> 16;
-            uint32_t a = (bgra & 0xFF000000);
-            dstRow[x] = (b << 16) | g | r | a;
-        }
-    }
-}
-
-// ─── GUI Frame Broadcaster (The Master C++ Frame Engine) ────────────────────
-struct GuiFrameBroadcaster {
-    int serverSock = -1;
-    std::mutex clientMutex;
-    std::vector<int> clientSockets;
-    std::atomic<bool> running{false};
-    std::thread acceptThread;
-    int port = 9097;
-
-    void start(int listenPort = 9097) {
-        port = listenPort;
-        serverSock = socket(AF_INET, SOCK_STREAM, 0);
-        if (serverSock < 0) return;
-
-        int opt = 1;
-        setsockopt(serverSock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-
-        sockaddr_in addr;
-        std::memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1");
-        addr.sin_port = htons(port);
-
-        if (bind(serverSock, (sockaddr*)&addr, sizeof(addr)) < 0) {
-            std::cerr << "[GuiBroadcaster] Warning: Failed to bind port " << port << std::endl;
-            close(serverSock);
-            serverSock = -1;
-            return;
-        }
-
-        if (listen(serverSock, 4) < 0) {
-            close(serverSock);
-            serverSock = -1;
-            return;
-        }
-
-        running.store(true, std::memory_order_release);
-        acceptThread = std::thread([this]() {
-            while (running.load(std::memory_order_relaxed)) {
-                sockaddr_in clientAddr;
-                socklen_t clientLen = sizeof(clientAddr);
-                int clientFd = accept(serverSock, (sockaddr*)&clientAddr, &clientLen);
-                if (clientFd >= 0) {
-                    int sendBuf = 8 * 1024 * 1024;
-                    setsockopt(clientFd, SOL_SOCKET, SO_SNDBUF, &sendBuf, sizeof(sendBuf));
-                    int flag = 1;
-                    setsockopt(clientFd, IPPROTO_TCP, TCP_NODELAY, (char*)&flag, sizeof(int));
-
-                    std::lock_guard<std::mutex> lk(clientMutex);
-                    clientSockets.push_back(clientFd);
-                    std::cerr << "[GuiBroadcaster] Master GUI Stream Client connected on port " << port << std::endl;
-                }
-            }
-        });
-    }
-
-    bool hasClients() {
-        std::lock_guard<std::mutex> lk(clientMutex);
-        return !clientSockets.empty();
-    }
-
-    void broadcastFrame(const uint8_t* rgba960x540, uint32_t width, uint32_t height, double ptsSec) {
-        std::lock_guard<std::mutex> lk(clientMutex);
-        if (clientSockets.empty()) return;
-
-        struct Header {
-            uint32_t magic;
-            uint32_t width;
-            uint32_t height;
-            uint32_t pts_ms;
-        } hdr;
-        hdr.magic = 0x5453464C; // 'LFST'
-        hdr.width = width;
-        hdr.height = height;
-        hdr.pts_ms = (uint32_t)(ptsSec * 1000.0);
-
-        size_t dataLen = (size_t)width * height * 4;
-        std::vector<int> alive;
-
-        for (int fd : clientSockets) {
-            ssize_t hWritten = send(fd, &hdr, sizeof(hdr), MSG_DONTWAIT);
-            if (hWritten == sizeof(hdr)) {
-                ssize_t dWritten = send(fd, rgba960x540, dataLen, MSG_DONTWAIT);
-                if (dWritten == (ssize_t)dataLen) {
-                    alive.push_back(fd);
-                    continue;
-                }
-            }
-            close(fd);
-        }
-        clientSockets = alive;
-    }
-
-    void stop() {
-        running.store(false, std::memory_order_release);
-        if (serverSock >= 0) {
-            close(serverSock);
-            serverSock = -1;
-        }
-        if (acceptThread.joinable()) {
-            acceptThread.detach();
-        }
-        std::lock_guard<std::mutex> lk(clientMutex);
-        for (int fd : clientSockets) {
-            close(fd);
-        }
-        clientSockets.clear();
-    }
-};
 
 // ─── Direct In-Memory Video Decoder (FFmpeg C API) ──────────────────────────
 
@@ -1720,10 +1590,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<bool> flushPipeRequested{false};
     std::atomic<bool> isStreamIngesting{false};
 
-    GuiFrameBroadcaster guiBroadcaster;
-    guiBroadcaster.start(9097);
-    std::vector<uint8_t> guiDownsampleBuf((width / 2) * (height / 2) * 4, 0);
-
     std::thread udpThread([&]() {
         if (udpSock < 0) return;
         char rxBuf[8192];
@@ -1869,10 +1735,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     if (currentlyDisplayed >= 0 && currentlyDisplayed < NUM_BUFFERS) {
                         std::lock_guard<std::mutex> lk(heldRawMutex);
                         RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[currentlyDisplayed], newParams);
-                        if (guiBroadcaster.hasClients()) {
-                            FastDownsample2x(frameDataPtrs[currentlyDisplayed], guiDownsampleBuf.data(), width, height);
-                            guiBroadcaster.broadcastFrame(guiDownsampleBuf.data(), width / 2, height / 2, videoDecoder.current_pts_sec);
-                        }
                     }
                 }
             }
@@ -1937,10 +1799,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                 activeParams = currentParams;
                             }
                             RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
-                            if (guiBroadcaster.hasClients()) {
-                                FastDownsample2x(frameDataPtrs[writeSlot], guiDownsampleBuf.data(), width, height);
-                                guiBroadcaster.broadcastFrame(guiDownsampleBuf.data(), width / 2, height / 2, videoDecoder.current_pts_sec);
-                            }
                             {
                                 std::lock_guard<std::mutex> qlk(queueMutex);
                                 readyQueue.push(writeSlot);
@@ -2041,10 +1899,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
 
                     RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
-                    if (guiBroadcaster.hasClients()) {
-                        FastDownsample2x(frameDataPtrs[writeSlot], guiDownsampleBuf.data(), width, height);
-                        guiBroadcaster.broadcastFrame(guiDownsampleBuf.data(), width / 2, height / 2, framePts);
-                    }
 
                     {
                         std::lock_guard<std::mutex> lock(queueMutex);
