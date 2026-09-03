@@ -167,8 +167,19 @@ struct VideoDecoder {
         return true;
     }
 
+    bool has_cached_frame = false;
+
     bool decodeNextFrame(uint8_t* dst_bgra) {
         if (!fmt_ctx || !codec_ctx || !raw_frame || !packet || !sws_ctx || !dst_bgra) return false;
+
+        if (has_cached_frame) {
+            has_cached_frame = false;
+            uint8_t* dst_data[4] = { dst_bgra, nullptr, nullptr, nullptr };
+            int dst_linesize[4] = { target_width * 4, 0, 0, 0 };
+            sws_scale(sws_ctx, raw_frame->data, raw_frame->linesize, 0,
+                      codec_ctx->height, dst_data, dst_linesize);
+            return true;
+        }
 
         while (true) {
             // Check if decoder already has frames ready to output
@@ -237,8 +248,9 @@ struct VideoDecoder {
     void seek(double seconds) {
         if (!fmt_ctx || video_stream_index < 0) return;
         int64_t target_ts = 0;
+        double tb = (stream) ? av_q2d(stream->time_base) : (1.0 / AV_TIME_BASE);
         if (stream) {
-            target_ts = (int64_t)(seconds / av_q2d(stream->time_base));
+            target_ts = (int64_t)(seconds / tb);
         } else {
             target_ts = (int64_t)(seconds * AV_TIME_BASE);
         }
@@ -247,7 +259,43 @@ struct VideoDecoder {
         if (codec_ctx) {
             avcodec_flush_buffers(codec_ctx);
         }
+
         current_pts_sec = seconds;
+        has_cached_frame = false;
+
+        // Frame-accurate GOP preroll: decode forward until reaching exact target PTS
+        double fps = getFramerate();
+        double frame_dur = (fps > 1.0) ? (1.0 / fps) : 0.04;
+        double target_threshold = std::max(0.0, seconds - (frame_dur * 0.5));
+
+        while (true) {
+            int ret = avcodec_receive_frame(codec_ctx, raw_frame);
+            if (ret == 0) {
+                double pts = 0.0;
+                if (raw_frame->best_effort_timestamp != AV_NOPTS_VALUE && stream) {
+                    pts = (double)raw_frame->best_effort_timestamp * tb;
+                } else {
+                    pts = current_pts_sec;
+                }
+                if (pts >= target_threshold) {
+                    current_pts_sec = pts;
+                    has_cached_frame = true;
+                    break;
+                }
+            } else if (ret == AVERROR(EAGAIN)) {
+                int r = av_read_frame(fmt_ctx, packet);
+                if (r >= 0) {
+                    if (packet->stream_index == video_stream_index) {
+                        avcodec_send_packet(codec_ctx, packet);
+                    }
+                    av_packet_unref(packet);
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
     }
 
     void close() {
