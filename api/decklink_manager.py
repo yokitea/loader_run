@@ -30,6 +30,7 @@ import asyncio
 import queue
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, Body
+from fastapi.responses import StreamingResponse, Response
 from pydantic import BaseModel
 
 logger = logging.getLogger("decklink")
@@ -1938,6 +1939,6 @@ def stream_ip_camera_mjpeg(rtsp_url: Optional[str] = None):
         finally:
             proc.kill()
 
-    return StreamingResponse(_gen_mjpeg(), media_type="multipart/x-mixed-replace; boundary=--ffmpeg")
+    return StreamingResponse(_gen_mjpeg(), media_type="multipart/x-mixed-replace; boundary=ffmpeg")
 
 
