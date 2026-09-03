@@ -717,8 +717,8 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
         (source && source.tagName === 'VIDEO' && !source.paused && !source.ended)
       );
       
-      // Throttle scopes calculation during active playback to ~30fps (33ms) for responsive, buttery smooth scopes
-      if (!isVideoPlaying || now - lastDrawTime >= 33) {
+      // Throttle scopes calculation during active playback to ~20fps (50ms) so WebGL playback maintains pure 60fps
+      if (!isVideoPlaying || now - lastDrawTime >= 50) {
         lastDrawTime = now;
         draw();
       }
@@ -729,19 +729,21 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
 
     const draw = () => {
       let source = renderSource;
-      if (source && source.tagName === 'VIDEO' && (source.readyState < 2 || source.videoWidth === 0)) {
+      const isActivelyPlaying = Boolean(
+        isPlaying ||
+        isLiveMode ||
+        (videoElement && !videoElement.paused && !videoElement.ended) ||
+        (source && source.tagName === 'VIDEO' && !source.paused && !source.ended)
+      );
+
+      // During active playback, sample directly from videoElement to avoid stalling the main WebGL canvas command buffer
+      if (isActivelyPlaying && videoElement && videoElement.readyState >= 2 && videoElement.videoWidth > 0) {
+        source = videoElement;
+      } else if (source && source.tagName === 'VIDEO' && (source.readyState < 2 || source.videoWidth === 0)) {
         source = fallbackSource;
       }
       if (!source) source = fallbackSource;
       if (!source) return;
-
-    let sampleCanvas = sampleCanvasRef.current;
-    const isActivelyPlaying = Boolean(
-      isPlaying ||
-      isLiveMode ||
-      (videoElement && !videoElement.paused && !videoElement.ended) ||
-      (source && source.tagName === 'VIDEO' && !source.paused && !source.ended)
-    );
     const isPlayingVideo = isActivelyPlaying;
     // Half-Resolution during active Playback (80x45), Full-Resolution during Still / Pause / Scrubbing (240x135)
     const sW = isActivelyPlaying ? 80 : 240;
@@ -4244,10 +4246,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     let animId = null;
     let rvfcId = null;
     let lastRenderedTime = -1;
+    let lastRenderedFrameNum = -1;
     let lastTimecodeUpdate = 0;
-    let lastFrameCallbackTime = 0;
+    let lastScrubberUpdate = 0;
     const targetFps = clipFps || 25;
-    const frameInterval = 1000 / targetFps;
 
     const updateFrame = (now, metadata) => {
       if (!active) return;
@@ -4263,15 +4265,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const currentPerf = (typeof now === 'number' && now > 0) ? now : performance.now();
 
       if (isVideoReady && gl && glTextureRef.current) {
-        // 🔥 KUNCI: Hanya render saat frame baru tersedia
-        const shouldRender = isLiveMode || 
-          Math.abs(video.currentTime - lastRenderedTime) > 0.002 || 
-          !initialVideoFramePaintedRef.current;
+        // 🔥 Ultra-Smooth Hardware Synced Frame Trigger:
+        // Use presentedFrames from video decoder if available (100% locked 1:1 hardware frame rate)
+        const hasMetadataFrames = metadata && typeof metadata.presentedFrames === 'number';
+        const isNewFrame = hasMetadataFrames 
+          ? (metadata.presentedFrames !== lastRenderedFrameNum)
+          : (Math.abs(video.currentTime - lastRenderedTime) > 0.001);
+
+        const shouldRender = isLiveMode || isNewFrame || !initialVideoFramePaintedRef.current;
 
         if (shouldRender) {
           initialVideoFramePaintedRef.current = true;
-          lastRenderedTime = video.currentTime;
-          lastFrameCallbackTime = currentPerf;
+          if (hasMetadataFrames) {
+            lastRenderedFrameNum = metadata.presentedFrames;
+            lastRenderedTime = metadata.mediaTime;
+          } else {
+            lastRenderedTime = video.currentTime;
+          }
 
           try {
             uploadSourceTexture(gl, video, true);
@@ -4283,12 +4293,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             if (!isLiveMode) {
               if (scrubberInputRef.current) {
                 scrubberInputRef.current.value = mediaTime;
-                if (markIn === null && markOut === null && duration > 0) {
-                  const pct = (mediaTime / duration) * 100;
-                  scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
+                if (currentPerf - lastScrubberUpdate > 33) {
+                  lastScrubberUpdate = currentPerf;
+                  if (markIn === null && markOut === null && duration > 0) {
+                    const pct = (mediaTime / duration) * 100;
+                    scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
+                  }
                 }
               }
-              if (timecodeDisplayRef.current && (currentPerf - lastTimecodeUpdate > 50)) {
+              if (timecodeDisplayRef.current && (currentPerf - lastTimecodeUpdate > 40)) {
                 lastTimecodeUpdate = currentPerf;
                 timecodeDisplayRef.current.textContent = formatTimecode(mediaTime, clip?.start_tc, clipFps);
               }
