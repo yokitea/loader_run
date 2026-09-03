@@ -3522,26 +3522,51 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, []);
 
   useEffect(() => {
-    const fileName = (clip.ingested_path || clip.name || '').toLowerCase();
-    const ext = fileName.split('.').pop();
-    const camStr = `${clip.camera_brand || ''} ${clip.camera_model || ''} ${clip.log_profile || ''} ${clip.card || ''} ${clip.name || ''}`.toUpperCase();
+    // 1. First priority: restore saved CDL / Look from clip if available in metadata
+    const savedLook = clip.cdl || {};
+    if (savedLook.slope) setSlope(savedLook.slope);
+    if (savedLook.offset) setOffset(savedLook.offset);
+    if (savedLook.power) setPower(savedLook.power);
+    if (savedLook.saturation !== undefined) setSaturation(savedLook.saturation);
+    if (savedLook.exposure !== undefined) setExposure(savedLook.exposure);
+    if (savedLook.contrast !== undefined) setContrast(savedLook.contrast);
+    if (savedLook.pivot !== undefined) setPivot(savedLook.pivot);
+    if (savedLook.temperature !== undefined) setTemperature(savedLook.temperature);
+    if (savedLook.tint !== undefined) setTint(savedLook.tint);
+    if (savedLook.highlights !== undefined) setHighlights(savedLook.highlights);
+    if (savedLook.shadows !== undefined) setShadows(savedLook.shadows);
+    if (savedLook.notes) setNotes(savedLook.notes);
+    if (savedLook.custom_lut_path) {
+      handleSelectLutPath(savedLook.custom_lut_path);
+    }
+    if (savedLook.custom_lut_mix !== undefined) {
+      setCustomLutMix(savedLook.custom_lut_mix);
+    }
 
-    let detected = '';
-    if (ext === 'r3d' || camStr.includes('RED') || camStr.includes('KOMODO') || camStr.includes('RAPTOR') || camStr.includes('LOG3G10')) detected = 'red_log3g10';
-    else if (ext === 'braw' || camStr.includes('BLACKMAGIC') || camStr.includes('BMD') || camStr.includes('URSA') || camStr.includes('POCKET')) detected = 'bmd_gen5';
-    else if (['ari', 'arx'].includes(ext) || camStr.includes('ALEXA 35') || camStr.includes('LOGC4')) detected = 'arri_logc4';
-    else if (camStr.includes('ALEXA') || camStr.includes('ARRI') || camStr.includes('LOGC3')) detected = 'arri_logc3';
-    else if (camStr.includes('SONY') || camStr.includes('FX3') || camStr.includes('FX6') || camStr.includes('FX9') || camStr.includes('A7S') || camStr.includes('VENICE') || camStr.includes('SLOG') || camStr.includes('S-LOG')) detected = 'sony_slog3';
-    else if (camStr.includes('CANON') || camStr.includes('C300') || camStr.includes('C70') || camStr.includes('C500') || camStr.includes('R5C') || camStr.includes('CLOG') || camStr.includes('C-LOG')) detected = 'canon_clog3';
-    else if (camStr.includes('DJI') || camStr.includes('RONIN') || camStr.includes('INSPIRE') || camStr.includes('MAVIC') || camStr.includes('OSMO') || camStr.includes('DLOG') || camStr.includes('D-LOG')) detected = (camStr.includes('D-LOG M') || camStr.includes('DLOG M') || camStr.includes('DLOGM') || camStr.includes('ACTION') || camStr.includes('POCKET') || camStr.includes('AIR')) ? 'dji_dlog_m' : 'dji_dlog';
-    else if (camStr.includes('PANASONIC') || camStr.includes('LUMIX') || camStr.includes('GH6') || camStr.includes('GH7') || camStr.includes('S5') || camStr.includes('S1H') || camStr.includes('VLOG') || camStr.includes('V-LOG')) detected = 'panasonic_vlog';
-    else if (camStr.includes('FUJI') || camStr.includes('X-T') || camStr.includes('X-H') || camStr.includes('GFX') || camStr.includes('FLOG') || camStr.includes('F-LOG')) detected = 'fuji_flog';
+    // 2. Camera log format auto-detection
+    const fileName = (clip.ingested_path || clip.original_path || clip.name || '').toLowerCase();
+    const ext = fileName.split('.').pop();
+    const camStr = `${clip.camera_brand || ''} ${clip.camera_model || ''} ${clip.camera || ''} ${clip.log_profile || ''} ${clip.card || ''} ${clip.name || ''} ${clip.original_path || ''} ${clip.ingested_path || ''} ${clip.lut1_name || ''} ${clip.lut2_name || ''} ${savedLook.custom_lut_name || ''} ${savedLook.custom_lut_path || ''}`.toUpperCase();
+
+    let detected = savedLook.log_format || '';
+    if (!detected) {
+      if (ext === 'r3d' || camStr.includes('RED') || camStr.includes('KOMODO') || camStr.includes('RAPTOR') || camStr.includes('LOG3G10')) detected = 'red_log3g10';
+      else if (ext === 'braw' || camStr.includes('BLACKMAGIC') || camStr.includes('BMD') || camStr.includes('BRAW') || camStr.includes('URSA') || camStr.includes('BMPCC') || camStr.includes('POCKET') || camStr.includes('FILMLOG') || camStr.includes('BMDFILM')) detected = 'bmd_gen5';
+      else if (['ari', 'arx'].includes(ext) || camStr.includes('ALEXA 35') || camStr.includes('LOGC4')) detected = 'arri_logc4';
+      else if (camStr.includes('ALEXA') || camStr.includes('ARRI') || camStr.includes('LOGC3') || camStr.includes('LOGC')) detected = 'arri_logc3';
+      else if (camStr.includes('SONY') || camStr.includes('FX3') || camStr.includes('FX6') || camStr.includes('FX9') || camStr.includes('A7S') || camStr.includes('VENICE') || camStr.includes('SLOG') || camStr.includes('S-LOG')) detected = 'sony_slog3';
+      else if (camStr.includes('CANON') || camStr.includes('C300') || camStr.includes('C70') || camStr.includes('C500') || camStr.includes('R5C') || camStr.includes('CLOG') || camStr.includes('C-LOG')) detected = 'canon_clog3';
+      else if (camStr.includes('DJI') || camStr.includes('RONIN') || camStr.includes('INSPIRE') || camStr.includes('MAVIC') || camStr.includes('OSMO') || camStr.includes('DLOG') || camStr.includes('D-LOG')) detected = (camStr.includes('D-LOG M') || camStr.includes('DLOG M') || camStr.includes('DLOGM') || camStr.includes('ACTION') || camStr.includes('POCKET') || camStr.includes('AIR')) ? 'dji_dlog_m' : 'dji_dlog';
+      else if (camStr.includes('PANASONIC') || camStr.includes('LUMIX') || camStr.includes('GH6') || camStr.includes('GH7') || camStr.includes('S5') || camStr.includes('S1H') || camStr.includes('VLOG') || camStr.includes('V-LOG')) detected = 'panasonic_vlog';
+      else if (camStr.includes('FUJI') || camStr.includes('X-T') || camStr.includes('X-H') || camStr.includes('GFX') || camStr.includes('FLOG') || camStr.includes('F-LOG')) detected = 'fuji_flog';
+    }
 
     if (detected) {
       setLogFormat(detected);
       setLogFormatDetected(true);
     } else {
-      setLogFormat('sony_slog3');
+      setLogFormat('');
+      setLogFormatDetected(false);
     }
 
     const detectedFps = parseClipFps(clip);
@@ -3549,24 +3574,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setSelectedDeckLinkMode(getBestDeckLinkMode(detectedFps));
     }
 
+    // 3. Restore session looks from destDir (if user has active session grades)
     if (destDir) {
       fetch(`${API}/api/color/looks?dest_dir=${encodeURIComponent(destDir)}`)
         .then(r => r.json())
         .then(d => {
-          const look = d.looks?.[clipId];
+          const look = d.looks?.[clipId] || d.looks?.[clip.name] || d.looks?.[clip.name?.replace(/\.[^/.]+$/, '')];
           if (look) {
-            setSlope(look.slope || [1.0, 1.0, 1.0]);
-            setOffset(look.offset || [0.0, 0.0, 0.0]);
-            setPower(look.power || [1.0, 1.0, 1.0]);
-            setSaturation(look.saturation ?? 1.0);
-            setExposure(look.exposure ?? 0.0);
-            setContrast(look.contrast ?? 1.0);
-            setPivot(look.pivot ?? 0.18);
-            setTemperature(look.temperature ?? 0.0);
-            setTint(look.tint ?? 0.0);
-            setHighlights(look.highlights ?? 0.0);
-            setShadows(look.shadows ?? 0.0);
-            setNotes(look.notes || '');
+            if (look.slope) setSlope(look.slope);
+            if (look.offset) setOffset(look.offset);
+            if (look.power) setPower(look.power);
+            if (look.saturation !== undefined) setSaturation(look.saturation);
+            if (look.exposure !== undefined) setExposure(look.exposure);
+            if (look.contrast !== undefined) setContrast(look.contrast);
+            if (look.pivot !== undefined) setPivot(look.pivot);
+            if (look.temperature !== undefined) setTemperature(look.temperature);
+            if (look.tint !== undefined) setTint(look.tint);
+            if (look.highlights !== undefined) setHighlights(look.highlights);
+            if (look.shadows !== undefined) setShadows(look.shadows);
+            if (look.notes) setNotes(look.notes);
             if (look.log_format) setLogFormat(look.log_format);
             if (look.custom_lut_path) {
               handleSelectLutPath(look.custom_lut_path);
@@ -3583,7 +3609,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       // Cleanly release SDI port & stop background streams if modal unmounts
       fetch(`${API}/api/decklink/stop`, { method: 'POST' }).catch(() => {});
     };
-  }, []);
+  }, [clip, destDir, clipId, handleSelectLutPath]);
 
   // ─── Initialize WebGL Context ───
   const initWebGL = useCallback(() => {
@@ -7243,43 +7269,35 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               {(() => {
                 if (!availableLuts || availableLuts.length === 0) return null;
                 const fmt = logFormat || '';
+                const clipCam = `${clip?.camera_brand || ''} ${clip?.camera_model || ''} ${clip?.camera || ''} ${clip?.name || ''} ${clip?.card || ''} ${clip?.original_path || ''}`.toUpperCase();
                 let match = null;
                 if (fmt.includes('arri') || fmt.includes('logc')) {
                   const isC4 = fmt.includes('logc4') || fmt.includes('c4');
                   if (isC4) {
                     match = availableLuts.find(l => {
                       const nl = l.name.toLowerCase();
-                      return nl.endsWith('.cube') && nl.includes('arri') && (nl.includes('logc4') || nl.includes('c4')) && (nl.includes('709') || nl.includes('rec709'));
-                    });
-                  } else {
-                    match = availableLuts.find(l => {
-                      const nl = l.name.toLowerCase();
-                      return nl.endsWith('.cube') && nl.includes('arri') && (nl.includes('logc3') || nl.includes('c3') || (!nl.includes('c4') && !nl.includes('logc4'))) && (nl.includes('709') || nl.includes('rec709'));
+                      return nl.endsWith('.cube') && (nl.includes('arri_alexa_logc4_to_rec709') || (nl.includes('logc4') && nl.includes('709')));
                     });
                   }
                   if (!match) {
                     match = availableLuts.find(l => {
                       const nl = l.name.toLowerCase();
-                      return nl.endsWith('.cube') && nl.includes('arri') && (nl.includes('709') || nl.includes('rec709'));
-                    });
-                  }
-                  if (!match) {
-                    match = availableLuts.find(l => {
-                      const nl = l.name.toLowerCase();
-                      return nl.includes('arri') && (nl.includes('709') || nl.includes('rec709'));
+                      return nl.endsWith('.cube') && (nl.includes('arri_alexa_logc3_to_rec709') || nl.includes('arri_alexa_logc_to_rec709') || (nl.includes('logc3') && nl.includes('709')) || (nl.includes('logc') && !nl.includes('logc4') && nl.includes('709')));
                     });
                   }
                 } else if (fmt.includes('sony') || fmt.includes('slog')) {
-                  const isSlog2 = fmt.includes('slog2') || fmt.includes('s_log2');
-                  if (isSlog2) {
-                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('slog2') && l.name.toLowerCase().includes('709'));
-                  }
-                  if (!match) {
-                    // S-Log3: Prioritize official Sony S-Log3 to Rec709 or LC-709TypeA (must NOT pick S-Log2)
+                  const isCine = fmt.includes('cine') || fmt.includes('sgamut3cine');
+                  if (isCine) {
                     match = availableLuts.find(l => {
                       const nl = l.name.toLowerCase();
                       return nl.endsWith('.cube') && !nl.includes('slog2') && (nl.includes('sony_slog3_sgamut3cine_to_rec709') || nl.includes('lc-709typea'));
                     });
+                  }
+                  if (!match) {
+                    const isSlog2 = fmt.includes('slog2') || fmt.includes('s_log2');
+                    if (isSlog2) {
+                      match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('slog2') && l.name.toLowerCase().includes('709'));
+                    }
                   }
                   if (!match) {
                     match = availableLuts.find(l => {
@@ -7297,9 +7315,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('red') && (l.name.toLowerCase().includes('rec709') || l.name.toLowerCase().includes('rwg') || l.name.toLowerCase().includes('ipp2')));
                   }
                 } else if (fmt.includes('bmd') || fmt.includes('blackmagic')) {
-                  const isGen5 = fmt.includes('gen5') || fmt.includes('gen 5');
-                  if (isGen5) {
-                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('gen5'));
+                  const isPocket4K = clipCam.includes('POCKET 4K') || clipCam.includes('BMPCC 4K') || clipCam.includes('BMPCC4K') || clipCam.includes('4K');
+                  const isPocket6K = clipCam.includes('POCKET 6K') || clipCam.includes('BMPCC 6K') || clipCam.includes('BMPCC6K') || clipCam.includes('6K');
+                  if (isPocket4K) {
+                    match = availableLuts.find(l => {
+                      const nl = l.name.toLowerCase();
+                      return nl.endsWith('.cube') && nl.includes('pocket 4k') && (nl.includes('rec709') || nl.includes('video'));
+                    });
+                  } else if (isPocket6K) {
+                    match = availableLuts.find(l => {
+                      const nl = l.name.toLowerCase();
+                      return nl.endsWith('.cube') && nl.includes('pocket 6k') && (nl.includes('rec709') || nl.includes('video'));
+                    });
+                  }
+                  if (!match) {
+                    const isGen5 = fmt.includes('gen5') || fmt.includes('gen 5');
+                    if (isGen5) {
+                      match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('gen5') && (l.name.toLowerCase().includes('video') || l.name.toLowerCase().includes('709')));
+                    }
                   }
                   if (!match) {
                     // Prefer true Rec709 over Extended Video:
