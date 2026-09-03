@@ -4492,7 +4492,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     };
 
     // Launch DeckLink SDI playback in parallel with WebKit video.play so both engines start synchronously
-    startDeckLinkPlayback(currentPos);
+    const fps = (typeof clipFps === 'number' && clipFps > 0) ? clipFps : 24.0;
+    const sdiStartTime = Math.max(0, currentPos + (sdiSyncOffset / fps));
+    startDeckLinkPlayback(sdiStartTime);
 
     // Launch HTML5 video playback
     video.play().then(() => {
@@ -5579,6 +5581,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ sync_offset_frames: val })
                       }).catch(() => {});
+                      if (isPlaying && videoRef.current) {
+                        const cur = videoRef.current.currentTime;
+                        const fps = (typeof clipFps === 'number' && clipFps > 0) ? clipFps : 24.0;
+                        const sdiTarget = Math.max(0, cur + (val / fps));
+                        fetch(`${API}/api/decklink/seek`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ time: sdiTarget })
+                        }).catch(() => {});
+                      }
                     }
                   }}
                   style={{

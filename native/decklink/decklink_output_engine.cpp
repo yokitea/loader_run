@@ -1884,36 +1884,30 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     // Render ahead of presentation deadline so frame is 100% ready in memory!
                     RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
 
-                    // 5. Precise Framerate Clock Pacing (Wall-Clock Synchronization)
-                    double frameDur = 1.0 / fileFps;
-                    double ptsElapsed = framePts - playStartPts;
-                    if (ptsElapsed < 0.0 || ptsElapsed > 3600.0 || std::abs(ptsElapsed - ((double)framesPlayed * frameDur)) > 2.0) {
-                        ptsElapsed = (double)framesPlayed * frameDur;
-                    }
-
-                    // Synchronize DeckLink hardware presentation with WebKit/macOS WindowServer display latency
-                    double syncOffsetSec = syncOffsetFrames.load(std::memory_order_relaxed) * frameDur;
-                    auto targetWallClock = playStartTime + std::chrono::duration<double>(ptsElapsed + syncOffsetSec);
-                    auto now = clock::now();
-
-                    if (targetWallClock > now) {
-                        std::unique_lock<std::mutex> plk(playbackCvMutex);
-                        playbackCv.wait_until(plk, targetWallClock, [&]() {
-                            return !g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
-                        });
-                    }
-
-                    if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) {
-                        std::lock_guard<std::mutex> lock(queueMutex);
-                        freeSlots.push(writeSlot);
-                        queueCv.notify_all();
-                        continue;
-                    }
-
+                    // Push directly into readyQueue so Blackmagic hardware VSYNC is NEVER starved!
                     {
                         std::lock_guard<std::mutex> lock(queueMutex);
                         readyQueue.push(writeSlot);
                         queueCv.notify_all();
+                    }
+
+                    // Software pacing only needed when file framerate is LOWER than DeckLink output rate
+                    // (e.g. playing a 24fps file in 60fps DeckLink mode)
+                    double deckLinkFps = (double)timeScale / (double)frameDuration;
+                    if (fileFps < (deckLinkFps - 1.0)) {
+                        double frameDur = 1.0 / fileFps;
+                        double ptsElapsed = framePts - playStartPts;
+                        if (ptsElapsed < 0.0 || ptsElapsed > 3600.0 || std::abs(ptsElapsed - ((double)framesPlayed * frameDur)) > 2.0) {
+                            ptsElapsed = (double)framesPlayed * frameDur;
+                        }
+                        auto targetWallClock = playStartTime + std::chrono::duration<double>(ptsElapsed);
+                        auto now = clock::now();
+                        if (targetWallClock > now) {
+                            std::unique_lock<std::mutex> plk(playbackCvMutex);
+                            playbackCv.wait_until(plk, targetWallClock, [&]() {
+                                return !g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                            });
+                        }
                     }
                 }
             } else {
