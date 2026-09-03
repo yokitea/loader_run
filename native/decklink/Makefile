@@ -2,9 +2,9 @@ UNAME_S := $(shell uname -s)
 
 ifeq ($(UNAME_S),Darwin)
     CXX ?= clang++
-    CXXFLAGS = -std=c++17 -O3 -ffast-math -flto -Wall -Wextra -Iinclude -I/usr/local/opt/ffmpeg/include
-    LDFLAGS = -flto -L/usr/local/opt/ffmpeg/lib -lavformat -lavcodec -lavutil -lswscale -framework CoreFoundation -framework OpenGL -lpthread
-    SRC = decklink_output_engine.cpp include/DeckLinkAPIDispatch.cpp
+    CXXFLAGS = -std=c++17 -O3 -ffast-math -flto -Wall -Wextra -Iinclude -I/usr/local/opt/ffmpeg/include -DENABLE_METAL=1
+    LDFLAGS = -flto -L/usr/local/opt/ffmpeg/lib -lavformat -lavcodec -lavutil -lswscale -framework CoreFoundation -framework OpenGL -framework Metal -framework Foundation -lpthread
+    SRC = decklink_output_engine.cpp metal_color_grader.mm include/DeckLinkAPIDispatch.cpp
 else
     CXX ?= g++
     FFMPEG_CFLAGS := $(shell pkg-config --cflags libavformat libavcodec libswscale libavutil 2>/dev/null || echo "-I/usr/include/ffmpeg")

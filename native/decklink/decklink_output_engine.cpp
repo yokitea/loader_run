@@ -42,6 +42,10 @@
 #include <fcntl.h>
 #include <CoreFoundation/CoreFoundation.h>
 
+#ifdef ENABLE_METAL
+#include "metal_color_grader.h"
+#endif
+
 extern "C" {
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
@@ -1514,11 +1518,59 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
     std::mutex renderMutex;
 
-    // Helper: Execute parallel grading on src -> dst
+#ifdef ENABLE_METAL
+    MetalColorGrader metalGrader;
+    bool metalAvailable = metalGrader.init(width, height);
+    if (metalAvailable) {
+        std::cerr << "[DeckLink Output Engine] Apple Metal GPU Acceleration ACTIVE on: " << metalGrader.getDeviceName() << " (" << width << "x" << height << ")" << std::endl;
+    } else {
+        std::cerr << "[DeckLink Output Engine] Metal GPU not available — using Multi-Threaded SIMD CPU Fallback" << std::endl;
+    }
+#else
+    bool metalAvailable = false;
+#endif
+
+    // Helper: Execute parallel grading on src -> dst (Metal GPU accelerated with CPU SIMD fallback)
     auto RenderFrameParallel = [&](const uint8_t* srcBuf, uint8_t* dstBuf, const ColorParams& params) {
         std::lock_guard<std::mutex> renderLock(renderMutex);
         PrimaryLookupTables luts;
         BuildPrimaryTables(params, luts);
+
+#ifdef ENABLE_METAL
+        if (metalAvailable) {
+            MetalColorParams mp;
+            if (params.view_mode == "log") mp.view_mode = 1;
+            else if (params.view_mode == "false_color") mp.view_mode = 2;
+            else if (params.view_mode == "zebra") mp.view_mode = 3;
+            else if (params.view_mode == "blue_only") mp.view_mode = 4;
+            else if (params.view_mode == "mono") mp.view_mode = 5;
+            else mp.view_mode = 0; // lut1
+
+            mp.bypass = params.bypass;
+            if (params.zebra_mode == "skin") mp.zebra_mode = 1;
+            else if (params.zebra_mode == "gray") mp.zebra_mode = 2;
+            else mp.zebra_mode = 0; // highlights
+
+            mp.log_format_idx = params.log_format_idx;
+            mp.highlights = params.highlights;
+            mp.shadows = params.shadows;
+            mp.saturation = params.saturation;
+            mp.lut_mix = params.lut_mix;
+
+            {
+                std::lock_guard<std::mutex> lock(lutMutex);
+                mp.has_lut = (currentLUT.size > 0 && !currentLUT.table.empty());
+            }
+
+            memcpy(mp.primary_lut_r, luts.r, 256 * sizeof(float));
+            memcpy(mp.primary_lut_g, luts.g, 256 * sizeof(float));
+            memcpy(mp.primary_lut_b, luts.b, 256 * sizeof(float));
+
+            if (metalGrader.render(srcBuf, dstBuf, width, height, noFlip, mp)) {
+                return;
+            }
+        }
+#endif
 
         const float* lutData = nullptr;
         int lutSize = 0;
@@ -1735,6 +1787,15 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         } else {
                             currentLUT.load(newLutPath);
                         }
+#ifdef ENABLE_METAL
+                        if (metalAvailable) {
+                            if (currentLUT.size > 0 && !currentLUT.table.empty()) {
+                                metalGrader.updateLut(currentLUT.table.data(), currentLUT.size);
+                            } else {
+                                metalGrader.updateLut(nullptr, 0);
+                            }
+                        }
+#endif
                     }
                 }
 
