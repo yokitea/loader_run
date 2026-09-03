@@ -4,10 +4,12 @@
   "description": "LoaderFlow Studio - High Performance NLE & DIT Suite",
   "main": "electron/main.cjs",
   "scripts": {
-    "electron": "electron .",
+    "electron": "electron . --studio",
     "build:ui": "npm --prefix frontend run build",
-    "dev:backend": "python3 -m uvicorn api.main:app --host 127.0.0.1 --port 8000",
-    "start": "npm run build:ui && electron ."
+    "dev:backend": "LOADERFLOW_EDITION=STUDIO python3 -m uvicorn api.main:app --host 127.0.0.1 --port 8000",
+    "start": "npm run build:ui && electron . --studio",
+    "start:studio": "npm run build:ui && electron . --studio",
+    "start:pro": "npm run build:ui && electron . --pro"
   },
   "dependencies": {
     "jsdom": "^30.0.1"

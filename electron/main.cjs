@@ -59,13 +59,14 @@ function startPythonBackend() {
       return;
     }
 
-    console.log('[Electron] Launching Python FastAPI backend on port 8000...');
+    const edition = process.argv.includes('--pro') ? 'PRO' : (process.env.LOADERFLOW_EDITION || 'STUDIO');
+    console.log(`[Electron] Launching Python FastAPI backend on port 8000 (Edition: ${edition})...`);
     const pythonExe = process.platform === 'win32' ? 'python' : 'python3';
     
     pythonProcess = spawn(pythonExe, ['-m', 'uvicorn', 'api.main:app', '--host', HOST, '--port', String(PORT), '--no-access-log'], {
       cwd: rootDir,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, PYTHONUNBUFFERED: '1' }
+      env: { ...process.env, PYTHONUNBUFFERED: '1', LOADERFLOW_EDITION: edition }
     });
 
     pythonProcess.stdout.on('data', (data) => {
