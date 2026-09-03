@@ -3645,15 +3645,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     canvas.width = 1920;
     canvas.height = 1080;
 
-    // Upgrade ke WebGL2 untuk Pixel Buffer Object (PBO) async readback
-    // PBO mencegah gl.readPixels() memblock RAF loop — critical untuk smooth DeckLink push
-    let gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true });
+    // WebGL2 Context with zero-copy hardware swapchain (eliminates framebuffer copy stalls)
+    const glAttribs = {
+      preserveDrawingBuffer: false,
+      powerPreference: 'high-performance',
+      desynchronized: true,
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false
+    };
+
+    let gl = canvas.getContext('webgl2', glAttribs);
     if (!gl) {
-      // Fallback ke WebGL1 jika WebGL2 tidak tersedia
-      gl = canvas.getContext('webgl', { preserveDrawingBuffer: true });
+      gl = canvas.getContext('webgl', glAttribs);
     }
     if (!gl) {
-      gl = canvas.getContext('experimental-webgl');
+      gl = canvas.getContext('experimental-webgl', glAttribs);
     }
     if (!gl) return false;
 
