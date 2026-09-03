@@ -5559,22 +5559,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
               {/* SDI Frame Sync Calibration Slider */}
               <div style={{
-                display: 'inline-flex',
+                display: 'flex',
                 alignItems: 'center',
-                gap: '3px',
-                padding: '0 5px',
-                height: '22px',
-                background: '#14171d',
+                gap: '4px',
+                background: 'rgba(255, 255, 255, 0.04)',
+                border: '1px solid rgba(255, 255, 255, 0.08)',
                 borderRadius: '3px',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
+                padding: '1px 6px',
+                height: '22px',
                 boxSizing: 'border-box'
-              }} title="SDI Frame Sync Calibration (0 to 6 frames offset to synchronize computer display and SDI broadcast monitor)">
+              }} title="SDI Frame Sync Calibration (-2 to +12 frames offset to lock computer display and SDI broadcast monitor)">
                 <span style={{ fontSize: '0.6rem', fontWeight: 700, color: '#64748b' }}>SYNC</span>
                 <input
                   type="range"
-                  min="0"
-                  max="6"
-                  step="0.5"
+                  min="-2"
+                  max="12"
+                  step="0.25"
                   value={sdiSyncOffset}
                   onChange={(e) => {
                     const val = parseFloat(e.target.value);
@@ -5589,7 +5589,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     }
                   }}
                   style={{
-                    width: '38px',
+                    width: '46px',
                     height: '4px',
                     cursor: 'pointer',
                     accentColor: '#38bdf8'
