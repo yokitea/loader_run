@@ -6210,12 +6210,39 @@ def stream_prores_on_the_fly(path: str):
 def get_file(path: str, dest_dir: Optional[str] = None):
     from fastapi.responses import FileResponse
     from cli.exporters import resolve_still
+
+    def make_file_response(fpath: str):
+        ext = os.path.splitext(fpath)[1].lower()
+        media_type = None
+        if ext in ('.mov', '.qt'):
+            media_type = 'video/quicktime'
+        elif ext == '.mp4':
+            media_type = 'video/mp4'
+        elif ext == '.m4v':
+            media_type = 'video/x-m4v'
+        elif ext == '.webm':
+            media_type = 'video/webm'
+        elif ext in ('.jpg', '.jpeg'):
+            media_type = 'image/jpeg'
+        elif ext == '.png':
+            media_type = 'image/png'
+        elif ext == '.webp':
+            media_type = 'image/webp'
+
+        return FileResponse(
+            fpath,
+            media_type=media_type,
+            headers={
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "public, max-age=3600"
+            }
+        )
     
     # 1. Direct path check
     if os.path.exists(path):
         if not sys.platform.startswith("darwin") and path.lower().endswith(('.mov', '.mxf')):
             return stream_prores_on_the_fly(path)
-        return FileResponse(path)
+        return make_file_response(path)
         
     # 2. Check if dest_dir is provided or can resolve relative to dest_dir
     if dest_dir:
@@ -6224,7 +6251,7 @@ def get_file(path: str, dest_dir: Optional[str] = None):
         if os.path.exists(cand_dest):
             if not sys.platform.startswith("darwin") and cand_dest.lower().endswith(('.mov', '.mxf')):
                 return stream_prores_on_the_fly(cand_dest)
-            return FileResponse(cand_dest)
+            return make_file_response(cand_dest)
 
     # 3. Automatic fallback for still images (relative or migrated)
     if path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp')):
@@ -6240,7 +6267,7 @@ def get_file(path: str, dest_dir: Optional[str] = None):
             
         resolved = resolve_still(path, project_dir=project_dir)
         if resolved and os.path.exists(resolved):
-            return FileResponse(resolved)
+            return make_file_response(resolved)
 
     # 4. Cross-platform / volume-agnostic fallback for 3D LUT (.cube) files
     if path.lower().endswith('.cube') or 'loaderflow_luts' in path.lower():

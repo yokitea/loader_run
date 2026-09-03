@@ -4303,16 +4303,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         } catch (err) {}
       }
 
-      animId = requestAnimationFrame(renderLoop);
+      if (vid && 'requestVideoFrameCallback' in vid && !vid.paused) {
+        animId = vid.requestVideoFrameCallback(renderLoop);
+      } else {
+        animId = requestAnimationFrame(renderLoop);
+      }
     };
 
-    animId = requestAnimationFrame(renderLoop);
+    const vid = videoRef.current;
+    if (vid && 'requestVideoFrameCallback' in vid && !vid.paused) {
+      animId = vid.requestVideoFrameCallback(renderLoop);
+    } else {
+      animId = requestAnimationFrame(renderLoop);
+    }
 
     return () => {
       active = false;
+      if (vid && 'cancelVideoFrameCallback' in vid && animId) {
+        try { vid.cancelVideoFrameCallback(animId); } catch (e) {}
+      }
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [initWebGL, isPlaying, markIn, markOut, duration, clip?.start_tc, clipFps, isLiveMode, slateCam, slateScene, slateShot, slateTake, uploadSourceTexture, hasVideo]);
+  }, [initWebGL, isPlaying, markIn, markOut, clip?.start_tc, clipFps, isLiveMode, slateCam, slateScene, slateShot, slateTake, uploadSourceTexture, hasVideo]);
 
   useEffect(() => {
     renderWebGL();
