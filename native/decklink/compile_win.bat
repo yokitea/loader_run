@@ -22,8 +22,8 @@ if %VCVARS%=="" (
 
 cd /d "%~dp0"
 
-echo [DeckLink Win Build] Compiling decklink_output_engine.exe...
-cl.exe /O2 /std:c++14 /EHsc /utf-8 /MP /I include_win decklink_output_engine_win.cpp include_win\DeckLinkAPI_i.c /Fe:decklink_output_engine.exe /link Ole32.lib OleAut32.lib Ws2_32.lib
+echo [DeckLink Win Build] Compiling decklink_output_engine.exe with FFmpeg C API (The Bridge 2.0)...
+cl.exe /O2 /std:c++14 /EHsc /utf-8 /MP /I include_win /I ffmpeg_win\include decklink_output_engine_win.cpp include_win\DeckLinkAPI_i.c /Fe:decklink_output_engine.exe /link /LIBPATH:ffmpeg_win\lib avcodec.lib avformat.lib avutil.lib swscale.lib Ole32.lib OleAut32.lib Ws2_32.lib
 
 if %ERRORLEVEL% NEQ 0 (
     echo [DeckLink Win Build] ERROR: Compilation failed with exit code %ERRORLEVEL%

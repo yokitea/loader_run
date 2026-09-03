@@ -959,21 +959,13 @@ def start_decklink_output(req: StartDeckLinkRequest):
             _sync_decklink_grade()
 
             if req.video_path:
-                if sys.platform == "win32":
-                    if req.is_paused:
-                        _stop_ffmpeg_only()
-                        _send_single_frame_to_engine(req.start_time)
-                        logger.info(f"[DeckLink] Fast-path video paused at t={req.start_time:.3f}s: {req.video_path}")
-                    else:
-                        _restart_ffmpeg_only(req.start_time)
-                        logger.info(f"[DeckLink] Fast-path Windows video stream playing at t={req.start_time:.3f}s: {req.video_path}")
+                _stop_ffmpeg_only()
+                if req.is_paused:
+                    _send_udp_grade({"action": "pause", "time": req.start_time, "video_path": req.video_path})
+                    logger.info(f"[DeckLink] Fast-path video paused at t={req.start_time:.3f}s: {req.video_path}")
                 else:
-                    if req.is_paused:
-                        _send_udp_grade({"action": "pause", "time": req.start_time, "video_path": req.video_path})
-                        logger.info(f"[DeckLink] Fast-path video paused at t={req.start_time:.3f}s: {req.video_path}")
-                    else:
-                        _send_udp_grade({"action": "play", "time": req.start_time, "video_path": req.video_path})
-                        logger.info(f"[DeckLink] Fast-path video stream playing at t={req.start_time:.3f}s: {req.video_path}")
+                    _send_udp_grade({"action": "play", "time": req.start_time, "video_path": req.video_path, "loop": state.loop})
+                    logger.info(f"[DeckLink] Fast-path video stream playing at t={req.start_time:.3f}s: {req.video_path}")
             else:
                 _send_single_frame_to_engine(req.start_time)
                 logger.info(f"[DeckLink] Fast-path still/split updated at pos={state.split_pos}% (mode={state.view_mode})")
@@ -1000,9 +992,9 @@ def start_decklink_output(req: StartDeckLinkRequest):
         cmd_engine = [bin_path, "--stream", str(req.device_index), req.display_mode]
         if is_ffmpeg_native:
             cmd_engine += ["--noflip", "--udp-port", str(UDP_IPC_PORT)]
-            if req.video_path and os.path.exists(req.video_path) and sys.platform != "win32":
+            if req.video_path and os.path.exists(req.video_path):
                 cmd_engine += ["--video", req.video_path]
-            logger.info(f"[DeckLink] Engine mode: FFmpeg native (The Bridge UDP IPC {UDP_IPC_PORT}): {' '.join(cmd_engine)}")
+            logger.info(f"[DeckLink] Engine mode: Direct C++ in-memory decoder (UDP IPC {UDP_IPC_PORT}): {' '.join(cmd_engine)}")
         else:
             logger.info(f"[DeckLink] Engine mode: WebSocket Push (flip+rgba default): {' '.join(cmd_engine)}")
 
@@ -1080,12 +1072,8 @@ def start_decklink_output(req: StartDeckLinkRequest):
                     # Mulai dalam kondisi PAUSED / Still hold — hold pada hardware VSYNC
                     state.is_paused = True
                     if req.video_path:
-                        if sys.platform == "win32":
-                            _send_single_frame_to_engine(req.start_time)
-                            logger.info(f"[DeckLink] Started in Windows PAUSED hold mode at t={req.start_time:.3f}s: {req.video_path}")
-                        else:
-                            _send_udp_grade({"action": "pause", "time": req.start_time, "video_path": req.video_path})
-                            logger.info(f"[DeckLink] Started in C++ PAUSED hold mode at t={req.start_time:.3f}s: {req.video_path}")
+                        _send_udp_grade({"action": "pause", "time": req.start_time, "video_path": req.video_path})
+                        logger.info(f"[DeckLink] Started in C++ PAUSED hold mode at t={req.start_time:.3f}s: {req.video_path}")
                     else:
                         _send_single_frame_to_engine(req.start_time)
                         logger.info(f"[DeckLink] Started in Still hold mode at t={req.start_time:.3f}s (mode={state.view_mode})")
@@ -1093,12 +1081,8 @@ def start_decklink_output(req: StartDeckLinkRequest):
                     # Mulai langsung playback continuous via direct in-memory C++ decoding
                     state.is_paused = False
                     state.play_start_time = time.monotonic()
-                    if sys.platform == "win32":
-                        _restart_ffmpeg_only(req.start_time)
-                        logger.info(f"[DeckLink] Windows FFmpeg Video Playing (mode={state.view_mode}): {req.video_path}")
-                    else:
-                        _send_udp_grade({"action": "play", "time": req.start_time, "video_path": req.video_path})
-                        logger.info(f"[DeckLink] C++ Native Video Playing (0ms GPU/pipe overhead, mode={state.view_mode}): {req.video_path}")
+                    _send_udp_grade({"action": "play", "time": req.start_time, "video_path": req.video_path, "loop": state.loop})
+                    logger.info(f"[DeckLink] C++ Native Video Playing (0ms GPU/pipe overhead, mode={state.view_mode}): {req.video_path}")
 
                 return {
                     "ok": True,
@@ -1131,10 +1115,7 @@ def start_decklink_output(req: StartDeckLinkRequest):
 @router.post("/seek")
 def decklink_seek(body: dict):
     """
-    Seek ke posisi baru.
-    Jika video_path aktif:
-    - macOS: kirim UDP seek ke C++ engine untuk dekode instan 0ms.
-    - Windows: jika paused, render single frame; jika playing, restart stream dari seek_time.
+    Seek ke posisi baru via direct in-memory C++ engine (0ms latency, zero subprocess).
     Jika still_path aktif: render 1 frame instan dan push ke memory socket.
     """
     seek_time = float(body.get("time", 0))
@@ -1148,16 +1129,8 @@ def decklink_seek(body: dict):
         state.last_known_time = seek_time
 
         if state.video_path:
-            if sys.platform == "win32":
-                _sync_decklink_grade()
-                if state.is_paused:
-                    _send_single_frame_to_engine(seek_time)
-                else:
-                    _restart_ffmpeg_only(seek_time)
-                logger.info(f"[DeckLink] Windows seek to t={seek_time:.3f}s (paused={state.is_paused})")
-            else:
-                _sync_decklink_grade(action="seek", extra={"time": seek_time})
-                logger.info(f"[DeckLink] Native C++ seek to t={seek_time:.3f}s")
+            _sync_decklink_grade(action="seek", extra={"time": seek_time})
+            logger.info(f"[DeckLink] Direct C++ Engine Seek to t={seek_time:.3f}s")
         else:
             _sync_decklink_grade()
             _send_single_frame_to_engine(seek_time)
@@ -1179,23 +1152,15 @@ def decklink_pause(body: dict):
         state.last_known_time = current_time
         state.is_paused = True
         _stop_ffmpeg_only()
-        if sys.platform == "win32":
-            _sync_decklink_grade()
-            if state.video_path:
-                _send_single_frame_to_engine(current_time)
-            logger.info(f"[DeckLink] Windows Paused at t={current_time:.3f}s — holding on hardware VSYNC")
-        else:
-            _sync_decklink_grade(action="pause", extra={"time": current_time, "video_path": state.video_path or ""})
-            logger.info(f"[DeckLink] Paused at t={current_time:.3f}s — C++ engine holding frame on hardware VSYNC")
+        _sync_decklink_grade(action="pause", extra={"time": current_time, "video_path": state.video_path or ""})
+        logger.info(f"[DeckLink] Paused at t={current_time:.3f}s — C++ engine holding frame on hardware VSYNC")
         return {"ok": True, "paused": True, "time": current_time}
 
 
 @router.post("/play")
 def decklink_play(body: dict):
     """
-    Play: mulai continuous playback.
-    - macOS: native in-memory decoding di dalam C++ engine via UDP.
-    - Windows: stream continuous frames via FFmpeg ke TCP loopback (127.0.0.1:9098) dengan in-memory C++ color processing.
+    Play: mulai continuous playback via direct in-memory C++ decoding (The Bridge 2.0).
     """
     with state.lock:
         start_time = float(body.get("time", state.last_known_time))
@@ -1234,14 +1199,9 @@ def decklink_play(body: dict):
         state.last_known_time = start_time
         state.is_paused = False
 
-        if sys.platform == "win32":
-            _sync_decklink_grade()
-            _restart_ffmpeg_only(start_time)
-            logger.info(f"[DeckLink] Windows FFmpeg Stream Playing from t={start_time:.3f}s (mode={state.view_mode}): {state.video_path}")
-        else:
-            _stop_ffmpeg_only()
-            _sync_decklink_grade(action="play", extra={"time": start_time, "video_path": state.video_path})
-            logger.info(f"[DeckLink] Direct C++ Engine Playing from t={start_time:.3f}s (mode={state.view_mode}): {state.video_path}")
+        _stop_ffmpeg_only()
+        _sync_decklink_grade(action="play", extra={"time": start_time, "video_path": state.video_path, "loop": state.loop})
+        logger.info(f"[DeckLink] Direct C++ Engine Playing from t={start_time:.3f}s (mode={state.view_mode}): {state.video_path}")
         return {"ok": True, "playing": True, "time": start_time, "fps": state.fps}
 
 
