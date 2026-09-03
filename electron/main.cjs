@@ -88,15 +88,12 @@ function startPythonBackend() {
 
 // ─── Create Native Cinema Splash Window ───
 function createSplashWindow() {
-  const rootDir = path.resolve(__dirname, '..');
-  const splashImgPath = path.join(rootDir, 'Splash_Screen.png');
-
   splashWindow = new BrowserWindow({
     width: 960,
     height: 540,
     transparent: true,
     frame: false,
-    alwaysOnTop: true,
+    alwaysOnTop: false,
     resizable: false,
     center: true,
     show: false,
@@ -107,42 +104,7 @@ function createSplashWindow() {
     }
   });
 
-  const splashHtml = `
-    <!DOCTYPE html>
-    <html>
-      <head>
-        <style>
-          * { margin: 0; padding: 0; box-sizing: border-box; }
-          body {
-            background: transparent;
-            overflow: hidden;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            height: 100vh;
-            width: 100vw;
-          }
-          img {
-            width: 100%;
-            height: 100%;
-            object-fit: contain;
-            border-radius: 8px;
-            box-shadow: 0 20px 50px rgba(0,0,0,0.9);
-            animation: fadeIn 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-          }
-          @keyframes fadeIn {
-            from { opacity: 0; transform: scale(0.97); }
-            to { opacity: 1; transform: scale(1.0); }
-          }
-        </style>
-      </head>
-      <body>
-        <img src="file://${splashImgPath}" />
-      </body>
-    </html>
-  `;
-
-  splashWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(splashHtml)}`);
+  splashWindow.loadFile(path.join(__dirname, 'splash.html'));
   splashWindow.once('ready-to-show', () => {
     splashWindow.show();
   });
@@ -155,6 +117,7 @@ function createMainWindow() {
 
   const winW = Math.min(1600, Math.max(1280, Math.round(screenW * 0.9)));
   const winH = Math.min(1000, Math.max(800, Math.round(screenH * 0.9)));
+  const isStudio = !process.argv.includes('--pro');
 
   mainWindow = new BrowserWindow({
     width: winW,
@@ -163,7 +126,7 @@ function createMainWindow() {
     minHeight: 700,
     center: true,
     backgroundColor: '#0a0d14',
-    title: 'LoaderFlow Studio',
+    title: isStudio ? 'LoaderFlow Studio' : 'LoaderFlow Pro',
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -171,6 +134,31 @@ function createMainWindow() {
       contextIsolation: true,
       webSecurity: false,
       backgroundThrottling: false,
+    }
+  });
+
+  // Forward console messages to terminal stdout
+  mainWindow.webContents.on('console-message', (e, level, message, line, sourceId) => {
+    if (level >= 2) {
+      console.warn(`[UI Warn] ${message}`);
+    } else {
+      console.log(`[UI] ${message}`);
+    }
+  });
+
+  mainWindow.webContents.on('did-fail-load', (e, errorCode, errorDescription) => {
+    console.error(`[UI Error] Failed to load: ${errorDescription} (${errorCode})`);
+  });
+
+  mainWindow.webContents.on('render-process-gone', (e, details) => {
+    console.error(`[UI Crash] Render process gone:`, details);
+  });
+
+  // DevTools shortcut (Cmd+Option+I or F12)
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (((input.control || input.meta) && input.alt && input.key.toLowerCase() === 'i') || input.key === 'F12') {
+      mainWindow.webContents.toggleDevTools();
+      event.preventDefault();
     }
   });
 
@@ -182,6 +170,7 @@ function createMainWindow() {
       splashWindow = null;
     }
     mainWindow.show();
+    mainWindow.focus();
   });
 
   mainWindow.on('closed', () => {
