@@ -3975,7 +3975,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         uploadSourceTexture(gl, ipCamImgRef.current, false);
       } else if (isVideoReady) {
         uploadSourceTexture(gl, video, true);
-      } else if (isLiveMode) {
+      } else if (isLiveMode && selectedInputDeviceId === 'default_dummy') {
         try {
           if (!testChartCanvasRef.current && typeof document !== 'undefined') {
             const c = document.createElement('canvas');
@@ -4329,8 +4329,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ipCamImgRef.current);
-            if (renderWebGLRef.current) renderWebGLRef.current();
-          } else {
+            if (renderWebGLRef.current) renderWebGLRef.current(true);
+            if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
+              pushFrameToDeckLink();
+            }
+          } else if (selectedInputDeviceId === 'default_dummy') {
             if (!testChartCanvasRef.current && typeof document !== 'undefined') {
               const c = document.createElement('canvas');
               c.width = 1920;
@@ -4344,7 +4347,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               gl.activeTexture(gl.TEXTURE0);
               gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
               gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
-              if (renderWebGLRef.current) renderWebGLRef.current();
+              if (renderWebGLRef.current) renderWebGLRef.current(true);
+              if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
+                pushFrameToDeckLink();
+              }
             }
           }
         } catch (err) {}
@@ -4371,7 +4377,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [initWebGL, isPlaying, markIn, markOut, clip?.start_tc, clipFps, isLiveMode, slateCam, slateScene, slateShot, slateTake, uploadSourceTexture, hasVideo]);
+  }, [initWebGL, isPlaying, markIn, markOut, clip?.start_tc, clipFps, isLiveMode, slateCam, slateScene, slateShot, slateTake, uploadSourceTexture, hasVideo, selectedInputDeviceId, deckLinkActive, pushFrameToDeckLink]);
 
   useEffect(() => {
     renderWebGL();
