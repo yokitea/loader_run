@@ -4245,18 +4245,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }
         }
 
-        // ─── Phase-Locked Loop (PLL) Heartbeat to C++ DeckLink Engine (Every 250ms) ───
-        if (now - lastPllSyncUpdate > 250) {
-          lastPllSyncUpdate = now;
-          if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-            fetch(`${API}/api/decklink/sync`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ time: currTime })
-            }).catch(() => {});
-          }
-        }
-
         // ─── Mark In/Out Playback Boundary Check ───
         const activeMarkOut = markOutRef.current;
         const activeMarkIn = markInRef.current;

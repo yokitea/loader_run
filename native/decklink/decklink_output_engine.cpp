@@ -1847,38 +1847,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 needClockReset = false;
             }
 
-            // 2c. Dynamic Phase-Locked Loop (PLL) Master Sync against GUI WebKit Player
-            if (hasMasterSync.exchange(false, std::memory_order_acq_rel)) {
-                double masterT = masterSyncTime.load(std::memory_order_acquire);
-                if (masterT >= 0.0 && isPlaying.load(std::memory_order_relaxed)) {
-                    double deckLinkT = videoDecoder.current_pts_sec;
-                    double fFps = videoDecoder.getFramerate();
-                    if (fFps <= 1.0 || std::isnan(fFps)) fFps = 60.0;
-                    double frameDur = 1.0 / fFps;
-                    double syncOffsetSec = syncOffsetFrames.load(std::memory_order_relaxed) * frameDur;
-                    double targetT = masterT + syncOffsetSec;
-                    double drift = targetT - deckLinkT;
-
-                    if (std::abs(drift) > 1.0) {
-                        // Major drift (scrub or jump): seek directly
-                        std::lock_guard<std::mutex> lk(decoderMutex);
-                        videoDecoder.seek(targetT);
-                        playStartPts = videoDecoder.current_pts_sec;
-                        framesPlayed = 0;
-                    } else if (drift > 1.5 * frameDur) {
-                        // DeckLink is lagging behind GUI: decode extra frame(s) to catch up instantly
-                        int skipCount = std::min(4, (int)(drift * fFps));
-                        std::lock_guard<std::mutex> lk(decoderMutex);
-                        for (int k = 0; k < skipCount; ++k) {
-                            videoDecoder.decodeNextFrame(rawVideoBuf.data());
-                        }
-                    } else if (drift < -1.5 * frameDur) {
-                        // DeckLink is ahead of GUI: brief micro-pause to let GUI catch up
-                        std::this_thread::sleep_for(std::chrono::milliseconds((int)(1000.0 / fFps)));
-                    }
-                }
-            }
-
             // 3. Decode Next Video Frame
             bool gotFrame = false;
             double framePts = 0.0;
