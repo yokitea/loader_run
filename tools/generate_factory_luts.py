@@ -38,9 +38,22 @@ def bt709_oetf(linear):
     return 1.099 * (linear ** 0.45) - 0.099
 
 def tone_map_rec709(lin):
-    # Smooth S-Curve highlight roll-off for scene-referred linear values
-    l_mapped = lin / (1.0 + lin * 0.45) * 1.45
-    return bt709_oetf(max(0.0, l_mapped))
+    """
+    Photographic Log-Sigmoid Filmic Tone Curve (ACES / ARRI / Sony s709 standard).
+    - Anchors 18% middle grey at ~39.6% IRE
+    - Deep, rich, punchy blacks (no milky lift / washed out haze)
+    - True photographic shoulder with smooth highlight roll-off up to +7 stops
+    """
+    if lin <= 0.0001:
+        return 0.0
+    stops = math.log2(lin / 0.18)
+    k = 0.52
+    offset = -0.85
+    s = 1.0 / (1.0 + math.exp(-k * (stops + offset)))
+    s_min = 1.0 / (1.0 + math.exp(-k * (-7.5 + offset)))
+    s_max = 1.0 / (1.0 + math.exp(-k * (7.5 + offset)))
+    out = (s - s_min) / (s_max - s_min)
+    return min(1.0, max(0.0, out))
 
 def apply_matrix(r, g, b, mat):
     ro = mat[0][0] * r + mat[0][1] * g + mat[0][2] * b
@@ -73,16 +86,14 @@ def arri_logc3_to_rec709(r, g, b):
 
 # ─── 2. ARRI ALEXA LogC4 to Rec.709 ───────────────────────────────────────────
 def arri_logc4_to_rec709(r, g, b):
-    # LogC4 decode (ARRI ALEXA 35 Whitepaper)
-    def decode(y):
-        a = (2.0 ** 14.0 - 64.0) / 14.0
-        b = 64.0 / 14.0
-        c = 1.0 / 14.0
-        s = 0.05
-        t = (math.pow(2.0, (14.0 * y - 64.0) / 14.0) - 64.0) / 14.0
-        # Generalized LogC4 inverse
-        lin = (math.pow(2.0, (y - 0.385) / 0.085) - 0.01) * 0.18 / 0.28
-        return max(0.0, lin)
+    # LogC4 decode (ARRI ALEXA 35 Reveal Color Science)
+    def decode(v):
+        a = (2 ** 18 - 16) / 117.45
+        b_c = (1023 - 95) / 1023
+        c = 95 / 1023
+        lin_raw = (2 ** ((v - c) / b_c * 14.0) - 2 ** (-6)) / (a * 2 ** (-6))
+        _LOGC4_SCALE = 0.18 / 0.695612
+        return max(0.0, lin_raw * _LOGC4_SCALE)
 
     r_lin = decode(r)
     g_lin = decode(g)
@@ -99,15 +110,16 @@ def arri_logc4_to_rec709(r, g, b):
 
 # ─── 3. SONY S-Log3 / S-Gamut3.Cine to Rec.709 ────────────────────────────────
 def sony_slog3_to_rec709(r, g, b):
-    # S-Log3 decode (Sony Technical Summary)
+    # S-Log3 decode (Sony Technical Summary - Official Whitepaper)
     def decode(y):
-        if y >= 171.21029464 / 1023.0:
+        y_cut = 171.21029464 / 1023.0
+        if y >= y_cut:
             return (10.0 ** ((y * 1023.0 - 420.0) / 261.5)) * (0.18 + 0.01) - 0.01
-        return (y * 1023.0 - 95.0) * 0.18 / (171.21029464 - 95.0)
+        return (y * 1023.0 - 95.0) * 0.01125000 / (171.21029464 - 95.0)
 
-    r_lin = decode(r)
-    g_lin = decode(g)
-    b_lin = decode(b)
+    r_lin = max(0.0, decode(r))
+    g_lin = max(0.0, decode(g))
+    b_lin = max(0.0, decode(b))
 
     # S-Gamut3.Cine to Rec.709 Matrix
     sgamut3cine_to_709 = [
@@ -270,6 +282,46 @@ def film_teal_orange(r, g, b):
     return clamp(r_out), clamp(g_out), clamp(b_out)
 
 
+
+# ─── 10. DJI D-Log (Ronin 4D, Inspire 3, Mavic 3 Pro, X9) to Rec.709 ──────────
+def dji_dlog_to_rec709(r, g, b):
+    # DJI D-Log official decode
+    def decode(v):
+        if v <= 0.14:
+            lin = max(0.0, (v - 0.0929) / 6.025)
+        else:
+            lin = max(0.0, (10.0 ** ((v - 0.398) / 0.261) - 0.0054) / 0.9946)
+        return lin * 0.18
+
+    r_lin = decode(r)
+    g_lin = decode(g)
+    b_lin = decode(b)
+
+    # DJI D-Gamut to Rec.709 Matrix
+    dgamut_to_709 = [
+        [ 1.434734, -0.434734,  0.0     ],
+        [-0.084032,  1.084032,  0.0     ],
+        [-0.035097, -0.057680,  1.092776]
+    ]
+    r_709, g_709, b_709 = apply_matrix(r_lin, g_lin, b_lin, dgamut_to_709)
+    return tone_map_rec709(r_709), tone_map_rec709(g_709), tone_map_rec709(b_709)
+
+
+# ─── 11. DJI D-Log M (Osmo Pocket 3, Action 4/5, Air 3, Mini 4 Pro) to Rec.709 ─
+def dji_dlog_m_to_rec709(r, g, b):
+    # DJI D-Log M decode
+    def decode(v):
+        if v <= 0.05:
+            return 0.0
+        norm = (v - 0.05) / 0.95
+        return 0.18 * ((norm / 0.347368) ** 3.8)
+
+    r_lin = decode(r)
+    g_lin = decode(g)
+    b_lin = decode(b)
+
+    return tone_map_rec709(r_lin), tone_map_rec709(g_lin), tone_map_rec709(b_lin)
+
 def main():
     base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "presets", "LoaderFlow_LUTs")
     
@@ -283,13 +335,15 @@ def main():
     write_cube(os.path.join(base, "Panasonic", "Panasonic_VLog_VGamut_to_Rec709.cube"), "Panasonic V-Log to Rec709", SIZE, panasonic_vlog_to_rec709)
     write_cube(os.path.join(base, "FUJIFILM", "Fujifilm_FLog_FGamut_to_Rec709.cube"), "Fujifilm F-Log to Rec709", SIZE, fujifilm_flog_to_rec709)
     write_cube(os.path.join(base, "Nikon", "Nikon_NLog_to_Rec709.cube"), "Nikon N-Log to Rec709", SIZE, nikon_nlog_to_rec709)
+    write_cube(os.path.join(base, "DJI", "DJI_DLog_to_Rec709.cube"), "DJI D-Log to Rec709", SIZE, dji_dlog_to_rec709)
+    write_cube(os.path.join(base, "DJI", "DJI_DLog_M_to_Rec709.cube"), "DJI D-Log M to Rec709", SIZE, dji_dlog_m_to_rec709)
 
     # Curated Film Looks
     write_cube(os.path.join(base, "Custom", "Film_Print_Kodak_2383.cube"), "Film Print Emulation Kodak 2383", SIZE, film_print_2383)
     write_cube(os.path.join(base, "Custom", "Classic_Silver_Halide_BW.cube"), "Classic Silver Halide Black and White", SIZE, film_print_bw)
     write_cube(os.path.join(base, "Custom", "Cinematic_Teal_Orange.cube"), "Cinematic Teal and Orange Look", SIZE, film_teal_orange)
 
-    print("\n✅ All 12 Factory Preset LUTs successfully created in presets/LoaderFlow_LUTs/")
+    print("\n✅ All 14 Factory Preset LUTs successfully created in presets/LoaderFlow_LUTs/")
 
 if __name__ == "__main__":
     main()

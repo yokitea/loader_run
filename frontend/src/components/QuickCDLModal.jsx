@@ -1910,6 +1910,8 @@ function ColorCurveEditor({ curves, onChange }) {
   }, []);
 
   // Precompute ghost paths for inactive channels so they NEVER recalculate during drag!
+  const activePathD = useMemo(() => generatePath(currentPts, 50), [currentPts, generatePath]);
+
   const ghostCurves = useMemo(() => {
     const list = [];
     for (const [chKey, chMeta] of Object.entries(channels)) {
@@ -2072,7 +2074,7 @@ function ColorCurveEditor({ curves, onChange }) {
 
         {/* Readout Indicator */}
         <div style={{ fontSize: '0.66rem', fontFamily: 'monospace', color: activePt ? channels[activeChannel].color : '#64748b', fontWeight: 600 }}>
-          {activePt ? `In: ${(activePt.x * 100).toFixed(0)}%  Out: ${(activePt.y * 100).toFixed(0)}%` : 'Drag titik untuk grading warna'}
+          {activePt ? `In: ${(activePt.x * 100).toFixed(0)}% Out: ${(activePt.y * 100).toFixed(0)}%` : 'In: -- Out: --'}
         </div>
       </div>
 
@@ -2122,13 +2124,13 @@ function ColorCurveEditor({ curves, onChange }) {
 
           {/* Active Channel Glow & Stroke Path */}
           <path
-            d={generatePath(currentPts, 50)}
+            d={activePathD}
             fill="none"
             stroke={channels[activeChannel].color}
             strokeWidth="2.4"
             style={{
               filter: `drop-shadow(0 0 4px ${channels[activeChannel].glow})`,
-              transition: draggingIdx !== null ? 'none' : 'd 0.05s ease-out'
+              // No laggy d transition
             }}
           />
 
@@ -2137,20 +2139,25 @@ function ColorCurveEditor({ curves, onChange }) {
             const cx = p.x * 100;
             const cy = (1.0 - p.y) * 100;
             const isDragging = draggingIdx === idx;
-            // Suppress hover highlight on ALL points while any drag is in progress
-            // This prevents ghost "attraction" where nearby nodes jump toward mouse
             const isHovered = draggingIdx === null && hoveredIdx === idx;
 
             return (
               <g
                 key={idx}
                 onPointerDown={(e) => handlePointerDown(e, idx)}
-                // Only register hover events when NOT dragging anything
                 onPointerEnter={draggingIdx === null ? () => setHoveredIdx(idx) : undefined}
                 onPointerLeave={draggingIdx === null ? () => setHoveredIdx(null) : undefined}
                 style={{ cursor: isDragging ? 'grabbing' : 'grab', pointerEvents: (draggingIdx !== null && !isDragging) ? 'none' : 'auto' }}
               >
-                {/* Outer Ring on Hover / Drag */}
+                {/* Permanent Fixed-Radius Hit Area - Stops Hover Vibration Loop */}
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={8.5}
+                  fill="transparent"
+                  pointerEvents="all"
+                />
+                {/* Outer Glow Ring on Hover / Drag */}
                 {(isDragging || isHovered) && (
                   <circle
                     cx={cx}
@@ -2160,6 +2167,7 @@ function ColorCurveEditor({ curves, onChange }) {
                     stroke={channels[activeChannel].color}
                     strokeWidth="1"
                     opacity="0.85"
+                    pointerEvents="none"
                   />
                 )}
                 {/* Core Control Point */}
@@ -2170,6 +2178,7 @@ function ColorCurveEditor({ curves, onChange }) {
                   fill={channels[activeChannel].color}
                   stroke="#0f172a"
                   strokeWidth="1.2"
+                  pointerEvents="none"
                 />
               </g>
             );
@@ -7400,10 +7409,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 } else if (fmt.includes('dji') || fmt.includes('dlog')) {
                   const isDlogM = fmt.includes('dlog_m') || fmt.includes('dlogm') || fmt.includes('d-log m');
                   if (isDlogM) {
-                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('dji') && (l.name.toLowerCase().includes('d-log m') || l.name.toLowerCase().includes('dlog-m')) && l.name.toLowerCase().includes('709'));
+                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('dji') && (l.name.toLowerCase().includes('d-log m') || l.name.toLowerCase().includes('dlog-m') || l.name.toLowerCase().includes('dlog_m') || l.name.toLowerCase().includes('dlog m')) && l.name.toLowerCase().includes('709'));
                   } else {
                     // Full D-Log (Zenmuse X9 / Ronin 4D / Inspire 3):
-                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('dji') && !l.name.toLowerCase().includes('d-log m') && !l.name.toLowerCase().includes('dlog-m') && l.name.toLowerCase().includes('dlog') && l.name.toLowerCase().includes('709'));
+                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('dji') && !l.name.toLowerCase().includes('d-log m') && !l.name.toLowerCase().includes('dlog-m') && !l.name.toLowerCase().includes('dlog_m') && !l.name.toLowerCase().includes('dlog m') && l.name.toLowerCase().includes('dlog') && l.name.toLowerCase().includes('709'));
                   }
                   if (!match) {
                     match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('dji') && l.name.toLowerCase().includes('709'));

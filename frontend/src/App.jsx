@@ -2112,7 +2112,7 @@ function App() {
     ]
     const timeouts = sequence.map(({ t, msg }) => setTimeout(() => setSplashText(msg), t))
     const flyTimer = setTimeout(() => setSplashState('flying'), 3200)
-    const goneTimer = setTimeout(() => setSplashState('gone'), 3900)
+    const goneTimer = setTimeout(() => setSplashState('gone'), 4050)
     
     return () => {
       timeouts.forEach(clearTimeout)

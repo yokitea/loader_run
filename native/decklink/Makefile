@@ -1,8 +1,19 @@
-CXX ?= clang++
-CXXFLAGS = -std=c++17 -O3 -ffast-math -flto -Wall -Wextra -Iinclude -I/usr/local/opt/ffmpeg/include
-LDFLAGS = -flto -L/usr/local/opt/ffmpeg/lib -lavformat -lavcodec -lavutil -lswscale -framework CoreFoundation -framework OpenGL -lpthread
+UNAME_S := $(shell uname -s)
 
-SRC = decklink_output_engine.cpp include/DeckLinkAPIDispatch.cpp
+ifeq ($(UNAME_S),Darwin)
+    CXX ?= clang++
+    CXXFLAGS = -std=c++17 -O3 -ffast-math -flto -Wall -Wextra -Iinclude -I/usr/local/opt/ffmpeg/include
+    LDFLAGS = -flto -L/usr/local/opt/ffmpeg/lib -lavformat -lavcodec -lavutil -lswscale -framework CoreFoundation -framework OpenGL -lpthread
+    SRC = decklink_output_engine.cpp include/DeckLinkAPIDispatch.cpp
+else
+    CXX ?= g++
+    FFMPEG_CFLAGS := $(shell pkg-config --cflags libavformat libavcodec libswscale libavutil 2>/dev/null || echo "-I/usr/include/ffmpeg")
+    FFMPEG_LIBS := $(shell pkg-config --libs libavformat libavcodec libswscale libavutil 2>/dev/null || echo "-lavformat -lavcodec -lavutil -lswscale")
+    CXXFLAGS = -std=c++17 -O3 -ffast-math -flto -Wall -Wextra -I. -Iinclude_linux $(FFMPEG_CFLAGS)
+    LDFLAGS = -flto $(FFMPEG_LIBS) -lpthread -ldl
+    SRC = decklink_output_engine_linux.cpp include_linux/DeckLinkAPIDispatch.cpp
+endif
+
 TARGET = decklink_output_engine
 
 all: $(TARGET)
@@ -14,4 +25,3 @@ clean:
 	rm -f $(TARGET)
 
 .PHONY: all clean
-

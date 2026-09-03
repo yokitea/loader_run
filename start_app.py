@@ -19,45 +19,40 @@ except ImportError:
 # ─────────────────────────────────────────────
 _splash_window = None
 _splash_done = threading.Event()
-SPLASH_MIN_SECONDS = 5.0   # minimum time (seconds) the splash is visible (cinema splash showcase)
+SPLASH_MIN_SECONDS = 3.2   # minimum time (seconds) the splash is visible (cinema splash showcase)
 _splash_start_time = 0.0   # recorded when splash starts showing
 
 
 def show_splash():
-    """Display a borderless splash screen image with a fade-out effect.
-    MUST be called from the MAIN thread on macOS (tkinter requirement).
+    """Display a borderless splash screen image with a cinematic fade-in, showcase, and fade-out.
+    Supports tkinter (macOS / Windows) and PyQt6 QPainter (Linux / cross-platform fallback).
     Blocks until the splash fully fades out.
     """
-    global _splash_window
+    global _splash_window, _splash_start_time
+    base = get_base_path()
+    img_path = os.path.join(base, "Splash_Screen.png")
+    if not os.path.exists(img_path):
+        _splash_done.set()
+        return
+
+    # 1. Try Tkinter first (macOS / Windows)
     try:
         import tkinter as tk
         from PIL import Image, ImageTk
-
-        base = get_base_path()
-        img_path = os.path.join(base, "Splash_Screen.png")
-        if not os.path.exists(img_path):
-            _splash_done.set()
-            return
 
         img = Image.open(img_path).convert("RGBA")
         sw, sh = img.size
 
         root = tk.Tk()
-        root.overrideredirect(True)   # no window chrome
-        try:
-            root.attributes("-topmost", True)
-        except Exception:
-            pass
+        root.overrideredirect(True)
+        try: root.attributes("-topmost", True)
+        except Exception: pass
         root.configure(bg="black")
-
-        # macOS transparency support
         try:
             root.attributes("-transparent", True)
             root.configure(bg="systemTransparent")
-        except Exception:
-            pass
+        except Exception: pass
 
-        # Centre on screen
         screen_w = root.winfo_screenwidth()
         screen_h = root.winfo_screenheight()
         x = (screen_w - sw) // 2
@@ -69,48 +64,123 @@ def show_splash():
         label.pack()
 
         _splash_window = root
-        _alpha = [1.0]  # mutable container for alpha value
-
-        # Record splash start time as soon as root window is created
-        global _splash_start_time
+        _alpha = [0.0] # start invisible for fade-in
         _splash_start_time = time.time()
 
-        def _do_fade_step():
-            """One step of the fade-out animation, scheduled on the tkinter event loop."""
-            _alpha[0] -= 1.0 / 30  # smooth, cinematic fade-out (~900ms)
+        try: root.attributes("-alpha", 0.0)
+        except Exception: pass
+
+        def _fade_in_step():
+            _alpha[0] += 1.0 / 20 # ~600ms fade-in
+            if _alpha[0] >= 1.0:
+                _alpha[0] = 1.0
+                try: root.attributes("-alpha", 1.0)
+                except Exception: pass
+                root.after(100, _poll_done)
+                return
+            try: root.attributes("-alpha", _alpha[0])
+            except Exception: pass
+            root.after(30, _fade_in_step)
+
+        def _fade_out_step():
+            _alpha[0] -= 1.0 / 25 # ~750ms fade-out
             if _alpha[0] <= 0:
                 root.destroy()
                 return
-            try:
-                root.attributes("-alpha", max(0.0, _alpha[0]))
+            try: root.attributes("-alpha", max(0.0, _alpha[0]))
             except Exception:
                 root.destroy()
                 return
-            root.after(30, _do_fade_step)  # next step in 30ms
+            root.after(30, _fade_out_step)
 
         def _poll_done():
-            """Poll every 100ms until server-ready event fires, then start fade."""
             if _splash_done.is_set():
-                _do_fade_step()
+                _fade_out_step()
             else:
                 root.after(100, _poll_done)
 
-        try:
-            root.attributes("-alpha", 1.0)
-        except Exception:
-            pass
-        root.after(100, _poll_done)
-        root.mainloop()  # blocks until root.destroy() is called in _do_fade_step
+        root.after(20, _fade_in_step)
+        root.mainloop()
+        return
+    except Exception:
+        pass
 
+    # 2. Native PyQt6 QPainter Fallback (Linux / Rocky Linux standard)
+    try:
+        from PyQt6 import QtWidgets, QtGui, QtCore
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
+        
+        class SmoothSplash(QtWidgets.QWidget):
+            def __init__(self, path):
+                super().__init__()
+                self.setWindowFlags(
+                    QtCore.Qt.WindowType.WindowStaysOnTopHint |
+                    QtCore.Qt.WindowType.FramelessWindowHint |
+                    QtCore.Qt.WindowType.Tool
+                )
+                self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground, True)
+                self.setAttribute(QtCore.Qt.WidgetAttribute.WA_NoSystemBackground, True)
+                self.setStyleSheet("background: transparent;")
+                self.pixmap = QtGui.QPixmap(path)
+                self.resize(self.pixmap.size())
+                screen = QtGui.QGuiApplication.primaryScreen().geometry()
+                self.move((screen.width() - self.width()) // 2, (screen.height() - self.height()) // 2)
+                self.opacity = 0.0
+
+            def set_opacity(self, op):
+                self.opacity = max(0.0, min(1.0, op))
+                self.update()
+
+            def paintEvent(self, event):
+                painter = QtGui.QPainter(self)
+                painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_Source)
+                painter.fillRect(self.rect(), QtCore.Qt.GlobalColor.transparent)
+                if self.opacity > 0.0:
+                    painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_SourceOver)
+                    painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+                    painter.setOpacity(self.opacity)
+                    painter.drawPixmap(0, 0, self.pixmap)
+                painter.end()
+
+        splash = SmoothSplash(img_path)
+        splash.show()
+        _splash_window = splash
+        _splash_start_time = time.time()
+
+        # Smooth Cinematic Fade In (~600ms)
+        steps_in = 25
+        for i in range(1, steps_in + 1):
+            t = i / steps_in
+            op = 1.0 - (1.0 - t)**3 # cubic ease-out
+            splash.set_opacity(op)
+            app.processEvents()
+            time.sleep(0.024)
+        splash.set_opacity(1.0)
+
+        # Hold & Poll until ready
+        while not _splash_done.is_set():
+            app.processEvents()
+            time.sleep(0.03)
+
+        # Smooth Cinematic Fade Out (~750ms)
+        steps_out = 30
+        for i in range(1, steps_out + 1):
+            t = i / steps_out
+            op = (1.0 - t)**2 # cubic ease-in
+            splash.set_opacity(op)
+            app.processEvents()
+            time.sleep(0.025)
+
+        splash.close()
+        return
     except Exception as e:
-        # Windowed apps can crash on print(), so write to a temp file instead
         try:
             with open(os.path.expanduser("~/.loaderflow_splash_error.log"), "w") as f:
                 import traceback
                 f.write(f"Splash screen error: {e}\n{traceback.format_exc()}")
         except Exception:
             pass
-        _splash_done.set()  # don't block startup
+        _splash_done.set()
 
 if sys.platform.startswith("win"):
     _original_popen = subprocess.Popen
@@ -169,6 +239,19 @@ Expected filenames (case-insensitive):
 Expected filenames (case-insensitive):
   For N-Log: must contain "nlog" or "n-log"
 """,
+        "DJI": """LoaderFlow - Auto-CST LUT for DJI Cameras
+========================================
+Download official DJI LUTs from:
+  https://www.dji.com/downloads/softwares
+
+Expected filenames (case-insensitive):
+  For D-Log:   must contain "dji" AND "dlog" (or "d-log") AND "709"
+  For D-Log M: must contain "dji" AND ("d-log m" or "dlog-m" or "dlogm") AND "709"
+
+Examples of valid filenames:
+  DJI_DLog_to_Rec709.cube
+  DJI_DLog_M_to_Rec709.cube
+""",
         "Custom": """LoaderFlow - Custom LUTs
 ========================
 Place any other LUTs here. These won't be auto-detected by camera brand, but can be manually selected in the UI if implemented in the future.
@@ -208,7 +291,7 @@ Place any other LUTs here. These won't be auto-detected by camera brand, but can
                 if f.lower().endswith((".cube", ".dat", ".3dl")) and not f.startswith("._"):
                     src_file = os.path.join(root, f)
                     dest_file = os.path.join(dest_dir, f)
-                    if not os.path.exists(dest_file):
+                    if not os.path.exists(dest_file) or os.path.getmtime(src_file) > os.path.getmtime(dest_file):
                         try:
                             shutil.copy2(src_file, dest_file)
                         except Exception:
@@ -673,16 +756,28 @@ def main():
         except Exception as e:
             print(f"[MediaCapture] Cocoa delegate patch note: {e}")
 
+
+
     api = AppAPI()
     window = webview.create_window(
         _app_name,
         f'http://localhost:8000?v={_v}', 
         width=1920, 
         height=1080,
+        hidden=True, # Initially hidden so user never sees an empty blank box
         background_color='#12151b',
         text_select=False,
         js_api=api
     )
+
+    def on_loaded():
+        # Once WebEngine has finished loading the DOM and React is painted, reveal the window
+        def _reveal():
+            time.sleep(0.15)
+            window.show()
+        threading.Thread(target=_reveal, daemon=True).start()
+
+    window.events.loaded += on_loaded
     
     def prevent_system_quit():
         if getattr(api, 'force_quit', False):

@@ -239,6 +239,33 @@ def repair_project_structure(project_dir: str) -> dict:
             except Exception as mhl_err:
                 print(f"Warning parsing MHL {fname}: {mhl_err}")
 
+        # 4b2. Clean up any alien root directories created by cross-platform drive letters (e.g. D:, D\uf022, C:)
+    for item in os.listdir(project_dir):
+        item_path = os.path.join(project_dir, item)
+        if os.path.isdir(item_path):
+            # Check for alien Windows drive letter folders (D:, D\uf022, C:, etc.)
+            is_alien_drive = (len(item) >= 2 and item[0].isalpha() and (item[1] == ':' or ord(item[1]) == 0xF022)) or (len(item) == 1 and ord(item[0]) == 0xF022)
+            if is_alien_drive:
+                print(f"🧹 Found alien cross-platform drive folder: {repr(item)}")
+                # Walk inside alien folder and move any stills/media back to canonical location if missing
+                for root, _, files in os.walk(item_path):
+                    for f in files:
+                        for anchor in ["stills", "proxies", "ingested_raw", "ingested_audio"]:
+                            if anchor in root:
+                                rel_sub = root[root.index(anchor):]
+                                target_canon_dir = os.path.join(project_dir, rel_sub)
+                                os.makedirs(target_canon_dir, exist_ok=True)
+                                target_file = os.path.join(target_canon_dir, f)
+                                if not os.path.exists(target_file):
+                                    shutil.copy2(os.path.join(root, f), target_file)
+                                    print(f"  Consolidated from alien drive to: {target_file}")
+                # Remove alien drive folder completely
+                try:
+                    shutil.rmtree(item_path)
+                    print(f"🗑️ Removed alien drive directory: {repr(item)}")
+                except Exception as ex:
+                    print(f"Warning removing alien dir {item}: {ex}")
+
     # 4c. Clean up orphan still files on disk that do not belong to any active clip in metadata
     valid_still_filenames = set()
     for c in clips:
