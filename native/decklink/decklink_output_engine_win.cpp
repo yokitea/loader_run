@@ -1337,6 +1337,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     }
 
     ColorParams currentParams;
+    std::atomic<double> syncOffsetFrames{1.0};
     std::mutex paramsMutex;
     LUTCube currentLUT;
     std::mutex lutMutex;
@@ -1439,6 +1440,20 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         } else {
                             currentLUT.load(newLutPath);
                         }
+                    }
+                }
+
+                // Hot-Reload sync offset — enables live slider calibration (0–16 frames)
+                if (jsonStr.find("\"sync_offset_frames\"") != std::string::npos) {
+                    size_t pos = jsonStr.find("\"sync_offset_frames\"");
+                    size_t colon = jsonStr.find(":", pos);
+                    if (colon != std::string::npos) {
+                        try {
+                            double newOffset = std::stod(jsonStr.substr(colon + 1));
+                            if (newOffset < 0.0) newOffset = 0.0;
+                            if (newOffset > 16.0) newOffset = 16.0;
+                            syncOffsetFrames.store(newOffset, std::memory_order_release);
+                        } catch (...) {}
                     }
                 }
 
