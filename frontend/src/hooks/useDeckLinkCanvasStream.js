@@ -127,6 +127,20 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
   const sendCommand = useCallback((cmdObj) => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
 
+    // Transport commands like play, pause, request_frame, and frame 0 seek must NOT be throttled or delayed!
+    if (cmdObj.cmd === 'play' || cmdObj.cmd === 'pause' || cmdObj.cmd === 'request_frame' || (cmdObj.cmd === 'scrub' && cmdObj.frame === 0)) {
+      try {
+        wsRef.current.send(JSON.stringify(cmdObj));
+        lastSentTime.current = performance.now();
+        if (throttleTimer.current) {
+          clearTimeout(throttleTimer.current);
+          throttleTimer.current = null;
+        }
+        pendingCommand.current = null;
+      } catch (err) {}
+      return;
+    }
+
     const now = performance.now();
     const timeSinceLastSend = now - lastSentTime.current;
 

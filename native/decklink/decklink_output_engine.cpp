@@ -269,7 +269,11 @@ struct VideoDecoder {
             target_ts = (int64_t)(seconds * AV_TIME_BASE);
         }
 
-        av_seek_frame(fmt_ctx, video_stream_index, target_ts, AVSEEK_FLAG_BACKWARD);
+        if (seconds <= 0.001) {
+            avformat_seek_file(fmt_ctx, video_stream_index, INT64_MIN, 0, 0, 0);
+        } else {
+            av_seek_frame(fmt_ctx, video_stream_index, target_ts, AVSEEK_FLAG_BACKWARD);
+        }
         if (codec_ctx) {
             avcodec_flush_buffers(codec_ctx);
         }
@@ -291,7 +295,7 @@ struct VideoDecoder {
                 } else {
                     pts = current_pts_sec;
                 }
-                if (pts >= target_threshold) {
+                if (pts >= target_threshold || seconds <= 0.001) {
                     current_pts_sec = pts;
                     has_cached_frame = true;
                     break;
@@ -1871,6 +1875,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             }
                             if (fFps <= 1.0 || std::isnan(fFps)) fFps = 24.0;
                             double targetTime = scrubFrame / fFps;
+                            if (scrubFrame == 0) {
+                                isPlaying.store(false, std::memory_order_release);
+                            }
                             targetSeekTime.store(std::max(0.0, targetTime), std::memory_order_release);
                             shouldSeek.store(true, std::memory_order_release);
                             playbackCv.notify_all();

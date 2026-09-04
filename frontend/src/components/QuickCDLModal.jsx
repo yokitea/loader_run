@@ -4849,6 +4849,62 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [duration, seekTo, clip?.start_tc, clipFps]);
 
+  const handleFirstFrame = useCallback(() => {
+    if (isPlayingRef.current) {
+      if (useNativeEngineRef.current) {
+        nativeStreamRef.current?.sendPause();
+      } else if (videoRef.current) {
+        videoRef.current.pause();
+      }
+      setIsPlaying(false);
+    }
+    seekTo(0, false);
+    if (scrubberInputRef.current) {
+      scrubberInputRef.current.value = 0;
+      scrubberInputRef.current.style.background = 'linear-gradient(to right, #38bdf8 0%, #38bdf8 0%, #2b3342 0%, #2b3342 100%)';
+      lastScrubberPctRef.current = 0;
+    }
+    if (timecodeDisplayRef.current) {
+      timecodeDisplayRef.current.textContent = formatTimecode(0, safeClip?.start_tc, clipFps);
+    }
+    setCurrentTime(0);
+    nativeCurrentTimeRef.current = 0;
+    if (useNativeEngineRef.current) {
+      nativeStreamRef.current?.sendScrub(0);
+    }
+    setPlaybackToast(`⏮ First Frame (${formatTimecode(0, safeClip?.start_tc, clipFps)})`);
+    setTimeout(() => setPlaybackToast(null), 1500);
+  }, [seekTo, clipFps, safeClip?.start_tc]);
+
+  const handleLastFrame = useCallback(() => {
+    if (isPlayingRef.current) {
+      if (useNativeEngineRef.current) {
+        nativeStreamRef.current?.sendPause();
+      } else if (videoRef.current) {
+        videoRef.current.pause();
+      }
+      setIsPlaying(false);
+    }
+    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 0);
+    seekTo(maxDur, false);
+    if (scrubberInputRef.current) {
+      scrubberInputRef.current.value = maxDur;
+      scrubberInputRef.current.style.background = 'linear-gradient(to right, #38bdf8 0%, #38bdf8 100%, #2b3342 100%, #2b3342 100%)';
+      lastScrubberPctRef.current = 100;
+    }
+    if (timecodeDisplayRef.current) {
+      timecodeDisplayRef.current.textContent = formatTimecode(maxDur, safeClip?.start_tc, clipFps);
+    }
+    setCurrentTime(maxDur);
+    nativeCurrentTimeRef.current = maxDur;
+    if (useNativeEngineRef.current) {
+      const frameIndex = maxDur * (clipFps || 24);
+      nativeStreamRef.current?.sendScrub(frameIndex);
+    }
+    setPlaybackToast(`⏭ Last Frame (${formatTimecode(maxDur, safeClip?.start_tc, clipFps)})`);
+    setTimeout(() => setPlaybackToast(null), 1500);
+  }, [seekTo, duration, clipDuration, clipFps, safeClip?.start_tc]);
+
   const handleSetThumbnailPoster = useCallback(async () => {
     if (isSettingThumb) return;
     setIsSettingThumb(true);
@@ -4950,10 +5006,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         else stepFrame(1);
       } else if (e.key === 'Home') {
         e.preventDefault();
-        seekTo(markIn !== null ? markIn : 0, false);
+        handleFirstFrame();
       } else if (e.key === 'End') {
         e.preventDefault();
-        seekTo(markOut !== null ? markOut : duration, false);
+        handleLastFrame();
       } else if (e.key === '1') {
         setViewMode('lut1');
       } else if (e.key === '2') {
@@ -5030,7 +5086,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo, customLutEnabled, customLutMix, splitScreenMode, handleMatchShot, handleSetMarkIn, handleSetMarkOut, handleClearMarks, handleJumpToMarkIn, handleJumpToMarkOut, handleSetThumbnailPoster, handleExtractSpeedFlowStills, markIn, markOut, persistMarks, togglePlayPause, stepFrame, seekTo, clipFps]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo, customLutEnabled, customLutMix, splitScreenMode, handleMatchShot, handleSetMarkIn, handleSetMarkOut, handleClearMarks, handleJumpToMarkIn, handleJumpToMarkOut, handleFirstFrame, handleLastFrame, handleSetThumbnailPoster, handleExtractSpeedFlowStills, markIn, markOut, persistMarks, togglePlayPause, stepFrame, seekTo, clipFps]);
 
   // ─── Run EV analysis ───
   const runAnalysis = useCallback(async (forcedLogFormat) => {
@@ -6620,9 +6676,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 {/* Transport & 3-Point Marking Buttons */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                   <button
-                    onClick={() => seekTo(markIn !== null ? markIn : 0, false)}
+                    onClick={handleFirstFrame}
                     style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
-                    title={markIn !== null ? "Jump to [ IN Point [Home / Q]" : "First Frame [Home]"}
+                    title="First Frame [Home]"
                   >
                     ⏮
                   </button>
@@ -6864,6 +6920,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       isScrubbingRef.current = false;
                       const val = parseFloat(e.target.value);
                       if (useNativeEngine) setCurrentTime(val);
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Home') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleFirstFrame();
+                      } else if (e.key === 'End') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleLastFrame();
+                      } else if (e.key === ' ' || e.code === 'Space') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        togglePlayPause();
+                      }
                     }}
                     style={{
                       position: 'relative',
