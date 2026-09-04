@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import FilePicker from './FilePicker';
+import { useDeckLinkCanvasStream } from '../hooks/useDeckLinkCanvasStream';
 
 const API = 'http://localhost:8000';
 
@@ -2436,6 +2437,11 @@ const drawCinemaTestPattern = (ctx, width, height, slateInfo = {}) => {
 };
 
 export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isLiveFeed = false }) {
+  const [useNativeEngine, setUseNativeEngine] = useState(false);
+  const nativeCanvasRef = useRef(null);
+  const nativeStream = useDeckLinkCanvasStream(nativeCanvasRef, useNativeEngine);
+  const nativeCurrentTimeRef = useRef(0);
+  
   const isLiveMode = Boolean(isLiveFeed || clip?.is_live_feed);
   const safeClip = useMemo(() => {
     return clip || {
@@ -2609,6 +2615,53 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   markOutRef.current = markOut;
   const isLoopingRef = useRef(isLooping);
   isLoopingRef.current = isLooping;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const useNativeEngineRef = useRef(useNativeEngine);
+  useNativeEngineRef.current = useNativeEngine;
+  const nativeStreamRef = useRef(nativeStream);
+  nativeStreamRef.current = nativeStream;
+  const isScrubbingRef = useRef(false);
+
+  const lastScrubberPctRef = useRef(-1);
+
+  // Direct 60fps DOM Sync for Native DeckLink Stream (Zero HTML Video Seek Thrashing)
+  useEffect(() => {
+    if (!useNativeEngine) return;
+    const handleDeckLinkTime = (e) => {
+      // If user is actively holding and dragging the slider, do NOT override with incoming frame position!
+      if (isScrubbingRef.current) return;
+
+      const newTime = e.detail;
+      nativeCurrentTimeRef.current = newTime;
+
+      if (scrubberInputRef.current) {
+        scrubberInputRef.current.value = newTime;
+        const dur = (typeof duration === 'number' && duration > 0) ? duration : (clipDuration || 0);
+        if (dur > 0) {
+          const pct = Math.min(100, Math.max(0, (newTime / dur) * 100));
+          if (Math.abs(pct - lastScrubberPctRef.current) >= 0.1) {
+            lastScrubberPctRef.current = pct;
+            scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
+          }
+        }
+      }
+      if (timecodeDisplayRef.current) {
+        timecodeDisplayRef.current.textContent = formatTimecode(newTime, safeClip?.start_tc, clipFps);
+      }
+    };
+
+    const handleDeckLinkEnded = () => {
+      setIsPlaying(false);
+    };
+
+    window.addEventListener('decklink_timeupdate', handleDeckLinkTime);
+    window.addEventListener('decklink_playback_ended', handleDeckLinkEnded);
+    return () => {
+      window.removeEventListener('decklink_timeupdate', handleDeckLinkTime);
+      window.removeEventListener('decklink_playback_ended', handleDeckLinkEnded);
+    };
+  }, [useNativeEngine, duration, clipDuration, safeClip?.start_tc, clipFps]);
 
   // ─── Blackmagic DeckLink SDI Broadcast Output State ───
   const [deckLinkDevices, setDeckLinkDevices] = useState([]);
@@ -4477,11 +4530,35 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath, clipFps, sdiSyncOffset]);
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
-  const seekTo = useCallback((seconds) => {
+  const seekTo = useCallback((seconds, isDragging = false) => {
     const video = videoRef.current;
     if (!hasVideo || !video) return;
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (video.duration || 100);
     const safeTime = Math.max(0, Math.min(maxDur, seconds));
+    nativeCurrentTimeRef.current = safeTime;
+
+    if (scrubberInputRef.current) {
+      scrubberInputRef.current.value = safeTime;
+      if (maxDur > 0) {
+        const pct = Math.min(100, Math.max(0, (safeTime / maxDur) * 100));
+        scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
+      }
+    }
+    if (timecodeDisplayRef.current) {
+      timecodeDisplayRef.current.textContent = formatTimecode(safeTime, safeClip?.start_tc, clipFps);
+    }
+
+    if (useNativeEngineRef.current) {
+      // In native engine mode: avoid calling setCurrentTime while actively dragging
+      // to eliminate heavy React component re-renders that stall the browser event loop!
+      if (!isDragging) {
+        setCurrentTime(safeTime);
+      }
+      const frameIndex = safeTime * (clipFps || 24);
+      nativeStreamRef.current?.sendScrub(frameIndex);
+      return;
+    }
+
     setCurrentTime(safeTime);
 
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
@@ -4509,7 +4586,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         pushVideoFrameToDeckLink();
       }
     }
-  }, [hasVideo, renderWebGL, deckLinkActive, duration, pushVideoFrameToDeckLink, uploadSourceTexture]);
+  }, [hasVideo, renderWebGL, deckLinkActive, duration, pushVideoFrameToDeckLink, uploadSourceTexture, clipFps, safeClip?.start_tc]);
 
   // ─── Frame Stepping & Simple Play/Pause ───
   const stepFrame = useCallback((frames) => {
@@ -4519,10 +4596,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setTimeout(() => setPlaybackToast(null), 3000);
       return;
     }
+    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (video.duration || 100);
+
+    if (useNativeEngineRef.current) {
+      if (isPlayingRef.current) {
+        nativeStreamRef.current?.sendPause();
+        setIsPlaying(false);
+      }
+      const cur = nativeCurrentTimeRef.current || 0;
+      const newTime = Math.max(0, Math.min(maxDur, cur + (frames / (clipFps || 24))));
+      seekTo(newTime, false);
+      return;
+    }
+
     video.pause();
     video.playbackRate = 1.0;
     setIsPlaying(false);
-    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (video.duration || 100);
     const newTime = Math.max(0, Math.min(maxDur, video.currentTime + (frames / (clipFps || 24))));
     video.currentTime = newTime;
     setCurrentTime(newTime);
@@ -4546,7 +4635,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (deckLinkActive) {
       pushVideoFrameToDeckLink();
     }
-  }, [hasVideo, clipFps, deckLinkActive, videoPath, renderWebGL, duration, pushVideoFrameToDeckLink]);
+  }, [hasVideo, clipFps, deckLinkActive, videoPath, renderWebGL, duration, pushVideoFrameToDeckLink, seekTo]);
 
   const playVideo = useCallback(async (startPos = null) => {
     const video = videoRef.current;
@@ -4615,6 +4704,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!hasVideo || !video) {
       setPlaybackToast('ℹ️ Live Playback requires a proxy. Click "⚡ Generate Proxy" to enable live playback for RAW media.');
       setTimeout(() => setPlaybackToast(null), 4000);
+      return;
+    }
+
+    if (useNativeEngineRef.current) {
+      if (isPlayingRef.current) {
+        nativeStreamRef.current?.sendPause();
+        setIsPlaying(false);
+        setCurrentTime(nativeCurrentTimeRef.current);
+        setPlaybackToast('⏸️ Paused');
+        setTimeout(() => setPlaybackToast(null), 1500);
+      } else {
+        nativeStreamRef.current?.sendPlay(isLoopingRef.current);
+        setIsPlaying(true);
+        setPlaybackToast('▶️ Play');
+        setTimeout(() => setPlaybackToast(null), 1500);
+      }
       return;
     }
 
@@ -4814,7 +4919,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // ─── Keyboard Navigation ───
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') {
+      if ((e.target.tagName === 'INPUT' && e.target.type !== 'range') || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') {
         return;
       }
       if (e.key === 'Escape') {
@@ -4832,10 +4937,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         else stepFrame(1);
       } else if (e.key === 'Home') {
         e.preventDefault();
-        seekTo(0);
+        seekTo(markIn !== null ? markIn : 0, false);
       } else if (e.key === 'End') {
         e.preventDefault();
-        seekTo(duration);
+        seekTo(markOut !== null ? markOut : duration, false);
       } else if (e.key === '1') {
         setViewMode('lut1');
       } else if (e.key === '2') {
@@ -5603,6 +5708,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
         {/* Right: DeckLink SDI Broadcast Output, Grade Tools, Bypass & Close */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <button
+            onClick={() => setUseNativeEngine(!useNativeEngine)}
+            title="Toggle Native C++ Engine WebSocket Stream"
+            style={{
+              height: '28px',
+              padding: '0 10px',
+              borderRadius: '6px',
+              border: useNativeEngine ? '1px solid rgba(59, 130, 246, 0.5)' : '1px solid rgba(255, 255, 255, 0.1)',
+              background: useNativeEngine ? 'rgba(59, 130, 246, 0.15)' : '#14171d',
+              color: useNativeEngine ? '#60a5fa' : '#94a3b8',
+              fontSize: '0.7rem',
+              fontWeight: 600,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              transition: 'all 0.15s ease',
+            }}
+          >
+            {useNativeEngine ? '⚡ NATIVE ENGINE ON' : '⚡ NATIVE ENGINE OFF'}
+          </button>
+
           {deckLinkDevices.length > 0 ? (
             <div style={{
               display: 'inline-flex',
@@ -6047,12 +6174,30 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 maxWidth: splitScreenMode ? '50%' : '100%',
                 maxHeight: '100%',
                 objectFit: 'contain',
-                display: 'block',
+                display: useNativeEngine ? 'none' : 'block',
                 boxShadow: '0 16px 48px rgba(0,0,0,0.95)',
                 borderRadius: '4px',
                 transition: 'max-width 0.2s ease'
               }}
             />
+            {useNativeEngine && (
+              <canvas
+                ref={nativeCanvasRef}
+                width={960}
+                height={540}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  maxWidth: splitScreenMode ? '50%' : '100%',
+                  maxHeight: '100%',
+                  objectFit: 'contain',
+                  display: 'block',
+                  boxShadow: '0 16px 48px rgba(0,0,0,0.95)',
+                  borderRadius: '4px',
+                  transition: 'max-width 0.2s ease'
+                }}
+              />
+            )}
 
             {/* ─── Split-Screen Reference Panel ─── */}
             {splitScreenMode && (
@@ -6460,7 +6605,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 {/* Transport & 3-Point Marking Buttons */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                   <button
-                    onClick={() => seekTo(markIn !== null ? markIn : 0)}
+                    onClick={() => seekTo(markIn !== null ? markIn : 0, false)}
                     style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
                     title={markIn !== null ? "Jump to [ IN Point [Home / Q]" : "First Frame [Home]"}
                   >
@@ -6675,7 +6820,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        seekTo(thumbnailTime);
+                        seekTo(thumbnailTime, false);
                         setPlaybackToast(`Go to 📌 Poster Thumbnail (${formatTimecode(thumbnailTime, clip?.start_tc, clipFps)})`);
                         setTimeout(() => setPlaybackToast(null), 2000);
                       }}
@@ -6693,7 +6838,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     max={duration || 100}
                     step={1 / clipFps}
                     defaultValue={currentTime}
-                    onChange={e => seekTo(parseFloat(e.target.value))}
+                    onPointerDown={() => { isScrubbingRef.current = true; }}
+                    onChange={e => seekTo(parseFloat(e.target.value), true)}
+                    onPointerUp={e => {
+                      isScrubbingRef.current = false;
+                      const val = parseFloat(e.target.value);
+                      if (useNativeEngine) setCurrentTime(val);
+                    }}
+                    onKeyUp={e => {
+                      isScrubbingRef.current = false;
+                      const val = parseFloat(e.target.value);
+                      if (useNativeEngine) setCurrentTime(val);
+                    }}
                     style={{
                       position: 'relative',
                       zIndex: 2,

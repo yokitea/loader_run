@@ -1,0 +1,176 @@
+import { useEffect, useRef, useCallback } from 'react';
+
+export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws://localhost:8765') {
+  const wsRef = useRef(null);
+  const isPlayingRef = useRef(false);
+  const reconnectTimerRef = useRef(null);
+
+  // Leaky bucket throttle control for scrub/commands
+  const lastSentTime = useRef(0);
+  const pendingCommand = useRef(null);
+  const throttleInterval = 16; // ~60fps
+  const throttleTimer = useRef(null);
+
+  const pendingFrameRef = useRef(null);
+  const animFrameIdRef = useRef(null);
+
+  useEffect(() => {
+    if (!isEnabled || !canvasRef.current) {
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      if (animFrameIdRef.current) {
+        cancelAnimationFrame(animFrameIdRef.current);
+        animFrameIdRef.current = null;
+      }
+      return;
+    }
+
+    const connect = () => {
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+
+      ws.onopen = () => {
+        console.log('[DeckLinkStream] Connected to C++ Engine on port 8765');
+        wsRef.current = ws;
+        // Request the current held frame immediately to prevent initial black screen
+        ws.send(JSON.stringify({ cmd: "request_frame" }));
+      };
+
+      ws.onmessage = (event) => {
+        if (typeof event.data === 'string') {
+          try {
+            const data = JSON.parse(event.data);
+            if (data.event === 'ended' || data.event === 'paused') {
+              window.dispatchEvent(new CustomEvent('decklink_playback_ended'));
+            }
+          } catch (_) {}
+          return;
+        }
+
+        if (!canvasRef.current || !(event.data instanceof ArrayBuffer)) return;
+
+        const arrayBuffer = event.data;
+
+        // Minimal header size: 8 (timestamp) + 4 (width) + 4 (height) + 8 (playbackTime) = 24 bytes
+        if (arrayBuffer.byteLength <= 24) {
+            console.error('[DeckLinkStream] Invalid tiny buffer:', arrayBuffer.byteLength);
+            return;
+        }
+
+        try {
+          const dataView = new DataView(arrayBuffer, 0, 24);
+          const t0_engine = dataView.getFloat64(0, true);
+          const width = dataView.getInt32(8, true);
+          const height = dataView.getInt32(12, true);
+          const playbackTime = dataView.getFloat64(16, true);
+
+          if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return;
+
+          const expectedSize = width * height * 4 + 24;
+          if (arrayBuffer.byteLength !== expectedSize) {
+              console.error(`[DeckLinkStream] Size mismatch! Got ${arrayBuffer.byteLength}, Expected ${expectedSize}`);
+              return;
+          }
+
+          // Extract RGBA raw bytes from payload (skipping 24-byte header)
+          const pixelU8Clamped = new Uint8ClampedArray(arrayBuffer, 24, width * height * 4);
+          const imageData = new ImageData(pixelU8Clamped, width, height);
+
+          pendingFrameRef.current = { imageData, width, height, playbackTime };
+
+          // VSync-aligned presentation: Render strictly on requestAnimationFrame
+          // to eliminate display tearing, frame jitter, and micro-stutter!
+          if (!animFrameIdRef.current) {
+            animFrameIdRef.current = requestAnimationFrame(() => {
+              animFrameIdRef.current = null;
+              const frame = pendingFrameRef.current;
+              if (!frame) return;
+
+              const canvas = canvasRef.current;
+              if (canvas) {
+                if (canvas.width !== frame.width) canvas.width = frame.width;
+                if (canvas.height !== frame.height) canvas.height = frame.height;
+
+                const ctx = canvas.getContext('2d', { desynchronized: true });
+                if (ctx) {
+                  ctx.putImageData(frame.imageData, 0, 0);
+                }
+              }
+
+              // Dispatch time sync event aligned with monitor VSync
+              window.dispatchEvent(new CustomEvent('decklink_timeupdate', { detail: frame.playbackTime }));
+            });
+          }
+        } catch (err) {
+          console.error('[DeckLinkStream] Render error:', err);
+        }
+      };
+
+      ws.onclose = () => {
+        wsRef.current = null;
+        if (isEnabled) {
+          reconnectTimerRef.current = setTimeout(connect, 2000);
+        }
+      };
+    };
+
+    connect();
+
+    return () => {
+      if (wsRef.current) wsRef.current.close();
+      if (throttleTimer.current) clearTimeout(throttleTimer.current);
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      if (animFrameIdRef.current) {
+        cancelAnimationFrame(animFrameIdRef.current);
+        animFrameIdRef.current = null;
+      }
+    };
+  }, [isEnabled, wsUrl, canvasRef]);
+
+  const sendCommand = useCallback((cmdObj) => {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+
+    const now = performance.now();
+    const timeSinceLastSend = now - lastSentTime.current;
+
+    if (timeSinceLastSend >= throttleInterval) {
+      wsRef.current.send(JSON.stringify(cmdObj));
+      lastSentTime.current = now;
+      if (throttleTimer.current) {
+        clearTimeout(throttleTimer.current);
+        throttleTimer.current = null;
+      }
+      pendingCommand.current = null;
+    } else {
+      pendingCommand.current = cmdObj;
+      if (!throttleTimer.current) {
+        throttleTimer.current = setTimeout(() => {
+          if (pendingCommand.current && wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify(pendingCommand.current));
+            lastSentTime.current = performance.now();
+            pendingCommand.current = null;
+          }
+          throttleTimer.current = null;
+        }, throttleInterval - timeSinceLastSend);
+      }
+    }
+  }, []);
+
+  const sendScrub = useCallback((frameIndex) => {
+    sendCommand({ cmd: 'scrub', frame: Math.round(frameIndex) });
+  }, [sendCommand]);
+
+  const sendPlay = useCallback((loop = true) => {
+    isPlayingRef.current = true;
+    sendCommand({ cmd: 'play', loop: !!loop });
+  }, [sendCommand]);
+
+  const sendPause = useCallback(() => {
+    isPlayingRef.current = false;
+    sendCommand({ cmd: 'pause' });
+  }, [sendCommand]);
+
+  return { sendScrub, sendPlay, sendPause, isConnected: !!wsRef.current };
+}

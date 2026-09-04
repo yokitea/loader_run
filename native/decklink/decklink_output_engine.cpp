@@ -42,6 +42,9 @@
 #include <fcntl.h>
 #include <CoreFoundation/CoreFoundation.h>
 
+#include <ixwebsocket/IXWebSocketServer.h>
+#include <ixwebsocket/IXNetSystem.h>
+
 #ifdef ENABLE_METAL
 #include "metal_color_grader.h"
 #endif
@@ -1523,6 +1526,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             }
 
             if (slotToDisplay >= 0) {
+                BMDTimeValue streamTime = 0;
+                if (output->GetScheduledStreamTime(ts, &streamTime, nullptr) == S_OK) {
+                    int64_t curNext = nextTime->load(std::memory_order_relaxed);
+                    if (curNext <= (int64_t)streamTime) {
+                        // Hardware clock advanced past schedule time! Re-align to streamTime + 1 frame
+                        nextTime->store((int64_t)streamTime + (int64_t)fd, std::memory_order_relaxed);
+                    }
+                }
                 int64_t t = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
                 output->ScheduleVideoFrame(frames[slotToDisplay], (BMDTimeValue)t, fd, ts);
             }
@@ -1708,6 +1719,151 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 std::cerr << "[DeckLink Engine] Initial frame decoded and rendered to SDI output at t=" << initialTime << "s" << std::endl;
             }
         }
+    }
+
+    // ─── WebSocket Frame Server (GUI Integration) ──────────────────────────
+    ix::initNetSystem();
+    std::unique_ptr<ix::WebSocketServer> wsServer = std::make_unique<ix::WebSocketServer>(8765, "0.0.0.0");
+
+    // Dedicated WebSocket Broadcast Thread
+    std::mutex wsMutex;
+    std::string lastWsFrame;
+    bool hasNewWsFrame = false;
+    std::condition_variable wsCv;
+    
+    std::thread wsBroadcastThread([&]() {
+        while (g_running) {
+            std::string frameToSend;
+            {
+                std::unique_lock<std::mutex> lock(wsMutex);
+                wsCv.wait(lock, [&]() { return hasNewWsFrame || !g_running; });
+                if (!g_running) break;
+                frameToSend = std::move(lastWsFrame);
+                hasNewWsFrame = false;
+            }
+            if (wsServer) {
+                bool playing = isPlaying.load(std::memory_order_relaxed);
+                for (auto client : wsServer->getClients()) {
+                    if (playing) {
+                        // During active playback: guarantee smooth delivery of every frame!
+                        // Over localhost loopback, a 2MB frame transmits in < 1ms.
+                        // Only drop if client socket has a major queue backlog (> 6 MB = ~3 full frames).
+                        if (client->bufferedAmount() > 6 * 1024 * 1024) {
+                            continue;
+                        }
+                    } else {
+                        // During manual scrubbing: drop stale frames if client is still flushing previous frame (> 1.5 MB)
+                        // so GUI scrubber stays completely responsive and has zero lag
+                        if (client->bufferedAmount() > 1536 * 1024) {
+                            continue;
+                        }
+                    }
+
+                    client->sendBinary(frameToSend);
+                }
+            }
+        }
+    });
+
+    auto BroadcastFrameToWS = [&](const uint8_t* frameBuf, double playbackTime) {
+        if (wsServer) {
+            // T0: Waktu saat frame selesai dirender di C++ dan siap di-dispatch
+            double t0_engine = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::system_clock::now().time_since_epoch()
+            ).count() / 1000000.0; // epoch in ms
+
+            // Fast Half-res Downscale (e.g. 1920x1080 -> 960x540) to save socket bandwidth
+            int outWidth = width / 2;
+            int outHeight = height / 2;
+            size_t outFrameSize = outWidth * outHeight * 4;
+
+            std::string binaryStr;
+            binaryStr.resize(outFrameSize + 24); // 24 byte header
+            
+            char* outPtr = binaryStr.data();
+            std::memcpy(outPtr, &t0_engine, 8);
+            std::memcpy(outPtr + 8, &outWidth, 4);
+            std::memcpy(outPtr + 12, &outHeight, 4);
+            std::memcpy(outPtr + 16, &playbackTime, 8); // Add playbackTime
+            
+            uint32_t* dst32 = reinterpret_cast<uint32_t*>(outPtr + 24);
+            const uint32_t* src32 = reinterpret_cast<const uint32_t*>(frameBuf);
+            
+            for (int y = 0; y < outHeight; ++y) {
+                int srcY = y * 2;
+                for (int x = 0; x < outWidth; ++x) {
+                    int srcX = x * 2;
+                    uint32_t p = src32[srcY * width + srcX];
+                    // BGRA -> RGBA Swizzling C++ (Force Alpha=255/0xFF)
+                    dst32[y * outWidth + x] = 0xFF000000 | (p & 0x0000FF00) | ((p & 0x00FF0000) >> 16) | ((p & 0x000000FF) << 16);
+                }
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(wsMutex);
+                lastWsFrame = std::move(binaryStr);
+                hasNewWsFrame = true;
+            }
+            wsCv.notify_one();
+        }
+    };
+
+    wsServer->setOnClientMessageCallback([&](std::shared_ptr<ix::ConnectionState>, ix::WebSocket&, const ix::WebSocketMessagePtr& msg) {
+        if (msg->type == ix::WebSocketMessageType::Open) {
+            std::cout << "[DeckLink Engine] WebSocket GUI Client connected." << std::endl;
+        } else if (msg->type == ix::WebSocketMessageType::Message) {
+            std::string text = msg->str;
+            if (text.find("\"cmd\":\"play\"") != std::string::npos || text.find("\"cmd\": \"play\"") != std::string::npos) {
+                bool loopVal = true;
+                if (text.find("\"loop\":false") != std::string::npos || text.find("\"loop\": false") != std::string::npos) {
+                    loopVal = false;
+                }
+                isLooping.store(loopVal, std::memory_order_release);
+                isPlaying.store(true, std::memory_order_release);
+                playbackCv.notify_all();
+            } else if (text.find("\"cmd\":\"pause\"") != std::string::npos || text.find("\"cmd\": \"pause\"") != std::string::npos) {
+                isPlaying.store(false, std::memory_order_release);
+            } else if (text.find("\"cmd\":\"request_frame\"") != std::string::npos || text.find("\"cmd\": \"request_frame\"") != std::string::npos) {
+                // Instantly re-render the held frame to push to the newly connected GUI
+                int held = displayedIndex.load(std::memory_order_relaxed);
+                if (held >= 0 && held < NUM_BUFFERS && frameDataPtrs[held]) {
+                    BroadcastFrameToWS(frameDataPtrs[held], videoDecoder.current_pts_sec);
+                } else {
+                    shouldSeek.store(true, std::memory_order_release);
+                    playbackCv.notify_all();
+                }
+            } else if (text.find("\"cmd\":\"scrub\"") != std::string::npos || text.find("\"cmd\": \"scrub\"") != std::string::npos) {
+                size_t p = text.find("\"frame\"");
+                if (p != std::string::npos) {
+                    size_t colon = text.find(":", p);
+                    if (colon != std::string::npos) {
+                        try {
+                            int scrubFrame = std::stoi(text.substr(colon + 1));
+                            double fFps = 24.0;
+                            {
+                                std::lock_guard<std::mutex> lk(decoderMutex);
+                                if (videoDecoder.codec_ctx && videoDecoder.stream) {
+                                    fFps = av_q2d(videoDecoder.stream->avg_frame_rate);
+                                }
+                            }
+                            if (fFps <= 1.0 || std::isnan(fFps)) fFps = 24.0;
+                            double targetTime = scrubFrame / fFps;
+                            targetSeekTime.store(std::max(0.0, targetTime), std::memory_order_release);
+                            shouldSeek.store(true, std::memory_order_release);
+                            playbackCv.notify_all();
+                        } catch (...) {}
+                    }
+                }
+            }
+        }
+    });
+
+    auto wsRes = wsServer->listen();
+    if (!wsRes.first) {
+        std::cerr << "[DeckLink Engine] Error: Failed to start WebSocket server on 8765: " << wsRes.second << std::endl;
+    } else {
+        wsServer->start();
+        std::cout << "[DeckLink Engine] WebSocket Frame Server started on ws://0.0.0.0:8765" << std::endl;
     }
 
     // ─── UDP IPC Listener Thread ───────────────────────────────────────────
@@ -1943,6 +2099,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             std::lock_guard<std::mutex> lk(heldRawMutex);
                             RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[writeSlot], newParams);
                         }
+                        BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
                         {
                             std::lock_guard<std::mutex> qlk(queueMutex);
                             readyQueue.push(writeSlot);
@@ -2003,6 +2160,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             if (!freeSlots.empty()) {
                                 writeSlot = freeSlots.front();
                                 freeSlots.pop();
+                            } else if (held >= 0 && held < NUM_BUFFERS) {
+                                writeSlot = held;
                             }
                         }
                         if (writeSlot >= 0) {
@@ -2012,10 +2171,22 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                 activeParams = currentParams;
                             }
                             RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+                            BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
                             {
                                 std::lock_guard<std::mutex> qlk(queueMutex);
                                 readyQueue.push(writeSlot);
                                 queueCv.notify_all();
+                            }
+
+                            // Watchdog: If hardware buffer count has drained to 0, re-prime the hardware pump immediately!
+                            uint32_t bufferedCount = 0;
+                            if (deckLinkOutput->GetBufferedVideoFrameCount(&bufferedCount) == S_OK && bufferedCount == 0) {
+                                BMDTimeValue streamTime = 0;
+                                if (deckLinkOutput->GetScheduledStreamTime(timeScale, &streamTime, nullptr) == S_OK) {
+                                    int64_t nextT = (int64_t)streamTime + frameDuration;
+                                    nextScheduleTime.store(nextT + frameDuration, std::memory_order_relaxed);
+                                    deckLinkOutput->ScheduleVideoFrame(videoFrames[writeSlot], (BMDTimeValue)nextT, frameDuration, timeScale);
+                                }
                             }
                         }
 
@@ -2111,12 +2282,24 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
                     // Render ahead of presentation deadline so frame is 100% ready in memory!
                     RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+                    BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
 
                     // Push directly into readyQueue so Blackmagic hardware VSYNC is NEVER starved!
                     {
                         std::lock_guard<std::mutex> lock(queueMutex);
                         readyQueue.push(writeSlot);
                         queueCv.notify_all();
+                    }
+
+                    // Watchdog: If hardware buffer count has drained to 0, re-prime the hardware pump immediately!
+                    uint32_t bufferedCount = 0;
+                    if (deckLinkOutput->GetBufferedVideoFrameCount(&bufferedCount) == S_OK && bufferedCount == 0) {
+                        BMDTimeValue streamTime = 0;
+                        if (deckLinkOutput->GetScheduledStreamTime(timeScale, &streamTime, nullptr) == S_OK) {
+                            int64_t nextT = (int64_t)streamTime + frameDuration;
+                            nextScheduleTime.store(nextT + frameDuration, std::memory_order_relaxed);
+                            deckLinkOutput->ScheduleVideoFrame(videoFrames[writeSlot], (BMDTimeValue)nextT, frameDuration, timeScale);
+                        }
                     }
 
                     // Software pacing only needed when file framerate is LOWER than DeckLink output rate
@@ -2147,6 +2330,15 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 } else {
                     isPlaying.store(false, std::memory_order_release);
                     needClockReset = true;
+                    {
+                        std::lock_guard<std::mutex> lk(decoderMutex);
+                        videoDecoder.seek(0.0);
+                    }
+                    if (wsServer) {
+                        for (auto client : wsServer->getClients()) {
+                            client->sendUtf8Text("{\"event\":\"ended\"}");
+                        }
+                    }
                 }
             }
         }
@@ -2236,6 +2428,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             }
 
             RenderFrameParallel(rawReadBuf.data(), frameDataPtrs[writeSlot], activeParams);
+            BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
 
             {
                 std::lock_guard<std::mutex> lock(queueMutex);
@@ -2266,6 +2459,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     // ─── Cleanup ───────────────────────────────────────────────────────────
     g_running = false;
     queueCv.notify_all();
+    wsCv.notify_all();
+    if (wsBroadcastThread.joinable()) wsBroadcastThread.join();
+    if (wsServer) wsServer->stop();
     if (videoPlaybackThread.joinable()) videoPlaybackThread.join();
     if (udpThread.joinable()) udpThread.join();
 
