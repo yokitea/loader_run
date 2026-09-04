@@ -502,6 +502,20 @@ void main() {
 }
 `;
 
+const isValidScopeSource = (src) => {
+  if (!src) return false;
+  if (src.tagName === 'IMG') {
+    return Boolean(src.complete && src.naturalWidth > 0 && src.naturalHeight > 0);
+  }
+  if (src.tagName === 'VIDEO') {
+    return Boolean(src.readyState >= 2 && src.videoWidth > 0 && src.videoHeight > 0);
+  }
+  if (src.tagName === 'CANVAS') {
+    return Boolean(src.width > 0 && src.height > 0);
+  }
+  return true;
+};
+
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade / Histogram) ───
 function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement }) {
   const [scopeMode, setScopeMode] = useState('waveform');
@@ -676,18 +690,14 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
 
     const draw = () => {
       let source = null;
-      if (videoElement && videoElement.readyState >= 2 && videoElement.videoWidth > 0) {
+      if (videoElement && isValidScopeSource(videoElement)) {
         source = videoElement;
-      } else if (renderSource) {
+      } else if (renderSource && isValidScopeSource(renderSource)) {
         source = renderSource;
-      } else if (fallbackSource) {
+      } else if (fallbackSource && isValidScopeSource(fallbackSource)) {
         source = fallbackSource;
       }
       if (!source) return;
-
-      if (source && source.tagName === 'IMG' && (!source.complete || source.naturalWidth === 0)) {
-        return;
-      }
 
       const isActivelyPlaying = Boolean(
         isPlaying ||
@@ -712,12 +722,13 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     }
 
     const sCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+    if (!sCtx) return;
     let imgData = null;
     try {
       sCtx.drawImage(source, 0, 0, sW, sH);
       imgData = sCtx.getImageData(0, 0, sW, sH);
     } catch (e) {
-      if (fallbackSource && fallbackSource !== source) {
+      if (fallbackSource && fallbackSource !== source && isValidScopeSource(fallbackSource)) {
         try {
           sCtx.drawImage(fallbackSource, 0, 0, sW, sH);
           imgData = sCtx.getImageData(0, 0, sW, sH);
@@ -2351,8 +2362,9 @@ function ExportCustomNameModal({ isOpen, type, initialName, notes, onClose, onCo
 }
 
 // ─── SMPTE Cinema Test Pattern Generator for On-Set Fallback / Demo Mode ───
-const drawCinemaTestPattern = (ctx, width, height, slateInfo) => {
+const drawCinemaTestPattern = (ctx, width, height, slateInfo = {}) => {
   if (!ctx) return;
+  const info = slateInfo || {};
   ctx.fillStyle = '#0a0d14';
   ctx.fillRect(0, 0, width, height);
 
@@ -2416,7 +2428,7 @@ const drawCinemaTestPattern = (ctx, width, height, slateInfo) => {
   ctx.fillStyle = '#f97316';
   ctx.font = 'bold 24px sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText(`LIVE CAM FEED [${slateInfo.cam || 'CAM A'}] — SC ${slateInfo.scene || '1'} / SH ${slateInfo.shot || '1'} / TK ${slateInfo.take || '1'}`, 40, botY + 48);
+  ctx.fillText(`LIVE CAM FEED [${info.cam || 'CAM A'}] — SC ${info.scene || '1'} / SH ${info.shot || '1'} / TK ${info.take || '1'}`, 40, botY + 48);
 
   ctx.fillStyle = '#64748b';
   ctx.font = '18px monospace';
@@ -3038,16 +3050,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       } catch (e) {}
 
       allInputs.push({
+        deviceId: 'default_dummy',
+        name: '📺 Cinema SMPTE Color Bars (Test Generator)',
+        is_dummy: true
+      });
+
+      allInputs.push({
         deviceId: 'ip_camera_dahua',
         name: '📹 Dahua IP Camera / CCTV (192.168.1.108)',
         is_ip_camera: true,
         rtsp_url: 'rtsp://admin:Bond0707@192.168.1.108:554/cam/realmonitor?channel=1&subtype=0'
-      });
-
-      allInputs.push({
-        deviceId: 'default_dummy',
-        name: '📺 Cinema SMPTE Color Bars (Test Generator)',
-        is_dummy: true
       });
 
       if (!isDisposed) {
@@ -3055,8 +3067,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setSelectedInputDeviceId(prev => {
           const exists = allInputs.some(d => d.deviceId === prev);
           if (exists && prev) return prev;
-          const firstRealInput = allInputs.find(d => !d.is_dummy);
-          return firstRealInput ? firstRealInput.deviceId : allInputs[0].deviceId;
+          const firstRealWebcam = allInputs.find(d => (d.is_webcam || d.is_decklink) && !d.is_ip_camera && !d.is_dummy);
+          if (firstRealWebcam) return firstRealWebcam.deviceId;
+          return 'default_dummy';
         });
       }
     };
@@ -3075,48 +3088,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     let stream = null;
 
     const startCamera = async () => {
-      if (!selectedInputDeviceId || selectedInputDeviceId === 'default_dummy') {
+      if (!selectedInputDeviceId || selectedInputDeviceId === 'default_dummy' || selectedInputDeviceId === 'ip_camera_dahua') {
         if (ipCamImgRef.current) {
           try { ipCamImgRef.current.src = ''; } catch (_) {}
           ipCamImgRef.current = null;
         }
         liveStreamRef.current = null;
         if (videoRef.current) videoRef.current.srcObject = null;
+        const tcCanvas = getTestChartCanvas();
+        const gl = glContextRef.current;
+        if (gl && tcCanvas && glTextureRef.current) {
+          uploadSourceTexture(gl, tcCanvas);
+        }
         if (renderWebGLRef.current) renderWebGLRef.current();
-        return;
-      }
-
-      // Handle IP Camera / CCTV Stream
-      if (selectedInputDeviceId === 'ip_camera_dahua') {
-        liveStreamRef.current = null;
-        if (videoRef.current) videoRef.current.srcObject = null;
-
-        if (!ipCamImgRef.current) {
-          ipCamImgRef.current = new Image();
-          ipCamImgRef.current.crossOrigin = 'anonymous';
-        }
-        const img = ipCamImgRef.current;
-        img.onload = () => {
-          if (isDisposed) return;
-          if (renderWebGLRef.current) renderWebGLRef.current();
-          setScopeTrigger(prev => prev + 1);
-        };
-        img.src = `${API}/api/decklink/live/ip_camera_mjpeg?t=${Date.now()}`;
-        setIsPlaying(true);
-        setDuration(0);
-
-        // If DeckLink SDI Output is active, instruct DeckLink C++ engine to stream CCTV directly to SDI!
-        if (deckLinkActive) {
-          fetch(`${API}/api/decklink/play`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              video_path: 'rtsp://admin:Bond0707@192.168.1.108:554/cam/realmonitor?channel=1&subtype=0',
-              loop: true,
-              time: 0
-            })
-          }).catch(() => {});
-        }
+        setScopeTrigger(prev => prev + 1);
         return;
       }
 
@@ -3145,6 +3130,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         console.warn('[LiveFeed] navigator.mediaDevices.getUserMedia not supported in this environment');
+        const tcCanvas = getTestChartCanvas();
+        const gl = glContextRef.current;
+        if (gl && tcCanvas && glTextureRef.current) {
+          uploadSourceTexture(gl, tcCanvas);
+        }
+        if (renderWebGLRef.current) renderWebGLRef.current();
+        setScopeTrigger(prev => prev + 1);
         return;
       }
 
@@ -3232,6 +3224,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       } catch (err) {
         console.warn('[LiveFeed] Camera access error:', err);
         setPlaybackToast(`⚠️ Live Camera: ${err.message || 'Displaying Cinema Test Pattern'}`);
+        const tcCanvas = getTestChartCanvas();
+        const gl = glContextRef.current;
+        if (gl && tcCanvas && glTextureRef.current) {
+          uploadSourceTexture(gl, tcCanvas);
+        }
+        if (renderWebGLRef.current) renderWebGLRef.current();
+        setScopeTrigger(prev => prev + 1);
       }
     };
 
@@ -3982,22 +3981,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
 
       if (selectedInputDeviceId === 'ip_camera_dahua' && ipCamImgRef.current && ipCamImgRef.current.complete && ipCamImgRef.current.naturalWidth > 0) {
-        uploadSourceTexture(gl, ipCamImgRef.current, false);
+        uploadSourceTexture(gl, ipCamImgRef.current);
       } else if (isVideoReady) {
-        uploadSourceTexture(gl, video, true);
-      } else if (isLiveMode && selectedInputDeviceId === 'default_dummy') {
+        uploadSourceTexture(gl, video);
+      } else if (isLiveMode) {
         try {
-          if (!testChartCanvasRef.current && typeof document !== 'undefined') {
-            const c = document.createElement('canvas');
-            c.width = 1920;
-            c.height = 1080;
-            testChartCanvasRef.current = c;
-          }
-          const tcCanvas = testChartCanvasRef.current;
+          const tcCanvas = getTestChartCanvas();
           if (tcCanvas) {
-            const ctx = tcCanvas.getContext('2d');
-            drawCinemaTestPattern(ctx, 1920, 1080, { cam: slateCam, scene: slateScene, shot: slateShot, take: slateTake });
-            uploadSourceTexture(gl, tcCanvas, false);
+            uploadSourceTexture(gl, tcCanvas);
           }
         } catch (err) {}
       }
@@ -4343,17 +4334,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
               pushFrameToDeckLink();
             }
-          } else if (selectedInputDeviceId === 'default_dummy') {
-            if (!testChartCanvasRef.current && typeof document !== 'undefined') {
-              const c = document.createElement('canvas');
-              c.width = 1920;
-              c.height = 1080;
-              testChartCanvasRef.current = c;
-            }
-            const tcCanvas = testChartCanvasRef.current;
+          } else {
+            const tcCanvas = getTestChartCanvas();
             if (tcCanvas) {
-              const ctx = tcCanvas.getContext('2d');
-              drawCinemaTestPattern(ctx, 1920, 1080, { cam: slateCam, scene: slateScene, shot: slateShot, take: slateTake });
               gl.activeTexture(gl.TEXTURE0);
               gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
               gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
@@ -7589,8 +7572,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
-            renderSource={selectedInputDeviceId === 'ip_camera_dahua' ? ipCamImgRef.current : (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? testChartCanvasRef.current : loadedImageElement))}
-            fallbackSource={selectedInputDeviceId === 'ip_camera_dahua' ? ipCamImgRef.current : (isLiveMode ? testChartCanvasRef.current : loadedImageElement)}
+            renderSource={selectedInputDeviceId === 'ip_camera_dahua' ? ipCamImgRef.current : (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement))}
+            fallbackSource={selectedInputDeviceId === 'ip_camera_dahua' ? ipCamImgRef.current : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement)}
             videoElement={selectedInputDeviceId === 'ip_camera_dahua' ? null : videoRef.current}
             isLiveMode={isLiveMode}
             exposure={exposure}

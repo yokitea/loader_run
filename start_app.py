@@ -725,30 +725,34 @@ def main():
                 try:
                     cfg = self.webview.configuration()
                     if hasattr(cfg, '_setMediaCaptureEnabled_'):
-                        cfg._setMediaCaptureEnabled_(True)
+                        try: cfg._setMediaCaptureEnabled_(True)
+                        except Exception: pass
                     if hasattr(cfg, 'setAllowsInlineMediaPlayback_'):
-                        cfg.setAllowsInlineMediaPlayback_(True)
+                        try: cfg.setAllowsInlineMediaPlayback_(True)
+                        except Exception: pass
                     if hasattr(cfg, 'setMediaTypesRequiringUserActionForPlayback_'):
-                        cfg.setMediaTypesRequiringUserActionForPlayback_(0)
+                        try: cfg.setMediaTypesRequiringUserActionForPlayback_(0)
+                        except Exception: pass
                     prefs = cfg.preferences()
                     if hasattr(prefs, '_setMediaDevicesEnabled_'):
-                        prefs._setMediaDevicesEnabled_(True)
+                        try: prefs._setMediaDevicesEnabled_(True)
+                        except Exception: pass
                     if hasattr(prefs, '_setMediaStreamEnabled_'):
-                        prefs._setMediaStreamEnabled_(True)
+                        try: prefs._setMediaStreamEnabled_(True)
+                        except Exception: pass
                     if hasattr(prefs, '_setMediaCaptureRequiresSecureConnection_'):
-                        prefs._setMediaCaptureRequiresSecureConnection_(False)
+                        try: prefs._setMediaCaptureRequiresSecureConnection_(False)
+                        except Exception: pass
                     if hasattr(prefs, '_setGetUserMediaRequiresFocus_'):
-                        prefs._setGetUserMediaRequiresFocus_(False)
-                    # Prevent WebKit from killing stream after inactivity (default 10 min → 0 = never re-prompt)
-                    if hasattr(prefs, '_setInactiveMediaCaptureSteamRepromptIntervalInMinutes_'):
-                        prefs._setInactiveMediaCaptureSteamRepromptIntervalInMinutes_(0)
-                    # Allow media capabilities grants (helps on newer macOS)
+                        try: prefs._setGetUserMediaRequiresFocus_(False)
+                        except Exception: pass
                     if hasattr(prefs, '_setMediaCapabilityGrantsEnabled_'):
-                        prefs._setMediaCapabilityGrantsEnabled_(True)
-                    # Allow invisible media autoplay (needed when canvas/WebGL composites the feed)
+                        try: prefs._setMediaCapabilityGrantsEnabled_(True)
+                        except Exception: pass
                     if hasattr(prefs, '_setInvisibleMediaAutoplayNotPermitted_'):
-                        prefs._setInvisibleMediaAutoplayNotPermitted_(False)
-                    print("[MediaCapture] WKWebView media prefs: all enabled ✓")
+                        try: prefs._setInvisibleMediaAutoplayNotPermitted_(False)
+                        except Exception: pass
+                    print("[MediaCapture] WKWebView media prefs: configured ✓")
                 except Exception as ex:
                     print(f"[MediaCapture] Preferences setup note: {ex}")
             cocoa.BrowserView.__init__ = patched_init

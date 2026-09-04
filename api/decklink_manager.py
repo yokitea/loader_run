@@ -1926,6 +1926,7 @@ def stream_ip_camera_mjpeg(rtsp_url: Optional[str] = None):
         cmd = [
             ffmpeg_bin,
             "-rtsp_transport", "tcp",
+            "-stimeout", "3000000",
             "-i", target_url,
             "-an",
             "-c:v", "mjpeg",
