@@ -296,7 +296,7 @@ struct VideoDecoder {
                     pts = current_pts_sec;
                 }
                 if (pts >= target_threshold || seconds <= 0.001) {
-                    current_pts_sec = pts;
+                    current_pts_sec = (seconds <= 0.001) ? 0.0 : pts;
                     has_cached_frame = true;
                     break;
                 }
@@ -2031,8 +2031,12 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             fFps = videoDecoder.getFramerate();
                         }
                         if (fFps <= 1.0 || std::isnan(fFps)) fFps = 60.0;
-                        double offsetSec = syncOffsetFrames.load(std::memory_order_acquire) * (1.0 / fFps);
-                        targetSeekTime.store(std::max(0.0, seekT + offsetSec), std::memory_order_release);
+                        if (seekT <= 0.001) {
+                            targetSeekTime.store(0.0, std::memory_order_release);
+                        } else {
+                            double offsetSec = syncOffsetFrames.load(std::memory_order_acquire) * (1.0 / fFps);
+                            targetSeekTime.store(std::max(0.0, seekT + offsetSec), std::memory_order_release);
+                        }
                         shouldSeek.store(true, std::memory_order_release);
                         currentAppliedOffsetFrames.store(syncOffsetFrames.load(std::memory_order_acquire), std::memory_order_release);
                     }
@@ -2047,8 +2051,13 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         fFps = videoDecoder.getFramerate();
                     }
                     if (fFps <= 1.0 || std::isnan(fFps)) fFps = 60.0;
-                    double offsetSec = syncOffsetFrames.load(std::memory_order_acquire) * (1.0 / fFps);
-                    targetSeekTime.store(std::max(0.0, seekT + offsetSec), std::memory_order_release);
+                    if (seekT <= 0.001) {
+                        isPlaying.store(false, std::memory_order_release);
+                        targetSeekTime.store(0.0, std::memory_order_release);
+                    } else {
+                        double offsetSec = syncOffsetFrames.load(std::memory_order_acquire) * (1.0 / fFps);
+                        targetSeekTime.store(std::max(0.0, seekT + offsetSec), std::memory_order_release);
+                    }
                     shouldSeek.store(true, std::memory_order_release);
                     currentAppliedOffsetFrames.store(syncOffsetFrames.load(std::memory_order_acquire), std::memory_order_release);
                     playbackCv.notify_all();

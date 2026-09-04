@@ -4701,7 +4701,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     // Launch HTML5 video playback
     video.play().then(() => {
-      setIsPlaying(true);
+      if (!video.paused) {
+        setIsPlaying(true);
+      }
     }).catch((e) => {
       setPlaybackToast(`⚠️ Video play error: ${e.message}`);
       setTimeout(() => setPlaybackToast(null), 3000);
@@ -4850,15 +4852,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [duration, seekTo, clip?.start_tc, clipFps]);
 
   const handleFirstFrame = useCallback(() => {
-    if (isPlayingRef.current) {
-      if (useNativeEngineRef.current) {
-        nativeStreamRef.current?.sendPause();
-      } else if (videoRef.current) {
-        videoRef.current.pause();
-      }
-      setIsPlaying(false);
+    // 1. Immediately halt all playback states
+    if (useNativeEngineRef.current) {
+      nativeStreamRef.current?.sendPause();
     }
-    seekTo(0, false);
+    const vid = videoRef.current;
+    if (vid) {
+      try { vid.pause(); } catch (_) {}
+      try { vid.currentTime = 0; } catch (_) {}
+    }
+    setIsPlaying(false);
+
+    // 2. Update scrubber slider DOM and Timecode display immediately to Frame 0
     if (scrubberInputRef.current) {
       scrubberInputRef.current.value = 0;
       scrubberInputRef.current.style.background = 'linear-gradient(to right, #38bdf8 0%, #38bdf8 0%, #2b3342 0%, #2b3342 100%)';
@@ -4869,24 +4874,47 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
     setCurrentTime(0);
     nativeCurrentTimeRef.current = 0;
+
+    // 3. Command DeckLink Engine if active
+    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+      fetch(`${API}/api/decklink/seek`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ time: 0 })
+      }).catch(() => {});
+    }
+
+    // 4. In native engine mode, send scrub to frame 0
     if (useNativeEngineRef.current) {
       nativeStreamRef.current?.sendScrub(0);
     }
+
+    // 5. Force WebGL redraw on seeked or immediately
+    const gl = glContextRef.current;
+    if (gl && vid && glTextureRef.current) {
+      uploadSourceTexture(gl, vid, true);
+      renderWebGL();
+      setScopeTrigger(prev => prev + 1);
+    }
+
     setPlaybackToast(`⏮ First Frame (${formatTimecode(0, safeClip?.start_tc, clipFps)})`);
     setTimeout(() => setPlaybackToast(null), 1500);
-  }, [seekTo, clipFps, safeClip?.start_tc]);
+  }, [clipFps, safeClip?.start_tc, deckLinkActive, renderWebGL, uploadSourceTexture]);
 
   const handleLastFrame = useCallback(() => {
-    if (isPlayingRef.current) {
-      if (useNativeEngineRef.current) {
-        nativeStreamRef.current?.sendPause();
-      } else if (videoRef.current) {
-        videoRef.current.pause();
-      }
-      setIsPlaying(false);
+    // 1. Immediately halt all playback states
+    if (useNativeEngineRef.current) {
+      nativeStreamRef.current?.sendPause();
     }
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 0);
-    seekTo(maxDur, false);
+    const vid = videoRef.current;
+    if (vid) {
+      try { vid.pause(); } catch (_) {}
+      try { vid.currentTime = maxDur; } catch (_) {}
+    }
+    setIsPlaying(false);
+
+    // 2. Update scrubber slider DOM and Timecode display immediately to maxDur
     if (scrubberInputRef.current) {
       scrubberInputRef.current.value = maxDur;
       scrubberInputRef.current.style.background = 'linear-gradient(to right, #38bdf8 0%, #38bdf8 100%, #2b3342 100%, #2b3342 100%)';
@@ -4897,13 +4925,33 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
     setCurrentTime(maxDur);
     nativeCurrentTimeRef.current = maxDur;
+
+    // 3. Command DeckLink Engine if active
+    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+      fetch(`${API}/api/decklink/seek`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ time: maxDur })
+      }).catch(() => {});
+    }
+
+    // 4. In native engine mode, send scrub to last frame
     if (useNativeEngineRef.current) {
       const frameIndex = maxDur * (clipFps || 24);
       nativeStreamRef.current?.sendScrub(frameIndex);
     }
+
+    // 5. Force WebGL redraw on seeked or immediately
+    const gl = glContextRef.current;
+    if (gl && vid && glTextureRef.current) {
+      uploadSourceTexture(gl, vid, true);
+      renderWebGL();
+      setScopeTrigger(prev => prev + 1);
+    }
+
     setPlaybackToast(`⏭ Last Frame (${formatTimecode(maxDur, safeClip?.start_tc, clipFps)})`);
     setTimeout(() => setPlaybackToast(null), 1500);
-  }, [seekTo, duration, clipDuration, clipFps, safeClip?.start_tc]);
+  }, [duration, clipDuration, clipFps, safeClip?.start_tc, deckLinkActive, renderWebGL, uploadSourceTexture]);
 
   const handleSetThumbnailPoster = useCallback(async () => {
     if (isSettingThumb) return;
@@ -4935,31 +4983,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         body: JSON.stringify({
           dest_dir: destDir,
           clip_id: clipId,
-          time_pos: snappedTime,
-          image_base64: imageBase64,
+          time: snappedTime,
+          timecode: timeTc,
+          image_base64: imageBase64
         })
       });
       const data = await res.json();
-      if (data.ok) {
+      if (res.ok && data.ok) {
         setThumbnailTime(snappedTime);
-        setPlaybackToast(`📌 Thumbnail updated to frame ${timeTc}!`);
-        if (clip) {
-          clip.thumbnail_time = snappedTime;
-          clip.thumbnail_updated_at = new Date().toISOString();
-        }
+        setPlaybackToast(`📌 Cover Thumbnail set to ${timeTc}!`);
         if (onLookSaved) {
-          onLookSaved(clipId);
+          onLookSaved({ thumbnail_time: snappedTime, thumbnail_timecode: timeTc, thumbnail_poster_path: data.thumbnail_path });
         }
       } else {
-        setPlaybackToast(`❌ Failed updating thumbnail: ${data.detail || 'Error'}`);
+        setPlaybackToast(`❌ Failed setting thumbnail: ${data.detail || 'Error'}`);
       }
     } catch (err) {
-      setPlaybackToast(`❌ Error updating thumbnail: ${err.message}`);
+      setPlaybackToast(`❌ Error: ${err.message}`);
     } finally {
       setIsSettingThumb(false);
-      setTimeout(() => setPlaybackToast(null), 3000);
+      setTimeout(() => setPlaybackToast(null), 2500);
     }
-  }, [isSettingThumb, currentTime, clip?.start_tc, clipFps, destDir, clipId, clip, onLookSaved, renderWebGL]);
+  }, [isSettingThumb, clipId, destDir, currentTime, clipFps, clip?.start_tc, renderWebGL, onLookSaved]);
 
   const handleExtractSpeedFlowStills = useCallback(async () => {
     if (isExtractingSf || !destDir) return;
@@ -4996,20 +5041,30 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       } else if (e.key === ' ' || e.code === 'Space') {
         e.preventDefault();
         togglePlayPause();
-      } else if (e.key === 'ArrowLeft') {
+      } else if (
+        e.key === 'Home' ||
+        e.key === 'h' ||
+        e.key === 'H' ||
+        ((e.metaKey || e.ctrlKey) && e.key === 'ArrowLeft') ||
+        e.key === 'ArrowUp'
+      ) {
+        e.preventDefault();
+        handleFirstFrame();
+      } else if (
+        e.key === 'End' ||
+        ((e.metaKey || e.ctrlKey) && e.key === 'ArrowRight') ||
+        e.key === 'ArrowDown'
+      ) {
+        e.preventDefault();
+        handleLastFrame();
+      } else if (!e.metaKey && !e.ctrlKey && e.key === 'ArrowLeft') {
         e.preventDefault();
         if (e.shiftKey) stepFrame(-Math.round(clipFps || 24));
         else stepFrame(-1);
-      } else if (e.key === 'ArrowRight') {
+      } else if (!e.metaKey && !e.ctrlKey && e.key === 'ArrowRight') {
         e.preventDefault();
         if (e.shiftKey) stepFrame(Math.round(clipFps || 24));
         else stepFrame(1);
-      } else if (e.key === 'Home') {
-        e.preventDefault();
-        handleFirstFrame();
-      } else if (e.key === 'End') {
-        e.preventDefault();
-        handleLastFrame();
       } else if (e.key === '1') {
         setViewMode('lut1');
       } else if (e.key === '2') {
@@ -6678,7 +6733,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   <button
                     onClick={handleFirstFrame}
                     style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
-                    title="First Frame [Home]"
+                    title="First Frame [Home / H / ⌘← / ↑]"
                   >
                     ⏮
                   </button>
@@ -6712,6 +6767,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     title="Step 1 Frame Forward [Right Arrow]"
                   >
                     ▶
+                  </button>
+                  <button
+                    onClick={handleLastFrame}
+                    style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
+                    title="Last Frame [End / ⌘→ / ↓]"
+                  >
+                    ⏭
                   </button>
                   <button
                     onClick={() => setIsLooping(prev => !prev)}
@@ -6922,11 +6984,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       if (useNativeEngine) setCurrentTime(val);
                     }}
                     onKeyDown={e => {
-                      if (e.key === 'Home') {
+                      if (
+                        e.key === 'Home' ||
+                        e.key === 'h' ||
+                        e.key === 'H' ||
+                        ((e.metaKey || e.ctrlKey) && e.key === 'ArrowLeft') ||
+                        e.key === 'ArrowUp'
+                      ) {
                         e.preventDefault();
                         e.stopPropagation();
                         handleFirstFrame();
-                      } else if (e.key === 'End') {
+                      } else if (
+                        e.key === 'End' ||
+                        ((e.metaKey || e.ctrlKey) && e.key === 'ArrowRight') ||
+                        e.key === 'ArrowDown'
+                      ) {
                         e.preventDefault();
                         e.stopPropagation();
                         handleLastFrame();

@@ -1189,7 +1189,14 @@ def decklink_seek(body: dict):
 
         state.last_known_time = seek_time
 
-        if state.video_path:
+        if seek_time <= 0.001:
+            state.is_paused = True
+            _stop_ffmpeg_only()
+            clean_vp = state.video_path.replace("\\", "/") if state.video_path else ""
+            _sync_decklink_grade(action="pause", extra={"time": 0.0, "video_path": clean_vp})
+            _sync_decklink_grade(action="seek", extra={"time": 0.0, "video_path": clean_vp})
+            logger.info("[DeckLink] Direct C++ Engine Seek & Pause at t=0.000s (First Frame)")
+        elif state.video_path:
             _sync_decklink_grade(action="seek", extra={"time": seek_time})
             logger.info(f"[DeckLink] Direct C++ Engine Seek to t={seek_time:.3f}s")
         else:
