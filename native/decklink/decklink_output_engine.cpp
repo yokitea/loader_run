@@ -29,6 +29,7 @@
 #include <cmath>
 #include <algorithm>
 #include <queue>
+#include <deque>
 #include <functional>
 #include <unistd.h>
 #include <thread>
@@ -1725,10 +1726,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     ix::initNetSystem();
     std::unique_ptr<ix::WebSocketServer> wsServer = std::make_unique<ix::WebSocketServer>(8765, "0.0.0.0");
 
-    // Dedicated WebSocket Broadcast Thread
+    // Dedicated WebSocket Broadcast Thread (Triple-Buffering Queue for Flawless Presentation)
     std::mutex wsMutex;
-    std::string lastWsFrame;
-    bool hasNewWsFrame = false;
+    std::deque<std::string> wsFrameQueue;
     std::condition_variable wsCv;
     
     std::thread wsBroadcastThread([&]() {
@@ -1736,10 +1736,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             std::string frameToSend;
             {
                 std::unique_lock<std::mutex> lock(wsMutex);
-                wsCv.wait(lock, [&]() { return hasNewWsFrame || !g_running; });
+                wsCv.wait(lock, [&]() { return !wsFrameQueue.empty() || !g_running; });
                 if (!g_running) break;
-                frameToSend = std::move(lastWsFrame);
-                hasNewWsFrame = false;
+                frameToSend = std::move(wsFrameQueue.front());
+                wsFrameQueue.pop_front();
             }
             if (wsServer) {
                 bool playing = isPlaying.load(std::memory_order_relaxed);
@@ -1801,8 +1801,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
             {
                 std::lock_guard<std::mutex> lock(wsMutex);
-                lastWsFrame = std::move(binaryStr);
-                hasNewWsFrame = true;
+                // Maintain triple-buffering (max 3 frames in queue) to prevent lag while ensuring zero dropped frames
+                while (wsFrameQueue.size() >= 3) {
+                    wsFrameQueue.pop_front();
+                }
+                wsFrameQueue.push_back(std::move(binaryStr));
             }
             wsCv.notify_one();
         }

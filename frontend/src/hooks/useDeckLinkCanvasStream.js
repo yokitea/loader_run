@@ -78,31 +78,21 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
           const pixelU8Clamped = new Uint8ClampedArray(arrayBuffer, 24, width * height * 4);
           const imageData = new ImageData(pixelU8Clamped, width, height);
 
-          pendingFrameRef.current = { imageData, width, height, playbackTime };
+          // Direct Paced Viewport Presentation: Render immediately upon arrival at engine's hardware clock timing
+          // without waiting for unaligned 60Hz rAF polling that introduces 3:2 pulldown micro-stutter!
+          const canvas = canvasRef.current;
+          if (canvas) {
+            if (canvas.width !== width) canvas.width = width;
+            if (canvas.height !== height) canvas.height = height;
 
-          // VSync-aligned presentation: Render strictly on requestAnimationFrame
-          // to eliminate display tearing, frame jitter, and micro-stutter!
-          if (!animFrameIdRef.current) {
-            animFrameIdRef.current = requestAnimationFrame(() => {
-              animFrameIdRef.current = null;
-              const frame = pendingFrameRef.current;
-              if (!frame) return;
-
-              const canvas = canvasRef.current;
-              if (canvas) {
-                if (canvas.width !== frame.width) canvas.width = frame.width;
-                if (canvas.height !== frame.height) canvas.height = frame.height;
-
-                const ctx = canvas.getContext('2d', { desynchronized: true });
-                if (ctx) {
-                  ctx.putImageData(frame.imageData, 0, 0);
-                }
-              }
-
-              // Dispatch time sync event aligned with monitor VSync
-              window.dispatchEvent(new CustomEvent('decklink_timeupdate', { detail: frame.playbackTime }));
-            });
+            const ctx = canvas.getContext('2d', { desynchronized: true });
+            if (ctx) {
+              ctx.putImageData(imageData, 0, 0);
+            }
           }
+
+          // Dispatch time sync event
+          window.dispatchEvent(new CustomEvent('decklink_timeupdate', { detail: playbackTime }));
         } catch (err) {
           console.error('[DeckLinkStream] Render error:', err);
         }

@@ -559,7 +559,9 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     const connectWs = () => {
       if (isUnmounted) return;
       try {
-        ws = new WebSocket('ws://localhost:8000/ws/scopes');
+        const wsHost = (window.location.hostname === 'localhost' || !window.location.hostname) ? '127.0.0.1' : window.location.hostname;
+        const port = (window.location.port && window.location.port !== '5173') ? window.location.port : '8000';
+        ws = new WebSocket(`ws://${wsHost}:${port}/ws/scopes`);
         scopesSocketRef.current = ws;
         ws.onopen = () => {
           console.log('[QuickCDL] Connected to /ws/scopes WebSocket hub');
@@ -680,8 +682,11 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       if (isDisposed) return;
       const now = performance.now();
 
-      // Continuous real-time scope updates throttled to ~22fps (45ms) for super-smooth, light execution
-      if (now - lastDrawTime >= 45) {
+      // Decoupled presentation timing:
+      // During active playback, run scopes at ~14fps (70ms) to ensure video viewport gets 100% of CPU time!
+      // During still / pause / scrubbing, run at ~30fps (33ms) for instantaneous visual feedback.
+      const scopeInterval = isPlaying ? 70 : 33;
+      if (now - lastDrawTime >= scopeInterval) {
         lastDrawTime = now;
         draw();
       }
@@ -828,20 +833,24 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       gradedB[i] = b;
     }
 
-    // Broadcast frame data to external monitor scopes window via BroadcastChannel & WebSocket (Paused/Still mode only)
-    const shouldBroadcast = !isActivelyPlaying && (isExtMonitorOpenRef.current || (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN));
+    // Broadcast frame data to external monitor scopes window via BroadcastChannel & WebSocket
+    const shouldBroadcast = Boolean(isExtMonitorOpenRef.current || (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN));
     if (shouldBroadcast) {
       const now = performance.now();
-      if (now - lastScopeBroadcastRef.current >= 33) {
+      if (now - lastScopeBroadcastRef.current >= 40) {
         lastScopeBroadcastRef.current = now;
+
+        const isHalf = isActivelyPlaying;
+        const sourceLabel = useNativeEngine ? 'SDI_HARDWARE' : 'GPU_WEBGL';
 
         // 1. BroadcastChannel (Ultra-fast structured clone with TypedArray, < 0.05ms overhead)
         if (scopesChannelRef.current) {
           try {
             scopesChannelRef.current.postMessage({
               type: 'FRAME_DATA',
-              source: 'GPU_WEBGL',
-              isHalfRes: false,
+              source: sourceLabel,
+              isDeckLink: Boolean(useNativeEngine),
+              isHalfRes: isHalf,
               clipName: clip?.name || '',
               timecode: clip?.start_tc || '',
               resolution: clip?.resolution || '',
@@ -854,7 +863,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
           } catch (err) {}
         }
 
-        // 2. WebSocket (Compact binary RGB stream via Base64)
+        // 2. WebSocket (Compact binary RGB stream via Base64 for 2nd monitor window)
         if (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN) {
           try {
             const rgbBytes = new Uint8Array(len * 3);
@@ -870,8 +879,9 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
             }
             scopesSocketRef.current.send(JSON.stringify({
               type: 'FRAME_DATA_COMPACT',
-              source: 'GPU_WEBGL',
-              isHalfRes: false,
+              source: sourceLabel,
+              isDeckLink: Boolean(useNativeEngine),
+              isHalfRes: isHalf,
               clipName: clip?.name || '',
               timecode: clip?.start_tc || '',
               resolution: clip?.resolution || '',
@@ -913,9 +923,9 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
 
       ctx.fillStyle = 'rgba(56, 189, 248, 0.4)';
       const plotW = cW - 40;
-      const xStep = 1;
-      const yStep = 1;
-      const dotW = Math.max(1.5, (plotW / w) * 1.15);
+      const xStep = isPlayingVideo ? 2 : 1;
+      const yStep = isPlayingVideo ? 2 : 1;
+      const dotW = Math.max(1.5, (plotW / (w / xStep)) * 1.15);
       for (let x = 0; x < w; x += xStep) {
         const screenX = 30 + (x / w) * plotW;
         for (let y = 0; y < h; y += yStep) {
@@ -927,9 +937,9 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       }
     } else if (scopeMode === 'parade') {
       const colW = (cW - 30) / 3;
-      const xStep = 1;
-      const yStep = 1;
-      const paradeDotW = Math.max(1.2, ((colW - 8) / w) * 1.15);
+      const xStep = isPlayingVideo ? 2 : 1;
+      const yStep = isPlayingVideo ? 2 : 1;
+      const paradeDotW = Math.max(1.2, ((colW - 8) / (w / xStep)) * 1.15);
 
       ctx.lineWidth = 1;
       ctx.strokeStyle = 'rgba(255,255,255,0.08)';
