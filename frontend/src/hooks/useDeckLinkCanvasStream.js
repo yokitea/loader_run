@@ -4,6 +4,7 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
   const wsRef = useRef(null);
   const isPlayingRef = useRef(false);
   const reconnectTimerRef = useRef(null);
+  const ctxRef = useRef(null);
 
   // Leaky bucket throttle control for scrub/commands
   const lastSentTime = useRef(0);
@@ -85,7 +86,11 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
             if (canvas.width !== width) canvas.width = width;
             if (canvas.height !== height) canvas.height = height;
 
-            const ctx = canvas.getContext('2d', { desynchronized: true });
+            let ctx = ctxRef.current;
+            if (!ctx) {
+              ctx = canvas.getContext('2d', { desynchronized: true });
+              ctxRef.current = ctx;
+            }
             if (ctx) {
               ctx.putImageData(imageData, 0, 0);
             }

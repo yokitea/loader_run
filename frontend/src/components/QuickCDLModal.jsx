@@ -2653,7 +2653,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         const dur = (typeof duration === 'number' && duration > 0) ? duration : (clipDuration || 0);
         if (dur > 0) {
           const pct = Math.min(100, Math.max(0, (newTime / dur) * 100));
-          if (Math.abs(pct - lastScrubberPctRef.current) >= 0.1) {
+          if (Math.abs(pct - lastScrubberPctRef.current) >= 0.5) {
             lastScrubberPctRef.current = pct;
             scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
           }
@@ -6205,8 +6205,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   maxHeight: '100%',
                   objectFit: 'contain',
                   display: 'block',
-                  boxShadow: '0 16px 48px rgba(0,0,0,0.95)',
+                  boxShadow: '0 4px 16px rgba(0,0,0,0.6)',
                   borderRadius: '4px',
+                  imageRendering: 'auto',
+                  willChange: 'contents',
                   transition: 'max-width 0.2s ease'
                 }}
               />

@@ -1450,6 +1450,58 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
     }
 
+    // ─── WebSocket Frame Streaming Buffers (GUI Viewport Triple-Buffering) ──
+    std::string wsDownscaledBuf[NUM_BUFFERS];
+    std::mutex wsMutex;
+    std::deque<std::string> wsFrameQueue;
+    std::condition_variable wsCv;
+
+    auto PrepareWsFrame = [&](int slot, const uint8_t* frameBuf, double playbackTime) {
+        if (slot < 0 || slot >= NUM_BUFFERS || !frameBuf) return;
+
+        double t0_engine = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::system_clock::now().time_since_epoch()
+        ).count() / 1000000.0; // epoch in ms
+
+        int outWidth = width / 2;
+        int outHeight = height / 2;
+        size_t outFrameSize = outWidth * outHeight * 4;
+
+        if (wsDownscaledBuf[slot].size() != outFrameSize + 24) {
+            wsDownscaledBuf[slot].resize(outFrameSize + 24);
+        }
+        
+        char* outPtr = wsDownscaledBuf[slot].data();
+        std::memcpy(outPtr, &t0_engine, 8);
+        std::memcpy(outPtr + 8, &outWidth, 4);
+        std::memcpy(outPtr + 12, &outHeight, 4);
+        std::memcpy(outPtr + 16, &playbackTime, 8);
+        
+        uint32_t* dst32 = reinterpret_cast<uint32_t*>(outPtr + 24);
+        const uint32_t* src32 = reinterpret_cast<const uint32_t*>(frameBuf);
+        
+        for (int y = 0; y < outHeight; ++y) {
+            int srcY = y * 2;
+            for (int x = 0; x < outWidth; ++x) {
+                int srcX = x * 2;
+                uint32_t p = src32[srcY * width + srcX];
+                // BGRA -> RGBA Swizzling C++ (Force Alpha=255/0xFF)
+                dst32[y * outWidth + x] = 0xFF000000 | (p & 0x0000FF00) | ((p & 0x00FF0000) >> 16) | ((p & 0x000000FF) << 16);
+            }
+        }
+    };
+
+    std::function<void(int)> frameScheduledHandler = [&](int slot) {
+        if (slot >= 0 && slot < NUM_BUFFERS && !wsDownscaledBuf[slot].empty()) {
+            std::lock_guard<std::mutex> lock(wsMutex);
+            while (wsFrameQueue.size() >= 3) {
+                wsFrameQueue.pop_front();
+            }
+            wsFrameQueue.push_back(wsDownscaledBuf[slot]);
+            wsCv.notify_one();
+        }
+    };
+
     // ─── Thread-Safe FIFO Frame Queue with Hardware Ref-Counting ──────────
     std::mutex queueMutex;
     std::condition_variable queueCv;
@@ -1477,6 +1529,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         std::atomic<int>*                    displayedIdx = nullptr;
         std::atomic<bool>*                   active       = nullptr;
         std::atomic<int64_t>*                nextTime     = nullptr;
+        std::function<void(int)>*            onFrameScheduled = nullptr;
         BMDTimeValue                         fd           = 0;
         BMDTimeScale                         ts           = 0;
         int                                  numBufs      = 0;
@@ -1486,6 +1539,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             if (!active->load(std::memory_order_relaxed)) return S_OK;
 
             int slotToDisplay = -1;
+            bool isNewSlot = false;
 
             {
                 std::lock_guard<std::mutex> lock(*qMutex);
@@ -1511,6 +1565,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     slotToDisplay = readyQ->front();
                     readyQ->pop();
                     displayedIdx->store(slotToDisplay, std::memory_order_release);
+                    isNewSlot = true;
                     // If previously held frame now has 0 in-flight and is not the current slot, recycle it!
                     if (prevHeld >= 0 && prevHeld != slotToDisplay && inFlightArr[prevHeld] == 0) {
                         freeQ->push(prevHeld);
@@ -1537,6 +1592,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 }
                 int64_t t = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
                 output->ScheduleVideoFrame(frames[slotToDisplay], (BMDTimeValue)t, fd, ts);
+
+                // Hardware Clock Pacing: Dispatch frame to GUI WebSocket at exact DeckLink VSync tick!
+                if (isNewSlot && onFrameScheduled && *onFrameScheduled) {
+                    (*onFrameScheduled)(slotToDisplay);
+                }
             }
             return S_OK;
         }
@@ -1560,6 +1620,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     callback.fd          = frameDuration;
     callback.ts          = timeScale;
     callback.numBufs     = NUM_BUFFERS;
+    callback.onFrameScheduled = &frameScheduledHandler;
 
     deckLinkOutput->SetScheduledFrameCompletionCallback(&callback);
 
@@ -1726,11 +1787,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     ix::initNetSystem();
     std::unique_ptr<ix::WebSocketServer> wsServer = std::make_unique<ix::WebSocketServer>(8765, "0.0.0.0");
 
-    // Dedicated WebSocket Broadcast Thread (Triple-Buffering Queue for Flawless Presentation)
-    std::mutex wsMutex;
-    std::deque<std::string> wsFrameQueue;
-    std::condition_variable wsCv;
-    
     std::thread wsBroadcastThread([&]() {
         while (g_running) {
             std::string frameToSend;
@@ -1765,49 +1821,13 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
     });
 
-    auto BroadcastFrameToWS = [&](const uint8_t* frameBuf, double playbackTime) {
-        if (wsServer) {
-            // T0: Waktu saat frame selesai dirender di C++ dan siap di-dispatch
-            double t0_engine = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::system_clock::now().time_since_epoch()
-            ).count() / 1000000.0; // epoch in ms
-
-            // Fast Half-res Downscale (e.g. 1920x1080 -> 960x540) to save socket bandwidth
-            int outWidth = width / 2;
-            int outHeight = height / 2;
-            size_t outFrameSize = outWidth * outHeight * 4;
-
-            std::string binaryStr;
-            binaryStr.resize(outFrameSize + 24); // 24 byte header
-            
-            char* outPtr = binaryStr.data();
-            std::memcpy(outPtr, &t0_engine, 8);
-            std::memcpy(outPtr + 8, &outWidth, 4);
-            std::memcpy(outPtr + 12, &outHeight, 4);
-            std::memcpy(outPtr + 16, &playbackTime, 8); // Add playbackTime
-            
-            uint32_t* dst32 = reinterpret_cast<uint32_t*>(outPtr + 24);
-            const uint32_t* src32 = reinterpret_cast<const uint32_t*>(frameBuf);
-            
-            for (int y = 0; y < outHeight; ++y) {
-                int srcY = y * 2;
-                for (int x = 0; x < outWidth; ++x) {
-                    int srcX = x * 2;
-                    uint32_t p = src32[srcY * width + srcX];
-                    // BGRA -> RGBA Swizzling C++ (Force Alpha=255/0xFF)
-                    dst32[y * outWidth + x] = 0xFF000000 | (p & 0x0000FF00) | ((p & 0x00FF0000) >> 16) | ((p & 0x000000FF) << 16);
-                }
-            }
-
-            {
-                std::lock_guard<std::mutex> lock(wsMutex);
-                // Maintain triple-buffering (max 3 frames in queue) to prevent lag while ensuring zero dropped frames
-                while (wsFrameQueue.size() >= 3) {
-                    wsFrameQueue.pop_front();
-                }
-                wsFrameQueue.push_back(std::move(binaryStr));
-            }
-            wsCv.notify_one();
+    auto BroadcastFrameToWS = [&](const uint8_t* frameBuf, double playbackTime, int slot = 0) {
+        if (slot >= 0 && slot < NUM_BUFFERS) {
+            PrepareWsFrame(slot, frameBuf, playbackTime);
+            frameScheduledHandler(slot);
+        } else {
+            PrepareWsFrame(0, frameBuf, playbackTime);
+            frameScheduledHandler(0);
         }
     };
 
@@ -2285,7 +2305,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
                     // Render ahead of presentation deadline so frame is 100% ready in memory!
                     RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
-                    BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
+                    PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
 
                     // Push directly into readyQueue so Blackmagic hardware VSYNC is NEVER starved!
                     {
