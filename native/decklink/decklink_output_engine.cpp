@@ -1373,7 +1373,7 @@ static void GenerateColorBars(uint8_t* buf, int w, int h) {
 
 // ─── RunStream (Scheduled Output with In-Memory Color Pipeline & Direct FFmpeg Decoding) ────────────
 
-static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noFlip = false, int udpPort = 9099, const std::string& initialVideoPath = "") {
+static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noFlip = false, int udpPort = 9099, const std::string& initialVideoPath = "", double initialTime = 0.0) {
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
     signal(SIGHUP, signal_handler);
@@ -1677,6 +1677,36 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         std::lock_guard<std::mutex> lk(decoderMutex);
         if (videoDecoder.open(activeVideoPath, width, height)) {
             hasDecoderVideo.store(true, std::memory_order_release);
+            if (initialTime > 0.0) {
+                videoDecoder.seek(initialTime);
+            }
+            std::vector<uint8_t> initRawBuf(frameSize, 0);
+            if (videoDecoder.decodeNextFrame(initRawBuf.data())) {
+                {
+                    std::lock_guard<std::mutex> hlk(heldRawMutex);
+                    std::memcpy(heldRawFrame.data(), initRawBuf.data(), frameSize);
+                    hasHeldRawFrame.store(true, std::memory_order_release);
+                }
+                // Pre-render actual first frame into slot 0 immediately so held pre-roll displays the real picture!
+                RenderFrameParallel(initRawBuf.data(), frameDataPtrs[0], currentParams);
+
+                // Also push a pre-rendered frame into readyQueue so hardware callback immediately has it
+                int writeSlot = -1;
+                {
+                    std::lock_guard<std::mutex> lock(queueMutex);
+                    if (!freeSlots.empty()) {
+                        writeSlot = freeSlots.front();
+                        freeSlots.pop();
+                    }
+                }
+                if (writeSlot >= 0) {
+                    RenderFrameParallel(initRawBuf.data(), frameDataPtrs[writeSlot], currentParams);
+                    std::lock_guard<std::mutex> qlk(queueMutex);
+                    readyQueue.push(writeSlot);
+                    queueCv.notify_all();
+                }
+                std::cerr << "[DeckLink Engine] Initial frame decoded and rendered to SDI output at t=" << initialTime << "s" << std::endl;
+            }
         }
     }
 
@@ -1890,10 +1920,34 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
                 // Re-render instant frame if stream is PAUSED / IDLE (guaranteed thread-safe via heldRawMutex & renderMutex)
                 if (!isPlaying.load(std::memory_order_acquire) && hasHeldRawFrame.load(std::memory_order_acquire)) {
-                    int currentlyDisplayed = displayedIndex.load(std::memory_order_acquire);
-                    if (currentlyDisplayed >= 0 && currentlyDisplayed < NUM_BUFFERS) {
-                        std::lock_guard<std::mutex> lk(heldRawMutex);
-                        RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[currentlyDisplayed], newParams);
+                    int writeSlot = -1;
+                    {
+                        std::unique_lock<std::mutex> lock(queueMutex);
+                        int held = displayedIndex.load(std::memory_order_relaxed);
+                        while (!readyQueue.empty()) {
+                            int s = readyQueue.front();
+                            readyQueue.pop();
+                            if (s >= 0 && s != held && inFlight[s] == 0) {
+                                freeSlots.push(s);
+                            }
+                        }
+                        if (!freeSlots.empty()) {
+                            writeSlot = freeSlots.front();
+                            freeSlots.pop();
+                        } else if (held >= 0 && held < NUM_BUFFERS) {
+                            writeSlot = held;
+                        }
+                    }
+                    if (writeSlot >= 0) {
+                        {
+                            std::lock_guard<std::mutex> lk(heldRawMutex);
+                            RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[writeSlot], newParams);
+                        }
+                        {
+                            std::lock_guard<std::mutex> qlk(queueMutex);
+                            readyQueue.push(writeSlot);
+                            queueCv.notify_all();
+                        }
                     }
                 }
             }
@@ -2254,6 +2308,7 @@ int main(int argc, char** argv) {
         bool noFlip = false;
         int udpPort = 9099;
         std::string videoPath = "";
+        double initialTime = 0.0;
         for (int i = 4; i < argc; ++i) {
             std::string flag(argv[i]);
             if (flag == "--noflip") noFlip = true;
@@ -2263,8 +2318,11 @@ int main(int argc, char** argv) {
             if (flag == "--video" && i + 1 < argc) {
                 videoPath = argv[++i];
             }
+            if (flag == "--time" && i + 1 < argc) {
+                initialTime = std::stod(argv[++i]);
+            }
         }
-        return RunStream(devIdx, mode, noFlip, udpPort, videoPath);
+        return RunStream(devIdx, mode, noFlip, udpPort, videoPath, initialTime);
     } else if (arg1 == "--test") {
         int devIdx  = (argc > 2) ? std::stoi(argv[2]) : 0;
         std::string mode = (argc > 3) ? argv[3] : "1080p25";

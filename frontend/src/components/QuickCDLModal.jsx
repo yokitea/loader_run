@@ -505,7 +505,7 @@ void main() {
 const isValidScopeSource = (src) => {
   if (!src) return false;
   if (src.tagName === 'IMG') {
-    return Boolean(src.complete && src.naturalWidth > 0 && src.naturalHeight > 0);
+    return Boolean(src.naturalWidth > 0 && src.naturalHeight > 0);
   }
   if (src.tagName === 'VIDEO') {
     return Boolean(src.readyState >= 2 && src.videoWidth > 0 && src.videoHeight > 0);
@@ -5265,7 +5265,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       {isLiveMode && (
         <img
           ref={ipCamImgRef}
-          src={selectedInputDeviceId === 'ip_camera_dahua' ? `${API}/api/decklink/live/ip_camera_mjpeg` : undefined}
           crossOrigin="anonymous"
           style={{ position: 'fixed', top: -9999, left: -9999, width: 640, height: 360, opacity: 0, pointerEvents: 'none', zIndex: -1000 }}
           onLoad={() => {
@@ -7621,8 +7620,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
-            renderSource={selectedInputDeviceId === 'ip_camera_dahua' ? ipCamImgRef.current : (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement))}
-            fallbackSource={selectedInputDeviceId === 'ip_camera_dahua' ? ipCamImgRef.current : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement)}
+            renderSource={selectedInputDeviceId === 'ip_camera_dahua' ? (ipCamImgRef.current && ipCamImgRef.current.naturalWidth > 0 ? ipCamImgRef.current : (testChartCanvasRef.current || getTestChartCanvas())) : (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement))}
+            fallbackSource={selectedInputDeviceId === 'ip_camera_dahua' ? (testChartCanvasRef.current || getTestChartCanvas()) : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement)}
             videoElement={selectedInputDeviceId === 'ip_camera_dahua' ? null : videoRef.current}
             isLiveMode={isLiveMode}
             exposure={exposure}

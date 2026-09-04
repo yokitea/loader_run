@@ -1037,6 +1037,8 @@ def start_decklink_output(req: StartDeckLinkRequest):
             cmd_engine += ["--noflip", "--udp-port", str(UDP_IPC_PORT)]
             if req.video_path and os.path.exists(req.video_path):
                 cmd_engine += ["--video", req.video_path]
+            if req.start_time is not None and req.start_time > 0.0:
+                cmd_engine += ["--time", f"{req.start_time:.3f}"]
             logger.info(f"[DeckLink] Engine mode: Direct C++ in-memory decoder (UDP IPC {UDP_IPC_PORT}): {' '.join(cmd_engine)}")
         else:
             logger.info(f"[DeckLink] Engine mode: WebSocket Push (flip+rgba default): {' '.join(cmd_engine)}")
