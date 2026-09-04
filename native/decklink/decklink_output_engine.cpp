@@ -56,7 +56,21 @@ extern "C" {
 #include <libswscale/swscale.h>
 #include <libavutil/opt.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/pixdesc.h>
 }
+
+#ifdef __APPLE__
+static enum AVPixelFormat g_vt_hw_pix_fmt = AV_PIX_FMT_VIDEOTOOLBOX;
+
+static enum AVPixelFormat get_vt_hw_format(AVCodecContext *ctx, const enum AVPixelFormat *pix_fmts) {
+    (void)ctx;
+    for (const enum AVPixelFormat *p = pix_fmts; *p != -1; p++) {
+        if (*p == g_vt_hw_pix_fmt) return *p;
+    }
+    return pix_fmts[0];
+}
+#endif
 
 #include "DeckLinkAPI.h"
 #include "DeckLinkAPIVideoOutput_v14_2_1.h"
@@ -67,16 +81,68 @@ extern "C" {
 struct VideoDecoder {
     AVFormatContext* fmt_ctx = nullptr;
     AVCodecContext* codec_ctx = nullptr;
+    AVBufferRef* hw_device_ctx = nullptr;
     AVStream* stream = nullptr;
     SwsContext* sws_ctx = nullptr;
     int video_stream_index = -1;
     AVPacket* packet = nullptr;
     AVFrame* raw_frame = nullptr;
+    AVFrame* sw_frame = nullptr;
     int target_width = 1920;
     int target_height = 1080;
     std::string opened_path = "";
     double duration_sec = 0.0;
     double current_pts_sec = 0.0;
+    bool is_hw_accel = false;
+    bool has_cached_frame = false;
+    int cur_in_w = 0;
+    int cur_in_h = 0;
+    int cur_in_fmt = -1;
+
+    void scaleFrameToBgra(AVFrame* in_frame, uint8_t* dst_bgra) {
+        if (!in_frame || !dst_bgra) return;
+        AVFrame* f = in_frame;
+#ifdef __APPLE__
+        if (in_frame->format == AV_PIX_FMT_VIDEOTOOLBOX) {
+            if (sw_frame && av_hwframe_transfer_data(sw_frame, in_frame, 0) == 0) {
+                f = sw_frame;
+            }
+        }
+#endif
+
+        if (!sws_ctx || cur_in_w != f->width || cur_in_h != f->height || cur_in_fmt != f->format) {
+            if (sws_ctx) sws_freeContext(sws_ctx);
+            sws_ctx = sws_getContext(
+                f->width, f->height, (AVPixelFormat)f->format,
+                target_width, target_height, AV_PIX_FMT_BGRA,
+                SWS_BILINEAR, nullptr, nullptr, nullptr
+            );
+            if (sws_ctx) {
+                int in_full = (codec_ctx && codec_ctx->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
+                int out_full = 1; // BGRA for DeckLink hardware is full range [0..255]
+                int brightness = 0, contrast = 1 << 16, saturation = 1 << 16;
+                bool isBt709 = (codec_ctx && (codec_ctx->colorspace == AVCOL_SPC_BT709 || codec_ctx->height >= 720));
+                const int* inv_table = sws_getCoefficients(isBt709 ? SWS_CS_ITU709 : SWS_CS_ITU601);
+                const int* table = sws_getCoefficients(SWS_CS_DEFAULT);
+                sws_setColorspaceDetails(sws_ctx, inv_table, in_full, table, out_full, brightness, contrast, saturation);
+            }
+            cur_in_w = f->width;
+            cur_in_h = f->height;
+            cur_in_fmt = f->format;
+        }
+
+        if (sws_ctx) {
+            uint8_t* dst_data[4] = { dst_bgra, nullptr, nullptr, nullptr };
+            int dst_linesize[4] = { target_width * 4, 0, 0, 0 };
+            sws_scale(sws_ctx, f->data, f->linesize, 0, f->height, dst_data, dst_linesize);
+        }
+
+#ifdef __APPLE__
+        if (in_frame->format == AV_PIX_FMT_VIDEOTOOLBOX && sw_frame) {
+            av_frame_unref(sw_frame);
+        }
+#endif
+    }
 
     bool open(const std::string& path, int outW = 1920, int outH = 1080) {
         if (path.empty()) return false;
@@ -133,12 +199,43 @@ struct VideoDecoder {
             return false;
         }
 
-        // Enable multithreaded slice/frame decoding for 60fps throughput
-        codec_ctx->thread_count = 0; // auto detect all CPU cores
-        if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
-            codec_ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
-        } else if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
-            codec_ctx->thread_type = FF_THREAD_SLICE;
+        // Hardware acceleration: Enable Apple VideoToolbox specifically for H.264 (8-bit) and HEVC (8/10-bit)
+        is_hw_accel = false;
+#ifdef __APPLE__
+        bool is_h264_10bit = false;
+        if (stream->codecpar->codec_id == AV_CODEC_ID_H264) {
+            if (stream->codecpar->format == AV_PIX_FMT_YUV420P10LE ||
+                stream->codecpar->format == AV_PIX_FMT_YUV420P10BE ||
+                stream->codecpar->format == AV_PIX_FMT_YUV422P10LE ||
+                stream->codecpar->format == AV_PIX_FMT_YUV444P10LE ||
+                stream->codecpar->bits_per_raw_sample > 8) {
+                is_h264_10bit = true;
+            }
+        }
+
+        if ((stream->codecpar->codec_id == AV_CODEC_ID_H264 && !is_h264_10bit) ||
+            stream->codecpar->codec_id == AV_CODEC_ID_HEVC) {
+            int err = av_hwdevice_ctx_create(&hw_device_ctx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nullptr, nullptr, 0);
+            if (err >= 0) {
+                codec_ctx->hw_device_ctx = av_buffer_ref(hw_device_ctx);
+                codec_ctx->get_format = get_vt_hw_format;
+                is_hw_accel = true;
+                std::cerr << "[VideoDecoder] Apple VideoToolbox GPU Hardware Acceleration ACTIVE for: " 
+                          << codec->name << (stream->codecpar->codec_id == AV_CODEC_ID_HEVC ? " (HEVC/H.265)" : " (H.264/AVC)") << std::endl;
+            } else {
+                std::cerr << "[VideoDecoder] Failed to initialize VideoToolbox context, falling back to CPU decoding" << std::endl;
+            }
+        }
+#endif
+
+        if (!is_hw_accel) {
+            // Enable multithreaded slice/frame decoding for 60fps throughput
+            codec_ctx->thread_count = 0; // auto detect all CPU cores
+            if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
+                codec_ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+            } else if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
+                codec_ctx->thread_type = FF_THREAD_SLICE;
+            }
         }
 
         if (avcodec_open2(codec_ctx, codec, nullptr) < 0) {
@@ -147,25 +244,9 @@ struct VideoDecoder {
             return false;
         }
 
-        // Setup SwsContext with SWS_BILINEAR for high quality fast scaling to target_width x target_height BGRA
-        sws_ctx = sws_getContext(
-            codec_ctx->width, codec_ctx->height, codec_ctx->pix_fmt,
-            target_width, target_height, AV_PIX_FMT_BGRA,
-            SWS_BILINEAR, nullptr, nullptr, nullptr
-        );
-
-        if (sws_ctx) {
-            int in_full = (codec_ctx->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
-            int out_full = 1; // BGRA for DeckLink hardware is full range [0..255]
-            int brightness = 0, contrast = 1 << 16, saturation = 1 << 16;
-            bool isBt709 = (codec_ctx->colorspace == AVCOL_SPC_BT709 || codec_ctx->height >= 720);
-            const int* inv_table = sws_getCoefficients(isBt709 ? SWS_CS_ITU709 : SWS_CS_ITU601);
-            const int* table = sws_getCoefficients(SWS_CS_DEFAULT);
-            sws_setColorspaceDetails(sws_ctx, inv_table, in_full, table, out_full, brightness, contrast, saturation);
-        }
-
         packet = av_packet_alloc();
         raw_frame = av_frame_alloc();
+        sw_frame = av_frame_alloc();
         opened_path = path;
 
         if (fmt_ctx->duration > 0) {
@@ -177,21 +258,17 @@ struct VideoDecoder {
         }
 
         std::cerr << "[VideoDecoder] Opened " << path << " (" << codec_ctx->width << "x" << codec_ctx->height 
-                  << " -> " << target_width << "x" << target_height << " BGRA, dur=" << duration_sec << "s)" << std::endl;
+                  << " -> " << target_width << "x" << target_height << " BGRA, dur=" << duration_sec << "s"
+                  << (is_hw_accel ? ", HW: VideoToolbox" : ", SW: Multi-Core CPU") << ")" << std::endl;
         return true;
     }
 
-    bool has_cached_frame = false;
-
     bool decodeNextFrame(uint8_t* dst_bgra) {
-        if (!fmt_ctx || !codec_ctx || !raw_frame || !packet || !sws_ctx || !dst_bgra) return false;
+        if (!fmt_ctx || !codec_ctx || !raw_frame || !packet || !dst_bgra) return false;
 
         if (has_cached_frame) {
             has_cached_frame = false;
-            uint8_t* dst_data[4] = { dst_bgra, nullptr, nullptr, nullptr };
-            int dst_linesize[4] = { target_width * 4, 0, 0, 0 };
-            sws_scale(sws_ctx, raw_frame->data, raw_frame->linesize, 0,
-                      codec_ctx->height, dst_data, dst_linesize);
+            scaleFrameToBgra(raw_frame, dst_bgra);
             return true;
         }
 
@@ -199,12 +276,7 @@ struct VideoDecoder {
             // Check if decoder already has frames ready to output
             int ret = avcodec_receive_frame(codec_ctx, raw_frame);
             if (ret == 0) {
-                // Scale directly into dst_bgra (target_width x target_height BGRA)
-                uint8_t* dst_data[4] = { dst_bgra, nullptr, nullptr, nullptr };
-                int dst_linesize[4] = { target_width * 4, 0, 0, 0 };
-                sws_scale(sws_ctx, raw_frame->data, raw_frame->linesize, 0,
-                          codec_ctx->height, dst_data, dst_linesize);
-
+                scaleFrameToBgra(raw_frame, dst_bgra);
                 if (raw_frame->best_effort_timestamp != AV_NOPTS_VALUE && stream) {
                     current_pts_sec = (double)raw_frame->best_effort_timestamp * av_q2d(stream->time_base);
                 } else {
@@ -223,10 +295,7 @@ struct VideoDecoder {
                 avcodec_send_packet(codec_ctx, nullptr);
                 ret = avcodec_receive_frame(codec_ctx, raw_frame);
                 if (ret == 0) {
-                    uint8_t* dst_data[4] = { dst_bgra, nullptr, nullptr, nullptr };
-                    int dst_linesize[4] = { target_width * 4, 0, 0, 0 };
-                    sws_scale(sws_ctx, raw_frame->data, raw_frame->linesize, 0,
-                              codec_ctx->height, dst_data, dst_linesize);
+                    scaleFrameToBgra(raw_frame, dst_bgra);
                     if (raw_frame->best_effort_timestamp != AV_NOPTS_VALUE && stream) {
                         current_pts_sec = (double)raw_frame->best_effort_timestamp * av_q2d(stream->time_base);
                     } else {
@@ -317,16 +386,23 @@ struct VideoDecoder {
     }
 
     void close() {
-        if (raw_frame) { av_frame_free(&raw_frame); raw_frame = nullptr; }
-        if (packet)    { av_packet_free(&packet); packet = nullptr; }
-        if (sws_ctx)   { sws_freeContext(sws_ctx); sws_ctx = nullptr; }
-        if (codec_ctx) { avcodec_free_context(&codec_ctx); codec_ctx = nullptr; }
-        if (fmt_ctx)   { avformat_close_input(&fmt_ctx); fmt_ctx = nullptr; }
+        if (sw_frame)      { av_frame_free(&sw_frame); sw_frame = nullptr; }
+        if (raw_frame)     { av_frame_free(&raw_frame); raw_frame = nullptr; }
+        if (packet)        { av_packet_free(&packet); packet = nullptr; }
+        if (sws_ctx)       { sws_freeContext(sws_ctx); sws_ctx = nullptr; }
+        if (codec_ctx)     { avcodec_free_context(&codec_ctx); codec_ctx = nullptr; }
+        if (hw_device_ctx) { av_buffer_unref(&hw_device_ctx); hw_device_ctx = nullptr; }
+        if (fmt_ctx)       { avformat_close_input(&fmt_ctx); fmt_ctx = nullptr; }
         video_stream_index = -1;
         stream = nullptr;
         opened_path = "";
         duration_sec = 0.0;
         current_pts_sec = 0.0;
+        is_hw_accel = false;
+        has_cached_frame = false;
+        cur_in_w = 0;
+        cur_in_h = 0;
+        cur_in_fmt = -1;
     }
 
     ~VideoDecoder() {
