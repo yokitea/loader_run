@@ -3130,33 +3130,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (selectedInputDeviceId === 'ip_camera_dahua') {
         liveStreamRef.current = null;
         if (videoRef.current) videoRef.current.srcObject = null;
-
-        if (!ipCamImgRef.current) {
-          ipCamImgRef.current = new Image();
-          ipCamImgRef.current.crossOrigin = 'anonymous';
+        if (ipCamImgRef.current) {
+          ipCamImgRef.current.src = `${API}/api/decklink/live/ip_camera_mjpeg?t=${Date.now()}`;
         }
-        const img = ipCamImgRef.current;
-        img.onload = () => {
-          if (isDisposed) return;
-          const gl = glContextRef.current;
-          if (gl && img.complete && img.naturalWidth > 0) {
-            uploadSourceTexture(gl, img);
-            if (renderWebGLRef.current) renderWebGLRef.current(true);
-          }
-          setScopeTrigger(prev => prev + 1);
-        };
-        img.onerror = () => {
-          console.warn('[LiveFeed] CCTV stream error/offline');
-          setPlaybackToast('⚠️ CCTV Stream Offline (192.168.1.108)');
-          const tcCanvas = getTestChartCanvas();
-          const gl = glContextRef.current;
-          if (gl && tcCanvas && glTextureRef.current) {
-            uploadSourceTexture(gl, tcCanvas);
-          }
-          if (renderWebGLRef.current) renderWebGLRef.current();
-          setScopeTrigger(prev => prev + 1);
-        };
-        img.src = `${API}/api/decklink/live/ip_camera_mjpeg?t=${Date.now()}`;
         setIsPlaying(true);
         setDuration(0);
         return;
@@ -3164,7 +3140,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       if (ipCamImgRef.current) {
         try { ipCamImgRef.current.src = ''; } catch (_) {}
-        ipCamImgRef.current = null;
       }
 
       let targetDeviceId = selectedInputDeviceId;
@@ -4389,7 +4364,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       } else if (isLiveMode && gl && glTextureRef.current) {
         try {
-          if (selectedInputDeviceId === 'ip_camera_dahua' && ipCamImgRef.current && ipCamImgRef.current.complete && ipCamImgRef.current.naturalWidth > 0) {
+          if (selectedInputDeviceId === 'ip_camera_dahua' && ipCamImgRef.current && ipCamImgRef.current.naturalWidth > 0) {
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ipCamImgRef.current);
@@ -5292,12 +5267,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           ref={ipCamImgRef}
           src={selectedInputDeviceId === 'ip_camera_dahua' ? `${API}/api/decklink/live/ip_camera_mjpeg` : undefined}
           crossOrigin="anonymous"
-          style={{ display: 'none' }}
+          style={{ position: 'fixed', top: -9999, left: -9999, width: 640, height: 360, opacity: 0, pointerEvents: 'none', zIndex: -1000 }}
           onLoad={() => {
             if (glContextRef.current && glTextureRef.current && ipCamImgRef.current) {
-              uploadSourceTexture(glContextRef.current, ipCamImgRef.current, false);
+              uploadSourceTexture(glContextRef.current, ipCamImgRef.current);
               renderWebGL();
             }
+            setScopeTrigger(prev => prev + 1);
+          }}
+          onError={() => {
+            console.warn('[LiveFeed] CCTV stream error/offline');
+            setPlaybackToast('⚠️ CCTV Stream Offline (192.168.1.108)');
+            const tcCanvas = getTestChartCanvas();
+            const gl = glContextRef.current;
+            if (gl && tcCanvas && glTextureRef.current) {
+              uploadSourceTexture(gl, tcCanvas);
+            }
+            if (renderWebGLRef.current) renderWebGLRef.current();
             setScopeTrigger(prev => prev + 1);
           }}
         />

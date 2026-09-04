@@ -1922,30 +1922,35 @@ def stream_ip_camera_mjpeg(rtsp_url: Optional[str] = None):
     target_url = rtsp_url or "rtsp://admin:Bond0707@192.168.1.108:554/cam/realmonitor?channel=1&subtype=0"
 
     def _gen_mjpeg():
-        ffmpeg_bin = "/usr/local/opt/ffmpeg/bin/ffmpeg" if os.path.exists("/usr/local/opt/ffmpeg/bin/ffmpeg") else "ffmpeg"
+        from api.config_manager import get_ffmpeg_path
+        ffmpeg_bin = get_ffmpeg_path()
         cmd = [
             ffmpeg_bin,
             "-rtsp_transport", "tcp",
-            "-stimeout", "3000000",
+            "-timeout", "3000000",
+            "-fflags", "nobuffer",
+            "-flags", "low_delay",
             "-i", target_url,
             "-an",
             "-c:v", "mjpeg",
             "-q:v", "4",
             "-r", "25",
+            "-flush_packets", "1",
             "-f", "mpjpeg",
             "-"
         ]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1024*64)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
             while True:
-                chunk = proc.stdout.read(4096)
+                chunk = os.read(proc.stdout.fileno(), 65536)
                 if not chunk:
                     break
                 yield chunk
         except Exception:
             pass
         finally:
-            proc.kill()
+            try: proc.kill()
+            except Exception: pass
 
     return StreamingResponse(
         _gen_mjpeg(),
