@@ -518,7 +518,7 @@ const isValidScopeSource = (src) => {
 };
 
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade / Histogram) ───
-function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement }) {
+function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement, nativeCanvasRef, useNativeEngine }) {
   const [scopeMode, setScopeMode] = useState('waveform');
   const [scopeZoom, setScopeZoom] = useState(1); // 1 | 2 | 4 (for Vectorscope)
   const [isExpanded, setIsExpanded] = useState(false); // false (140px) | true (260px)
@@ -691,7 +691,9 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
 
     const draw = () => {
       let source = null;
-      if (videoElement && isValidScopeSource(videoElement)) {
+      if (useNativeEngine && nativeCanvasRef && nativeCanvasRef.current && isValidScopeSource(nativeCanvasRef.current)) {
+        source = nativeCanvasRef.current;
+      } else if (videoElement && isValidScopeSource(videoElement)) {
         source = videoElement;
       } else if (renderSource && isValidScopeSource(renderSource)) {
         source = renderSource;
@@ -704,7 +706,8 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
         isPlaying ||
         isLiveMode ||
         (videoElement && !videoElement.paused && !videoElement.ended) ||
-        (source && source.tagName === 'VIDEO' && !source.paused && !source.ended)
+        (source && source.tagName === 'VIDEO' && !source.paused && !source.ended) ||
+        (useNativeEngine && isPlaying)
       );
     const isPlayingVideo = isActivelyPlaying;
     // Half-Resolution during active Playback (80x45), Full-Resolution during Still / Pause / Scrubbing (240x135)
@@ -1112,7 +1115,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       isDisposed = true;
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip]);
+  }, [renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip, useNativeEngine]);
 
   // ─── Canvas height: float uses floatSize, else compact/expanded ───
   const effectiveH = isFloating ? floatSize.h : (isExpanded ? 260 : 140);
@@ -7776,9 +7779,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
-            renderSource={selectedInputDeviceId === 'ip_camera_dahua' ? (ipCamImgRef.current && ipCamImgRef.current.naturalWidth > 0 ? ipCamImgRef.current : (testChartCanvasRef.current || getTestChartCanvas())) : (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement))}
-            fallbackSource={selectedInputDeviceId === 'ip_camera_dahua' ? (testChartCanvasRef.current || getTestChartCanvas()) : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement)}
-            videoElement={selectedInputDeviceId === 'ip_camera_dahua' ? null : videoRef.current}
+            renderSource={
+              useNativeEngine
+                ? (nativeCanvasRef.current || loadedImageElement)
+                : (selectedInputDeviceId === 'ip_camera_dahua'
+                    ? (ipCamImgRef.current && ipCamImgRef.current.naturalWidth > 0 ? ipCamImgRef.current : (testChartCanvasRef.current || getTestChartCanvas()))
+                    : (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement))
+                  )
+            }
+            fallbackSource={
+              useNativeEngine
+                ? (nativeCanvasRef.current || loadedImageElement)
+                : (selectedInputDeviceId === 'ip_camera_dahua' ? (testChartCanvasRef.current || getTestChartCanvas()) : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement))
+            }
+            videoElement={useNativeEngine ? null : (selectedInputDeviceId === 'ip_camera_dahua' ? null : videoRef.current)}
+            nativeCanvasRef={nativeCanvasRef}
+            useNativeEngine={useNativeEngine}
             isLiveMode={isLiveMode}
             exposure={exposure}
             contrast={contrast}
@@ -7794,7 +7810,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             bypass={bypass}
             triggerKey={scopeTrigger}
             clip={clip}
-            isPlaying={isPlaying || isLiveMode || Boolean(videoRef.current && !videoRef.current.paused)}
+            isPlaying={isPlaying || isLiveMode || (useNativeEngine ? isPlaying : Boolean(videoRef.current && !videoRef.current.paused))}
           />
 
           {/* ─── SECTION 3: COLORIST / DIT NOTES (Positioned at bottom) ─── */}
