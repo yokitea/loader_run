@@ -112,8 +112,10 @@ kernel void metal_color_grade_kernel(texture2d<float, access::read> inTex [[text
     // Output is ALWAYS BGRA for Blackmagic DeckLink SDI hardware!
     // Out format: .r = Blue, .g = Green, .b = Red, .a = Alpha
 
-    // If pure log view: bypass all grading
-    if (u.view_mode == 1) { // log
+    // If WebGL Push Stream (!no_flip) or pure log view:
+    // WebGL canvas has already applied CDL, 3D LUT, and View Assists in GPU shaders.
+    // Direct passthrough to DeckLink SDI BGRA without double-grading:
+    if (!u.no_flip || u.view_mode == 1) {
         outTex.write(float4(b_raw, g_raw, r_raw, 1.0f), gid);
         return;
     }

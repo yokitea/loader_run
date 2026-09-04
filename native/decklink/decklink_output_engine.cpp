@@ -919,8 +919,10 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                 b_raw = sRow[off + 2];
             }
 
-            if (is_log) {
-                // Pure flat log (untouched) -> Output is always BGRA for DeckLink hardware
+            if (!noFlip || is_log) {
+                // When noFlip is false (WebGL / Live Grade Push): WebGL canvas has already applied
+                // CDL, 3D LUT, and View Assists in hardware GPU shaders.
+                // Passthrough flip + RGBA-to-BGRA without double-grading:
                 dRow[off + 0] = b_raw;
                 dRow[off + 1] = g_raw;
                 dRow[off + 2] = r_raw;
