@@ -26,6 +26,7 @@ const LOG_FORMAT_INDEX = {
   'dji_dlog_m':     8,
   'panasonic_vlog': 9,
   'fuji_flog':      10,
+  'rec709':         11,
 };
 
 // ─── Timecode & Duration Math Helpers ───
@@ -382,6 +383,9 @@ float decodeLog(float v, int fmt) {
     if (fmt == 10) { // Fujifilm F-Log
         if (v < 0.100583) return max(0.0, (v - 0.092864) / 8.799461);
         return max(0.0, (pow(10.0, (v - 0.384316) / 0.245281) - 0.006497) / 0.993503);
+    }
+    if (fmt == 11) { // Rec.709 / BT.709 Standard Gamma 2.4
+        return pow(v, 2.4);
     }
     return v;
 }
@@ -4162,7 +4166,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           // When proxy video exists, route to Native C++ Decoder (The Bridge 2.0) for zero-latency broadcast sync
           // When only still exists, route still_path for instant memory socket hold
           video_path: resolvedVideo,
-          still_path: resolvedVideo ? null : activeStill,
+          still_path: (activeStill ? (resolveAbsPath(activeStill) || activeStill) : null),
           loop: isLooping,
           start_time: currentPos,
           is_paused: !isCurrentlyPlaying,
@@ -4422,8 +4426,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       lut_path: absLut,
       lut_mix: customLutMix,
       curves: curves,
-      still_path: hasVideo ? null : activeStill,
-      video_path: videoPath,
+      still_path: (activeStill ? (resolveAbsPath(activeStill) || activeStill) : null),
+      video_path: (videoPath ? (resolveAbsPath(videoPath) || videoPath) : null),
       sync_offset_frames: sdiSyncOffset,
     };
 

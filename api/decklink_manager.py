@@ -724,7 +724,7 @@ def _send_single_frame_to_engine(seek_time: float):
             return
 
     # 2. Single Still Frame: Direct memory stream (super cepat & aman dari kedip)
-    if state.still_path and os.path.exists(state.still_path) and not state.video_path:
+    if state.still_path and os.path.exists(state.still_path) and (not state.video_path or state.is_paused):
         if _render_and_send_still_to_socket(still_path=state.still_path):
             logger.info(f"[DeckLink] Single still rendered via direct memory socket: '{os.path.basename(state.still_path)}'")
             return
@@ -1000,8 +1000,12 @@ def start_decklink_output(req: StartDeckLinkRequest):
                 _stop_ffmpeg_only()
                 clean_vp = req.video_path.replace("\\", "/")
                 if req.is_paused:
-                    _send_udp_grade({"action": "pause", "time": req.start_time, "video_path": clean_vp})
-                    logger.info(f"[DeckLink] Fast-path video paused at t={req.start_time:.3f}s: {clean_vp}")
+                    if req.still_path and os.path.exists(req.still_path):
+                        _render_and_send_still_to_socket(still_path=req.still_path)
+                        logger.info(f"[DeckLink] Fast-path still hold updated: {req.still_path}")
+                    else:
+                        _send_udp_grade({"action": "pause", "time": req.start_time, "video_path": clean_vp})
+                        logger.info(f"[DeckLink] Fast-path video paused at t={req.start_time:.3f}s: {clean_vp}")
                 else:
                     _send_udp_grade({"action": "play", "time": req.start_time, "video_path": clean_vp, "loop": state.loop})
                     logger.info(f"[DeckLink] Fast-path video stream playing at t={req.start_time:.3f}s: {clean_vp}")
@@ -1121,7 +1125,10 @@ def start_decklink_output(req: StartDeckLinkRequest):
                 if req.is_paused or not req.video_path:
                     # Mulai dalam kondisi PAUSED / Still hold — hold pada hardware VSYNC
                     state.is_paused = True
-                    if req.video_path:
+                    if req.still_path and os.path.exists(req.still_path):
+                        _render_and_send_still_to_socket(still_path=req.still_path)
+                        logger.info(f"[DeckLink] Started in Log Still hold mode: {req.still_path}")
+                    elif req.video_path:
                         clean_vp = req.video_path.replace("\\", "/")
                         _send_udp_grade({"action": "pause", "time": req.start_time, "video_path": clean_vp})
                         logger.info(f"[DeckLink] Started in C++ PAUSED hold mode at t={req.start_time:.3f}s: {clean_vp}")

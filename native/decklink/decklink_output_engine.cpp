@@ -644,6 +644,9 @@ static inline float DecodeLogLuma(float v, int fmt) {
         if (v < 0.100583f) return std::max(0.0f, (v - 0.092864f) / 8.799461f);
         return std::max(0.0f, (std::pow(10.0f, (v - 0.384316f) / 0.245281f) - 0.006497f) / 0.993503f);
     }
+    if (fmt == 11) { // Rec.709 / BT.709 Standard Gamma 2.4 (Proxy Playback)
+        return std::pow(v, 2.4f);
+    }
     return v;
 }
 
@@ -1220,6 +1223,7 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
         else if (lfc.find("dlog") != std::string::npos || lfc.find("d_log") != std::string::npos) p.log_format_idx = 7;
         else if (lfc.find("vlog") != std::string::npos || lfc.find("v_log") != std::string::npos || lfc.find("panasonic") != std::string::npos) p.log_format_idx = 9;
         else if (lfc.find("flog") != std::string::npos || lfc.find("f_log") != std::string::npos || lfc.find("fuji") != std::string::npos) p.log_format_idx = 10;
+        else if (lfc.find("rec709") != std::string::npos || lfc.find("bt709") != std::string::npos || lfc.find("709") != std::string::npos) p.log_format_idx = 11;
         else p.log_format_idx = 3;
     }
 

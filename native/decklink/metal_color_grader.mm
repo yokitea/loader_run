@@ -69,6 +69,9 @@ static inline float DecodeLogLuma(float v, int fmt) {
         if (v < 0.100583f) return max(0.0f, (v - 0.092864f) / 8.799461f);
         return max(0.0f, (pow(10.0f, (v - 0.384316f) / 0.245281f) - 0.006497f) / 0.993503f);
     }
+    if (fmt == 11) { // Rec.709 / BT.709 Standard Gamma 2.4 (Proxy Playback)
+        return pow(v, 2.4f);
+    }
     return v;
 }
 
