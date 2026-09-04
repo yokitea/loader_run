@@ -3109,7 +3109,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     let stream = null;
 
     const startCamera = async () => {
-      if (!selectedInputDeviceId || selectedInputDeviceId === 'default_dummy' || selectedInputDeviceId === 'ip_camera_dahua') {
+      if (!selectedInputDeviceId || selectedInputDeviceId === 'default_dummy') {
         if (ipCamImgRef.current) {
           try { ipCamImgRef.current.src = ''; } catch (_) {}
           ipCamImgRef.current = null;
@@ -3123,6 +3123,42 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
         if (renderWebGLRef.current) renderWebGLRef.current();
         setScopeTrigger(prev => prev + 1);
+        return;
+      }
+
+      // Handle IP Camera / CCTV Stream
+      if (selectedInputDeviceId === 'ip_camera_dahua') {
+        liveStreamRef.current = null;
+        if (videoRef.current) videoRef.current.srcObject = null;
+
+        if (!ipCamImgRef.current) {
+          ipCamImgRef.current = new Image();
+          ipCamImgRef.current.crossOrigin = 'anonymous';
+        }
+        const img = ipCamImgRef.current;
+        img.onload = () => {
+          if (isDisposed) return;
+          const gl = glContextRef.current;
+          if (gl && img.complete && img.naturalWidth > 0) {
+            uploadSourceTexture(gl, img);
+            if (renderWebGLRef.current) renderWebGLRef.current(true);
+          }
+          setScopeTrigger(prev => prev + 1);
+        };
+        img.onerror = () => {
+          console.warn('[LiveFeed] CCTV stream error/offline');
+          setPlaybackToast('⚠️ CCTV Stream Offline (192.168.1.108)');
+          const tcCanvas = getTestChartCanvas();
+          const gl = glContextRef.current;
+          if (gl && tcCanvas && glTextureRef.current) {
+            uploadSourceTexture(gl, tcCanvas);
+          }
+          if (renderWebGLRef.current) renderWebGLRef.current();
+          setScopeTrigger(prev => prev + 1);
+        };
+        img.src = `${API}/api/decklink/live/ip_camera_mjpeg?t=${Date.now()}`;
+        setIsPlaying(true);
+        setDuration(0);
         return;
       }
 
@@ -4001,8 +4037,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const video = videoRef.current;
       const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
 
-      if (selectedInputDeviceId === 'ip_camera_dahua' && ipCamImgRef.current && ipCamImgRef.current.complete && ipCamImgRef.current.naturalWidth > 0) {
-        uploadSourceTexture(gl, ipCamImgRef.current);
+      if (selectedInputDeviceId === 'ip_camera_dahua') {
+        const img = ipCamImgRef.current;
+        if (img && img.complete && img.naturalWidth > 0) {
+          uploadSourceTexture(gl, img);
+        } else {
+          const tcCanvas = getTestChartCanvas();
+          if (tcCanvas) uploadSourceTexture(gl, tcCanvas);
+        }
       } else if (isVideoReady) {
         uploadSourceTexture(gl, video);
       } else if (isLiveMode) {
