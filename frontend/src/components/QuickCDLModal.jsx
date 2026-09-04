@@ -4852,7 +4852,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [duration, seekTo, clip?.start_tc, clipFps]);
 
   const handleFirstFrame = useCallback(() => {
-    // 1. Immediately halt all playback states
+    // 1. Clear any pending seek targets so onSeeked cannot restore old position
+    pendingSeekTargetRef.current = null;
+
+    // 2. Immediately halt all playback states
     if (useNativeEngineRef.current) {
       nativeStreamRef.current?.sendPause();
     }
@@ -4863,7 +4866,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
     setIsPlaying(false);
 
-    // 2. Update scrubber slider DOM and Timecode display immediately to Frame 0
+    // 3. Update scrubber slider DOM and Timecode display immediately to Frame 0
     if (scrubberInputRef.current) {
       scrubberInputRef.current.value = 0;
       scrubberInputRef.current.style.background = 'linear-gradient(to right, #38bdf8 0%, #38bdf8 0%, #2b3342 0%, #2b3342 100%)';
@@ -4875,7 +4878,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setCurrentTime(0);
     nativeCurrentTimeRef.current = 0;
 
-    // 3. Command DeckLink Engine if active
+    // 4. Command DeckLink Engine if active
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       fetch(`${API}/api/decklink/seek`, {
         method: 'POST',
@@ -4884,12 +4887,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }).catch(() => {});
     }
 
-    // 4. In native engine mode, send scrub to frame 0
+    // 5. In native engine mode, send scrub to frame 0
     if (useNativeEngineRef.current) {
       nativeStreamRef.current?.sendScrub(0);
     }
 
-    // 5. Force WebGL redraw on seeked or immediately
+    // 6. Force WebGL redraw on seeked or immediately
     const gl = glContextRef.current;
     if (gl && vid && glTextureRef.current) {
       uploadSourceTexture(gl, vid, true);
@@ -4902,46 +4905,50 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [clipFps, safeClip?.start_tc, deckLinkActive, renderWebGL, uploadSourceTexture]);
 
   const handleLastFrame = useCallback(() => {
-    // 1. Immediately halt all playback states
+    // 1. Clear any pending seek targets so onSeeked cannot restore old position
+    pendingSeekTargetRef.current = null;
+
+    // 2. Immediately halt all playback states
     if (useNativeEngineRef.current) {
       nativeStreamRef.current?.sendPause();
     }
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 0);
+    const lastFrameTime = Math.max(0, maxDur - (1.0 / (clipFps || 24)));
     const vid = videoRef.current;
     if (vid) {
       try { vid.pause(); } catch (_) {}
-      try { vid.currentTime = maxDur; } catch (_) {}
+      try { vid.currentTime = lastFrameTime; } catch (_) {}
     }
     setIsPlaying(false);
 
-    // 2. Update scrubber slider DOM and Timecode display immediately to maxDur
+    // 3. Update scrubber slider DOM and Timecode display immediately to lastFrameTime
     if (scrubberInputRef.current) {
-      scrubberInputRef.current.value = maxDur;
+      scrubberInputRef.current.value = lastFrameTime;
       scrubberInputRef.current.style.background = 'linear-gradient(to right, #38bdf8 0%, #38bdf8 100%, #2b3342 100%, #2b3342 100%)';
       lastScrubberPctRef.current = 100;
     }
     if (timecodeDisplayRef.current) {
-      timecodeDisplayRef.current.textContent = formatTimecode(maxDur, safeClip?.start_tc, clipFps);
+      timecodeDisplayRef.current.textContent = formatTimecode(lastFrameTime, safeClip?.start_tc, clipFps);
     }
-    setCurrentTime(maxDur);
-    nativeCurrentTimeRef.current = maxDur;
+    setCurrentTime(lastFrameTime);
+    nativeCurrentTimeRef.current = lastFrameTime;
 
-    // 3. Command DeckLink Engine if active
+    // 4. Command DeckLink Engine if active
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       fetch(`${API}/api/decklink/seek`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ time: maxDur })
+        body: JSON.stringify({ time: lastFrameTime })
       }).catch(() => {});
     }
 
-    // 4. In native engine mode, send scrub to last frame
+    // 5. In native engine mode, send scrub to last frame
     if (useNativeEngineRef.current) {
-      const frameIndex = maxDur * (clipFps || 24);
+      const frameIndex = lastFrameTime * (clipFps || 24);
       nativeStreamRef.current?.sendScrub(frameIndex);
     }
 
-    // 5. Force WebGL redraw on seeked or immediately
+    // 6. Force WebGL redraw on seeked or immediately
     const gl = glContextRef.current;
     if (gl && vid && glTextureRef.current) {
       uploadSourceTexture(gl, vid, true);
@@ -4949,7 +4956,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setScopeTrigger(prev => prev + 1);
     }
 
-    setPlaybackToast(`⏭ Last Frame (${formatTimecode(maxDur, safeClip?.start_tc, clipFps)})`);
+    setPlaybackToast(`⏭ Last Frame (${formatTimecode(lastFrameTime, safeClip?.start_tc, clipFps)})`);
     setTimeout(() => setPlaybackToast(null), 1500);
   }, [duration, clipDuration, clipFps, safeClip?.start_tc, deckLinkActive, renderWebGL, uploadSourceTexture]);
 
@@ -5605,16 +5612,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }}
           onEnded={() => {
             if (isLiveMode) return;
-            const activeMarkIn = markInRef.current;
-            const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-            if (isLoopingRef.current) {
+            const wasPlaying = isPlayingRef.current;
+            setIsPlaying(false);
+            if (wasPlaying && isLoopingRef.current) {
+              const activeMarkIn = markInRef.current;
+              const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
               const v = videoRef.current;
               if (v) {
                 v.pause();
                 playVideo(targetIn);
               }
             } else {
-              setIsPlaying(false);
               if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
                 fetch(`${API}/api/decklink/pause`, {
                   method: 'POST',

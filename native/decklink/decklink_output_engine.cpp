@@ -2210,7 +2210,21 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                 activeParams = currentParams;
                             }
                             RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
-                            BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
+
+                            // Flush any stale frames in the WebSocket queue from before the seek
+                            {
+                                std::lock_guard<std::mutex> lock(wsMutex);
+                                wsFrameQueue.clear();
+                            }
+
+                            // Synchronize ALL triple-buffering downscaled slots to this seek frame and PTS
+                            // so that no stale slot can ever leak an old playback timestamp to the GUI!
+                            for (int i = 0; i < NUM_BUFFERS; ++i) {
+                                PrepareWsFrame(i, frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
+                            }
+                            displayedIndex.store(writeSlot, std::memory_order_release);
+                            frameScheduledHandler(writeSlot);
+
                             {
                                 std::lock_guard<std::mutex> qlk(queueMutex);
                                 readyQueue.push(writeSlot);
@@ -2362,17 +2376,13 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 }
             } else {
                 // EOF reached
-                if (isLooping.load(std::memory_order_acquire)) {
+                if (isPlaying.load(std::memory_order_acquire) && isLooping.load(std::memory_order_acquire)) {
                     std::lock_guard<std::mutex> lk(decoderMutex);
                     videoDecoder.seek(0.0);
                     needClockReset = true;
                 } else {
                     isPlaying.store(false, std::memory_order_release);
                     needClockReset = true;
-                    {
-                        std::lock_guard<std::mutex> lk(decoderMutex);
-                        videoDecoder.seek(0.0);
-                    }
                     if (wsServer) {
                         for (auto client : wsServer->getClients()) {
                             client->sendUtf8Text("{\"event\":\"ended\"}");
