@@ -227,6 +227,7 @@ LOG_FORMAT_INDEX = {
     'dji_dlog_m': 8,
     'panasonic_vlog': 9,
     'fuji_flog': 10,
+    'rec709': 11,
 }
 
 def _decode_log(v: float, fmt_idx: int) -> float:
