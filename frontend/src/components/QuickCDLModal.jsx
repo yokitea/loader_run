@@ -4950,7 +4950,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       return;
     }
 
-    setCurrentTime(safeTime);
+    // Update React state (triggers re-render of timecode/duration labels etc)
+    // Guard with !isDragging: during scrub, DOM is updated directly via refs for performance.
+    // React state is only committed on final pointer-up to avoid re-render storm per frame.
+    if (!isDragging) {
+      setCurrentTime(safeTime);
+    }
 
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       fetch(`${API}/api/decklink/seek`, {
