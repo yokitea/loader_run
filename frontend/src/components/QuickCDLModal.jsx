@@ -2852,7 +2852,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
       const activeMarkOut = markOutRef.current;
       const activeMarkIn = markInRef.current;
-      if (isLoopingRef.current && activeMarkOut !== null && newTime >= activeMarkOut) {
+      // ONLY loop & sendPlay if currently playing! Never trigger auto-play while paused.
+      if (isPlayingRef.current && isLoopingRef.current && activeMarkOut !== null && newTime >= activeMarkOut) {
         const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
         const frameIndex = targetIn * (clipFps || 24);
         nativeStreamRef.current?.sendScrub(frameIndex, true);
@@ -4692,7 +4693,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           // Mark In/Out Playback Boundary Check (Latched to prevent WebKit rapid seek aborts)
           const activeMarkOut = markOutRef.current;
           const activeMarkIn = markInRef.current;
-          if (isLoopingRef.current && activeMarkOut !== null && mediaTime >= activeMarkOut) {
+          if (isPlayingRef.current && isLoopingRef.current && activeMarkOut !== null && mediaTime >= activeMarkOut) {
             if (!isLoopResettingRef.current) {
               isLoopResettingRef.current = true;
               const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
@@ -4965,17 +4966,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }).catch(() => {});
     }
 
-    // When isDragging=true (user scrubbing), only update the WebGL preview frame
-    // WITHOUT setting video.currentTime — that prevents WebKit from firing onPlay
-    // while the video is paused. Final seek happens on pointer-up (isDragging=false).
-    if (!isDragging) {
-      if (video.seeking) {
-        pendingSeekTargetRef.current = safeTime;
-      } else {
-        try {
-          video.currentTime = safeTime;
-        } catch (err) {}
-      }
+    // Update video.currentTime during both drag & seek, naturally throttled by video.seeking
+    // WebKit spurious play is prevented by Layer 1 (onSeeked pause guard) and Layer 2 (onPlay guard)
+    if (video.seeking) {
+      pendingSeekTargetRef.current = safeTime;
+    } else {
+      try {
+        video.currentTime = safeTime;
+      } catch (err) {}
     }
 
     const gl = glContextRef.current;
@@ -5097,12 +5095,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // Launch DeckLink SDI playback in parallel with WebKit video.play so both engines start synchronously
     startDeckLinkPlayback(currentPos);
 
-    // Launch HTML5 video playback
+    // Launch HTML5 video playback (set isPlayingRef before play() so onPlay guard allows it)
+    isPlayingRef.current = true;
+    setIsPlaying(true);
     video.play().then(() => {
-      if (!video.paused) {
-        setIsPlaying(true);
+      if (video.paused) {
+        setIsPlaying(false);
       }
     }).catch((e) => {
+      setIsPlaying(false);
       if (e.name === 'AbortError') return;
       setPlaybackToast(`⚠️ Video play error: ${e.message}`);
       setTimeout(() => setPlaybackToast(null), 3000);
@@ -7527,6 +7528,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       e.currentTarget.setPointerCapture(e.pointerId);
                       isScrubbingRef.current = true;
 
+                      // Pause immediately if user grabs scrubber during playback
+                      if (isPlayingRef.current) {
+                        if (isNativeActiveRef.current) {
+                          nativeStreamRef.current?.sendPause(nativeCurrentTimeRef.current);
+                        } else {
+                          videoRef.current?.pause();
+                        }
+                        setIsPlaying(false);
+                      }
+
                       const rect = e.currentTarget.getBoundingClientRect();
                       const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
                       const time = pct * duration;
@@ -7534,7 +7545,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       if (timecodeDisplayRef.current) {
                         timecodeDisplayRef.current.textContent = formatTimecode(time, clip?.start_tc, clipFps);
                       }
-                      // isDragging=true: visual-only update, NO video.currentTime write yet
                       seekTo(time, true);
                     }}
                     onPointerMove={e => {
@@ -7546,20 +7556,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       if (timecodeDisplayRef.current) {
                         timecodeDisplayRef.current.textContent = formatTimecode(time, clip?.start_tc, clipFps);
                       }
-                      // isDragging=true: visual + WebGL preview, NO video.currentTime
                       seekTo(time, true);
                     }}
                     onPointerUp={e => {
                       if (!isScrubbingRef.current) return;
                       isScrubbingRef.current = false;
+                      try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (_) {}
                       if (!duration || duration <= 0) return;
                       const rect = e.currentTarget.getBoundingClientRect();
                       const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
                       const time = pct * duration;
-                      // isDragging=false: final commit, writes video.currentTime
                       seekTo(time, false);
                     }}
                     onPointerCancel={() => {
+                      isScrubbingRef.current = false;
+                    }}
+                    onLostPointerCapture={() => {
                       isScrubbingRef.current = false;
                     }}
                     onKeyDown={e => {
