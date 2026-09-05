@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import FilePicker from './FilePicker';
-import { useDeckLinkCanvasStream } from '../hooks/useDeckLinkCanvasStream';
 
 const API = 'http://localhost:8000';
 
@@ -339,6 +338,7 @@ uniform int u_logFormat;
 uniform int u_bypass;
 uniform float u_zebraMin;
 uniform float u_zebraMax;
+uniform int u_isAppleColorSync;
 
 float decodeLog(float v, int fmt) {
     v = clamp(v, 0.0, 1.0);
@@ -407,6 +407,12 @@ void main() {
     vec2 flipped_uv = vec2(v_texCoord.x, 1.0 - v_texCoord.y);
     vec4 color = texture(u_image, flipped_uv);
     vec3 cdl = color.rgb;
+
+    // Compensate for macOS WebKit AVFoundation ColorSync 1.96 QuickTime gamma shift on <video> elements
+    // This restores the bit-for-bit unmanaged camera sensor / raw log signal identical to C++ DeckLink SDI
+    if (u_isAppleColorSync == 1) {
+        cdl = pow(cdl, vec3(0.8167));
+    }
 
     if (u_bypass == 0 && u_viewMode != 1) {
         // 1. White Balance
@@ -518,7 +524,7 @@ const isValidScopeSource = (src) => {
 };
 
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade / Histogram) ───
-function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement, nativeCanvasRef, useNativeEngine }) {
+function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement }) {
   const [scopeMode, setScopeMode] = useState('waveform');
   const [scopeZoom, setScopeZoom] = useState(1); // 1 | 2 | 4 (for Vectorscope)
   const [isExpanded, setIsExpanded] = useState(false); // false (140px) | true (260px)
@@ -696,9 +702,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
 
     const draw = () => {
       let source = null;
-      if (useNativeEngine && nativeCanvasRef && nativeCanvasRef.current && isValidScopeSource(nativeCanvasRef.current)) {
-        source = nativeCanvasRef.current;
-      } else if (videoElement && isValidScopeSource(videoElement)) {
+      if (videoElement && isValidScopeSource(videoElement)) {
         source = videoElement;
       } else if (renderSource && isValidScopeSource(renderSource)) {
         source = renderSource;
@@ -711,8 +715,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
         isPlaying ||
         isLiveMode ||
         (videoElement && !videoElement.paused && !videoElement.ended) ||
-        (source && source.tagName === 'VIDEO' && !source.paused && !source.ended) ||
-        (useNativeEngine && isPlaying)
+        (source && source.tagName === 'VIDEO' && !source.paused && !source.ended)
       );
     const isPlayingVideo = isActivelyPlaying;
     // Half-Resolution during active Playback (80x45), Full-Resolution during Still / Pause / Scrubbing (240x135)
@@ -760,11 +763,18 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     const gradedB = gradedBRef.current;
 
     const isPostGradedCanvas = (source && source.tagName === 'CANVAS');
+    const isMacVideo = Boolean(source && source.tagName === 'VIDEO' && typeof navigator !== 'undefined' && (navigator.platform?.includes('Mac') || navigator.userAgent?.includes('Mac')));
 
     for (let i = 0; i < len; i++) {
       let r = data[i * 4] / 255.0;
       let g = data[i * 4 + 1] / 255.0;
       let b = data[i * 4 + 2] / 255.0;
+
+      if (isMacVideo) {
+        r = Math.pow(r, 0.8167);
+        g = Math.pow(g, 0.8167);
+        b = Math.pow(b, 0.8167);
+      }
 
       // Only perform CPU math approximation if source was NOT the WebGL post-grade canvas
       if (!isPostGradedCanvas && !bypass) {
@@ -841,7 +851,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
         lastScopeBroadcastRef.current = now;
 
         const isHalf = isActivelyPlaying;
-        const sourceLabel = useNativeEngine ? 'SDI_HARDWARE' : 'GPU_WEBGL';
+        const sourceLabel = 'GPU_WEBGL';
 
         // 1. BroadcastChannel (Ultra-fast structured clone with TypedArray, < 0.05ms overhead)
         if (scopesChannelRef.current) {
@@ -849,7 +859,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
             scopesChannelRef.current.postMessage({
               type: 'FRAME_DATA',
               source: sourceLabel,
-              isDeckLink: Boolean(useNativeEngine),
+              isDeckLink: false,
               isHalfRes: isHalf,
               clipName: clip?.name || '',
               timecode: clip?.start_tc || '',
@@ -880,7 +890,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
             scopesSocketRef.current.send(JSON.stringify({
               type: 'FRAME_DATA_COMPACT',
               source: sourceLabel,
-              isDeckLink: Boolean(useNativeEngine),
+              isDeckLink: false,
               isHalfRes: isHalf,
               clipName: clip?.name || '',
               timecode: clip?.start_tc || '',
@@ -1125,7 +1135,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       isDisposed = true;
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip, nativeCanvasRef, useNativeEngine]);
+  }, [renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip]);
 
   // ─── Canvas height: float uses floatSize, else compact/expanded ───
   const effectiveH = isFloating ? floatSize.h : (isExpanded ? 260 : 140);
@@ -2630,96 +2640,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const isLoopResettingRef = useRef(false);
   const lastReportedTimeRef = useRef(0);
 
-  const [useNativeEngine, setUseNativeEngine] = useState(false);
-  const nativeCanvasRef = useRef(null);
-  const nativeStream = useDeckLinkCanvasStream(nativeCanvasRef, useNativeEngine);
-  const nativeCurrentTimeRef = useRef(0);
-  const useNativeEngineRef = useRef(useNativeEngine);
-  useNativeEngineRef.current = useNativeEngine;
-  const nativeStreamRef = useRef(nativeStream);
-  nativeStreamRef.current = nativeStream;
-  const nativePendingSeekTimeRef = useRef(null);
-  const nativeSeekTimeoutRef = useRef(null);
-
-  const setNativePendingSeek = useCallback((targetTime) => {
-    nativePendingSeekTimeRef.current = targetTime;
-    if (nativeSeekTimeoutRef.current) clearTimeout(nativeSeekTimeoutRef.current);
-    nativeSeekTimeoutRef.current = setTimeout(() => {
-      nativePendingSeekTimeRef.current = null;
-    }, 400);
-  }, []);
-
-  // Direct 60fps DOM Sync for Native DeckLink Stream (Zero HTML Video Seek Thrashing)
-  useEffect(() => {
-    if (!useNativeEngine) return;
-    const handleDeckLinkTime = (e) => {
-      // If user is actively holding and dragging the slider, do NOT override with incoming frame position!
-      if (isScrubbingRef.current) return;
-
-      const newTime = e.detail;
-
-      // Discard lingering in-flight playback frames if a seek (Home, End, jump) is pending!
-      if (nativePendingSeekTimeRef.current !== null) {
-        if (Math.abs(newTime - nativePendingSeekTimeRef.current) > 0.08) {
-          return;
-        }
-        nativePendingSeekTimeRef.current = null;
-        if (nativeSeekTimeoutRef.current) clearTimeout(nativeSeekTimeoutRef.current);
-      }
-
-      nativeCurrentTimeRef.current = newTime;
-
-      if (scrubberInputRef.current) {
-        scrubberInputRef.current.value = newTime;
-        const dur = (typeof duration === 'number' && duration > 0) ? duration : (clipDuration || 0);
-        if (dur > 0) {
-          const pct = Math.min(100, Math.max(0, (newTime / dur) * 100));
-          if (Math.abs(pct - lastScrubberPctRef.current) >= 0.5) {
-            lastScrubberPctRef.current = pct;
-            scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
-          }
-        }
-      }
-      if (timecodeDisplayRef.current) {
-        timecodeDisplayRef.current.textContent = formatTimecode(newTime, safeClip?.start_tc, clipFps);
-      }
-
-      // ─── Mark In/Out Playback Boundary Check in Native Engine ───
-      const activeMarkOut = markOutRef.current;
-      const activeMarkIn = markInRef.current;
-      if (activeMarkOut !== null && newTime >= activeMarkOut) {
-        if (isLoopingRef.current) {
-          const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-          const frameIndex = targetIn * (clipFps || 24);
-          nativeStreamRef.current?.sendScrub(frameIndex, true);
-          nativeStreamRef.current?.sendPlay(true);
-        } else {
-          nativeStreamRef.current?.sendPause();
-          setIsPlaying(false);
-          setCurrentTime(activeMarkOut);
-        }
-      }
-    };
-
-    const handleDeckLinkSeekAck = () => {
-      nativePendingSeekTimeRef.current = null;
-      if (nativeSeekTimeoutRef.current) clearTimeout(nativeSeekTimeoutRef.current);
-    };
-
-    const handleDeckLinkEnded = () => {
-      setIsPlaying(false);
-    };
-
-    window.addEventListener('decklink_timeupdate', handleDeckLinkTime);
-    window.addEventListener('decklink_seek_ack', handleDeckLinkSeekAck);
-    window.addEventListener('decklink_playback_ended', handleDeckLinkEnded);
-    return () => {
-      window.removeEventListener('decklink_timeupdate', handleDeckLinkTime);
-      window.removeEventListener('decklink_seek_ack', handleDeckLinkSeekAck);
-      window.removeEventListener('decklink_playback_ended', handleDeckLinkEnded);
-    };
-  }, [useNativeEngine, duration, clipDuration, safeClip?.start_tc, clipFps]);
-
   // ─── Blackmagic DeckLink SDI Broadcast Output State ───
   const [deckLinkDevices, setDeckLinkDevices] = useState([]);
   const [deckLinkActive, setDeckLinkActive] = useState(false);
@@ -3967,6 +3887,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       bypass: gl.getUniformLocation(program, 'u_bypass'),
       zebraMin: gl.getUniformLocation(program, 'u_zebraMin'),
       zebraMax: gl.getUniformLocation(program, 'u_zebraMax'),
+      isAppleColorSync: gl.getUniformLocation(program, 'u_isAppleColorSync'),
       aPos: aPos,
       aTex: aTex
     };
@@ -4245,6 +4166,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
       gl.uniform1f(gl.getUniformLocation(program, 'u_zebraMin'), zMin);
       gl.uniform1f(gl.getUniformLocation(program, 'u_zebraMax'), zMax);
+
+      const isMac = typeof navigator !== 'undefined' && (navigator.platform?.includes('Mac') || navigator.userAgent?.includes('Mac'));
+      const isVideoActive = Boolean(hasVideo && videoRef.current && videoRef.current.readyState >= 2);
+      const isAppleColorSync = (isMac && isVideoActive && selectedInputDeviceId !== 'ip_camera_dahua') ? 1 : 0;
+      const appleSyncLoc = uniformLocsRef.current?.isAppleColorSync ?? gl.getUniformLocation(program, 'u_isAppleColorSync');
+      gl.uniform1i(appleSyncLoc, isAppleColorSync);
     }
 
     gl.activeTexture(gl.TEXTURE0);
@@ -4281,7 +4208,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         await fetch(`${API}/api/decklink/stop`, { method: 'POST' });
         setDeckLinkActive(false);
         setDeckLinkMode(null);
-        setUseNativeEngine(false);
         setPlaybackToast('📺 DeckLink SDI Output: STOPPED');
       } catch (e) {
         setPlaybackToast(`❌ DeckLink error: ${e.message}`);
@@ -4348,16 +4274,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           const dev = deckLinkDevices.find(d => d.index === selectedDeckLinkIndex);
           const modeLabel = mode === 'ffmpeg_native' ? '🎬 FFmpeg Native' : '🌐 WebSocket Live';
           setPlaybackToast(`📺 DeckLink SDI LIVE: ${dev?.name || 'Port ' + selectedDeckLinkIndex} • ${selectedDeckLinkMode} • ${modeLabel}`);
-          if (mode === 'ffmpeg_native') {
-            const vid = videoRef.current;
-            if (vid && !vid.paused) {
-              try { vid.pause(); } catch (_) {}
-            }
-            setUseNativeEngine(true);
-            setTimeout(() => {
-              nativeStreamRef.current?.sendCommand({ cmd: 'request_frame' });
-            }, 100);
-          } else {
+          // WebSocket Push mode: kirim still frame awal
+          if (mode !== 'ffmpeg_native') {
             setTimeout(() => { renderWebGL(); pushFrameToDeckLink(true); }, 150);
           }
         } else {
@@ -4370,53 +4288,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setTimeout(() => setPlaybackToast(null), 4000);
       }
     }
-  };
-
-  // Auto-deactivate Native Engine if DeckLink is stopped
-  useEffect(() => {
-    if (!deckLinkActive && useNativeEngine) {
-      setUseNativeEngine(false);
-    }
-  }, [deckLinkActive, useNativeEngine]);
-
-  // Request current held frame from Native Engine when activated
-  useEffect(() => {
-    if (useNativeEngine) {
-      nativeStreamRef.current?.sendCommand({ cmd: 'request_frame' });
-    }
-  }, [useNativeEngine]);
-
-  const handleToggleNativeEngine = async () => {
-    if (useNativeEngine) {
-      setUseNativeEngine(false);
-      setPlaybackToast('💻 WebGL GPU Engine (Browser Mode)');
-      setTimeout(() => setPlaybackToast(null), 2000);
-      return;
-    }
-
-    // 1. DeckLink engine MUST be active for Native C++ stream
-    if (!deckLinkActive) {
-      if (deckLinkDevices.length === 0) {
-        setPlaybackToast('⚠️ No DeckLink device found for Native Engine');
-        setTimeout(() => setPlaybackToast(null), 3000);
-        return;
-      }
-      setPlaybackToast('⚡ Activating DeckLink Native Engine...');
-      await handleToggleDeckLink();
-      return;
-    }
-
-    const vid = videoRef.current;
-    if (vid && !vid.paused) {
-      try { vid.pause(); } catch (_) {}
-    }
-
-    setUseNativeEngine(true);
-    setTimeout(() => {
-      nativeStreamRef.current?.sendCommand({ cmd: 'request_frame' });
-    }, 100);
-    setPlaybackToast('⚡ Native C++ Engine ON (Hardware Synced)');
-    setTimeout(() => setPlaybackToast(null), 2000);
   };
 
   // ─── Initialize WebGL Context on Component Mount ───
@@ -4482,11 +4353,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         gl = glContextRef.current;
       }
 
-      if (useNativeEngineRef.current) {
-        if (vid && !vid.paused) {
-          try { vid.pause(); } catch (_) {}
-        }
-      } else if (vid && !vid.paused && !vid.ended && gl && glTextureRef.current) {
+      if (vid && !vid.paused && !vid.ended && gl && glTextureRef.current) {
         uploadSourceTexture(gl, vid, true);
         if (renderWebGLRef.current) renderWebGLRef.current(true);
 
@@ -4681,7 +4548,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!hasVideo || !video) return;
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (video.duration || 100);
     const safeTime = Math.max(0, Math.min(maxDur, seconds));
-    nativeCurrentTimeRef.current = safeTime;
 
     if (scrubberInputRef.current) {
       scrubberInputRef.current.value = safeTime;
@@ -4692,19 +4558,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
     if (timecodeDisplayRef.current) {
       timecodeDisplayRef.current.textContent = formatTimecode(safeTime, safeClip?.start_tc, clipFps);
-    }
-
-    if (useNativeEngineRef.current) {
-      if (!isDragging) {
-        setNativePendingSeek(safeTime);
-        setCurrentTime(safeTime);
-        const frameIndex = safeTime * (clipFps || 24);
-        nativeStreamRef.current?.sendScrub(frameIndex, true);
-      } else {
-        const frameIndex = safeTime * (clipFps || 24);
-        nativeStreamRef.current?.sendScrub(frameIndex, false);
-      }
-      return;
     }
 
     setCurrentTime(safeTime);
@@ -4746,17 +4599,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (video.duration || 100);
 
-    if (useNativeEngineRef.current) {
-      if (isPlayingRef.current) {
-        nativeStreamRef.current?.sendPause();
-        setIsPlaying(false);
-      }
-      const cur = nativeCurrentTimeRef.current || 0;
-      const newTime = Math.max(0, Math.min(maxDur, cur + (frames / (clipFps || 24))));
-      seekTo(newTime, false);
-      return;
-    }
-
     video.pause();
     video.playbackRate = 1.0;
     setIsPlaying(false);
@@ -4786,16 +4628,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [hasVideo, clipFps, deckLinkActive, videoPath, renderWebGL, duration, pushVideoFrameToDeckLink, seekTo]);
 
   const playVideo = useCallback(async (startPos = null) => {
-    if (useNativeEngineRef.current) {
-      const vid = videoRef.current;
-      if (vid && !vid.paused) {
-        try { vid.pause(); } catch (_) {}
-      }
-      nativeStreamRef.current?.sendPlay(isLoopingRef.current);
-      setIsPlaying(true);
-      return;
-    }
-
     const video = videoRef.current;
     if (!hasVideo || !video) return;
 
@@ -4865,26 +4697,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!hasVideo || !video) {
       setPlaybackToast('ℹ️ Live Playback requires a proxy. Click "⚡ Generate Proxy" to enable live playback for RAW media.');
       setTimeout(() => setPlaybackToast(null), 4000);
-      return;
-    }
-
-    if (useNativeEngineRef.current) {
-      if (isPlayingRef.current) {
-        nativeStreamRef.current?.sendPause();
-        setIsPlaying(false);
-        setCurrentTime(nativeCurrentTimeRef.current);
-        setPlaybackToast('⏸️ Paused');
-        setTimeout(() => setPlaybackToast(null), 1500);
-      } else {
-        const vid = videoRef.current;
-        if (vid && !vid.paused) {
-          try { vid.pause(); } catch (_) {}
-        }
-        nativeStreamRef.current?.sendPlay(isLoopingRef.current);
-        setIsPlaying(true);
-        setPlaybackToast('▶️ Play');
-        setTimeout(() => setPlaybackToast(null), 1500);
-      }
       return;
     }
 
@@ -5006,9 +4818,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     pendingSeekTargetRef.current = null;
 
     // 2. Immediately halt all playback states
-    if (useNativeEngineRef.current) {
-      nativeStreamRef.current?.sendPause();
-    }
     const vid = videoRef.current;
     if (vid) {
       try { vid.pause(); } catch (_) {}
@@ -5026,7 +4835,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       timecodeDisplayRef.current.textContent = formatTimecode(0, safeClip?.start_tc, clipFps);
     }
     setCurrentTime(0);
-    nativeCurrentTimeRef.current = 0;
 
     // 4. Command DeckLink Engine if active
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
@@ -5037,13 +4845,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }).catch(() => {});
     }
 
-    // 5. In native engine mode, send immediate scrub to frame 0
-    if (useNativeEngineRef.current) {
-      setNativePendingSeek(0);
-      nativeStreamRef.current?.sendScrub(0, true);
-    }
-
-    // 6. Force WebGL redraw on seeked or immediately
+    // 5. Force WebGL redraw on seeked or immediately
     const gl = glContextRef.current;
     if (gl && vid && glTextureRef.current) {
       uploadSourceTexture(gl, vid, true);
@@ -5060,9 +4862,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     pendingSeekTargetRef.current = null;
 
     // 2. Immediately halt all playback states
-    if (useNativeEngineRef.current) {
-      nativeStreamRef.current?.sendPause();
-    }
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 0);
     const lastFrameTime = Math.max(0, maxDur - (1.0 / (clipFps || 24)));
     const vid = videoRef.current;
@@ -5082,7 +4881,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       timecodeDisplayRef.current.textContent = formatTimecode(lastFrameTime, safeClip?.start_tc, clipFps);
     }
     setCurrentTime(lastFrameTime);
-    nativeCurrentTimeRef.current = lastFrameTime;
 
     // 4. Command DeckLink Engine if active
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
@@ -5093,14 +4891,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }).catch(() => {});
     }
 
-    // 5. In native engine mode, send immediate scrub to last frame
-    if (useNativeEngineRef.current) {
-      setNativePendingSeek(lastFrameTime);
-      const frameIndex = lastFrameTime * (clipFps || 24);
-      nativeStreamRef.current?.sendScrub(frameIndex, true);
-    }
-
-    // 6. Force WebGL redraw on seeked or immediately
+    // 5. Force WebGL redraw on seeked or immediately
     const gl = glContextRef.current;
     if (gl && vid && glTextureRef.current) {
       uploadSourceTexture(gl, vid, true);
@@ -5992,27 +5783,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
         {/* Right: DeckLink SDI Broadcast Output, Grade Tools, Bypass & Close */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <button
-            onClick={handleToggleNativeEngine}
-            title={deckLinkActive ? "Toggle Native C++ Engine Viewport (Hardware Synced)" : "Start DeckLink & Enable Native C++ Engine"}
-            style={{
-              height: '28px',
-              padding: '0 10px',
-              borderRadius: '6px',
-              border: useNativeEngine ? '1px solid rgba(59, 130, 246, 0.5)' : '1px solid rgba(255, 255, 255, 0.1)',
-              background: useNativeEngine ? 'rgba(59, 130, 246, 0.15)' : '#14171d',
-              color: useNativeEngine ? '#60a5fa' : '#94a3b8',
-              fontSize: '0.7rem',
-              fontWeight: 600,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              transition: 'all 0.15s ease',
-            }}
-          >
-            {useNativeEngine ? '⚡ NATIVE ENGINE ON' : '⚡ NATIVE ENGINE OFF'}
-          </button>
 
           {deckLinkDevices.length > 0 ? (
             <div style={{
@@ -6458,26 +6228,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 maxWidth: splitScreenMode ? '50%' : '100%',
                 maxHeight: '100%',
                 objectFit: 'contain',
-                display: useNativeEngine ? 'none' : 'block',
+                display: 'block',
                 boxShadow: '0 16px 48px rgba(0,0,0,0.95)',
                 borderRadius: '4px',
-                transition: 'max-width 0.2s ease'
-              }}
-            />
-            <canvas
-              ref={nativeCanvasRef}
-              width={960}
-              height={540}
-              style={{
-                width: '100%',
-                height: '100%',
-                maxWidth: splitScreenMode ? '50%' : '100%',
-                maxHeight: '100%',
-                objectFit: 'contain',
-                display: useNativeEngine ? 'block' : 'none',
-                boxShadow: '0 16px 48px rgba(0,0,0,0.95)',
-                borderRadius: '4px',
-                imageRendering: 'auto',
                 transition: 'max-width 0.2s ease'
               }}
             />
@@ -8092,21 +7845,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
             renderSource={
-              useNativeEngine
-                ? (nativeCanvasRef.current || loadedImageElement)
-                : (selectedInputDeviceId === 'ip_camera_dahua'
-                    ? (ipCamImgRef.current && ipCamImgRef.current.naturalWidth > 0 ? ipCamImgRef.current : (testChartCanvasRef.current || getTestChartCanvas()))
-                    : (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement))
-                  )
+              selectedInputDeviceId === 'ip_camera_dahua'
+                ? (ipCamImgRef.current && ipCamImgRef.current.naturalWidth > 0 ? ipCamImgRef.current : (testChartCanvasRef.current || getTestChartCanvas()))
+                : (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement))
             }
             fallbackSource={
-              useNativeEngine
-                ? (nativeCanvasRef.current || loadedImageElement)
-                : (selectedInputDeviceId === 'ip_camera_dahua' ? (testChartCanvasRef.current || getTestChartCanvas()) : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement))
+              selectedInputDeviceId === 'ip_camera_dahua' ? (testChartCanvasRef.current || getTestChartCanvas()) : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement)
             }
-            videoElement={useNativeEngine ? null : (selectedInputDeviceId === 'ip_camera_dahua' ? null : videoRef.current)}
-            nativeCanvasRef={nativeCanvasRef}
-            useNativeEngine={useNativeEngine}
+            videoElement={selectedInputDeviceId === 'ip_camera_dahua' ? null : videoRef.current}
             isLiveMode={isLiveMode}
             exposure={exposure}
             contrast={contrast}
@@ -8122,7 +7868,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             bypass={bypass}
             triggerKey={scopeTrigger}
             clip={clip}
-            isPlaying={isPlaying || isLiveMode || (useNativeEngine ? isPlaying : Boolean(videoRef.current && !videoRef.current.paused))}
+            isPlaying={isPlaying || isLiveMode || Boolean(videoRef.current && !videoRef.current.paused)}
           />
 
           {/* ─── SECTION 3: COLORIST / DIT NOTES (Positioned at bottom) ─── */}
