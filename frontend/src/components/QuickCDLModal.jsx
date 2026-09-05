@@ -785,13 +785,16 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     let lastDrawTime = 0;
     const renderLoop = () => {
       if (isDisposed) return;
-      const now = performance.now();
 
-      // Decoupled presentation timing:
-      // During active playback, run scopes at ~10fps (100ms) to ensure video viewport gets 100% of CPU time!
-      // During still / pause / scrubbing, run at ~30fps (33ms) for instantaneous visual feedback.
-      const scopeInterval = isPlaying ? 100 : 33;
-      if (now - lastDrawTime >= scopeInterval) {
+      // ─── Hard-Gate Playback: Freeze scopes during playback for 0ms GPU readback stall (Flame/NLE standard) ───
+      if (isPlaying) {
+        animId = requestAnimationFrame(renderLoop);
+        return;
+      }
+
+      const now = performance.now();
+      // Responsif 30fps saat paused, scrubbing, atau grading
+      if (now - lastDrawTime >= 33) {
         lastDrawTime = now;
         draw();
       }
@@ -2693,8 +2696,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [saving,       setSaving]       = useState(false);
   const [saveResult,   setSaveResult]   = useState(null);
 
+  const uniformsDirtyRef = useRef(true);
+  const currentMediaTimeRef = useRef(0);
+
   const markDirty = useCallback(() => {
     setIsDirty(true);
+    uniformsDirtyRef.current = true;
     setSaveResult(null);
     setExportResult(null);
   }, []);
@@ -4320,93 +4327,96 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       gl.vertexAttribPointer(aTex, 2, gl.FLOAT, false, 0, 0);
     }
 
-    const locs = uniformLocsRef.current;
-    if (locs) {
-      gl.uniform1i(locs.image, 0);
-      gl.uniform1i(locs.lut3D, 1);
-      gl.uniform1i(locs.lutEnabled, customLutEnabled ? 1 : 0);
-      gl.uniform1f(locs.lutMix, customLutMix);
+    if (uniformsDirtyRef.current) {
+      const locs = uniformLocsRef.current;
+      if (locs) {
+        gl.uniform1i(locs.image, 0);
+        gl.uniform1i(locs.lut3D, 1);
+        gl.uniform1i(locs.lutEnabled, customLutEnabled ? 1 : 0);
+        gl.uniform1f(locs.lutMix, customLutMix);
 
-      // Curves Texture & Uniform
-      gl.uniform1i(locs.curveTexture, 2);
-      const isCurveActive = hasActiveCurves(curves);
-      gl.uniform1i(locs.curveEnabled, isCurveActive ? 1 : 0);
+        // Curves Texture & Uniform
+        gl.uniform1i(locs.curveTexture, 2);
+        const isCurveActive = hasActiveCurves(curves);
+        gl.uniform1i(locs.curveEnabled, isCurveActive ? 1 : 0);
 
-      gl.uniform1f(locs.exposure, exposure);
-      gl.uniform1f(locs.contrast, contrast);
-      gl.uniform1f(locs.pivot, pivot);
-      gl.uniform1f(locs.temperature, temperature);
-      gl.uniform1f(locs.tint, tint);
-      gl.uniform1f(locs.highlights, highlights);
-      gl.uniform1f(locs.shadows, shadows);
+        gl.uniform1f(locs.exposure, exposure);
+        gl.uniform1f(locs.contrast, contrast);
+        gl.uniform1f(locs.pivot, pivot);
+        gl.uniform1f(locs.temperature, temperature);
+        gl.uniform1f(locs.tint, tint);
+        gl.uniform1f(locs.highlights, highlights);
+        gl.uniform1f(locs.shadows, shadows);
 
-      gl.uniform3f(locs.slope, slope[0], slope[1], slope[2]);
-      gl.uniform3f(locs.offset, offset[0], offset[1], offset[2]);
-      gl.uniform3f(locs.power, power[0], power[1], power[2]);
-      gl.uniform1f(locs.saturation, saturation);
+        gl.uniform3f(locs.slope, slope[0], slope[1], slope[2]);
+        gl.uniform3f(locs.offset, offset[0], offset[1], offset[2]);
+        gl.uniform3f(locs.power, power[0], power[1], power[2]);
+        gl.uniform1f(locs.saturation, saturation);
 
-      let modeCode = 0;
-      if (viewMode === 'log') modeCode = 1;
-      else if (viewMode === 'false_color') modeCode = 2;
-      else if (viewMode === 'zebra') modeCode = 3;
-      else if (viewMode === 'blue_only') modeCode = 4;
-      else if (viewMode === 'mono') modeCode = 5;
+        let modeCode = 0;
+        if (viewMode === 'log') modeCode = 1;
+        else if (viewMode === 'false_color') modeCode = 2;
+        else if (viewMode === 'zebra') modeCode = 3;
+        else if (viewMode === 'blue_only') modeCode = 4;
+        else if (viewMode === 'mono') modeCode = 5;
 
-      gl.uniform1i(locs.viewMode, modeCode);
-      gl.uniform1i(locs.logFormat, LOG_FORMAT_INDEX[logFormat] ?? 3);
-      gl.uniform1i(locs.bypass, bypass ? 1 : 0);
+        gl.uniform1i(locs.viewMode, modeCode);
+        gl.uniform1i(locs.logFormat, LOG_FORMAT_INDEX[logFormat] ?? 3);
+        gl.uniform1i(locs.bypass, bypass ? 1 : 0);
 
-      let zMin = 0.95, zMax = 1.05;
-      if (zebraMode === 'skin') {
-        zMin = 0.68; zMax = 0.76;
-      } else if (zebraMode === 'gray') {
-        zMin = 0.38; zMax = 0.44;
+        let zMin = 0.95, zMax = 1.05;
+        if (zebraMode === 'skin') {
+          zMin = 0.68; zMax = 0.76;
+        } else if (zebraMode === 'gray') {
+          zMin = 0.38; zMax = 0.44;
+        }
+        gl.uniform1f(locs.zebraMin, zMin);
+        gl.uniform1f(locs.zebraMax, zMax);
+      } else {
+        gl.uniform1i(gl.getUniformLocation(program, 'u_image'), 0);
+        gl.uniform1i(gl.getUniformLocation(program, 'u_lutTexture'), 1);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_lutSize'), customLutSize);
+        gl.uniform1i(gl.getUniformLocation(program, 'u_lutEnabled'), (customLutEnabled && customLutSize > 1) ? 1 : 0);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_lutMix'), customLutMix);
+
+        gl.uniform1i(gl.getUniformLocation(program, 'u_curveTexture'), 2);
+        const isCurveActive = hasActiveCurves(curves);
+        gl.uniform1i(gl.getUniformLocation(program, 'u_curveEnabled'), isCurveActive ? 1 : 0);
+
+        gl.uniform1f(gl.getUniformLocation(program, 'u_exposure'), exposure);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_contrast'), contrast);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_pivot'), pivot);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_temperature'), temperature);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_tint'), tint);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_highlights'), highlights);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_shadows'), shadows);
+
+        gl.uniform3f(gl.getUniformLocation(program, 'u_slope'), slope[0], slope[1], slope[2]);
+        gl.uniform3f(gl.getUniformLocation(program, 'u_offset'), offset[0], offset[1], offset[2]);
+        gl.uniform3f(gl.getUniformLocation(program, 'u_power'), power[0], power[1], power[2]);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_saturation'), saturation);
+
+        let modeCode = 0;
+        if (viewMode === 'log') modeCode = 1;
+        else if (viewMode === 'false_color') modeCode = 2;
+        else if (viewMode === 'zebra') modeCode = 3;
+        else if (viewMode === 'blue_only') modeCode = 4;
+        else if (viewMode === 'mono') modeCode = 5;
+
+        gl.uniform1i(gl.getUniformLocation(program, 'u_viewMode'), modeCode);
+        gl.uniform1i(gl.getUniformLocation(program, 'u_logFormat'), LOG_FORMAT_INDEX[logFormat] ?? 3);
+        gl.uniform1i(gl.getUniformLocation(program, 'u_bypass'), bypass ? 1 : 0);
+
+        let zMin = 0.95, zMax = 1.05;
+        if (zebraMode === 'skin') {
+          zMin = 0.68; zMax = 0.76;
+        } else if (zebraMode === 'gray') {
+          zMin = 0.38; zMax = 0.44;
+        }
+        gl.uniform1f(gl.getUniformLocation(program, 'u_zebraMin'), zMin);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_zebraMax'), zMax);
       }
-      gl.uniform1f(locs.zebraMin, zMin);
-      gl.uniform1f(locs.zebraMax, zMax);
-    } else {
-      gl.uniform1i(gl.getUniformLocation(program, 'u_image'), 0);
-      gl.uniform1i(gl.getUniformLocation(program, 'u_lutTexture'), 1);
-      gl.uniform1f(gl.getUniformLocation(program, 'u_lutSize'), customLutSize);
-      gl.uniform1i(gl.getUniformLocation(program, 'u_lutEnabled'), (customLutEnabled && customLutSize > 1) ? 1 : 0);
-      gl.uniform1f(gl.getUniformLocation(program, 'u_lutMix'), customLutMix);
-
-      gl.uniform1i(gl.getUniformLocation(program, 'u_curveTexture'), 2);
-      const isCurveActive = hasActiveCurves(curves);
-      gl.uniform1i(gl.getUniformLocation(program, 'u_curveEnabled'), isCurveActive ? 1 : 0);
-
-      gl.uniform1f(gl.getUniformLocation(program, 'u_exposure'), exposure);
-      gl.uniform1f(gl.getUniformLocation(program, 'u_contrast'), contrast);
-      gl.uniform1f(gl.getUniformLocation(program, 'u_pivot'), pivot);
-      gl.uniform1f(gl.getUniformLocation(program, 'u_temperature'), temperature);
-      gl.uniform1f(gl.getUniformLocation(program, 'u_tint'), tint);
-      gl.uniform1f(gl.getUniformLocation(program, 'u_highlights'), highlights);
-      gl.uniform1f(gl.getUniformLocation(program, 'u_shadows'), shadows);
-
-      gl.uniform3f(gl.getUniformLocation(program, 'u_slope'), slope[0], slope[1], slope[2]);
-      gl.uniform3f(gl.getUniformLocation(program, 'u_offset'), offset[0], offset[1], offset[2]);
-      gl.uniform3f(gl.getUniformLocation(program, 'u_power'), power[0], power[1], power[2]);
-      gl.uniform1f(gl.getUniformLocation(program, 'u_saturation'), saturation);
-
-      let modeCode = 0;
-      if (viewMode === 'log') modeCode = 1;
-      else if (viewMode === 'false_color') modeCode = 2;
-      else if (viewMode === 'zebra') modeCode = 3;
-      else if (viewMode === 'blue_only') modeCode = 4;
-      else if (viewMode === 'mono') modeCode = 5;
-
-      gl.uniform1i(gl.getUniformLocation(program, 'u_viewMode'), modeCode);
-      gl.uniform1i(gl.getUniformLocation(program, 'u_logFormat'), LOG_FORMAT_INDEX[logFormat] ?? 3);
-      gl.uniform1i(gl.getUniformLocation(program, 'u_bypass'), bypass ? 1 : 0);
-
-      let zMin = 0.95, zMax = 1.05;
-      if (zebraMode === 'skin') {
-        zMin = 0.68; zMax = 0.76;
-      } else if (zebraMode === 'gray') {
-        zMin = 0.38; zMax = 0.44;
-      }
-      gl.uniform1f(gl.getUniformLocation(program, 'u_zebraMin'), zMin);
-      gl.uniform1f(gl.getUniformLocation(program, 'u_zebraMax'), zMax);
+      uniformsDirtyRef.current = false;
     }
 
     gl.activeTexture(gl.TEXTURE0);
@@ -4595,18 +4605,83 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         const hasMetadataFrames = metadata && typeof metadata.presentedFrames === 'number';
         const isNewFrame = hasMetadataFrames
           ? (metadata.presentedFrames !== lastRenderedFrameNumRef.current)
-          : (Math.abs(vid.currentTime - lastRenderedVideoTimeRef.current) > 0.002);
+          : true;
 
         if (isNewFrame || !initialVideoFramePaintedRef.current) {
+          const mediaTime = (metadata && typeof metadata.mediaTime === 'number') ? metadata.mediaTime : vid.currentTime;
           if (hasMetadataFrames) {
             lastRenderedFrameNumRef.current = metadata.presentedFrames;
-            lastRenderedVideoTimeRef.current = metadata.mediaTime;
-          } else {
-            lastRenderedVideoTimeRef.current = vid.currentTime;
           }
+          lastRenderedVideoTimeRef.current = mediaTime;
+          currentMediaTimeRef.current = mediaTime;
           initialVideoFramePaintedRef.current = true;
+
           uploadSourceTexture(gl, vid, true);
           if (renderWebGLRef.current) renderWebGLRef.current(true);
+
+          // Zero-IPC Timecode & Scrubber UI Update directly from rVFC decoder metadata
+          if (timecodeDisplayRef.current) {
+            timecodeDisplayRef.current.textContent = formatTimecode(mediaTime, clip?.start_tc, clipFps);
+          }
+          if (scrubberInputRef.current) {
+            scrubberInputRef.current.value = mediaTime;
+            if (markIn === null && markOut === null && duration > 0) {
+              const pct = (mediaTime / duration) * 100;
+              if (Math.abs(pct - lastScrubberPctRef.current) >= 0.25) {
+                lastScrubberPctRef.current = pct;
+                scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
+              }
+            }
+          }
+
+          // Mark In/Out Playback Boundary Check (Latched to prevent WebKit rapid seek aborts)
+          const activeMarkOut = markOutRef.current;
+          const activeMarkIn = markInRef.current;
+          if (activeMarkOut !== null && mediaTime >= activeMarkOut) {
+            if (isLoopingRef.current) {
+              if (!isLoopResettingRef.current) {
+                isLoopResettingRef.current = true;
+                const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
+                vid.currentTime = targetIn;
+                if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+                  fetch(`${API}/api/decklink/play`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ time: targetIn, video_path: videoPath, loop: true })
+                  }).catch(() => {});
+                }
+              }
+            } else {
+              vid.pause();
+              setIsPlaying(false);
+              setCurrentTime(activeMarkOut);
+              if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+                fetch(`${API}/api/decklink/pause`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ time: activeMarkOut })
+                }).catch(() => {});
+              }
+            }
+          }
+          if (activeMarkOut !== null && isLoopResettingRef.current && mediaTime < activeMarkOut - 0.5) {
+            isLoopResettingRef.current = false;
+          }
+
+          // Native Loop Wrap-Around Sync for DeckLink SDI
+          if (isLoopingRef.current && isPlayingRef.current && activeMarkOut === null) {
+            const prevTime = lastReportedTimeRef.current;
+            if (prevTime > 2.0 && mediaTime < 0.5) {
+              if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+                fetch(`${API}/api/decklink/play`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ time: 0.0, video_path: videoPath, loop: true })
+                }).catch(() => {});
+              }
+            }
+          }
+          lastReportedTimeRef.current = mediaTime;
         }
       }
 
@@ -4625,19 +4700,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         gl = glContextRef.current;
       }
 
-      if (vid && !vid.paused && !vid.ended && gl && glTextureRef.current) {
-        const currTime = vid.currentTime;
-        const now = performance.now();
+      // If rVFC is active and handling video playback, renderLoop does NOT touch video or poll currentTime!
+      const hasRVFC = Boolean(vid && 'requestVideoFrameCallback' in vid);
 
-        // Fallback: If requestVideoFrameCallback is not running, only upload when video advances!
-        if (!rvfcId && (Math.abs(currTime - lastRenderedVideoTimeRef.current) > 0.002 || !initialVideoFramePaintedRef.current)) {
+      if (!hasRVFC && vid && !vid.paused && !vid.ended && gl && glTextureRef.current) {
+        // Fallback for browsers that do not support requestVideoFrameCallback
+        const currTime = vid.currentTime;
+        if (Math.abs(currTime - lastRenderedVideoTimeRef.current) > 0.002 || !initialVideoFramePaintedRef.current) {
           lastRenderedVideoTimeRef.current = currTime;
           initialVideoFramePaintedRef.current = true;
           uploadSourceTexture(gl, vid, true);
           if (renderWebGLRef.current) renderWebGLRef.current(true);
         }
 
-        // Throttle DOM scrubber and timecode text to ~25fps (40ms) so zero style thrashing occurs
+        const now = performance.now();
         if (now - lastTimecodeUpdate > 40) {
           lastTimecodeUpdate = now;
           if (timecodeDisplayRef.current) {
@@ -4657,56 +4733,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             }
           }
         }
-
-        // ─── Mark In/Out Playback Boundary Check (Latched to prevent WebKit rapid seek aborts) ───
-        const activeMarkOut = markOutRef.current;
-        const activeMarkIn = markInRef.current;
-        if (activeMarkOut !== null && currTime >= activeMarkOut) {
-          if (isLoopingRef.current) {
-            if (!isLoopResettingRef.current) {
-              isLoopResettingRef.current = true;
-              const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-              vid.currentTime = targetIn;
-              if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                fetch(`${API}/api/decklink/play`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ time: targetIn, video_path: videoPath, loop: true })
-                }).catch(() => {});
-              }
-            }
-          } else {
-            vid.pause();
-            setIsPlaying(false);
-            setCurrentTime(activeMarkOut);
-            if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-              fetch(`${API}/api/decklink/pause`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ time: activeMarkOut })
-              }).catch(() => {});
-            }
-          }
-        }
-        // Release loop latch once playback returns before markOut
-        if (activeMarkOut !== null && isLoopResettingRef.current && currTime < activeMarkOut - 0.5) {
-          isLoopResettingRef.current = false;
-        }
-
-        // ─── Native Loop Wrap-Around Sync for DeckLink SDI ───
-        if (isLoopingRef.current && isPlayingRef.current && activeMarkOut === null) {
-          const prevTime = lastReportedTimeRef.current;
-          if (prevTime > 2.0 && currTime < 0.5) {
-            if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-              fetch(`${API}/api/decklink/play`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ time: 0.0, video_path: videoPath, loop: true })
-              }).catch(() => {});
-            }
-          }
-        }
-        lastReportedTimeRef.current = currTime;
       } else if (isLiveMode && gl && glTextureRef.current) {
         try {
           if (selectedInputDeviceId === 'ip_camera_dahua' && ipCamImgRef.current && ipCamImgRef.current.naturalWidth > 0) {
@@ -4751,11 +4777,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [initWebGL, isPlaying, markIn, markOut, clip?.start_tc, clipFps, isLiveMode, slateCam, slateScene, slateShot, slateTake, uploadSourceTexture, hasVideo, selectedInputDeviceId, deckLinkActive, pushFrameToDeckLink]);
 
   useEffect(() => {
+    uniformsDirtyRef.current = true;
     renderWebGL();
     if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
       pushFrameToDeckLink(true);
     }
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, customLutPath, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, customLutPath, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
 
   // ── Instant WebSocket DeckLink Grade Sync (Throttled to 30fps to avoid UI/network stalls during drag) ──
   useEffect(() => {

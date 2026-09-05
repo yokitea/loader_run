@@ -53,7 +53,18 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
           if (ctx) {
             const pixelU8Clamped = new Uint8ClampedArray(arrayBuffer, 24, width * height * 4);
             const imageData = new ImageData(pixelU8Clamped, width, height);
-            ctx.putImageData(imageData, 0, 0);
+            createImageBitmap(imageData, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+              .then((bitmap) => {
+                if (ctxRef.current && isLoopActive) {
+                  ctxRef.current.drawImage(bitmap, 0, 0);
+                }
+                bitmap.close();
+              })
+              .catch(() => {
+                if (ctxRef.current && isLoopActive) {
+                  ctxRef.current.putImageData(imageData, 0, 0);
+                }
+              });
           }
         }
 
