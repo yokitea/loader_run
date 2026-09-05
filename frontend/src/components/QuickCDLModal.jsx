@@ -5189,7 +5189,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [destDir, clipId, clip, clipFps]);
 
   const handleSetMarkIn = useCallback(() => {
-    const time = videoRef.current ? videoRef.current.currentTime : currentTime;
+    const time = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current ? videoRef.current.currentTime : currentTime);
     const snappedTime = Math.round(time * clipFps) / clipFps;
     const safeIn = Math.max(0, Math.min(duration || 100, snappedTime));
     let newOut = markOut;
@@ -5204,7 +5204,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [currentTime, duration, markOut, persistMarks, clip?.start_tc, clipFps]);
 
   const handleSetMarkOut = useCallback(() => {
-    const time = videoRef.current ? videoRef.current.currentTime : currentTime;
+    const time = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current ? videoRef.current.currentTime : currentTime);
     const snappedTime = Math.round(time * clipFps) / clipFps;
     const safeOut = Math.max(0, Math.min(duration || 100, snappedTime));
     let newIn = markIn;
