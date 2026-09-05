@@ -786,15 +786,12 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     const renderLoop = () => {
       if (isDisposed) return;
 
-      // ─── Hard-Gate Playback: Freeze scopes during playback for 0ms GPU readback stall (Flame/NLE standard) ───
-      if (isPlaying) {
-        animId = requestAnimationFrame(renderLoop);
-        return;
-      }
-
       const now = performance.now();
-      // Responsif 30fps saat paused, scrubbing, atau grading
-      if (now - lastDrawTime >= 33) {
+      // Decoupled presentation:
+      // Saat playback aktif: update santai ~4 FPS (250ms) untuk visualscopes tetap hidup tanpa stall CPU
+      // Saat paused / scrubbing / grading: responsif 30 FPS (33ms)
+      const scopeInterval = isPlaying ? 250 : 33;
+      if (now - lastDrawTime >= scopeInterval) {
         lastDrawTime = now;
         draw();
       }
@@ -823,9 +820,9 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
         (useNativeEngine && isPlaying)
       );
     const isPlayingVideo = isActivelyPlaying;
-    // Half-Resolution during active Playback (80x45), Full-Resolution during Still / Pause / Scrubbing (240x135)
-    const sW = isActivelyPlaying ? 80 : 240;
-    const sH = isActivelyPlaying ? 45 : 135;
+    // Ultra-lightweight during active Playback (48x27 = 1296 px, <0.2ms), Full-Resolution during Still / Pause / Scrubbing (240x135)
+    const sW = isActivelyPlaying ? 48 : 240;
+    const sH = isActivelyPlaying ? 27 : 135;
 
     let sampleCanvas = sampleCanvasRef.current;
     if (!sampleCanvas) {
@@ -6002,7 +5999,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             objectFit: 'contain',
             pointerEvents: 'none',
             zIndex: -1,
-            opacity: 0.001
+            opacity: 1
           }}
         />
       )}

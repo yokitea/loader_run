@@ -16,6 +16,7 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
   const pendingFrameRef = useRef(null);
   const animFrameIdRef = useRef(null);
   const lastRenderedSeqRef = useRef(-1);
+  const cachedImageDataRef = useRef(null);
 
   useEffect(() => {
     if (!isEnabled || !canvasRef.current) {
@@ -51,20 +52,14 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
             ctxRef.current = ctx;
           }
           if (ctx) {
-            const pixelU8Clamped = new Uint8ClampedArray(arrayBuffer, 24, width * height * 4);
-            const imageData = new ImageData(pixelU8Clamped, width, height);
-            createImageBitmap(imageData, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
-              .then((bitmap) => {
-                if (ctxRef.current && isLoopActive) {
-                  ctxRef.current.drawImage(bitmap, 0, 0);
-                }
-                bitmap.close();
-              })
-              .catch(() => {
-                if (ctxRef.current && isLoopActive) {
-                  ctxRef.current.putImageData(imageData, 0, 0);
-                }
-              });
+            let imgData = cachedImageDataRef.current;
+            if (!imgData || imgData.width !== width || imgData.height !== height) {
+              imgData = ctx.createImageData(width, height);
+              cachedImageDataRef.current = imgData;
+            }
+            const srcBytes = new Uint8Array(arrayBuffer, 24, width * height * 4);
+            imgData.data.set(srcBytes);
+            ctx.putImageData(imgData, 0, 0);
           }
         }
 
