@@ -682,9 +682,9 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       const now = performance.now();
 
       // Decoupled presentation timing:
-      // During active playback, run scopes at ~14fps (70ms) to ensure video viewport gets 100% of CPU time!
+      // During active playback, run scopes at ~10fps (100ms) to ensure video viewport gets 100% of CPU time!
       // During still / pause / scrubbing, run at ~30fps (33ms) for instantaneous visual feedback.
-      const scopeInterval = isPlaying ? 70 : 33;
+      const scopeInterval = isPlaying ? 100 : 33;
       if (now - lastDrawTime >= scopeInterval) {
         lastDrawTime = now;
         draw();
@@ -756,18 +756,11 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     const gradedB = gradedBRef.current;
 
     const isPostGradedCanvas = (source && source.tagName === 'CANVAS');
-    const isMacVideo = Boolean(source && source.tagName === 'VIDEO' && typeof navigator !== 'undefined' && (navigator.platform?.includes('Mac') || navigator.userAgent?.includes('Mac')));
 
     for (let i = 0; i < len; i++) {
       let r = data[i * 4] / 255.0;
       let g = data[i * 4 + 1] / 255.0;
       let b = data[i * 4 + 2] / 255.0;
-
-      if (isMacVideo) {
-        r = Math.pow(r, 0.8167);
-        g = Math.pow(g, 0.8167);
-        b = Math.pow(b, 0.8167);
-      }
 
       // Only perform CPU math approximation if source was NOT the WebGL post-grade canvas
       if (!isPostGradedCanvas && !bypass) {
@@ -837,7 +830,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     }
 
     // Broadcast frame data to external monitor scopes window via BroadcastChannel & WebSocket
-    const shouldBroadcast = Boolean(isExtMonitorOpenRef.current || (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN));
+    const shouldBroadcast = Boolean(isExtMonitorOpenRef.current);
     if (shouldBroadcast) {
       const now = performance.now();
       if (now - lastScopeBroadcastRef.current >= 40) {

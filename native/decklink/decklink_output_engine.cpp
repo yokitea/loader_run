@@ -2422,11 +2422,33 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     hasHeldRawFrame.store(true, std::memory_order_release);
                 }
 
-                // 4. Acquire Free Hardware Buffer Slot (Maintain 3-frame pipeline for flawless 60fps playout)
+                // 4. Precise Framerate Clock Pacing (Wall-Clock Synchronization)
+                double frameDur = 1.0 / fileFps;
+                double ptsElapsed = framePts - playStartPts;
+                if (ptsElapsed < 0.0 || ptsElapsed > 3600.0 || std::abs(ptsElapsed - ((double)framesPlayed * frameDur)) > 2.0) {
+                    ptsElapsed = (double)framesPlayed * frameDur;
+                }
+
+                double syncOffsetSec = syncOffsetFrames.load(std::memory_order_relaxed) * frameDur;
+                auto targetWallClock = playStartTime + std::chrono::duration<double>(ptsElapsed + syncOffsetSec);
+                auto now = clock::now();
+
+                if (targetWallClock > now) {
+                    std::unique_lock<std::mutex> plk(playbackCvMutex);
+                    playbackCv.wait_until(plk, targetWallClock, [&]() {
+                        return !g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                    });
+                }
+
+                if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) {
+                    continue;
+                }
+
+                // 5. Acquire Free Hardware Buffer Slot (Maintain pipeline for flawless SDI playout)
                 int writeSlot = -1;
                 {
                     std::unique_lock<std::mutex> lock(queueMutex);
-                    queueCv.wait_for(lock, std::chrono::milliseconds(10), [&]() {
+                    queueCv.wait(lock, [&]() {
                         return !g_running || (!freeSlots.empty() && readyQueue.size() < 3) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
                     });
                     if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) continue;
@@ -2462,25 +2484,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             int64_t nextT = (int64_t)streamTime + frameDuration;
                             nextScheduleTime.store(nextT + frameDuration, std::memory_order_relaxed);
                             deckLinkOutput->ScheduleVideoFrame(videoFrames[writeSlot], (BMDTimeValue)nextT, frameDuration, timeScale);
-                        }
-                    }
-
-                    // Software pacing only needed when file framerate is LOWER than DeckLink output rate
-                    // (e.g. playing a 24fps file in 60fps DeckLink mode)
-                    double deckLinkFps = (double)timeScale / (double)frameDuration;
-                    if (fileFps < (deckLinkFps - 1.0)) {
-                        double frameDur = 1.0 / fileFps;
-                        double ptsElapsed = framePts - playStartPts;
-                        if (ptsElapsed < 0.0 || ptsElapsed > 3600.0 || std::abs(ptsElapsed - ((double)framesPlayed * frameDur)) > 2.0) {
-                            ptsElapsed = (double)framesPlayed * frameDur;
-                        }
-                        auto targetWallClock = playStartTime + std::chrono::duration<double>(ptsElapsed);
-                        auto now = clock::now();
-                        if (targetWallClock > now) {
-                            std::unique_lock<std::mutex> plk(playbackCvMutex);
-                            playbackCv.wait_until(plk, targetWallClock, [&]() {
-                                return !g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
-                            });
                         }
                     }
                 }
