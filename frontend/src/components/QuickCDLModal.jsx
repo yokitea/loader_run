@@ -453,7 +453,7 @@ void main() {
         }
 
         // 7. Saturation
-        if (u_saturation != 1.0) {
+        if (u_saturation != 1.0 && u_viewMode != 2) {
             float lumaVal = 0.2126 * cdl.r + 0.7152 * cdl.g + 0.0722 * cdl.b;
             cdl = clamp(lumaVal + u_saturation * (cdl - lumaVal), 0.0, 1.0);
         }
@@ -2623,6 +2623,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   isPlayingRef.current = isPlaying;
   const isScrubbingRef = useRef(false);
   const lastScrubberPctRef = useRef(-1);
+  const isLoopResettingRef = useRef(false);
+  const lastReportedTimeRef = useRef(0);
 
   // ─── Blackmagic DeckLink SDI Broadcast Output State ───
   const [deckLinkDevices, setDeckLinkDevices] = useState([]);
@@ -4355,31 +4357,55 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }
         }
 
-        // ─── Mark In/Out & Clip Boundary Playback Check ───
+        // ─── Mark In/Out Playback Boundary Check (Latched to prevent WebKit rapid seek aborts) ───
         const activeMarkOut = markOutRef.current;
         const activeMarkIn = markInRef.current;
-        const effectiveEnd = activeMarkOut !== null ? activeMarkOut : (duration > 0 ? duration : (vid.duration > 0 ? vid.duration : null));
-        if (effectiveEnd !== null && currTime >= (effectiveEnd - (1.0 / (clipFps || 24)))) {
+        if (activeMarkOut !== null && currTime >= activeMarkOut) {
           if (isLoopingRef.current) {
-            const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-            if (playVideoRef.current) {
-              playVideoRef.current(targetIn);
-            } else {
-              playVideo(targetIn);
+            if (!isLoopResettingRef.current) {
+              isLoopResettingRef.current = true;
+              const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
+              vid.currentTime = targetIn;
+              if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+                fetch(`${API}/api/decklink/play`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ time: targetIn, video_path: videoPath, loop: true })
+                }).catch(() => {});
+              }
             }
           } else {
             vid.pause();
             setIsPlaying(false);
-            setCurrentTime(effectiveEnd);
+            setCurrentTime(activeMarkOut);
             if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
               fetch(`${API}/api/decklink/pause`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ time: effectiveEnd })
+                body: JSON.stringify({ time: activeMarkOut })
               }).catch(() => {});
             }
           }
         }
+        // Release loop latch once playback returns before markOut
+        if (activeMarkOut !== null && isLoopResettingRef.current && currTime < activeMarkOut - 0.5) {
+          isLoopResettingRef.current = false;
+        }
+
+        // ─── Native Loop Wrap-Around Sync for DeckLink SDI ───
+        if (isLoopingRef.current && isPlayingRef.current && activeMarkOut === null) {
+          const prevTime = lastReportedTimeRef.current;
+          if (prevTime > 2.0 && currTime < 0.5) {
+            if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+              fetch(`${API}/api/decklink/play`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ time: 0.0, video_path: videoPath, loop: true })
+              }).catch(() => {});
+            }
+          }
+        }
+        lastReportedTimeRef.current = currTime;
       } else if (isLiveMode && gl && glTextureRef.current) {
         try {
           if (selectedInputDeviceId === 'ip_camera_dahua' && ipCamImgRef.current && ipCamImgRef.current.naturalWidth > 0) {
@@ -4635,6 +4661,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setIsPlaying(true);
       }
     }).catch((e) => {
+      if (e.name === 'AbortError') return;
       setPlaybackToast(`⚠️ Video play error: ${e.message}`);
       setTimeout(() => setPlaybackToast(null), 3000);
     });
@@ -5429,7 +5456,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           crossOrigin="anonymous"
           playsInline
           muted
-          loop={false}
+          loop={isLooping && markIn === null && markOut === null}
           onLoadedData={() => {
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
               uploadSourceTexture(glContextRef.current, videoRef.current, false);
@@ -5498,6 +5525,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }}
           onPlay={() => setIsPlaying(true)}
           onPause={() => {
+            if (isLoopResettingRef.current) return;
             setIsPlaying(false);
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
               uploadSourceTexture(glContextRef.current, videoRef.current, false);
@@ -5510,10 +5538,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             if (isLoopingRef.current) {
               const activeMarkIn = markInRef.current;
               const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-              if (playVideoRef.current) {
-                playVideoRef.current(targetIn);
-              } else {
-                playVideo(targetIn);
+              const vid = videoRef.current;
+              if (vid) {
+                vid.currentTime = targetIn;
+                vid.play().catch(() => {});
               }
             } else {
               setIsPlaying(false);
