@@ -2722,6 +2722,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [currentTime, setCurrentTime] = useState(0);
   const scrubberInputRef = useRef(null);
   const progressBarFillRef = useRef(null);
+  const playheadThumbRef = useRef(null);
   const timecodeDisplayRef = useRef(null);
   const uniformLocsRef = useRef(null);
   const [deckLinkMode, setDeckLinkMode] = useState(null);
@@ -2732,9 +2733,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [duration, setDuration] = useState(isLiveMode ? 0 : clipDuration);
   const updateProgressBar = useCallback((time) => {
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
-    if (maxDur > 0 && progressBarFillRef.current) {
+    if (maxDur > 0) {
       const pct = Math.min(100, Math.max(0, (time / maxDur) * 100));
-      progressBarFillRef.current.style.width = `${pct}%`;
+      if (progressBarFillRef.current) {
+        progressBarFillRef.current.style.width = `${pct}%`;
+      }
+      if (playheadThumbRef.current) {
+        playheadThumbRef.current.style.left = `${pct}%`;
+      }
+      // Only update native <input type=range> value when user is NOT dragging,
+      // to prevent WebKit from snapping the thumb back to the programmatic value
+      if (!isScrubbingRef.current && scrubberInputRef.current) {
+        scrubberInputRef.current.value = time;
+      }
     }
   }, [duration, clipDuration]);
   const [isLooping, setIsLooping] = useState(!isLiveMode);
@@ -2831,7 +2842,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       nativeCurrentTimeRef.current = newTime;
 
-      if (scrubberInputRef.current) {
+      if (scrubberInputRef.current && !isScrubbingRef.current) {
         scrubberInputRef.current.value = newTime;
       }
       updateProgressBar(newTime);
@@ -2852,7 +2863,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const ackTime = e.detail;
       nativePendingSeekTimeRef.current = null;
       nativeCurrentTimeRef.current = ackTime;
-      if (scrubberInputRef.current) {
+      if (scrubberInputRef.current && !isScrubbingRef.current) {
         scrubberInputRef.current.value = ackTime;
       }
       updateProgressBar(ackTime);
@@ -4674,9 +4685,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           if (timecodeDisplayRef.current) {
             timecodeDisplayRef.current.textContent = formatTimecode(mediaTime, clip?.start_tc, clipFps);
           }
-          if (scrubberInputRef.current) {
-            scrubberInputRef.current.value = mediaTime;
-          }
+          // updateProgressBar handles .value write + progress fill + thumb, with scrubbing guard
           updateProgressBar(mediaTime);
 
           // Mark In/Out Playback Boundary Check (Latched to prevent WebKit rapid seek aborts)
@@ -4751,9 +4760,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           if (timecodeDisplayRef.current) {
             timecodeDisplayRef.current.textContent = formatTimecode(currTime, clip?.start_tc, clipFps);
           }
-          if (scrubberInputRef.current) {
-            scrubberInputRef.current.value = currTime;
-          }
+          // updateProgressBar handles .value write with scrubbing guard
           updateProgressBar(currTime);
         }
       } else if (isLiveMode && gl && glTextureRef.current) {
@@ -4923,9 +4930,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (video.duration || 100);
     const safeTime = Math.max(0, Math.min(maxDur, seconds));
 
-    if (scrubberInputRef.current) {
-      scrubberInputRef.current.value = safeTime;
-    }
+    // updateProgressBar handles the .value write with isScrubbingRef guard
     updateProgressBar(safeTime);
     if (timecodeDisplayRef.current) {
       timecodeDisplayRef.current.textContent = formatTimecode(safeTime, safeClip?.start_tc, clipFps);
@@ -5300,9 +5305,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setIsPlaying(false);
 
     // 3. Update scrubber slider DOM and Timecode display immediately to Frame 0
-    if (scrubberInputRef.current) {
-      scrubberInputRef.current.value = 0;
-    }
     updateProgressBar(0);
     if (timecodeDisplayRef.current) {
       timecodeDisplayRef.current.textContent = formatTimecode(0, safeClip?.start_tc, clipFps);
@@ -5352,9 +5354,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setIsPlaying(false);
 
     // 3. Update scrubber slider DOM and Timecode display immediately to lastFrameTime
-    if (scrubberInputRef.current) {
-      scrubberInputRef.current.value = lastFrameTime;
-    }
     updateProgressBar(lastFrameTime);
     if (timecodeDisplayRef.current) {
       timecodeDisplayRef.current.textContent = formatTimecode(lastFrameTime, safeClip?.start_tc, clipFps);
@@ -5968,7 +5967,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           crossOrigin="anonymous"
           playsInline
           muted
-          loop={isLooping && markIn === null && markOut === null}
+          loop={false}
           onLoadedData={() => {
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
               uploadSourceTexture(glContextRef.current, videoRef.current, false);
@@ -7458,6 +7457,26 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     </div>
                   )}
 
+                  {/* Custom Playhead Thumb — driven by playheadThumbRef (zero WebKit snap side-effect) */}
+                  <div
+                    ref={playheadThumbRef}
+                    style={{
+                      position: 'absolute',
+                      left: `${duration > 0 ? (currentTime / duration) * 100 : 0}%`,
+                      top: '50%',
+                      transform: 'translate(-50%, -50%)',
+                      width: '14px',
+                      height: '14px',
+                      borderRadius: '50%',
+                      background: '#e2e8f0',
+                      border: '2px solid #94a3b8',
+                      boxShadow: '0 0 6px rgba(0,0,0,0.4)',
+                      zIndex: 5,
+                      pointerEvents: 'none',
+                    }}
+                  />
+
+                  {/* Invisible native <input type=range> — captures pointer events only, no visual rendering */}
                   <input
                     ref={scrubberInputRef}
                     type="range"
@@ -7466,12 +7485,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     step={1 / clipFps}
                     defaultValue={currentTime}
                     onPointerDown={() => { isScrubbingRef.current = true; }}
-                    onChange={e => seekTo(parseFloat(e.target.value), true)}
+                    onChange={e => {
+                      // During drag: update visual elements directly without going through seekTo's
+                      // video.currentTime write (which can cause WebKit autoplay side-effect)
+                      const val = parseFloat(e.target.value);
+                      updateProgressBar(val);
+                      if (timecodeDisplayRef.current) {
+                        timecodeDisplayRef.current.textContent = formatTimecode(val, clip?.start_tc, clipFps);
+                      }
+                      // Still dispatch the actual seek for responsive scrubbing
+                      seekTo(val, true);
+                    }}
                     onPointerUp={e => {
                       isScrubbingRef.current = false;
                       const val = parseFloat(e.target.value);
                       seekTo(val, false);
                     }}
+                    onPointerCancel={() => { isScrubbingRef.current = false; }}
                     onKeyUp={e => {
                       isScrubbingRef.current = false;
                       const val = parseFloat(e.target.value);
@@ -7503,16 +7533,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       }
                     }}
                     style={{
-                      position: 'relative',
-                      zIndex: 2,
+                      position: 'absolute',
+                      zIndex: 6,
                       width: '100%',
-                      height: '8px',
+                      height: '100%',
+                      top: 0,
+                      left: 0,
                       appearance: 'none',
                       background: 'transparent',
                       borderRadius: '4px',
                       cursor: 'pointer',
                       outline: 'none',
-                      border: 'none'
+                      border: 'none',
+                      // Hide the native thumb completely — we use playheadThumbRef div instead
+                      WebkitAppearance: 'none',
+                      opacity: 0,
                     }}
                   />
                 </div>
