@@ -4355,23 +4355,27 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }
         }
 
-        // ─── Mark In/Out Playback Boundary Check ───
+        // ─── Mark In/Out & Clip Boundary Playback Check ───
         const activeMarkOut = markOutRef.current;
         const activeMarkIn = markInRef.current;
-        if (activeMarkOut !== null && currTime >= activeMarkOut) {
+        const effectiveEnd = activeMarkOut !== null ? activeMarkOut : (duration > 0 ? duration : (vid.duration > 0 ? vid.duration : null));
+        if (effectiveEnd !== null && currTime >= (effectiveEnd - (1.0 / (clipFps || 24)))) {
           if (isLoopingRef.current) {
             const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-            vid.pause();
-            if (playVideoRef.current) playVideoRef.current(targetIn);
+            if (playVideoRef.current) {
+              playVideoRef.current(targetIn);
+            } else {
+              playVideo(targetIn);
+            }
           } else {
             vid.pause();
             setIsPlaying(false);
-            setCurrentTime(activeMarkOut);
+            setCurrentTime(effectiveEnd);
             if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
               fetch(`${API}/api/decklink/pause`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ time: activeMarkOut })
+                body: JSON.stringify({ time: effectiveEnd })
               }).catch(() => {});
             }
           }
@@ -4464,6 +4468,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       still_path: (activeStill ? (resolveAbsPath(activeStill) || activeStill) : null),
       video_path: (videoPath ? (resolveAbsPath(videoPath) || videoPath) : null),
       sync_offset_frames: sdiSyncOffset,
+      loop: isLooping,
     };
 
     const now = performance.now();
@@ -4488,7 +4493,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (deckLinkSyncPendingTimerRef.current) clearTimeout(deckLinkSyncPendingTimerRef.current);
       deckLinkSyncPendingTimerRef.current = setTimeout(doSync, 33 - elapsed);
     }
-  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath, clipFps, sdiSyncOffset]);
+  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath, clipFps, sdiSyncOffset, isLooping]);
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
   const seekTo = useCallback((seconds, isDragging = false) => {
@@ -5502,17 +5507,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }}
           onEnded={() => {
             if (isLiveMode) return;
-            const wasPlaying = isPlayingRef.current;
-            setIsPlaying(false);
-            if (wasPlaying && isLoopingRef.current) {
+            if (isLoopingRef.current) {
               const activeMarkIn = markInRef.current;
               const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-              const v = videoRef.current;
-              if (v) {
-                v.pause();
+              if (playVideoRef.current) {
+                playVideoRef.current(targetIn);
+              } else {
                 playVideo(targetIn);
               }
             } else {
+              setIsPlaying(false);
               if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
                 fetch(`${API}/api/decklink/pause`, {
                   method: 'POST',

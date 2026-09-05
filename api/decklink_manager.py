@@ -207,6 +207,7 @@ def _sync_decklink_grade(action: str = None, extra: dict = None):
         "curves": state.curves,
         "video_path": (state.video_path.replace("\\", "/") if state.video_path else ""),
         "sync_offset_frames": state.sync_offset_frames,
+        "loop": state.loop,
     }
     if action:
         grade_payload["action"] = action
@@ -1299,6 +1300,7 @@ def _apply_grade_payload(body: dict) -> bool:
         if "bypass" in body and body["bypass"] is not None:       state.bypass = bool(body["bypass"])
         if "zebra_mode" in body and body["zebra_mode"] is not None: state.zebra_mode = body["zebra_mode"]
         if "log_format" in body and body["log_format"] is not None: state.log_format = body["log_format"]
+        if "loop" in body and body["loop"] is not None:             state.loop = bool(body["loop"])
 
         # Update Primary & CDL/LUT state
         if "exposure" in body and body["exposure"] is not None: state.exposure       = float(body["exposure"])

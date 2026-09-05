@@ -742,6 +742,7 @@ static inline void GetFalseColorRGB(float ev, float& r, float& g, float& b) {
     else if (ev >= -0.5f) { r = 0.200f; g = 0.800f; b = 0.200f; } // 18% Middle Gray Green (-0.5 to +0.5 EV)
     else if (ev >= -1.5f) { r = 0.200f; g = 0.700f; b = 0.900f; } // Lower Mid Light Cyan (-1.5 to -0.5 EV)
     else if (ev >= -3.0f) { r = 0.100f; g = 0.300f; b = 0.800f; } // Shadow Blue / Aspal (-3.0 to -1.5 EV)
+    else if (ev >= -5.0f) { r = 0.400f; g = 0.100f; b = 0.500f; } // Shadow Purple (-5.0 to -3.0 EV)
     else                  { r = 0.000f; g = 0.000f; b = 0.000f; } // Clip Black (below -5.0 EV)
 }
 
@@ -858,28 +859,30 @@ static inline void BuildPrimaryTables(const ColorParams& params, PrimaryLookupTa
     float pow_g = params.power[1];
     float pow_b = params.power[2];
 
+    bool apply_curves = (params.view_mode != "false_color" && params.view_mode != "log");
+
     for (int i = 0; i < 256; ++i) {
         float in_val = (float)i * (1.0f / 255.0f);
 
         // R
         float r = std::max(0.0f, in_val * final_sr + final_or);
         if (pow_r != 1.0f && r > 0.0f) r = std::pow(r, pow_r);
-        if (!params.curve_r.empty()) r = EvaluateCurve1D(r, params.curve_r);
-        if (!params.curve_master.empty()) r = EvaluateCurve1D(r, params.curve_master);
+        if (apply_curves && !params.curve_r.empty()) r = EvaluateCurve1D(r, params.curve_r);
+        if (apply_curves && !params.curve_master.empty()) r = EvaluateCurve1D(r, params.curve_master);
         luts.r[i] = r;
 
         // G
         float g = std::max(0.0f, in_val * final_sg + final_og);
         if (pow_g != 1.0f && g > 0.0f) g = std::pow(g, pow_g);
-        if (!params.curve_g.empty()) g = EvaluateCurve1D(g, params.curve_g);
-        if (!params.curve_master.empty()) g = EvaluateCurve1D(g, params.curve_master);
+        if (apply_curves && !params.curve_g.empty()) g = EvaluateCurve1D(g, params.curve_g);
+        if (apply_curves && !params.curve_master.empty()) g = EvaluateCurve1D(g, params.curve_master);
         luts.g[i] = g;
 
         // B
         float b = std::max(0.0f, in_val * final_sb + final_ob);
         if (pow_b != 1.0f && b > 0.0f) b = std::pow(b, pow_b);
-        if (!params.curve_b.empty()) b = EvaluateCurve1D(b, params.curve_b);
-        if (!params.curve_master.empty()) b = EvaluateCurve1D(b, params.curve_master);
+        if (apply_curves && !params.curve_b.empty()) b = EvaluateCurve1D(b, params.curve_b);
+        if (apply_curves && !params.curve_master.empty()) b = EvaluateCurve1D(b, params.curve_master);
         luts.b[i] = b;
     }
 }
@@ -1130,38 +1133,38 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                         r = lut_r; g = lut_g; b = lut_b;
                     }
                 }
+            }
 
-                // 6. Assists (False Color, Zebra, Blue Only, Mono)
-                if (is_false_color) {
-                    float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                    float lin = DecodeLogLuma(luma, params.log_format_idx);
-                    float ev = (lin <= 0.00001f) ? -12.0f : std::log2(std::max(0.000001f, lin * (1.0f / 0.18f)));
-                    GetFalseColorRGB(ev, r, g, b);
-                } else if (is_zebra) {
-                    float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                    float zMin = 0.95f, zMax = 1.05f;
-                    if (params.zebra_mode == "skin") {
-                        zMin = 0.68f; zMax = 0.76f;
-                    } else if (params.zebra_mode == "gray") {
-                        zMin = 0.38f; zMax = 0.44f;
-                    }
-                    bool is_masked = (luma >= zMin && luma <= zMax && luma > 0.02f);
-
-                    if (is_masked) {
-                        int diag = (x + y) & 15;
-                        if (diag < 8) { r = 1.0f; g = 1.0f; b = 1.0f; }
-                        else         { r = 0.0f; g = 0.0f; b = 0.0f; }
-                    } else {
-                        r *= 0.85f;
-                        g *= 0.85f;
-                        b *= 0.85f;
-                    }
-                } else if (is_blue_only) {
-                    r = b; g = b;
-                } else if (is_mono) {
-                    float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                    r = luma; g = luma; b = luma;
+            // 6. Assists (False Color, Zebra, Blue Only, Mono) - active regardless of bypass (on graded or raw)
+            if (is_false_color) {
+                float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                float lin = DecodeLogLuma(luma, params.log_format_idx);
+                float ev = (lin <= 0.00001f) ? -12.0f : std::log2(std::max(0.000001f, lin * (1.0f / 0.18f)));
+                GetFalseColorRGB(ev, r, g, b);
+            } else if (is_zebra) {
+                float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                float zMin = 0.95f, zMax = 1.05f;
+                if (params.zebra_mode == "skin") {
+                    zMin = 0.68f; zMax = 0.76f;
+                } else if (params.zebra_mode == "gray") {
+                    zMin = 0.38f; zMax = 0.44f;
                 }
+                bool is_masked = (luma >= zMin && luma <= zMax && luma > 0.02f);
+
+                if (is_masked) {
+                    int diag = (x + y) & 15;
+                    if (diag < 8) { r = 1.0f; g = 1.0f; b = 1.0f; }
+                    else         { r = 0.0f; g = 0.0f; b = 0.0f; }
+                } else {
+                    r *= 0.85f;
+                    g *= 0.85f;
+                    b *= 0.85f;
+                }
+            } else if (is_blue_only) {
+                r = b; g = b;
+            } else if (is_mono) {
+                float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                r = luma; g = luma; b = luma;
             }
 
             // Write BGRA output byte
@@ -2093,9 +2096,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
                 }
 
+                if (jsonStr.find("\"loop\"") != std::string::npos) {
+                    bool loopVal = extract_bool("loop", isLooping.load(std::memory_order_relaxed));
+                    isLooping.store(loopVal, std::memory_order_release);
+                }
+
                 if (jsonStr.find("\"action\":\"play\"") != std::string::npos ||
                     jsonStr.find("\"action\": \"play\"") != std::string::npos) {
-                    bool loopVal = extract_bool("loop", false);
+                    bool loopVal = extract_bool("loop", isLooping.load(std::memory_order_relaxed));
                     isLooping.store(loopVal, std::memory_order_release);
                     double seekT = extract_double("time", -1.0);
                     if (seekT >= 0.0) {

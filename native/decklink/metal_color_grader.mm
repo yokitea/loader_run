@@ -83,7 +83,8 @@ static inline float3 GetFalseColorRGB(float ev) {
     else if (ev >= -0.5f) return float3(0.200f, 0.800f, 0.200f); // 18% Middle Gray Green
     else if (ev >= -1.5f) return float3(0.200f, 0.700f, 0.900f); // Lower Mid Light Cyan
     else if (ev >= -3.0f) return float3(0.100f, 0.300f, 0.800f); // Shadow Blue
-    else                  return float3(0.000f, 0.000f, 0.000f); // Clip Black
+    else if (ev >= -5.0f) return float3(0.400f, 0.100f, 0.500f); // Shadow Purple (-5.0 to -3.0 EV)
+    else                  return float3(0.000f, 0.000f, 0.000f); // Clip Black (below -5.0 EV)
 }
 
 kernel void metal_color_grade_kernel(texture2d<float, access::read> inTex [[texture(0)]],
@@ -179,38 +180,38 @@ kernel void metal_color_grade_kernel(texture2d<float, access::read> inTex [[text
             g = mix(g, lutOut.g, u.lut_mix);
             b = mix(b, lutOut.b, u.lut_mix);
         }
+    }
 
-        // 5. Assists (False Color, Zebra, Blue Only, Mono)
-        if (u.view_mode == 2) { // false_color
-            float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-            float lin = DecodeLogLuma(luma, u.log_format_idx);
-            float ev = (lin <= 0.00001f) ? -12.0f : log2(max(0.000001f, lin * (1.0f / 0.18f)));
-            float3 fc = GetFalseColorRGB(ev);
-            r = fc.r; g = fc.g; b = fc.b;
-        } else if (u.view_mode == 3) { // zebra
-            float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-            float zMin = 0.95f, zMax = 1.05f;
-            if (u.zebra_mode == 1) { // skin
-                zMin = 0.68f; zMax = 0.76f;
-            } else if (u.zebra_mode == 2) { // gray
-                zMin = 0.38f; zMax = 0.44f;
-            }
-            bool is_masked = (luma >= zMin && luma <= zMax && luma > 0.02f);
-            if (is_masked) {
-                int diag = int(gid.x + gid.y) & 15;
-                if (diag < 8) { r = 1.0f; g = 1.0f; b = 1.0f; }
-                else         { r = 0.0f; g = 0.0f; b = 0.0f; }
-            } else {
-                r *= 0.85f;
-                g *= 0.85f;
-                b *= 0.85f;
-            }
-        } else if (u.view_mode == 4) { // blue_only
-            r = b; g = b;
-        } else if (u.view_mode == 5) { // mono
-            float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-            r = luma; g = luma; b = luma;
+    // 5. Assists (False Color, Zebra, Blue Only, Mono) - active regardless of bypass (on graded or raw)
+    if (u.view_mode == 2) { // false_color
+        float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        float lin = DecodeLogLuma(luma, u.log_format_idx);
+        float ev = (lin <= 0.00001f) ? -12.0f : log2(max(0.000001f, lin * (1.0f / 0.18f)));
+        float3 fc = GetFalseColorRGB(ev);
+        r = fc.r; g = fc.g; b = fc.b;
+    } else if (u.view_mode == 3) { // zebra
+        float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        float zMin = 0.95f, zMax = 1.05f;
+        if (u.zebra_mode == 1) { // skin
+            zMin = 0.68f; zMax = 0.76f;
+        } else if (u.zebra_mode == 2) { // gray
+            zMin = 0.38f; zMax = 0.44f;
         }
+        bool is_masked = (luma >= zMin && luma <= zMax && luma > 0.02f);
+        if (is_masked) {
+            int diag = int(gid.x + gid.y) & 15;
+            if (diag < 8) { r = 1.0f; g = 1.0f; b = 1.0f; }
+            else         { r = 0.0f; g = 0.0f; b = 0.0f; }
+        } else {
+            r *= 0.85f;
+            g *= 0.85f;
+            b *= 0.85f;
+        }
+    } else if (u.view_mode == 4) { // blue_only
+        r = b; g = b;
+    } else if (u.view_mode == 5) { // mono
+        float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        r = luma; g = luma; b = luma;
     }
 
     // Write BGRA for DeckLink hardware playout (Red in .b, Blue in .r)
