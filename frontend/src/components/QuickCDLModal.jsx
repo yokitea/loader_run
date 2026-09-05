@@ -2721,6 +2721,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [isPlaying, setIsPlaying] = useState(isLiveMode);
   const [currentTime, setCurrentTime] = useState(0);
   const scrubberInputRef = useRef(null);
+  const progressBarFillRef = useRef(null);
   const timecodeDisplayRef = useRef(null);
   const uniformLocsRef = useRef(null);
   const [deckLinkMode, setDeckLinkMode] = useState(null);
@@ -2729,6 +2730,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
   const pendingSeekTargetRef = useRef(null);
   const [duration, setDuration] = useState(isLiveMode ? 0 : clipDuration);
+  const updateProgressBar = useCallback((time) => {
+    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
+    if (maxDur > 0 && progressBarFillRef.current) {
+      const pct = Math.min(100, Math.max(0, (time / maxDur) * 100));
+      progressBarFillRef.current.style.width = `${pct}%`;
+    }
+  }, [duration, clipDuration]);
   const [isLooping, setIsLooping] = useState(!isLiveMode);
   const [scopeTrigger, setScopeTrigger] = useState(0);
   const [transcodingProxy, setTranscodingProxy] = useState(false);
@@ -2826,6 +2834,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (scrubberInputRef.current) {
         scrubberInputRef.current.value = newTime;
       }
+      updateProgressBar(newTime);
       if (timecodeDisplayRef.current) {
         timecodeDisplayRef.current.textContent = formatTimecode(newTime, safeClip?.start_tc, clipFps);
       }
@@ -2846,6 +2855,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (scrubberInputRef.current) {
         scrubberInputRef.current.value = ackTime;
       }
+      updateProgressBar(ackTime);
       if (timecodeDisplayRef.current) {
         timecodeDisplayRef.current.textContent = formatTimecode(ackTime, safeClip?.start_tc, clipFps);
       }
@@ -4588,10 +4598,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       uploadSourceTexture(glContextRef.current, vid, false);
       if (renderWebGLRef.current) renderWebGLRef.current(true);
     }
-    if (scrubberInputRef.current && duration > 0 && vid) {
-      const pct = (vid.currentTime / duration) * 100;
+    if (scrubberInputRef.current && vid) {
       scrubberInputRef.current.value = vid.currentTime;
-      scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
+    }
+    if (vid) {
+      updateProgressBar(vid.currentTime);
     }
     setScopeTrigger(prev => prev + 1);
     if (updateScopesRef.current) {
@@ -4666,6 +4677,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           if (scrubberInputRef.current) {
             scrubberInputRef.current.value = mediaTime;
           }
+          updateProgressBar(mediaTime);
 
           // Mark In/Out Playback Boundary Check (Latched to prevent WebKit rapid seek aborts)
           const activeMarkOut = markOutRef.current;
@@ -4742,6 +4754,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           if (scrubberInputRef.current) {
             scrubberInputRef.current.value = currTime;
           }
+          updateProgressBar(currTime);
         }
       } else if (isLiveMode && gl && glTextureRef.current) {
         try {
@@ -4912,11 +4925,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     if (scrubberInputRef.current) {
       scrubberInputRef.current.value = safeTime;
-      if (maxDur > 0) {
-        const pct = Math.min(100, Math.max(0, (safeTime / maxDur) * 100));
-        scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
-      }
     }
+    updateProgressBar(safeTime);
     if (timecodeDisplayRef.current) {
       timecodeDisplayRef.current.textContent = formatTimecode(safeTime, safeClip?.start_tc, clipFps);
     }
@@ -5292,9 +5302,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // 3. Update scrubber slider DOM and Timecode display immediately to Frame 0
     if (scrubberInputRef.current) {
       scrubberInputRef.current.value = 0;
-      scrubberInputRef.current.style.background = 'linear-gradient(to right, #38bdf8 0%, #38bdf8 0%, #2b3342 0%, #2b3342 100%)';
-      lastScrubberPctRef.current = 0;
     }
+    updateProgressBar(0);
     if (timecodeDisplayRef.current) {
       timecodeDisplayRef.current.textContent = formatTimecode(0, safeClip?.start_tc, clipFps);
     }
@@ -5345,9 +5354,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // 3. Update scrubber slider DOM and Timecode display immediately to lastFrameTime
     if (scrubberInputRef.current) {
       scrubberInputRef.current.value = lastFrameTime;
-      scrubberInputRef.current.style.background = 'linear-gradient(to right, #38bdf8 0%, #38bdf8 100%, #2b3342 100%, #2b3342 100%)';
-      lastScrubberPctRef.current = 100;
     }
+    updateProgressBar(lastFrameTime);
     if (timecodeDisplayRef.current) {
       timecodeDisplayRef.current.textContent = formatTimecode(lastFrameTime, safeClip?.start_tc, clipFps);
     }
@@ -7323,7 +7331,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
                 {/* Scrubber Progress Track with Visual In-to-Out Region & Thumbnail Marker */}
                 <div style={{ flex: 1, position: 'relative', display: 'flex', alignItems: 'center' }}>
-                  {/* Visual In-to-Out Highlight Band */}
+                  {/* Visual Base Track & Playback Progress */}
                   {duration > 0 && (
                     <div style={{
                       position: 'absolute',
@@ -7337,19 +7345,89 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       overflow: 'hidden',
                       pointerEvents: 'none'
                     }}>
-                      {/* Highlighted In-Out Active Range */}
-                      {(markIn !== null || markOut !== null) && (
+                      {/* True Playback Progress Bar (100% synchronized with playhead / current time) */}
+                      <div
+                        ref={progressBarFillRef}
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          top: 0,
+                          bottom: 0,
+                          width: `${(duration > 0 ? (currentTime / duration) * 100 : 0)}%`,
+                          background: 'linear-gradient(to right, #0284c7, #38bdf8)',
+                          borderRadius: '4px',
+                          pointerEvents: 'none'
+                        }}
+                      />
+
+                      {/* Highlighted In-to-Out Range (Visible ONLY when BOTH In and Out are active) */}
+                      {markIn !== null && markOut !== null && (
                         <div style={{
                           position: 'absolute',
-                          left: `${markIn !== null ? (markIn / duration) * 100 : 0}%`,
-                          width: `${Math.max(0, ((markOut !== null ? markOut : duration) - (markIn !== null ? markIn : 0)) / duration * 100)}%`,
+                          left: `${(markIn / duration) * 100}%`,
+                          width: `${Math.max(0, ((markOut - markIn) / duration) * 100)}%`,
                           height: '100%',
-                          background: 'linear-gradient(90deg, rgba(56, 189, 248, 0.4), rgba(59, 130, 246, 0.5))',
-                          borderLeft: markIn !== null ? '2px solid #38bdf8' : 'none',
-                          borderRight: markOut !== null ? '2px solid #38bdf8' : 'none',
-                          boxShadow: '0 0 8px rgba(56, 189, 248, 0.4)'
+                          background: 'rgba(56, 189, 248, 0.25)',
+                          borderLeft: '2px solid #38bdf8',
+                          borderRight: '2px solid #38bdf8',
+                          boxShadow: '0 0 8px rgba(56, 189, 248, 0.35)',
+                          pointerEvents: 'none'
                         }} />
                       )}
+                    </div>
+                  )}
+
+                  {/* Visual In Point Marker '[' on Track (interactive jump) */}
+                  {duration > 0 && markIn !== null && markIn >= 0 && markIn <= duration && (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: `${(markIn / duration) * 100}%`,
+                        top: '-13px',
+                        transform: 'translateX(-50%)',
+                        zIndex: 4,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center'
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        seekTo(markIn, false);
+                        setPlaybackToast(`Go to [ IN (${formatTimecode(markIn, clip?.start_tc, clipFps)})`);
+                        setTimeout(() => setPlaybackToast(null), 2000);
+                      }}
+                      title={`[ IN Point at ${formatTimecode(markIn, clip?.start_tc, clipFps)} (Click to jump)`}
+                    >
+                      <span style={{ fontSize: '11px', fontWeight: 900, color: '#38bdf8', filter: 'drop-shadow(0 0 4px #38bdf8)' }}>[</span>
+                      <div style={{ width: '2px', height: '14px', background: '#38bdf8', borderRadius: '1px' }} />
+                    </div>
+                  )}
+
+                  {/* Visual Out Point Marker ']' on Track (interactive jump) */}
+                  {duration > 0 && markOut !== null && markOut >= 0 && markOut <= duration && (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: `${(markOut / duration) * 100}%`,
+                        top: '-13px',
+                        transform: 'translateX(-50%)',
+                        zIndex: 4,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center'
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        seekTo(markOut, false);
+                        setPlaybackToast(`Go to OUT ] (${formatTimecode(markOut, clip?.start_tc, clipFps)})`);
+                        setTimeout(() => setPlaybackToast(null), 2000);
+                      }}
+                      title={`OUT ] Point at ${formatTimecode(markOut, clip?.start_tc, clipFps)} (Click to jump)`}
+                    >
+                      <span style={{ fontSize: '11px', fontWeight: 900, color: '#38bdf8', filter: 'drop-shadow(0 0 4px #38bdf8)' }}>]</span>
+                      <div style={{ width: '2px', height: '14px', background: '#38bdf8', borderRadius: '1px' }} />
                     </div>
                   )}
 
@@ -7430,9 +7508,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       width: '100%',
                       height: '8px',
                       appearance: 'none',
-                      background: (markIn !== null || markOut !== null) 
-                        ? 'transparent' 
-                        : `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${(duration > 0 ? (currentTime / duration) * 100 : 0)}%, #2b3342 ${(duration > 0 ? (currentTime / duration) * 100 : 0)}%, #2b3342 100%)`,
+                      background: 'transparent',
                       borderRadius: '4px',
                       cursor: 'pointer',
                       outline: 'none',
