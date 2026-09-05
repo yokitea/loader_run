@@ -12,8 +12,10 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
   const throttleInterval = 16; // ~60fps
   const throttleTimer = useRef(null);
 
+  const frameSeqRef = useRef(0);
   const pendingFrameRef = useRef(null);
   const animFrameIdRef = useRef(null);
+  const lastRenderedSeqRef = useRef(-1);
 
   useEffect(() => {
     if (!isEnabled || !canvasRef.current) {
@@ -27,6 +29,42 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
       }
       return;
     }
+
+    let isLoopActive = true;
+
+    // ─── High-Performance Hardware VSync Render Loop ───
+    const renderLoop = () => {
+      if (!isLoopActive) return;
+
+      const frame = pendingFrameRef.current;
+      if (frame && frame.seq !== lastRenderedSeqRef.current) {
+        lastRenderedSeqRef.current = frame.seq;
+        const { arrayBuffer, width, height, playbackTime } = frame;
+        const canvas = canvasRef.current;
+        if (canvas) {
+          if (canvas.width !== width) canvas.width = width;
+          if (canvas.height !== height) canvas.height = height;
+
+          let ctx = ctxRef.current;
+          if (!ctx || ctx.canvas !== canvas) {
+            ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+            ctxRef.current = ctx;
+          }
+          if (ctx) {
+            const pixelU8Clamped = new Uint8ClampedArray(arrayBuffer, 24, width * height * 4);
+            const imageData = new ImageData(pixelU8Clamped, width, height);
+            ctx.putImageData(imageData, 0, 0);
+          }
+        }
+
+        // Dispatch time sync event aligned with display VSync
+        window.dispatchEvent(new CustomEvent('decklink_timeupdate', { detail: playbackTime }));
+      }
+
+      animFrameIdRef.current = requestAnimationFrame(renderLoop);
+    };
+
+    animFrameIdRef.current = requestAnimationFrame(renderLoop);
 
     const connect = () => {
       const ws = new WebSocket(wsUrl);
@@ -82,30 +120,16 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
               return;
           }
 
-          // Extract RGBA raw bytes from payload (skipping 24-byte header)
-          const pixelU8Clamped = new Uint8ClampedArray(arrayBuffer, 24, width * height * 4);
-          const imageData = new ImageData(pixelU8Clamped, width, height);
-
-          // Direct Paced Viewport Presentation: Render immediately upon arrival at engine's hardware clock timing
-          const canvas = canvasRef.current;
-          if (canvas) {
-            if (canvas.width !== width) canvas.width = width;
-            if (canvas.height !== height) canvas.height = height;
-
-            let ctx = ctxRef.current;
-            if (!ctx || ctx.canvas !== canvas) {
-              ctx = canvas.getContext('2d');
-              ctxRef.current = ctx;
-            }
-            if (ctx) {
-              ctx.putImageData(imageData, 0, 0);
-            }
-          }
-
-          // Dispatch time sync event
-          window.dispatchEvent(new CustomEvent('decklink_timeupdate', { detail: playbackTime }));
+          // Instant decoupled ingest: save incoming frame to ref without blocking TCP or JS main thread
+          pendingFrameRef.current = {
+            arrayBuffer,
+            width,
+            height,
+            playbackTime,
+            seq: ++frameSeqRef.current
+          };
         } catch (err) {
-          console.error('[DeckLinkStream] Render error:', err);
+          console.error('[DeckLinkStream] Frame receive error:', err);
         }
       };
 
@@ -120,6 +144,7 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
     connect();
 
     return () => {
+      isLoopActive = false;
       ctxRef.current = null;
       if (wsRef.current) wsRef.current.close();
       if (throttleTimer.current) clearTimeout(throttleTimer.current);

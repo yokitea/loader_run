@@ -2591,6 +2591,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const glContextRef = useRef(null);
   const glProgramRef = useRef(null);
   const glTextureRef = useRef(null);
+  const glTextureWidthRef = useRef(0);
+  const glTextureHeightRef = useRef(0);
   const posBufferRef = useRef(null);
   const texBufferRef = useRef(null);
   const glLutTextureRef = useRef(null);
@@ -2817,6 +2819,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
           }
         }
+      }
+      if (timecodeDisplayRef.current) {
+        timecodeDisplayRef.current.textContent = formatTimecode(newTime, safeClip?.start_tc, clipFps);
       }
       const activeMarkOut = markOutRef.current;
       const activeMarkIn = markInRef.current;
@@ -3145,7 +3150,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      if (glTextureWidthRef.current === w && glTextureHeightRef.current === h) {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        glTextureWidthRef.current = w;
+        glTextureHeightRef.current = h;
+      }
     } catch (err) {
       console.warn('uploadSourceTexture error:', err);
     }
@@ -4067,6 +4078,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([10, 12, 16, 255]));
     glTextureRef.current = texture;
+    glTextureWidthRef.current = 1;
+    glTextureHeightRef.current = 1;
 
     // Texture Unit 1: Native Hardware 3D LUT Texture (3D Trilinear Filtered)
     const lutTexture = gl.createTexture();

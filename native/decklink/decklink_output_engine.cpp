@@ -1579,7 +1579,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::function<void(int)> frameScheduledHandler = [&](int slot) {
         if (slot >= 0 && slot < NUM_BUFFERS && !wsDownscaledBuf[slot].empty()) {
             std::lock_guard<std::mutex> lock(wsMutex);
-            while (wsFrameQueue.size() >= 2) {
+            while (wsFrameQueue.size() >= 6) {
                 wsFrameQueue.pop_front();
             }
             wsFrameQueue.push_back(wsDownscaledBuf[slot]);
@@ -1893,9 +1893,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 for (auto client : wsServer->getClients()) {
                     if (client->getReadyState() != ix::ReadyState::Open) continue;
                     if (playing) {
-                        // During active playback: drop if more than ~1 frame buffered (>2.5 MB)
-                        // This prevents 104 MB/s network buildup and guarantees near-zero latency!
-                        if (client->bufferedAmount() > 2500000) {
+                        // During active playback: drop if more than ~4 frames buffered (>10 MB)
+                        // This prevents network buildup while giving localhost TCP plenty of cushion!
+                        if (client->bufferedAmount() > 10000000) {
                             continue;
                         }
                     } else {
@@ -2595,7 +2595,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             }
 
             RenderFrameParallel(rawReadBuf.data(), frameDataPtrs[writeSlot], activeParams);
-            BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
+            BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec, writeSlot);
 
             {
                 std::lock_guard<std::mutex> lock(queueMutex);
