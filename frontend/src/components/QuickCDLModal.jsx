@@ -623,7 +623,7 @@ const isValidScopeSource = (src) => {
 };
 
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade / Histogram) ───
-function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement, nativeCanvasRef, useNativeEngine }) {
+function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement, nativeCanvasRef, useNativeEngine, updateScopesRef }) {
   const [scopeMode, setScopeMode] = useState('waveform');
   const [scopeZoom, setScopeZoom] = useState(1); // 1 | 2 | 4 (for Vectorscope)
   const [isExpanded, setIsExpanded] = useState(false); // false (140px) | true (260px)
@@ -1001,7 +1001,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
 
     const canvas = scopeCanvasRef.current;
     if (!canvas || isExtMonitorOpenRef.current) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { desynchronized: true }) || canvas.getContext('2d');
     const cW = canvas.width;
     const cH = canvas.height;
 
@@ -1224,13 +1224,19 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     }; // end draw()
 
     drawRef.current = draw;
+    if (updateScopesRef) {
+      updateScopesRef.current = draw;
+    }
+
+    // Explicit repaint kick immediately on mount or dependency update (pause, seek, grading, etc.)
+    draw();
 
     animId = requestAnimationFrame(renderLoop);
     return () => {
       isDisposed = true;
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip, nativeCanvasRef, useNativeEngine]);
+  }, [renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip, nativeCanvasRef, useNativeEngine, updateScopesRef]);
 
   // ─── Canvas height: float uses floatSize, else compact/expanded ───
   const effectiveH = isFloating ? floatSize.h : (isExpanded ? 260 : 140);
@@ -1357,6 +1363,8 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
         borderRadius: '4px',
         border: '1px solid rgba(255,255,255,0.06)',
         display: 'block',
+        willChange: 'transform',
+        transform: 'translateZ(0)',
         transition: isFloating ? 'none' : 'height 0.2s ease'
       }}
     />
@@ -2815,14 +2823,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       if (scrubberInputRef.current) {
         scrubberInputRef.current.value = newTime;
-        const dur = (typeof duration === 'number' && duration > 0) ? duration : (clipDuration || 0);
-        if (dur > 0) {
-          const pct = Math.min(100, Math.max(0, (newTime / dur) * 100));
-          if (Math.abs(pct - lastScrubberPctRef.current) >= 0.5) {
-            lastScrubberPctRef.current = pct;
-            scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
-          }
-        }
       }
       if (timecodeDisplayRef.current) {
         timecodeDisplayRef.current.textContent = formatTimecode(newTime, safeClip?.start_tc, clipFps);
@@ -4581,6 +4581,50 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     renderWebGLRef.current = renderWebGL;
   }, [renderWebGL]);
 
+  const updateScopesRef = useRef(null);
+
+  const updateScopesImmediate = useCallback(() => {
+    const vid = videoRef.current;
+    if (vid && glContextRef.current && glTextureRef.current) {
+      uploadSourceTexture(glContextRef.current, vid, false);
+      if (renderWebGLRef.current) renderWebGLRef.current(true);
+    }
+    if (scrubberInputRef.current && duration > 0 && vid) {
+      const pct = (vid.currentTime / duration) * 100;
+      scrubberInputRef.current.value = vid.currentTime;
+      scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
+    }
+    setScopeTrigger(prev => prev + 1);
+    if (updateScopesRef.current) {
+      try { updateScopesRef.current(); } catch (e) {}
+    }
+  }, [uploadSourceTexture, duration]);
+
+  // Explicit repaint kick when video pauses, stops, seeks, or reaches end
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    const handleStopOrSeek = () => {
+      // Paksa update scopes 1 frame saat video pause / stop / seek
+      requestAnimationFrame(() => {
+        if (typeof updateScopesImmediate === 'function') {
+          updateScopesImmediate();
+        }
+      });
+    };
+
+    video.addEventListener('pause', handleStopOrSeek);
+    video.addEventListener('seeked', handleStopOrSeek);
+    video.addEventListener('ended', handleStopOrSeek);
+
+    return () => {
+      video.removeEventListener('pause', handleStopOrSeek);
+      video.removeEventListener('seeked', handleStopOrSeek);
+      video.removeEventListener('ended', handleStopOrSeek);
+    };
+  }, [hasVideo, videoUrl, updateScopesImmediate]);
+
   useEffect(() => {
     let active = true;
     let animId = null;
@@ -4622,13 +4666,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }
           if (scrubberInputRef.current) {
             scrubberInputRef.current.value = mediaTime;
-            if (markIn === null && markOut === null && duration > 0) {
-              const pct = (mediaTime / duration) * 100;
-              if (Math.abs(pct - lastScrubberPctRef.current) >= 0.25) {
-                lastScrubberPctRef.current = pct;
-                scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
-              }
-            }
           }
 
           // Mark In/Out Playback Boundary Check (Latched to prevent WebKit rapid seek aborts)
@@ -4718,16 +4755,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }
           if (scrubberInputRef.current) {
             scrubberInputRef.current.value = currTime;
-            if (now - lastScrubberUpdate > 33) {
-              lastScrubberUpdate = now;
-              if (markIn === null && markOut === null && duration > 0) {
-                const pct = (currTime / duration) * 100;
-                if (Math.abs(pct - lastScrubberPctRef.current) >= 0.25) {
-                  lastScrubberPctRef.current = pct;
-                  scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
-                }
-              }
-            }
           }
         }
       } else if (isLiveMode && gl && glTextureRef.current) {
@@ -6647,6 +6674,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 display: isNativeActive ? 'none' : 'block',
                 boxShadow: '0 16px 48px rgba(0,0,0,0.95)',
                 borderRadius: '4px',
+                willChange: 'transform',
+                transform: 'translateZ(0)',
                 transition: 'max-width 0.2s ease'
               }}
             />
@@ -6665,6 +6694,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 display: isNativeActive ? 'block' : 'none',
                 boxShadow: '0 16px 48px rgba(0,0,0,0.95)',
                 borderRadius: '4px',
+                willChange: 'transform',
+                transform: 'translateZ(0)',
                 transition: 'max-width 0.2s ease'
               }}
             />
@@ -8211,6 +8242,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             triggerKey={scopeTrigger}
             clip={clip}
             isPlaying={isPlaying || isLiveMode || Boolean(videoRef.current && !videoRef.current.paused)}
+            updateScopesRef={updateScopesRef}
           />
 
           {/* ─── SECTION 3: COLORIST / DIT NOTES (Positioned at bottom) ─── */}
