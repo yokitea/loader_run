@@ -214,14 +214,15 @@ struct VideoDecoder {
         }
 
         if ((stream->codecpar->codec_id == AV_CODEC_ID_H264 && !is_h264_10bit) ||
-            stream->codecpar->codec_id == AV_CODEC_ID_HEVC) {
+            stream->codecpar->codec_id == AV_CODEC_ID_HEVC ||
+            stream->codecpar->codec_id == AV_CODEC_ID_PRORES) {
             int err = av_hwdevice_ctx_create(&hw_device_ctx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nullptr, nullptr, 0);
             if (err >= 0) {
                 codec_ctx->hw_device_ctx = av_buffer_ref(hw_device_ctx);
                 codec_ctx->get_format = get_vt_hw_format;
                 is_hw_accel = true;
                 std::cerr << "[VideoDecoder] Apple VideoToolbox GPU Hardware Acceleration ACTIVE for: " 
-                          << codec->name << (stream->codecpar->codec_id == AV_CODEC_ID_HEVC ? " (HEVC/H.265)" : " (H.264/AVC)") << std::endl;
+                          << codec->name << (stream->codecpar->codec_id == AV_CODEC_ID_HEVC ? " (HEVC/H.265)" : stream->codecpar->codec_id == AV_CODEC_ID_PRORES ? " (ProRes)" : " (H.264/AVC)") << std::endl;
             } else {
                 std::cerr << "[VideoDecoder] Failed to initialize VideoToolbox context, falling back to CPU decoding" << std::endl;
             }

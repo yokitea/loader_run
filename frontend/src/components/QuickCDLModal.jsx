@@ -4567,6 +4567,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
   const initialVideoFramePaintedRef = useRef(false);
+  const lastRenderedVideoTimeRef = useRef(-1);
+  const lastRenderedFrameNumRef = useRef(-1);
   const renderWebGLRef = useRef(renderWebGL);
   useEffect(() => {
     renderWebGLRef.current = renderWebGL;
@@ -4575,9 +4577,43 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   useEffect(() => {
     let active = true;
     let animId = null;
+    let rvfcId = null;
     let lastTimecodeUpdate = 0;
     let lastScrubberUpdate = 0;
-    let lastPllSyncUpdate = 0;
+
+    // ─── Direct Hardware-Paced Frame Presentation (1:1 with Video Decoder) ───
+    const onVideoFrame = (now, metadata) => {
+      if (!active) return;
+      const vid = videoRef.current;
+      let gl = glContextRef.current;
+      if (!gl) {
+        initWebGL();
+        gl = glContextRef.current;
+      }
+
+      if (vid && gl && glTextureRef.current) {
+        const hasMetadataFrames = metadata && typeof metadata.presentedFrames === 'number';
+        const isNewFrame = hasMetadataFrames
+          ? (metadata.presentedFrames !== lastRenderedFrameNumRef.current)
+          : (Math.abs(vid.currentTime - lastRenderedVideoTimeRef.current) > 0.002);
+
+        if (isNewFrame || !initialVideoFramePaintedRef.current) {
+          if (hasMetadataFrames) {
+            lastRenderedFrameNumRef.current = metadata.presentedFrames;
+            lastRenderedVideoTimeRef.current = metadata.mediaTime;
+          } else {
+            lastRenderedVideoTimeRef.current = vid.currentTime;
+          }
+          initialVideoFramePaintedRef.current = true;
+          uploadSourceTexture(gl, vid, true);
+          if (renderWebGLRef.current) renderWebGLRef.current(true);
+        }
+      }
+
+      if (vid && !vid.paused && !vid.ended && 'requestVideoFrameCallback' in vid) {
+        rvfcId = vid.requestVideoFrameCallback(onVideoFrame);
+      }
+    };
 
     const renderLoop = () => {
       if (!active) return;
@@ -4590,11 +4626,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
 
       if (vid && !vid.paused && !vid.ended && gl && glTextureRef.current) {
-        uploadSourceTexture(gl, vid, true);
-        if (renderWebGLRef.current) renderWebGLRef.current(true);
-
         const currTime = vid.currentTime;
         const now = performance.now();
+
+        // Fallback: If requestVideoFrameCallback is not running, only upload when video advances!
+        if (!rvfcId && (Math.abs(currTime - lastRenderedVideoTimeRef.current) > 0.002 || !initialVideoFramePaintedRef.current)) {
+          lastRenderedVideoTimeRef.current = currTime;
+          initialVideoFramePaintedRef.current = true;
+          uploadSourceTexture(gl, vid, true);
+          if (renderWebGLRef.current) renderWebGLRef.current(true);
+        }
 
         // Throttle DOM scrubber and timecode text to ~25fps (40ms) so zero style thrashing occurs
         if (now - lastTimecodeUpdate > 40) {
@@ -4608,7 +4649,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               lastScrubberUpdate = now;
               if (markIn === null && markOut === null && duration > 0) {
                 const pct = (currTime / duration) * 100;
-                scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
+                if (Math.abs(pct - lastScrubberPctRef.current) >= 0.25) {
+                  lastScrubberPctRef.current = pct;
+                  scrubberInputRef.current.style.background = `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #2b3342 ${pct}%, #2b3342 100%)`;
+                }
               }
             }
           }
@@ -4688,24 +4732,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         } catch (err) {}
       }
 
-      if (vid && 'requestVideoFrameCallback' in vid && !vid.paused) {
-        animId = vid.requestVideoFrameCallback(renderLoop);
-      } else {
-        animId = requestAnimationFrame(renderLoop);
-      }
+      animId = requestAnimationFrame(renderLoop);
     };
 
     const vid = videoRef.current;
     if (vid && 'requestVideoFrameCallback' in vid && !vid.paused) {
-      animId = vid.requestVideoFrameCallback(renderLoop);
-    } else {
-      animId = requestAnimationFrame(renderLoop);
+      rvfcId = vid.requestVideoFrameCallback(onVideoFrame);
     }
+    animId = requestAnimationFrame(renderLoop);
 
     return () => {
       active = false;
-      if (vid && 'cancelVideoFrameCallback' in vid && animId) {
-        try { vid.cancelVideoFrameCallback(animId); } catch (e) {}
+      if (vid && 'cancelVideoFrameCallback' in vid && rvfcId) {
+        try { vid.cancelVideoFrameCallback(rvfcId); } catch (e) {}
       }
       if (animId) cancelAnimationFrame(animId);
     };
@@ -5931,11 +5970,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             position: 'absolute',
             top: 0,
             left: 0,
-            width: '1px',
-            height: '1px',
-            opacity: 0.001,
+            width: '100%',
+            height: '100%',
+            objectFit: 'contain',
             pointerEvents: 'none',
-            zIndex: -1
+            zIndex: -1,
+            opacity: 0.001
           }}
         />
       )}
