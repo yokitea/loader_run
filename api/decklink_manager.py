@@ -927,6 +927,19 @@ async def get_decklink_devices():
     try:
         res = subprocess.run([bin_path, "--list"], capture_output=True, text=True, timeout=5)
         if res.returncode != 0:
+            # Self-healing: If execution failed (e.g. dyld library mismatch after system FFmpeg upgrade), attempt recompilation
+            base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            native_dir = os.path.join(base_dir, "native", "decklink")
+            if sys.platform != "win32" and os.path.exists(os.path.join(native_dir, "Makefile")):
+                try:
+                    logger.warning(f"[DeckLink] Engine execution failed ({res.stderr.strip()}). Auto-recompiling with local system libraries...")
+                    subprocess.run(["make", "-C", native_dir, "clean"], capture_output=True)
+                    subprocess.run(["make", "-C", native_dir], capture_output=True, check=True)
+                    res = subprocess.run([bin_path, "--list"], capture_output=True, text=True, timeout=5)
+                except Exception as compile_err:
+                    logger.error(f"[DeckLink] Auto-recompilation attempt failed: {compile_err}")
+
+        if res.returncode != 0:
             return {"ok": False, "error": res.stderr.strip() or "Failed to list devices", "devices": []}
 
         devices = json.loads(res.stdout)
