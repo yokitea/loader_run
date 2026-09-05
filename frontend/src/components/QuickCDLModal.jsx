@@ -2831,17 +2831,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
       const activeMarkOut = markOutRef.current;
       const activeMarkIn = markInRef.current;
-      if (activeMarkOut !== null && newTime >= activeMarkOut) {
-        if (isLoopingRef.current) {
-          const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-          const frameIndex = targetIn * (clipFps || 24);
-          nativeStreamRef.current?.sendScrub(frameIndex, true);
-          nativeStreamRef.current?.sendPlay(true);
-        } else {
-          nativeStreamRef.current?.sendPause(activeMarkOut);
-          setIsPlaying(false);
-          setCurrentTime(activeMarkOut);
-        }
+      if (isLoopingRef.current && activeMarkOut !== null && newTime >= activeMarkOut) {
+        const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
+        const frameIndex = targetIn * (clipFps || 24);
+        nativeStreamRef.current?.sendScrub(frameIndex, true);
+        nativeStreamRef.current?.sendPlay(true);
       }
     };
 
@@ -4676,29 +4670,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           // Mark In/Out Playback Boundary Check (Latched to prevent WebKit rapid seek aborts)
           const activeMarkOut = markOutRef.current;
           const activeMarkIn = markInRef.current;
-          if (activeMarkOut !== null && mediaTime >= activeMarkOut) {
-            if (isLoopingRef.current) {
-              if (!isLoopResettingRef.current) {
-                isLoopResettingRef.current = true;
-                const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
-                vid.currentTime = targetIn;
-                if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                  fetch(`${API}/api/decklink/play`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ time: targetIn, video_path: videoPath, loop: true })
-                  }).catch(() => {});
-                }
-              }
-            } else {
-              vid.pause();
-              setIsPlaying(false);
-              setCurrentTime(activeMarkOut);
+          if (isLoopingRef.current && activeMarkOut !== null && mediaTime >= activeMarkOut) {
+            if (!isLoopResettingRef.current) {
+              isLoopResettingRef.current = true;
+              const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
+              vid.currentTime = targetIn;
               if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                fetch(`${API}/api/decklink/pause`, {
+                fetch(`${API}/api/decklink/play`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ time: activeMarkOut })
+                  body: JSON.stringify({ time: targetIn, video_path: videoPath, loop: true })
                 }).catch(() => {});
               }
             }
@@ -5188,37 +5169,82 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [destDir, clipId, clip, clipFps]);
 
-  const handleSetMarkIn = useCallback(() => {
-    const time = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current ? videoRef.current.currentTime : currentTime);
-    const snappedTime = Math.round(time * clipFps) / clipFps;
-    const safeIn = Math.max(0, Math.min(duration || 100, snappedTime));
-    let newOut = markOut;
-    if (newOut !== null && safeIn >= newOut) {
-      newOut = null;
+  const getPlaybackTime = useCallback(() => {
+    if (isNativeActiveRef.current) {
+      if (typeof nativeCurrentTimeRef.current === 'number' && !isNaN(nativeCurrentTimeRef.current)) {
+        return nativeCurrentTimeRef.current;
+      }
     }
+    if (pendingSeekTargetRef.current !== null && pendingSeekTargetRef.current !== undefined) {
+      return pendingSeekTargetRef.current;
+    }
+    const vid = videoRef.current;
+    if (vid) {
+      if (!vid.paused && typeof currentMediaTimeRef.current === 'number' && currentMediaTimeRef.current > 0) {
+        return currentMediaTimeRef.current;
+      }
+      if (typeof vid.currentTime === 'number' && !isNaN(vid.currentTime)) {
+        return vid.currentTime;
+      }
+    }
+    if (scrubberInputRef.current && scrubberInputRef.current.value !== undefined) {
+      const val = parseFloat(scrubberInputRef.current.value);
+      if (!isNaN(val)) return val;
+    }
+    return currentTime || 0;
+  }, [currentTime]);
+
+  const handleSetMarkIn = useCallback(() => {
+    const time = getPlaybackTime();
+    const snappedTime = Math.round(time * clipFps) / clipFps;
+    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
+    const safeIn = Math.max(0, Math.min(maxDur, snappedTime));
+    
+    // Always use latest markOutRef to prevent stale closure overwrite
+    const currentOut = markOutRef.current;
+    let newOut = currentOut;
+    if (newOut !== null && safeIn > newOut) {
+      newOut = null; // Only clear if strictly greater
+    }
+    
+    markInRef.current = safeIn;
     setMarkIn(safeIn);
-    if (newOut !== markOut) setMarkOut(newOut);
+    if (newOut !== currentOut) {
+      markOutRef.current = newOut;
+      setMarkOut(newOut);
+    }
     persistMarks(safeIn, newOut);
     setPlaybackToast(`[ IN Point: ${formatTimecode(safeIn, clip?.start_tc, clipFps)}`);
     setTimeout(() => setPlaybackToast(null), 2500);
-  }, [currentTime, duration, markOut, persistMarks, clip?.start_tc, clipFps]);
+  }, [getPlaybackTime, clipFps, duration, clipDuration, clip?.start_tc, persistMarks]);
 
   const handleSetMarkOut = useCallback(() => {
-    const time = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current ? videoRef.current.currentTime : currentTime);
+    const time = getPlaybackTime();
     const snappedTime = Math.round(time * clipFps) / clipFps;
-    const safeOut = Math.max(0, Math.min(duration || 100, snappedTime));
-    let newIn = markIn;
-    if (newIn !== null && safeOut <= newIn) {
-      newIn = null;
+    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
+    const safeOut = Math.max(0, Math.min(maxDur, snappedTime));
+    
+    // Always use latest markInRef to prevent stale closure overwrite
+    const currentIn = markInRef.current;
+    let newIn = currentIn;
+    if (newIn !== null && safeOut < newIn) {
+      newIn = null; // Only clear if strictly less
     }
+    
+    markOutRef.current = safeOut;
     setMarkOut(safeOut);
-    if (newIn !== markIn) setMarkIn(newIn);
+    if (newIn !== currentIn) {
+      markInRef.current = newIn;
+      setMarkIn(newIn);
+    }
     persistMarks(newIn, safeOut);
     setPlaybackToast(`OUT ] Point: ${formatTimecode(safeOut, clip?.start_tc, clipFps)}`);
     setTimeout(() => setPlaybackToast(null), 2500);
-  }, [currentTime, duration, markIn, persistMarks, clip?.start_tc, clipFps]);
+  }, [getPlaybackTime, clipFps, duration, clipDuration, clip?.start_tc, persistMarks]);
 
   const handleClearMarks = useCallback(() => {
+    markInRef.current = null;
+    markOutRef.current = null;
     setMarkIn(null);
     setMarkOut(null);
     persistMarks(null, null);
@@ -5355,8 +5381,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const handleSetThumbnailPoster = useCallback(async () => {
     if (isSettingThumb) return;
     setIsSettingThumb(true);
-    const video = videoRef.current;
-    const time = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (video ? video.currentTime : currentTime);
+    const time = getPlaybackTime();
     const snappedTime = Math.round(time * clipFps) / clipFps;
     const timeTc = formatTimecode(snappedTime, clip?.start_tc, clipFps);
     
@@ -5432,8 +5457,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // ─── Keyboard Navigation ───
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if ((e.target.tagName === 'INPUT' && e.target.type !== 'range') || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') {
+      if ((e.target.tagName === 'INPUT' && e.target.type !== 'range') || e.target.tagName === 'TEXTAREA') {
         return;
+      }
+      if (e.target.tagName === 'SELECT') {
+        if ([' ', 'Space', 'i', 'I', 'o', 'O', 'p', 'P', 'q', 'Q', 'w', 'W', 'Home', 'End', 'ArrowLeft', 'ArrowRight', 'Escape'].includes(e.key) || e.code === 'Space') {
+          try { e.target.blur(); } catch (_) {}
+        } else {
+          return;
+        }
       }
       if (e.key === 'Escape') {
         handleClose();
@@ -5494,14 +5526,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         handleClearMarks();
       } else if (e.altKey && (e.key === 'i' || e.key === 'I')) {
         e.preventDefault();
+        markInRef.current = null;
         setMarkIn(null);
-        persistMarks(null, markOut);
+        persistMarks(null, markOutRef.current);
         setPlaybackToast('⌧ Cleared [ IN Point');
         setTimeout(() => setPlaybackToast(null), 2000);
       } else if (e.altKey && (e.key === 'o' || e.key === 'O')) {
         e.preventDefault();
+        markOutRef.current = null;
         setMarkOut(null);
-        persistMarks(markIn, null);
+        persistMarks(markInRef.current, null);
         setPlaybackToast('⌧ Cleared OUT ] Point');
         setTimeout(() => setPlaybackToast(null), 2000);
       } else if (e.shiftKey && (e.key === 'i' || e.key === 'I')) {
@@ -7127,7 +7161,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     ◀
                   </button>
                   <button
-                    onClick={togglePlayPause}
+                    onClick={(e) => { e.currentTarget?.blur(); togglePlayPause(); }}
                     style={{
                       background: isPlaying ? '#3b82f6' : 'var(--accent)',
                       border: 'none',
@@ -7144,21 +7178,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     {isPlaying ? '⏸ PAUSE' : '▶ PLAY'}
                   </button>
                   <button
-                    onClick={() => stepFrame(1)}
+                    onClick={(e) => { e.currentTarget?.blur(); stepFrame(1); }}
                     style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
                     title="Step 1 Frame Forward [Right Arrow]"
                   >
                     ▶
                   </button>
                   <button
-                    onClick={handleLastFrame}
+                    onClick={(e) => { e.currentTarget?.blur(); handleLastFrame(); }}
                     style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
                     title="Last Frame [End / ⌘→ / ↓]"
                   >
                     ⏭
                   </button>
                   <button
-                    onClick={() => setIsLooping(prev => !prev)}
+                    onClick={(e) => { e.currentTarget?.blur(); setIsLooping(prev => !prev); }}
                     style={{
                       background: isLooping ? 'rgba(52, 211, 153, 0.2)' : '#181d26',
                       border: isLooping ? '1px solid #34d399' : '1px solid #334155',
@@ -7178,7 +7212,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
                   {/* ─── Mark In Button ─── */}
                   <button
-                    onClick={handleSetMarkIn}
+                    onClick={(e) => { e.currentTarget?.blur(); handleSetMarkIn(); }}
                     style={{
                       background: markIn !== null ? 'rgba(56, 189, 248, 0.25)' : '#181d26',
                       border: markIn !== null ? '1px solid #38bdf8' : '1px solid #334155',
@@ -7197,7 +7231,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
                   {/* ─── Mark Out Button ─── */}
                   <button
-                    onClick={handleSetMarkOut}
+                    onClick={(e) => { e.currentTarget?.blur(); handleSetMarkOut(); }}
                     style={{
                       background: markOut !== null ? 'rgba(56, 189, 248, 0.25)' : '#181d26',
                       border: markOut !== null ? '1px solid #38bdf8' : '1px solid #334155',
@@ -7217,7 +7251,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   {/* ─── Clear In/Out Button ─── */}
                   {(markIn !== null || markOut !== null) && (
                     <button
-                      onClick={handleClearMarks}
+                      onClick={(e) => { e.currentTarget?.blur(); handleClearMarks(); }}
                       style={{
                         background: '#181d26',
                         border: '1px solid #475569',
@@ -7238,7 +7272,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
                   {/* ─── Set Poster / Thumbnail Button ─── */}
                   <button
-                    onClick={handleSetThumbnailPoster}
+                    onClick={(e) => { e.currentTarget?.blur(); handleSetThumbnailPoster(); }}
                     disabled={isSettingThumb}
                     style={{
                       background: isSettingThumb ? 'rgba(234, 179, 8, 0.3)' : '#181d26',

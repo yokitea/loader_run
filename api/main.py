@@ -534,8 +534,17 @@ async def clip_update_marks(body: UpdateMarksRequest):
     clips = meta.get("clips", [])
     
     target_clip = None
+    bid = str(body.clip_id).strip()
     for c in clips:
-        if (c.get("id") and c["id"] == body.clip_id) or c.get("name") == body.clip_id or c.get("ingested_path") == body.clip_id:
+        cid = str(c.get("id") or "").strip()
+        cname = str(c.get("name") or "").strip()
+        cing = str(c.get("ingested_path") or "").strip()
+        corig = str(c.get("original_path") or "").strip()
+        if (cid and cid == bid) or (cname and cname == bid) or (cing and cing == bid) or (corig and corig == bid):
+            target_clip = c
+            break
+        # Match without extension or by filename
+        if (cname and os.path.splitext(cname)[0] == bid) or (os.path.basename(cing) == bid) or (os.path.basename(corig) == bid):
             target_clip = c
             break
             
