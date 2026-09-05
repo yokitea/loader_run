@@ -4,6 +4,7 @@
 #include <iostream>
 #include <vector>
 #include <cmath>
+#include <mutex>
 
 static const char* kMetalShaderSource = R"(
 #include <metal_stdlib>
@@ -240,6 +241,7 @@ struct MetalColorGrader::Impl {
     int curLutSize = 0;
     std::string deviceName = "";
     bool initialized = false;
+    std::mutex mtlMutex;
 
     struct ShaderUniforms {
         int view_mode;
@@ -387,14 +389,18 @@ void MetalColorGrader::updateLut(const float* lutData, int lutSize) {
                   bytesPerRow:size * 4 * sizeof(float)
                 bytesPerImage:size * size * 4 * sizeof(float)];
 
-        pImpl->lutTexture = newLut;
-        pImpl->curLutSize = size;
+        {
+            std::lock_guard<std::mutex> lock(pImpl->mtlMutex);
+            pImpl->lutTexture = newLut;
+            pImpl->curLutSize = size;
+        }
     }
 }
 
 bool MetalColorGrader::render(const uint8_t* srcBgra, uint8_t* dstBgra, int width, int height, bool noFlip, const MetalColorParams& params) {
     if (!pImpl || !pImpl->initialized || !srcBgra || !dstBgra) return false;
 
+    std::lock_guard<std::mutex> lock(pImpl->mtlMutex);
     @autoreleasepool {
         // Reallocate textures if dimensions change
         if (width != pImpl->curWidth || height != pImpl->curHeight) {
@@ -474,6 +480,13 @@ bool MetalColorGrader::render(const uint8_t* srcBgra, uint8_t* dstBgra, int widt
 
         [cb commit];
         [cb waitUntilCompleted];
+
+        if (cb.status == MTLCommandBufferStatusError) {
+            std::cerr << "[MetalColorGrader] Command buffer execution failed: "
+                      << (cb.error ? [[cb.error localizedDescription] UTF8String] : "Unknown error")
+                      << std::endl;
+            return false;
+        }
 
         // Copy directly into Blackmagic DeckLink hardware frame buffer
         memcpy(dstBgra, [pImpl->readbackBuffer contents], width * height * 4);

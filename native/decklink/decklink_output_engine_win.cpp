@@ -421,32 +421,44 @@ struct LUTCube {
 
             if (s.empty() || s[0] == '#') continue;
 
-            std::string upper_s = s;
-            std::transform(upper_s.begin(), upper_s.end(), upper_s.begin(), [](unsigned char c){ return (char)std::toupper(c); });
+            // Header keyword lines (starts with an alpha letter)
+            char c0 = s[0];
+            if ((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z')) {
+                std::string upper_s = s;
+                std::transform(upper_s.begin(), upper_s.end(), upper_s.begin(), [](unsigned char c){ return (char)std::toupper(c); });
 
-            if (upper_s.find("LUT_3D_SIZE") == 0 || upper_s.find("3DLUTSIZE") == 0 || upper_s.find("3D_LUT_SIZE") == 0 || upper_s.find("LUT3DSIZE") == 0) {
-                size_t space_pos = s.find_first_of(" \t");
-                if (space_pos != std::string::npos) {
-                    std::istringstream iss(s.substr(space_pos));
-                    iss >> parsed_size;
-                    if (parsed_size > 0 && parsed_size <= 129) {
-                        parsed_table.reserve(parsed_size * parsed_size * parsed_size * 3);
+                if (upper_s.find("LUT_3D_SIZE") == 0 || upper_s.find("3DLUTSIZE") == 0 || upper_s.find("3D_LUT_SIZE") == 0 || upper_s.find("LUT3DSIZE") == 0) {
+                    size_t space_pos = s.find_first_of(" \t");
+                    if (space_pos != std::string::npos) {
+                        int sz = std::atoi(s.c_str() + space_pos);
+                        if (sz > 0 && sz <= 129) {
+                            parsed_size = sz;
+                            parsed_table.reserve(parsed_size * parsed_size * parsed_size * 3);
+                        }
                     }
+                    continue;
                 }
-                continue;
+
+                if (upper_s.find("TITLE") == 0 || upper_s.find("DOMAIN_") == 0 || upper_s.find("LUT_1D_SIZE") == 0 || upper_s.find("1DLUTSIZE") == 0) {
+                    continue;
+                }
             }
 
-            if (upper_s.find("TITLE") == 0 || upper_s.find("DOMAIN_") == 0 || upper_s.find("LUT_1D_SIZE") == 0 || upper_s.find("1DLUTSIZE") == 0) {
-                continue;
-            }
+            // High-speed float extraction using strtof (avoids slow std::istringstream heap allocations)
+            const char* ptr = s.c_str();
+            char* end = nullptr;
+            float r = strtof(ptr, &end);
+            if (end == ptr) continue;
+            ptr = end;
+            float g = strtof(ptr, &end);
+            if (end == ptr) continue;
+            ptr = end;
+            float b = strtof(ptr, &end);
+            if (end == ptr) continue;
 
-            float r = 0.0f, g = 0.0f, b = 0.0f;
-            std::istringstream iss(s);
-            if (iss >> r >> g >> b) {
-                parsed_table.push_back(r);
-                parsed_table.push_back(g);
-                parsed_table.push_back(b);
-            }
+            parsed_table.push_back(r);
+            parsed_table.push_back(g);
+            parsed_table.push_back(b);
         }
 
         if (parsed_size > 0 && (int)parsed_table.size() == parsed_size * parsed_size * parsed_size * 3) {
@@ -1824,12 +1836,23 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 }
 
                 if (hasLutField) {
-                    std::lock_guard<std::mutex> lk(lutMutex);
-                    if (currentLUT.loaded_path != newLutPath) {
-                        if (newLutPath.empty()) {
+                    bool needLoad = false;
+                    {
+                        std::lock_guard<std::mutex> lk(lutMutex);
+                        needLoad = (!newLutPath.empty() && currentLUT.loaded_path != newLutPath);
+                    }
+                    if (needLoad) {
+                        LUTCube tempLut;
+                        if (tempLut.load(newLutPath)) {
+                            std::lock_guard<std::mutex> rlk(renderMutex);
+                            std::lock_guard<std::mutex> lk(lutMutex);
+                            currentLUT = std::move(tempLut);
+                        }
+                    } else if (newLutPath.empty() && newParams.view_mode == "lut1") {
+                        std::lock_guard<std::mutex> rlk(renderMutex);
+                        std::lock_guard<std::mutex> lk(lutMutex);
+                        if (!currentLUT.loaded_path.empty()) {
                             currentLUT.clear();
-                        } else {
-                            currentLUT.load(newLutPath);
                         }
                     }
                 }
