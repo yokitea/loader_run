@@ -6,17 +6,51 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
   const reconnectTimerRef = useRef(null);
   const ctxRef = useRef(null);
 
-  // Leaky bucket throttle control for scrub/commands
-  const lastSentTime = useRef(0);
-  const pendingCommand = useRef(null);
-  const throttleInterval = 16; // ~60fps
-  const throttleTimer = useRef(null);
+  // Single In-Flight Seek & Coalescing Control (NLE Leaky Bucket)
+  const isSeekInFlightRef = useRef(false);
+  const pendingScrubFrameRef = useRef(null);
+  const seekWatchdogTimerRef = useRef(null);
 
   const frameSeqRef = useRef(0);
   const pendingFrameRef = useRef(null);
   const animFrameIdRef = useRef(null);
   const lastRenderedSeqRef = useRef(-1);
   const cachedImageDataRef = useRef(null);
+
+  const flushScrub = useCallback(() => {
+    if (pendingScrubFrameRef.current === null) return;
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+
+    const targetFrame = pendingScrubFrameRef.current;
+    pendingScrubFrameRef.current = null;
+    isSeekInFlightRef.current = true;
+
+    // Safety watchdog: auto-release in-flight lock after 160ms if packet or ack is dropped
+    if (seekWatchdogTimerRef.current) clearTimeout(seekWatchdogTimerRef.current);
+    seekWatchdogTimerRef.current = setTimeout(() => {
+      isSeekInFlightRef.current = false;
+      if (pendingScrubFrameRef.current !== null) {
+        flushScrub();
+      }
+    }, 160);
+
+    try {
+      wsRef.current.send(JSON.stringify({ cmd: 'scrub', frame: Math.round(targetFrame) }));
+    } catch (_) {
+      isSeekInFlightRef.current = false;
+    }
+  }, []);
+
+  const sendScrub = useCallback((frameIndex, immediate = false) => {
+    pendingScrubFrameRef.current = frameIndex;
+
+    // If a seek is already in flight and this is not immediate, wait for seek_ack!
+    if (isSeekInFlightRef.current && !immediate) {
+      return;
+    }
+
+    flushScrub();
+  }, [flushScrub]);
 
   useEffect(() => {
     if (!isEnabled || !canvasRef.current) {
@@ -94,8 +128,18 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
             const data = JSON.parse(event.data);
             if (data.event === 'ended' || data.event === 'paused') {
               window.dispatchEvent(new CustomEvent('decklink_playback_ended'));
-            } else if (data.event === 'seek_ack') {
+            } else if (data.event === 'seek_ack' || data.type === 'seek_ack') {
+              if (seekWatchdogTimerRef.current) {
+                clearTimeout(seekWatchdogTimerRef.current);
+                seekWatchdogTimerRef.current = null;
+              }
+              isSeekInFlightRef.current = false;
               window.dispatchEvent(new CustomEvent('decklink_seek_ack', { detail: data.time }));
+
+              // If user dragged further while previous frame was decoding, send latest position immediately!
+              if (pendingScrubFrameRef.current !== null) {
+                flushScrub();
+              }
             }
           } catch (_) {}
           return;
@@ -153,61 +197,21 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
       isLoopActive = false;
       ctxRef.current = null;
       if (wsRef.current) wsRef.current.close();
-      if (throttleTimer.current) clearTimeout(throttleTimer.current);
+      if (seekWatchdogTimerRef.current) clearTimeout(seekWatchdogTimerRef.current);
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (animFrameIdRef.current) {
         cancelAnimationFrame(animFrameIdRef.current);
         animFrameIdRef.current = null;
       }
     };
-  }, [isEnabled, wsUrl, canvasRef]);
+  }, [isEnabled, wsUrl, canvasRef, flushScrub]);
 
   const sendCommand = useCallback((cmdObj) => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-
-    // Transport commands like play, pause, request_frame, immediate commands, or frame 0 seek must NOT be throttled or delayed!
-    if (cmdObj.cmd === 'play' || cmdObj.cmd === 'pause' || cmdObj.cmd === 'request_frame' || cmdObj.immediate || (cmdObj.cmd === 'scrub' && cmdObj.frame === 0)) {
-      try {
-        wsRef.current.send(JSON.stringify(cmdObj));
-        lastSentTime.current = performance.now();
-        if (throttleTimer.current) {
-          clearTimeout(throttleTimer.current);
-          throttleTimer.current = null;
-        }
-        pendingCommand.current = null;
-      } catch (err) {}
-      return;
-    }
-
-    const now = performance.now();
-    const timeSinceLastSend = now - lastSentTime.current;
-
-    if (timeSinceLastSend >= throttleInterval) {
+    try {
       wsRef.current.send(JSON.stringify(cmdObj));
-      lastSentTime.current = now;
-      if (throttleTimer.current) {
-        clearTimeout(throttleTimer.current);
-        throttleTimer.current = null;
-      }
-      pendingCommand.current = null;
-    } else {
-      pendingCommand.current = cmdObj;
-      if (!throttleTimer.current) {
-        throttleTimer.current = setTimeout(() => {
-          if (pendingCommand.current && wsRef.current?.readyState === WebSocket.OPEN) {
-            wsRef.current.send(JSON.stringify(pendingCommand.current));
-            lastSentTime.current = performance.now();
-            pendingCommand.current = null;
-          }
-          throttleTimer.current = null;
-        }, throttleInterval - timeSinceLastSend);
-      }
-    }
+    } catch (_) {}
   }, []);
-
-  const sendScrub = useCallback((frameIndex, immediate = false) => {
-    sendCommand({ cmd: 'scrub', frame: Math.round(frameIndex), immediate: !!immediate });
-  }, [sendCommand]);
 
   const sendPlay = useCallback((loop = true) => {
     isPlayingRef.current = true;
@@ -225,3 +229,4 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
 
   return { sendScrub, sendPlay, sendPause, sendCommand, isConnected: !!wsRef.current };
 }
+
