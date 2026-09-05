@@ -41,6 +41,8 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <filesystem>
 #include <CoreFoundation/CoreFoundation.h>
 
 #include <ixwebsocket/IXWebSocketServer.h>
@@ -199,6 +201,14 @@ struct VideoDecoder {
             return false;
         }
 
+        // Multi-threaded decoding: Enable all available CPU cores for maximum decoding throughput
+        codec_ctx->thread_count = 0; // auto detect all CPU cores
+        if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
+            codec_ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+        } else if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
+            codec_ctx->thread_type = FF_THREAD_SLICE;
+        }
+
         // Hardware acceleration: Enable Apple VideoToolbox specifically for H.264 (8-bit) and HEVC (8/10-bit)
         is_hw_accel = false;
 #ifdef __APPLE__
@@ -214,30 +224,19 @@ struct VideoDecoder {
         }
 
         if ((stream->codecpar->codec_id == AV_CODEC_ID_H264 && !is_h264_10bit) ||
-            stream->codecpar->codec_id == AV_CODEC_ID_HEVC ||
-            stream->codecpar->codec_id == AV_CODEC_ID_PRORES) {
+            stream->codecpar->codec_id == AV_CODEC_ID_HEVC) {
             int err = av_hwdevice_ctx_create(&hw_device_ctx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nullptr, nullptr, 0);
             if (err >= 0) {
                 codec_ctx->hw_device_ctx = av_buffer_ref(hw_device_ctx);
                 codec_ctx->get_format = get_vt_hw_format;
                 is_hw_accel = true;
                 std::cerr << "[VideoDecoder] Apple VideoToolbox GPU Hardware Acceleration ACTIVE for: " 
-                          << codec->name << (stream->codecpar->codec_id == AV_CODEC_ID_HEVC ? " (HEVC/H.265)" : stream->codecpar->codec_id == AV_CODEC_ID_PRORES ? " (ProRes)" : " (H.264/AVC)") << std::endl;
+                          << codec->name << (stream->codecpar->codec_id == AV_CODEC_ID_HEVC ? " (HEVC/H.265)" : " (H.264/AVC)") << std::endl;
             } else {
                 std::cerr << "[VideoDecoder] Failed to initialize VideoToolbox context, falling back to CPU decoding" << std::endl;
             }
         }
 #endif
-
-        if (!is_hw_accel) {
-            // Enable multithreaded slice/frame decoding for 60fps throughput
-            codec_ctx->thread_count = 0; // auto detect all CPU cores
-            if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
-                codec_ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
-            } else if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
-                codec_ctx->thread_type = FF_THREAD_SLICE;
-            }
-        }
 
         if (avcodec_open2(codec_ctx, codec, nullptr) < 0) {
             std::cerr << "[VideoDecoder] Failed to open codec: " << codec->name << std::endl;
@@ -2122,7 +2121,15 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 std::string newVPath = extract_string("video_path");
                 if (!newVPath.empty()) {
                     std::lock_guard<std::mutex> lk(decoderMutex);
-                    if (videoDecoder.opened_path != newVPath) {
+                    bool isSame = (videoDecoder.opened_path == newVPath);
+                    if (!isSame && !videoDecoder.opened_path.empty()) {
+                        try {
+                            if (std::filesystem::exists(videoDecoder.opened_path) && std::filesystem::exists(newVPath)) {
+                                isSame = std::filesystem::equivalent(videoDecoder.opened_path, newVPath);
+                            }
+                        } catch (...) {}
+                    }
+                    if (!isSame) {
                         if (videoDecoder.open(newVPath, width, height)) {
                             hasDecoderVideo.store(true, std::memory_order_release);
                             activeVideoPath = newVPath;
@@ -2548,6 +2555,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     while (g_running) {
         int clientFd = -1;
         if (serverSock >= 0) {
+            struct pollfd pfd;
+            pfd.fd = serverSock;
+            pfd.events = POLLIN;
+            int pr = poll(&pfd, 1, 100);
+            if (pr <= 0) {
+                if (!g_running) break;
+                continue;
+            }
             clientFd = accept(serverSock, nullptr, nullptr);
             if (clientFd < 0) {
                 if (!g_running) break;
@@ -2565,6 +2580,16 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             size_t bytesRead = 0;
             bool streamEnded = false;
             while (bytesRead < frameSize && g_running) {
+                if (clientFd != STDIN_FILENO) {
+                    struct pollfd pfdClient;
+                    pfdClient.fd = clientFd;
+                    pfdClient.events = POLLIN;
+                    int prc = poll(&pfdClient, 1, 100);
+                    if (prc <= 0) {
+                        if (!g_running) { streamEnded = true; break; }
+                        continue;
+                    }
+                }
                 ssize_t r = read(clientFd, rawReadBuf.data() + bytesRead, frameSize - bytesRead);
                 if (r < 0) {
                     if (errno == EINTR) continue;

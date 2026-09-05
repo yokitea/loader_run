@@ -2685,6 +2685,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [filePickerOpen, setFilePickerOpen] = useState(false);
   const customLutPathRef = useRef(customLutPath);
   useEffect(() => { customLutPathRef.current = customLutPath; }, [customLutPath]);
+  const availableLutsRef = useRef(availableLuts);
+  useEffect(() => { availableLutsRef.current = availableLuts; }, [availableLuts]);
   const logFormatRef = useRef(logFormat);
   useEffect(() => { logFormatRef.current = logFormat; }, [logFormat]);
   const savedLookLoadedRef = useRef(false);
@@ -3877,11 +3879,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     };
   }, []);
 
+  // ─── Modal Lifecycle: Cleanly release SDI port & background streams ONLY when modal unmounts ───
+  useEffect(() => {
+    return () => {
+      fetch(`${API}/api/decklink/stop`, { method: 'POST' }).catch(() => {});
+    };
+  }, []);
+
   useEffect(() => {
     userExplicitlyUnloadedLutRef.current = false;
     // 1. First priority: restore saved CDL / Look from clip if available in metadata
     let hasCustomLut = false;
-    const savedLook = clip.cdl || {};
+    const savedLook = clip?.cdl || {};
     if (savedLook.slope) setSlope(savedLook.slope);
     if (savedLook.offset) setOffset(savedLook.offset);
     if (savedLook.power) setPower(savedLook.power);
@@ -3906,9 +3915,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     // 2. Camera log format auto-detection
-    const fileName = (clip.ingested_path || clip.original_path || clip.name || '').toLowerCase();
+    const fileName = (clip?.ingested_path || clip?.original_path || clip?.name || '').toLowerCase();
     const ext = fileName.split('.').pop();
-    const camStr = `${clip.camera_brand || ''} ${clip.camera_model || ''} ${clip.camera || ''} ${clip.log_profile || ''} ${clip.card || ''} ${clip.name || ''} ${clip.original_path || ''} ${clip.ingested_path || ''} ${clip.lut1_name || ''} ${clip.lut2_name || ''} ${savedLook.custom_lut_name || ''} ${savedLook.custom_lut_path || ''}`.toUpperCase();
+    const camStr = `${clip?.camera_brand || ''} ${clip?.camera_model || ''} ${clip?.camera || ''} ${clip?.log_profile || ''} ${clip?.card || ''} ${clip?.name || ''} ${clip?.original_path || ''} ${clip?.ingested_path || ''} ${clip?.lut1_name || ''} ${clip?.lut2_name || ''} ${savedLook.custom_lut_name || ''} ${savedLook.custom_lut_path || ''}`.toUpperCase();
 
     let detected = savedLook.log_format || '';
     if (!detected) {
@@ -3932,8 +3941,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     // Auto-bind factory Rec.709 IDT LUT if no saved custom look and user hasn't explicitly unloaded
-    if (!hasCustomLut && !userExplicitlyUnloadedLutRef.current && detected && availableLuts && availableLuts.length > 0) {
-      const match = findFactoryLutMatch(detected, availableLuts, camStr);
+    const curLuts = availableLutsRef.current || availableLuts;
+    if (!hasCustomLut && !userExplicitlyUnloadedLutRef.current && detected && curLuts && curLuts.length > 0) {
+      const match = findFactoryLutMatch(detected, curLuts, camStr);
       if (match) {
         handleSelectLutPath(match.path);
       }
@@ -3949,7 +3959,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       fetch(`${API}/api/color/looks?dest_dir=${encodeURIComponent(destDir)}`)
         .then(r => r.json())
         .then(d => {
-          const look = d.looks?.[clipId] || d.looks?.[clip.name] || d.looks?.[clip.name?.replace(/\.[^/.]+$/, '')];
+          const look = d.looks?.[clipId] || d.looks?.[clip?.name] || d.looks?.[clip?.name?.replace(/\.[^/.]+$/, '')];
           if (look) {
             if (look.slope) setSlope(look.slope);
             if (look.offset) setOffset(look.offset);
@@ -3975,12 +3985,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         })
         .catch(() => {});
     }
-
-    return () => {
-      // Cleanly release SDI port & stop background streams if modal unmounts
-      fetch(`${API}/api/decklink/stop`, { method: 'POST' }).catch(() => {});
-    };
-  }, [clip, destDir, clipId, handleSelectLutPath, availableLuts]);
+  }, [clipId, destDir]);
 
   // ─── Initialize WebGL Context ───
   const initWebGL = useCallback(() => {
@@ -4814,7 +4819,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
     const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
     const video = videoRef.current;
-    const currTime = video ? video.currentTime : 0;
+    const currTime = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (video ? video.currentTime : 0);
     const currFrame = Math.round(currTime * (clipFps || 24));
 
     const payload = {
@@ -4880,7 +4885,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
       const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
       const video = videoRef.current;
-      const currTime = video ? video.currentTime : 0;
+      const currTime = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (video ? video.currentTime : 0);
       const currFrame = Math.round(currTime * (clipFps || 24));
 
       const payload = {
@@ -5351,7 +5356,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (isSettingThumb) return;
     setIsSettingThumb(true);
     const video = videoRef.current;
-    const time = video ? video.currentTime : currentTime;
+    const time = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (video ? video.currentTime : currentTime);
     const snappedTime = Math.round(time * clipFps) / clipFps;
     const timeTc = formatTimecode(snappedTime, clip?.start_tc, clipFps);
     
@@ -8119,8 +8124,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               })()}
 
               <select
-                onFocus={() => fetchLuts()}
-                onMouseDown={() => fetchLuts()}
                 value={customLutPath && !availableLuts.find(l => l.path === customLutPath) ? 'custom_file' : (customLutEnabled ? (customLutPath || 'none') : 'none')}
                 onChange={e => {
                   const val = e.target.value;

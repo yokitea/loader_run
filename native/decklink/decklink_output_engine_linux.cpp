@@ -41,6 +41,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <filesystem>
 // Linux build - no CoreFoundation
 
 extern "C" {
@@ -1687,7 +1688,15 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 std::string newVPath = extract_string("video_path");
                 if (!newVPath.empty()) {
                     std::lock_guard<std::mutex> lk(decoderMutex);
-                    if (videoDecoder.opened_path != newVPath) {
+                    bool isSame = (videoDecoder.opened_path == newVPath);
+                    if (!isSame && !videoDecoder.opened_path.empty()) {
+                        try {
+                            if (std::filesystem::exists(videoDecoder.opened_path) && std::filesystem::exists(newVPath)) {
+                                isSame = std::filesystem::equivalent(videoDecoder.opened_path, newVPath);
+                            }
+                        } catch (...) {}
+                    }
+                    if (!isSame) {
                         if (videoDecoder.open(newVPath, width, height)) {
                             hasDecoderVideo.store(true, std::memory_order_release);
                             activeVideoPath = newVPath;
