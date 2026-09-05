@@ -29,6 +29,21 @@ if [ -d "/tmp/loaderflow_dist/LoaderFlow Studio.app" ]; then
     cp -R "/tmp/loaderflow_dist/LoaderFlow Studio.app" "/tmp/loaderflow_staging/root/LoaderFlow Studio.app"
     chmod -R 755 "/tmp/loaderflow_staging/root/LoaderFlow Studio.app"
 
+    echo "Auditing staging bundle for forbidden Windows & Linux artifacts..."
+    FORBIDDEN=$(find "/tmp/loaderflow_staging/root" -type f \( -name "*.exe" -o -name "*.dll" -o -name "*.bat" -o -name "*.cmd" -o -name "*.lib" -o -name "._*" \))
+    if [ -n "$FORBIDDEN" ]; then
+        echo "❌ CRITICAL AUDIT FAILURE: Found forbidden files in staging bundle:"
+        echo "$FORBIDDEN"
+        echo "Aborting PKG build!"
+        exit 1
+    fi
+    STUDIO_ENGINE=$(find "/tmp/loaderflow_staging/root/LoaderFlow Studio.app" -name "decklink_output_engine" -type f)
+    if [ -z "$STUDIO_ENGINE" ]; then
+        echo "❌ CRITICAL AUDIT FAILURE: decklink_output_engine Mach-O binary not found in Studio bundle!"
+        exit 1
+    fi
+    echo "✅ Platform Audit PASSED: 0 Windows/Linux components found. Verified Studio native engine: $STUDIO_ENGINE"
+
     echo "Running pkgbuild in /tmp for LoaderFlow Studio (Non-Relocatable Fixed Destination)..."
     pkgbuild --root "/tmp/loaderflow_staging/root" --identifier "com.cbus.loaderflow.studio.pkg" --version "1.1.0" --install-location "/Applications" --scripts build_scripts/pkg_scripts "/tmp/loaderflow_staging/LoaderFlow_Studio_component.pkg"
     

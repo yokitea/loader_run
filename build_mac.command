@@ -32,6 +32,23 @@ if [ -d "/tmp/loaderflow_dist/LoaderFlow.app" ]; then
     cp -R "/tmp/loaderflow_dist/LoaderFlow.app" "/tmp/loaderflow_staging/root/LoaderFlow Pro.app"
     chmod -R 755 "/tmp/loaderflow_staging/root/LoaderFlow Pro.app"
 
+    echo "Auditing staging bundle for forbidden Windows & Linux artifacts..."
+    FORBIDDEN=$(find "/tmp/loaderflow_staging/root" -type f \( -name "*.exe" -o -name "*.dll" -o -name "*.bat" -o -name "*.cmd" -o -name "*.lib" -o -name "._*" \))
+    if [ -n "$FORBIDDEN" ]; then
+        echo "❌ CRITICAL AUDIT FAILURE: Found forbidden files in staging bundle:"
+        echo "$FORBIDDEN"
+        echo "Aborting PKG build!"
+        exit 1
+    fi
+    NATIVE_FOUND=$(find "/tmp/loaderflow_staging/root/LoaderFlow Pro.app" -type d -name "native")
+    if [ -n "$NATIVE_FOUND" ]; then
+        echo "❌ CRITICAL AUDIT FAILURE: Found 'native' directory in LoaderFlow Pro bundle:"
+        echo "$NATIVE_FOUND"
+        echo "Aborting PKG build!"
+        exit 1
+    fi
+    echo "✅ Platform Audit PASSED: 0 Windows/Linux components and 0 native engine remnants found in Pro."
+
     echo "Running pkgbuild in /tmp for LoaderFlow Pro (Non-Relocatable Fixed Destination)..."
     pkgbuild --root "/tmp/loaderflow_staging/root" --identifier "com.cbus.loaderflow.pro.pkg" --version "1.1.0" --install-location "/Applications" --scripts build_scripts/pkg_scripts_pro "/tmp/loaderflow_staging/LoaderFlow_component.pkg"
     

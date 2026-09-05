@@ -321,9 +321,9 @@ def main():
     app_name = "LoaderFlow Studio" if is_studio else "LoaderFlow"
     bundle_name = "LoaderFlow Studio.app" if is_studio else "LoaderFlow.app"
     bundle_id = "com.cbus.loaderflow.studio" if is_studio else "com.cbus.loaderflow.v11"
-    version_title = "LoaderFlow Studio" if is_studio else "LoaderFlow v1.1"
-    version_short = "1.1.0-Studio-Alpha" if is_studio else "1.1.0-RC1"
-    version_full = "1.1.0 (Flagship Studio Edition Alpha)" if is_studio else "1.1.0 (Hardware-Aware RC1)"
+    version_title = "LoaderFlow Studio" if is_studio else "LoaderFlow Pro"
+    version_short = "1.1.0-Studio-RC1" if is_studio else "1.1.0-RC1"
+    version_full = "1.1.0 (Flagship Studio Edition RC1)" if is_studio else "1.1.0 (Hardware-Aware RC1)"
 
     # Ensure Windows DeckLink engine binary is built for Studio
     if is_studio and sys.platform == "win32":
@@ -354,8 +354,24 @@ def main():
         "--add-data", f"LICENSES.txt{os.pathsep}.",
         "--add-data", f"presets/LoaderFlow_LUTs{os.pathsep}presets/LoaderFlow_LUTs",
     ]
-    if is_studio and os.path.exists("native"):
-        cmd.extend(["--add-data", f"native{os.pathsep}native"])
+    if is_studio:
+        if sys.platform.startswith("darwin"):
+            mac_engine = os.path.join("native", "decklink", "decklink_output_engine")
+            if os.path.exists(mac_engine):
+                # Strictly bundle ONLY the macOS Mach-O binary; NEVER bundle Windows DLLs/exes or Linux sources!
+                cmd.extend(["--add-binary", f"{mac_engine}{os.pathsep}native/decklink"])
+                cmd.extend(["--add-data", f"{mac_engine}{os.pathsep}native/decklink"])
+        elif sys.platform == "win32":
+            win_native = os.path.join("native", "decklink")
+            if os.path.exists(win_native):
+                for win_f in os.listdir(win_native):
+                    if win_f.endswith((".dll", ".exe")):
+                        full_p = os.path.join(win_native, win_f)
+                        cmd.extend(["--add-binary", f"{full_p}{os.pathsep}native/decklink"])
+        else:
+            linux_engine = os.path.join("native", "decklink", "decklink_output_engine")
+            if os.path.exists(linux_engine):
+                cmd.extend(["--add-binary", f"{linux_engine}{os.pathsep}native/decklink"])
     cmd.extend([
         "--hidden-import", "resolve.resolve_import",
         "--hidden-import", "resolve.resolve_transcode",
@@ -494,6 +510,89 @@ def main():
                 print("LICENSES.txt copied to app bundle Resources.")
             except Exception as e:
                 print(f"Notice: LICENSES.txt copy: {e}")
+
+        # ── Strict Bundle Sanitization: Remove ALL Windows & Linux files ──────────
+        print("\n--- Sanitizing macOS App Bundle (Purging Windows & Linux Artifacts) ---")
+        pruned_count = 0
+        forbidden_extensions = (
+            ".exe", ".dll", ".bat", ".cmd", ".lib", ".obj", ".pdb", ".sys",
+            ".msi", ".vbs", ".ps1", ".patch", ".bak", ".o", ".a"
+        )
+        forbidden_dir_names = {
+            "ffmpeg_win", "include_win", "include_linux", "win", "windows", "linux"
+        }
+        
+        # If LoaderFlow Pro (non-Studio), native engine must not be present at all
+        if not is_studio:
+            for native_cand in [
+                os.path.join(app_bundle_path, "Contents", "Resources", "native"),
+                os.path.join(app_bundle_path, "Contents", "MacOS", "native"),
+            ]:
+                if os.path.exists(native_cand):
+                    shutil.rmtree(native_cand, ignore_errors=True)
+                    print(f"  [Pro Isolation] Pruned native directory: {native_cand}")
+                    pruned_count += 1
+
+        for root, dirs, files in os.walk(app_bundle_path, topdown=True):
+            # Prune forbidden directories
+            for d in list(dirs):
+                if d.lower() in forbidden_dir_names:
+                    full_d = os.path.join(root, d)
+                    shutil.rmtree(full_d, ignore_errors=True)
+                    dirs.remove(d)
+                    print(f"  Pruned forbidden directory: {os.path.relpath(full_d, app_bundle_path)}")
+                    pruned_count += 1
+            
+            # Prune forbidden files
+            for f in files:
+                full_f = os.path.join(root, f)
+                lower_f = f.lower()
+                
+                # Check forbidden extensions
+                if lower_f.endswith(forbidden_extensions):
+                    try:
+                        os.remove(full_f)
+                        print(f"  Pruned forbidden file ({os.path.splitext(f)[1]}): {os.path.relpath(full_f, app_bundle_path)}")
+                        pruned_count += 1
+                    except Exception as e:
+                        print(f"  Warning removing {full_f}: {e}")
+                    continue
+                
+                # Clean AppleDouble and DS_Store files
+                if f.startswith("._") or f == ".DS_Store":
+                    try:
+                        os.remove(full_f)
+                        pruned_count += 1
+                    except Exception:
+                        pass
+                    continue
+                
+                # In transcoders / native: remove Makefiles and C++ source files from release bundle
+                if "/cli/transcoders" in full_f or "/native/decklink" in full_f:
+                    if f in ("Makefile", "decklink_output_engine_win.cpp") or lower_f.endswith((".cpp", ".c", ".h", ".hpp")):
+                        try:
+                            os.remove(full_f)
+                            print(f"  Pruned source artifact: {os.path.relpath(full_f, app_bundle_path)}")
+                            pruned_count += 1
+                        except Exception as e:
+                            print(f"  Warning removing {full_f}: {e}")
+                        continue
+                
+                # Detect Linux ELF binaries (e.g. .so without darwin in name)
+                if lower_f.endswith(".so") and "darwin" not in lower_f:
+                    try:
+                        with open(full_f, "rb") as fb:
+                            magic = fb.read(4)
+                            if magic == b"\x7fELF":
+                                os.remove(full_f)
+                                print(f"  Pruned Linux ELF binary: {os.path.relpath(full_f, app_bundle_path)}")
+                                pruned_count += 1
+                    except Exception:
+                        pass
+                        
+        # Ensure dot_clean removes any exFAT AppleDouble attributes
+        subprocess.run(["dot_clean", "-m", app_bundle_path], capture_output=True)
+        print(f"Sanitization complete: {pruned_count} foreign/intermediate items pruned.\n")
 
         print("Resigning app bundle with ad-hoc signature to preserve TCC permissions...")
         subprocess.run(["codesign", "--force", "--deep", "--entitlements", "entitlements.plist", "--sign", "-", app_bundle_path], check=True)
