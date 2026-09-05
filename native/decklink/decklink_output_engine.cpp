@@ -1535,8 +1535,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::mutex wsMutex;
     std::deque<std::string> wsFrameQueue;
     std::condition_variable wsCv;
+    std::atomic<int> wsClientCount{0};
 
     auto PrepareWsFrame = [&](int slot, const uint8_t* frameBuf, double playbackTime) {
+        if (wsClientCount.load(std::memory_order_relaxed) <= 0) return;
         if (slot < 0 || slot >= NUM_BUFFERS || !frameBuf) return;
 
         double t0_engine = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1919,7 +1921,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
     wsServer->setOnClientMessageCallback([&](std::shared_ptr<ix::ConnectionState>, ix::WebSocket&, const ix::WebSocketMessagePtr& msg) {
         if (msg->type == ix::WebSocketMessageType::Open) {
+            wsClientCount.fetch_add(1, std::memory_order_relaxed);
             std::cout << "[DeckLink Engine] WebSocket GUI Client connected." << std::endl;
+        } else if (msg->type == ix::WebSocketMessageType::Close) {
+            int prev = wsClientCount.fetch_sub(1, std::memory_order_relaxed);
+            if (prev < 1) wsClientCount.store(0, std::memory_order_relaxed);
         } else if (msg->type == ix::WebSocketMessageType::Message) {
             std::string text = msg->str;
             if (text.find("\"cmd\":\"play\"") != std::string::npos || text.find("\"cmd\": \"play\"") != std::string::npos) {
