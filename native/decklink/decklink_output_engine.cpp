@@ -1606,8 +1606,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::queue<int> freeSlots;        // slots available for writing
     int inFlight[NUM_BUFFERS] = {0};
 
-    // Pre-roll: slot 0 is scheduled 2 times for instant startup
-    inFlight[0] = 2;
+    // Pre-roll: slot 0 is scheduled 4 times for a rock-solid 160ms runway
+    inFlight[0] = 4;
     for (int i = 1; i < NUM_BUFFERS; ++i) {
         freeSlots.push(i);
     }
@@ -1656,7 +1656,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
                 }
 
-                // 2. Select next slot to display
+                // 2. Select next slot to display (moving video or paused/still held frame)
                 int prevHeld = displayedIdx->load(std::memory_order_relaxed);
                 if (!readyQ->empty()) {
                     slotToDisplay = readyQ->front();
@@ -1666,8 +1666,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     // If previously held frame now has 0 in-flight and is not the current slot, recycle it!
                     if (prevHeld >= 0 && prevHeld != slotToDisplay && inFlightArr[prevHeld] == 0) {
                         freeQ->push(prevHeld);
-                        qCv->notify_all();
                     }
+                    qCv->notify_all();
                 } else {
                     slotToDisplay = prevHeld;
                 }
@@ -1678,34 +1678,18 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 }
             }
 
+            // 4. Schedule next frame (Strict 1:1 pacing — 1 completed frame triggers exactly 1 scheduled frame)
             if (slotToDisplay >= 0) {
                 BMDTimeValue streamTime = 0;
                 if (output->GetScheduledStreamTime(ts, &streamTime, nullptr) == S_OK) {
                     int64_t curNext = nextTime->load(std::memory_order_relaxed);
                     if (curNext <= (int64_t)streamTime) {
-                        // Hardware clock advanced past schedule time! Re-align to streamTime + 1 frame
-                        nextTime->store((int64_t)streamTime + (int64_t)fd, std::memory_order_relaxed);
+                        // Hardware clock advanced past schedule time! Re-align to streamTime + 2 frames
+                        nextTime->store((int64_t)streamTime + 2 * (int64_t)fd, std::memory_order_relaxed);
                     }
                 }
                 int64_t t = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
                 output->ScheduleVideoFrame(frames[slotToDisplay], (BMDTimeValue)t, fd, ts);
-
-                // If holding still/paused frame (readyQ empty, so !isNewSlot), maintain a hardware queue buffer >= 3 frames
-                // to completely eliminate driver underflow during pause.
-                if (!isNewSlot) {
-                    uint32_t bufCount = 0;
-                    if (output->GetBufferedVideoFrameCount(&bufCount) == S_OK && bufCount < 3) {
-                        while (bufCount < 3) {
-                            int64_t extraT = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
-                            output->ScheduleVideoFrame(frames[slotToDisplay], (BMDTimeValue)extraT, fd, ts);
-                            {
-                                std::lock_guard<std::mutex> lock(*qMutex);
-                                inFlightArr[slotToDisplay]++;
-                            }
-                            bufCount++;
-                        }
-                    }
-                }
 
                 // Hardware Clock Pacing: Dispatch frame to GUI WebSocket at exact DeckLink VSync tick!
                 if (isNewSlot && onFrameScheduled && *onFrameScheduled) {
@@ -1717,22 +1701,24 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
         HRESULT ScheduledPlaybackHasStopped() override {
             if (!active->load(std::memory_order_relaxed)) return S_OK;
-            std::cerr << "[DeckLink Engine] Warning: Scheduled playback stopped. Auto-recovering..." << std::endl;
-            int held = displayedIdx->load(std::memory_order_relaxed);
-            if (held < 0 || held >= numBufs) held = 0;
-
-            {
-                std::lock_guard<std::mutex> lock(*qMutex);
-                for (int i = 0; i < numBufs; ++i) inFlightArr[i] = 0;
-                inFlightArr[held] = 4;
-            }
-
-            int64_t t = 0;
-            for (int i = 0; i < 4; ++i, t += fd) {
-                output->ScheduleVideoFrame(frames[held], (BMDTimeValue)t, fd, ts);
-            }
-            nextTime->store(t, std::memory_order_relaxed);
-            output->StartScheduledPlayback(0, ts, 1.0);
+            std::cerr << "[DeckLink Engine] Warning: Scheduled playback stopped. Restarting scheduled playout..." << std::endl;
+            std::thread([this]() {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                if (!active->load(std::memory_order_relaxed)) return;
+                int held = displayedIdx->load(std::memory_order_relaxed);
+                if (held < 0 || held >= numBufs) held = 0;
+                {
+                    std::lock_guard<std::mutex> lock(*qMutex);
+                    for (int i = 0; i < numBufs; ++i) inFlightArr[i] = 0;
+                    inFlightArr[held] = 4;
+                }
+                int64_t t = 0;
+                for (int i = 0; i < 4; ++i, t += fd) {
+                    output->ScheduleVideoFrame(frames[held], (BMDTimeValue)t, fd, ts);
+                }
+                nextTime->store(t, std::memory_order_relaxed);
+                output->StartScheduledPlayback(0, ts, 1.0);
+            }).detach();
             return S_OK;
         }
         HRESULT QueryInterface(REFIID, LPVOID*) override { return E_NOINTERFACE; }
@@ -1757,9 +1743,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
     deckLinkOutput->SetScheduledFrameCompletionCallback(&callback);
 
-    // ─── Pre-roll (2 frames for 0ms start) ─────────────────────────────────
+    // ─── Pre-roll (4 frames for rock-solid 160ms runway) ───────────────────
     int64_t t = 0;
-    for (int i = 0; i < 2; ++i, t += frameDuration) {
+    for (int i = 0; i < 4; ++i, t += frameDuration) {
         deckLinkOutput->ScheduleVideoFrame(videoFrames[0], (BMDTimeValue)t, frameDuration, timeScale);
     }
     nextScheduleTime.store(t, std::memory_order_relaxed);
@@ -1990,18 +1976,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 queueCv.notify_all();
             } else if (text.find("\"cmd\":\"pause\"") != std::string::npos || text.find("\"cmd\": \"pause\"") != std::string::npos) {
                 isPlaying.store(false, std::memory_order_release);
-                double pTime = -1.0;
-                size_t pt = text.find("\"time\"");
-                if (pt != std::string::npos) {
-                    size_t colon = text.find(":", pt);
-                    if (colon != std::string::npos) {
-                        try { pTime = std::stod(text.substr(colon + 1)); } catch (...) {}
-                    }
-                }
-                if (pTime >= 0.0) {
-                    targetSeekTime.store(pTime, std::memory_order_release);
-                    shouldSeek.store(true, std::memory_order_release);
-                }
                 playbackCv.notify_all();
                 queueCv.notify_all();
             } else if (text.find("\"cmd\":\"request_frame\"") != std::string::npos || text.find("\"cmd\": \"request_frame\"") != std::string::npos) {
@@ -2184,23 +2158,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 } else if (jsonStr.find("\"action\":\"pause\"") != std::string::npos ||
                            jsonStr.find("\"action\": \"pause\"") != std::string::npos) {
                     isPlaying.store(false, std::memory_order_release);
-                    double seekT = extract_double("time", -1.0);
-                    if (seekT >= 0.0) {
-                        double fFps = 25.0;
-                        {
-                            std::lock_guard<std::mutex> lk(decoderMutex);
-                            fFps = videoDecoder.getFramerate();
-                        }
-                        if (fFps <= 1.0 || std::isnan(fFps)) fFps = 60.0;
-                        if (seekT <= 0.001) {
-                            targetSeekTime.store(0.0, std::memory_order_release);
-                        } else {
-                            double offsetSec = syncOffsetFrames.load(std::memory_order_acquire) * (1.0 / fFps);
-                            targetSeekTime.store(std::max(0.0, seekT + offsetSec), std::memory_order_release);
-                        }
-                        shouldSeek.store(true, std::memory_order_release);
-                        currentAppliedOffsetFrames.store(syncOffsetFrames.load(std::memory_order_acquire), std::memory_order_release);
-                    }
                     playbackCv.notify_all();
                     queueCv.notify_all();
                 } else if (jsonStr.find("\"action\":\"seek\"") != std::string::npos ||
@@ -2276,8 +2233,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                 }
                             }
 #endif
-                            // Atomically swap the LUT tables under render & lut locks (< 1 microsecond)
-                            std::lock_guard<std::mutex> rlk(renderMutex);
+                            // Atomically swap the LUT tables under lut lock (< 1 microsecond, no renderMutex contention)
                             std::lock_guard<std::mutex> lk(lutMutex);
                             currentLUT = std::move(tempLut);
                         }
@@ -2287,7 +2243,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             metalGrader.updateLut(nullptr, 0);
                         }
 #endif
-                        std::lock_guard<std::mutex> rlk(renderMutex);
                         std::lock_guard<std::mutex> lk(lutMutex);
                         if (!currentLUT.loaded_path.empty()) {
                             currentLUT.clear();
@@ -2325,17 +2280,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             std::lock_guard<std::mutex> qlk(queueMutex);
                             readyQueue.push(writeSlot);
                             queueCv.notify_all();
-                        }
-
-                        // Re-prime hardware pump immediately if buffered count is 0
-                        uint32_t bufCount = 0;
-                        if (deckLinkOutput->GetBufferedVideoFrameCount(&bufCount) == S_OK && bufCount == 0) {
-                            BMDTimeValue streamTime = 0;
-                            if (deckLinkOutput->GetScheduledStreamTime(timeScale, &streamTime, nullptr) == S_OK) {
-                                int64_t nextT = (int64_t)streamTime + frameDuration;
-                                nextScheduleTime.store(nextT + frameDuration, std::memory_order_relaxed);
-                                deckLinkOutput->ScheduleVideoFrame(videoFrames[writeSlot], (BMDTimeValue)nextT, frameDuration, timeScale);
-                            }
                         }
                     }
                 }
@@ -2431,17 +2375,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                 std::lock_guard<std::mutex> qlk(queueMutex);
                                 readyQueue.push(writeSlot);
                                 queueCv.notify_all();
-                            }
-
-                            // Watchdog: If hardware buffer count has drained to 0, re-prime the hardware pump immediately!
-                            uint32_t bufferedCount = 0;
-                            if (deckLinkOutput->GetBufferedVideoFrameCount(&bufferedCount) == S_OK && bufferedCount == 0) {
-                                BMDTimeValue streamTime = 0;
-                                if (deckLinkOutput->GetScheduledStreamTime(timeScale, &streamTime, nullptr) == S_OK) {
-                                    int64_t nextT = (int64_t)streamTime + frameDuration;
-                                    nextScheduleTime.store(nextT + frameDuration, std::memory_order_relaxed);
-                                    deckLinkOutput->ScheduleVideoFrame(videoFrames[writeSlot], (BMDTimeValue)nextT, frameDuration, timeScale);
-                                }
                             }
                         }
 
@@ -2566,17 +2499,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         std::lock_guard<std::mutex> lock(queueMutex);
                         readyQueue.push(writeSlot);
                         queueCv.notify_all();
-                    }
-
-                    // Watchdog: If hardware buffer count has drained to 0, re-prime the hardware pump immediately!
-                    uint32_t bufferedCount = 0;
-                    if (deckLinkOutput->GetBufferedVideoFrameCount(&bufferedCount) == S_OK && bufferedCount == 0) {
-                        BMDTimeValue streamTime = 0;
-                        if (deckLinkOutput->GetScheduledStreamTime(timeScale, &streamTime, nullptr) == S_OK) {
-                            int64_t nextT = (int64_t)streamTime + frameDuration;
-                            nextScheduleTime.store(nextT + frameDuration, std::memory_order_relaxed);
-                            deckLinkOutput->ScheduleVideoFrame(videoFrames[writeSlot], (BMDTimeValue)nextT, frameDuration, timeScale);
-                        }
                     }
                 }
             } else {

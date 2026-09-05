@@ -1466,44 +1466,30 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             if (slotToDisplay >= 0) {
                 int64_t t = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
                 output->ScheduleVideoFrame(frames[slotToDisplay], (BMDTimeValue)t, fd, ts);
-
-                // If holding still/paused frame (readyQ empty), maintain a hardware queue buffer >= 3 frames
-                if (readyQ->empty()) {
-                    uint32_t bufCount = 0;
-                    if (output->GetBufferedVideoFrameCount(&bufCount) == S_OK && bufCount < 3) {
-                        while (bufCount < 3) {
-                            int64_t extraT = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
-                            output->ScheduleVideoFrame(frames[slotToDisplay], (BMDTimeValue)extraT, fd, ts);
-                            {
-                                std::lock_guard<std::mutex> lock(*qMutex);
-                                inFlightArr[slotToDisplay]++;
-                            }
-                            bufCount++;
-                        }
-                    }
-                }
             }
             return S_OK;
         }
 
         HRESULT ScheduledPlaybackHasStopped() override {
             if (!active->load(std::memory_order_relaxed)) return S_OK;
-            std::cerr << "[DeckLink Engine] Warning: Scheduled playback stopped. Auto-recovering..." << std::endl;
-            int held = displayedIdx->load(std::memory_order_relaxed);
-            if (held < 0 || held >= numBufs) held = 0;
-
-            {
-                std::lock_guard<std::mutex> lock(*qMutex);
-                for (int i = 0; i < numBufs; ++i) inFlightArr[i] = 0;
-                inFlightArr[held] = 4;
-            }
-
-            int64_t t = 0;
-            for (int i = 0; i < 4; ++i, t += fd) {
-                output->ScheduleVideoFrame(frames[held], (BMDTimeValue)t, fd, ts);
-            }
-            nextTime->store(t, std::memory_order_relaxed);
-            output->StartScheduledPlayback(0, ts, 1.0);
+            std::cerr << "[DeckLink Engine] Warning: Scheduled playback stopped. Restarting scheduled playout..." << std::endl;
+            std::thread([this]() {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                if (!active->load(std::memory_order_relaxed)) return;
+                int held = displayedIdx->load(std::memory_order_relaxed);
+                if (held < 0 || held >= numBufs) held = 0;
+                {
+                    std::lock_guard<std::mutex> lock(*qMutex);
+                    for (int i = 0; i < numBufs; ++i) inFlightArr[i] = 0;
+                    inFlightArr[held] = 4;
+                }
+                int64_t t = 0;
+                for (int i = 0; i < 4; ++i, t += fd) {
+                    output->ScheduleVideoFrame(frames[held], (BMDTimeValue)t, fd, ts);
+                }
+                nextTime->store(t, std::memory_order_relaxed);
+                output->StartScheduledPlayback(0, ts, 1.0);
+            }).detach();
             return S_OK;
         }
         HRESULT QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
@@ -1527,9 +1513,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
     deckLinkOutput->SetScheduledFrameCompletionCallback(&callback);
 
-    // ─── Pre-roll (2 frames for 0ms start) ─────────────────────────────────
+    // ─── Pre-roll (4 frames for rock-solid 160ms runway) ───────────────────
     int64_t t = 0;
-    for (int i = 0; i < 2; ++i, t += frameDuration) {
+    for (int i = 0; i < 4; ++i, t += frameDuration) {
         deckLinkOutput->ScheduleVideoFrame(videoFrames[0], (BMDTimeValue)t, frameDuration, timeScale);
     }
     nextScheduleTime.store(t, std::memory_order_relaxed);
@@ -1724,11 +1710,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 } else if (jsonStr.find("\"action\":\"pause\"") != std::string::npos ||
                            jsonStr.find("\"action\": \"pause\"") != std::string::npos) {
                     isPlaying.store(false, std::memory_order_release);
-                    double seekT = extract_double("time", -1.0);
-                    if (seekT >= 0.0) {
-                        targetSeekTime.store(seekT, std::memory_order_release);
-                        shouldSeek.store(true, std::memory_order_release);
-                    }
                     playbackCv.notify_all();
                     queueCv.notify_all();
                 } else if (jsonStr.find("\"action\":\"seek\"") != std::string::npos ||
@@ -1771,12 +1752,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     if (needLoad) {
                         LUTCube tempLut;
                         if (tempLut.load(newLutPath)) {
-                            std::lock_guard<std::mutex> rlk(renderMutex);
                             std::lock_guard<std::mutex> lk(lutMutex);
                             currentLUT = std::move(tempLut);
                         }
                     } else if (newLutPath.empty() && newParams.view_mode == "lut1") {
-                        std::lock_guard<std::mutex> rlk(renderMutex);
                         std::lock_guard<std::mutex> lk(lutMutex);
                         if (!currentLUT.loaded_path.empty()) {
                             currentLUT.clear();
