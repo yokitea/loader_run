@@ -411,7 +411,7 @@ void main() {
     // Compensate for macOS WebKit AVFoundation ColorSync 1.96 QuickTime gamma shift on <video> elements
     // This restores the bit-for-bit unmanaged camera sensor / raw log signal identical to C++ DeckLink SDI
     if (u_isAppleColorSync == 1) {
-        cdl = pow(cdl, vec3(0.8167));
+        cdl = pow(max(vec3(0.00001), cdl), vec3(0.8167));
     }
 
     if (u_bypass == 0 && u_viewMode != 1) {
@@ -4123,6 +4123,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
       gl.uniform1f(locs.zebraMin, zMin);
       gl.uniform1f(locs.zebraMax, zMax);
+
+      const isMac = typeof navigator !== 'undefined' && (navigator.platform?.includes('Mac') || navigator.userAgent?.includes('Mac'));
+      const isVideoActive = Boolean(hasVideo && videoRef.current && videoRef.current.readyState >= 2);
+      const isAppleColorSync = (isMac && isVideoActive && selectedInputDeviceId !== 'ip_camera_dahua') ? 1 : 0;
+      gl.uniform1i(locs.isAppleColorSync, isAppleColorSync);
     } else {
       gl.uniform1i(gl.getUniformLocation(program, 'u_image'), 0);
       gl.uniform1i(gl.getUniformLocation(program, 'u_lutTexture'), 1);
