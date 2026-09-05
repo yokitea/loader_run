@@ -2723,6 +2723,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const scrubberInputRef = useRef(null);
   const progressBarFillRef = useRef(null);
   const playheadThumbRef = useRef(null);
+  const scrubTrackRef = useRef(null);
   const timecodeDisplayRef = useRef(null);
   const uniformLocsRef = useRef(null);
   const [deckLinkMode, setDeckLinkMode] = useState(null);
@@ -4959,12 +4960,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }).catch(() => {});
     }
 
-    if (video.seeking) {
-      pendingSeekTargetRef.current = safeTime;
-    } else {
-      try {
-        video.currentTime = safeTime;
-      } catch (err) {}
+    // When isDragging=true (user scrubbing), only update the WebGL preview frame
+    // WITHOUT setting video.currentTime — that prevents WebKit from firing onPlay
+    // while the video is paused. Final seek happens on pointer-up (isDragging=false).
+    if (!isDragging) {
+      if (video.seeking) {
+        pendingSeekTargetRef.current = safeTime;
+      } else {
+        try {
+          video.currentTime = safeTime;
+        } catch (err) {}
+      }
     }
 
     const gl = glContextRef.current;
@@ -7457,7 +7463,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     </div>
                   )}
 
-                  {/* Custom Playhead Thumb — driven by playheadThumbRef (zero WebKit snap side-effect) */}
+                  {/* Custom Playhead Thumb — moved via playheadThumbRef.style.left, immune to WebKit snap */}
                   <div
                     ref={playheadThumbRef}
                     style={{
@@ -7476,80 +7482,92 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     }}
                   />
 
-                  {/* Invisible native <input type=range> — captures pointer events only, no visual rendering */}
+                  {/* ── Custom Scrub Zone (100% native-input-free, zero WebKit side-effects) ── */}
+                  {/* This div covers the full track area and handles ALL pointer events manually.  */}
+                  {/* Using getBoundingClientRect + pointerId capture means the thumb never lags   */}
+                  {/* or snaps back, and video.currentTime is ONLY written on final pointer-up.   */}
+                  <div
+                    ref={scrubTrackRef}
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      right: 0,
+                      top: '-8px',      // enlarged hit area above and below the 8px track
+                      bottom: '-8px',
+                      zIndex: 6,
+                      cursor: 'pointer',
+                    }}
+                    onPointerDown={e => {
+                      if (!duration || duration <= 0) return;
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      isScrubbingRef.current = true;
+
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                      const time = pct * duration;
+                      updateProgressBar(time);
+                      if (timecodeDisplayRef.current) {
+                        timecodeDisplayRef.current.textContent = formatTimecode(time, clip?.start_tc, clipFps);
+                      }
+                      // isDragging=true: visual-only update, NO video.currentTime write yet
+                      seekTo(time, true);
+                    }}
+                    onPointerMove={e => {
+                      if (!isScrubbingRef.current || !duration || duration <= 0) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                      const time = pct * duration;
+                      updateProgressBar(time);
+                      if (timecodeDisplayRef.current) {
+                        timecodeDisplayRef.current.textContent = formatTimecode(time, clip?.start_tc, clipFps);
+                      }
+                      // isDragging=true: visual + WebGL preview, NO video.currentTime
+                      seekTo(time, true);
+                    }}
+                    onPointerUp={e => {
+                      if (!isScrubbingRef.current) return;
+                      isScrubbingRef.current = false;
+                      if (!duration || duration <= 0) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                      const time = pct * duration;
+                      // isDragging=false: final commit, writes video.currentTime
+                      seekTo(time, false);
+                    }}
+                    onPointerCancel={() => {
+                      isScrubbingRef.current = false;
+                    }}
+                    onKeyDown={e => {
+                      if (
+                        e.key === 'Home' || e.key === 'h' || e.key === 'H' ||
+                        ((e.metaKey || e.ctrlKey) && e.key === 'ArrowLeft') ||
+                        e.key === 'ArrowUp'
+                      ) {
+                        e.preventDefault(); e.stopPropagation(); handleFirstFrame();
+                      } else if (
+                        e.key === 'End' ||
+                        ((e.metaKey || e.ctrlKey) && e.key === 'ArrowRight') ||
+                        e.key === 'ArrowDown'
+                      ) {
+                        e.preventDefault(); e.stopPropagation(); handleLastFrame();
+                      } else if (e.key === ' ' || e.code === 'Space') {
+                        e.preventDefault(); e.stopPropagation(); togglePlayPause();
+                      }
+                    }}
+                    tabIndex={0}
+                  />
+                  {/* Legacy hidden input kept only for keyboard focus compatibility (no onChange) */}
                   <input
                     ref={scrubberInputRef}
                     type="range"
                     min={0}
                     max={duration || 100}
                     step={1 / clipFps}
-                    defaultValue={currentTime}
-                    onPointerDown={() => { isScrubbingRef.current = true; }}
-                    onChange={e => {
-                      // During drag: update visual elements directly without going through seekTo's
-                      // video.currentTime write (which can cause WebKit autoplay side-effect)
-                      const val = parseFloat(e.target.value);
-                      updateProgressBar(val);
-                      if (timecodeDisplayRef.current) {
-                        timecodeDisplayRef.current.textContent = formatTimecode(val, clip?.start_tc, clipFps);
-                      }
-                      // Still dispatch the actual seek for responsive scrubbing
-                      seekTo(val, true);
-                    }}
-                    onPointerUp={e => {
-                      isScrubbingRef.current = false;
-                      const val = parseFloat(e.target.value);
-                      seekTo(val, false);
-                    }}
-                    onPointerCancel={() => { isScrubbingRef.current = false; }}
-                    onKeyUp={e => {
-                      isScrubbingRef.current = false;
-                      const val = parseFloat(e.target.value);
-                      seekTo(val, false);
-                    }}
-                    onKeyDown={e => {
-                      if (
-                        e.key === 'Home' ||
-                        e.key === 'h' ||
-                        e.key === 'H' ||
-                        ((e.metaKey || e.ctrlKey) && e.key === 'ArrowLeft') ||
-                        e.key === 'ArrowUp'
-                      ) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        handleFirstFrame();
-                      } else if (
-                        e.key === 'End' ||
-                        ((e.metaKey || e.ctrlKey) && e.key === 'ArrowRight') ||
-                        e.key === 'ArrowDown'
-                      ) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        handleLastFrame();
-                      } else if (e.key === ' ' || e.code === 'Space') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        togglePlayPause();
-                      }
-                    }}
-                    style={{
-                      position: 'absolute',
-                      zIndex: 6,
-                      width: '100%',
-                      height: '100%',
-                      top: 0,
-                      left: 0,
-                      appearance: 'none',
-                      background: 'transparent',
-                      borderRadius: '4px',
-                      cursor: 'pointer',
-                      outline: 'none',
-                      border: 'none',
-                      // Hide the native thumb completely — we use playheadThumbRef div instead
-                      WebkitAppearance: 'none',
-                      opacity: 0,
-                    }}
+                    readOnly
+                    style={{ position: 'absolute', opacity: 0, pointerEvents: 'none', width: '100%', height: '1px', zIndex: -1 }}
+                    tabIndex={-1}
                   />
+
                 </div>
 
                 {/* Timecode & In/Out Readout */}
