@@ -623,7 +623,7 @@ const isValidScopeSource = (src) => {
 };
 
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade / Histogram) ───
-function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement, nativeCanvasRef, useNativeEngine, updateScopesRef }) {
+function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement, nativeCanvasRef, useNativeEngine, updateScopesRef, isScrubbingRef }) {
   const [scopeMode, setScopeMode] = useState('waveform');
   const [scopeZoom, setScopeZoom] = useState(1); // 1 | 2 | 4 (for Vectorscope)
   const [isExpanded, setIsExpanded] = useState(false); // false (140px) | true (260px)
@@ -787,9 +787,14 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       if (isDisposed) return;
 
       const now = performance.now();
+      // When user is actively dragging the playhead, freeze scopes to dedicate 100% CPU/GPU to smooth 60fps scrub
+      if (isScrubbingRef && isScrubbingRef.current) {
+        animId = requestAnimationFrame(renderLoop);
+        return;
+      }
       // Decoupled presentation:
       // Saat playback aktif: update santai ~4 FPS (250ms) untuk visualscopes tetap hidup tanpa stall CPU
-      // Saat paused / scrubbing / grading: responsif 30 FPS (33ms)
+      // Saat paused / grading: responsif 30 FPS (33ms)
       const scopeInterval = isPlaying ? 250 : 33;
       if (now - lastDrawTime >= scopeInterval) {
         lastDrawTime = now;
@@ -8448,6 +8453,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             clip={clip}
             isPlaying={isPlaying || isLiveMode || Boolean(videoRef.current && !videoRef.current.paused)}
             updateScopesRef={updateScopesRef}
+            isScrubbingRef={isScrubbingRef}
           />
 
           {/* ─── SECTION 3: COLORIST / DIT NOTES (Positioned at bottom) ─── */}
