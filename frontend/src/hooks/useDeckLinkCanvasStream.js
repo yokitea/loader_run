@@ -37,6 +37,11 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
         wsRef.current = ws;
         // Request the current held frame immediately to prevent initial black screen
         ws.send(JSON.stringify({ cmd: "request_frame" }));
+        setTimeout(() => {
+          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ cmd: "request_frame" }));
+          }
+        }, 100);
       };
 
       ws.onmessage = (event) => {

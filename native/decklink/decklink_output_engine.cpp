@@ -1843,6 +1843,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 // Pre-render actual first frame into slot 0 immediately so held pre-roll displays the real picture!
                 RenderFrameParallel(initRawBuf.data(), frameDataPtrs[0], currentParams);
 
+                // Populate ALL WebSocket downscaled slots immediately with frame 0 so request_frame is never empty!
+                for (int i = 0; i < NUM_BUFFERS; ++i) {
+                    PrepareWsFrame(i, frameDataPtrs[0], videoDecoder.current_pts_sec);
+                }
+
                 // Also push a pre-rendered frame into readyQueue so hardware callback immediately has it
                 int writeSlot = -1;
                 {
@@ -1854,6 +1859,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 }
                 if (writeSlot >= 0) {
                     RenderFrameParallel(initRawBuf.data(), frameDataPtrs[writeSlot], currentParams);
+                    PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
                     std::lock_guard<std::mutex> qlk(queueMutex);
                     readyQueue.push(writeSlot);
                     queueCv.notify_all();
@@ -1880,17 +1886,16 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             if (wsServer) {
                 bool playing = isPlaying.load(std::memory_order_relaxed);
                 for (auto client : wsServer->getClients()) {
+                    if (client->getReadyState() != ix::ReadyState::Open) continue;
                     if (playing) {
-                        // During active playback: guarantee smooth delivery of every frame!
-                        // Over localhost loopback, a 2MB frame transmits in < 1ms.
-                        // Only drop if client socket has a major queue backlog (> 6 MB = ~3 full frames).
-                        if (client->bufferedAmount() > 6 * 1024 * 1024) {
+                        // During active playback: allow 16 MB buffer (~8 frames) for smooth 50fps/60fps delivery
+                        if (client->bufferedAmount() > 16 * 1024 * 1024) {
                             continue;
                         }
                     } else {
-                        // During manual scrubbing: drop stale frames if client is still flushing previous frame (> 1.5 MB)
-                        // so GUI scrubber stays completely responsive and has zero lag
-                        if (client->bufferedAmount() > 1536 * 1024) {
+                        // During manual scrubbing / paused: single frame is ~2.07 MB.
+                        // Buffer threshold must be 8 MB so scrub & Home frames are NEVER dropped!
+                        if (client->bufferedAmount() > 8 * 1024 * 1024) {
                             continue;
                         }
                     }
@@ -1924,16 +1929,23 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 isLooping.store(loopVal, std::memory_order_release);
                 isPlaying.store(true, std::memory_order_release);
                 playbackCv.notify_all();
+                queueCv.notify_all();
             } else if (text.find("\"cmd\":\"pause\"") != std::string::npos || text.find("\"cmd\": \"pause\"") != std::string::npos) {
                 isPlaying.store(false, std::memory_order_release);
+                playbackCv.notify_all();
+                queueCv.notify_all();
             } else if (text.find("\"cmd\":\"request_frame\"") != std::string::npos || text.find("\"cmd\": \"request_frame\"") != std::string::npos) {
                 // Instantly re-render the held frame to push to the newly connected GUI
                 int held = displayedIndex.load(std::memory_order_relaxed);
-                if (held >= 0 && held < NUM_BUFFERS && frameDataPtrs[held]) {
-                    BroadcastFrameToWS(frameDataPtrs[held], videoDecoder.current_pts_sec);
+                if (held >= 0 && held < NUM_BUFFERS && frameDataPtrs[held] && !wsDownscaledBuf[held].empty()) {
+                    std::lock_guard<std::mutex> lock(wsMutex);
+                    wsFrameQueue.push_back(wsDownscaledBuf[held]);
+                    wsCv.notify_one();
                 } else {
+                    targetSeekTime.store(0.0, std::memory_order_release);
                     shouldSeek.store(true, std::memory_order_release);
                     playbackCv.notify_all();
+                    queueCv.notify_all();
                 }
             } else if (text.find("\"cmd\":\"scrub\"") != std::string::npos || text.find("\"cmd\": \"scrub\"") != std::string::npos) {
                 size_t p = text.find("\"frame\"");
@@ -1942,21 +1954,20 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     if (colon != std::string::npos) {
                         try {
                             int scrubFrame = std::stoi(text.substr(colon + 1));
-                            double fFps = 24.0;
+                            double fFps = 25.0;
                             {
                                 std::lock_guard<std::mutex> lk(decoderMutex);
-                                if (videoDecoder.codec_ctx && videoDecoder.stream) {
-                                    fFps = av_q2d(videoDecoder.stream->avg_frame_rate);
-                                }
+                                fFps = videoDecoder.getFramerate();
                             }
-                            if (fFps <= 1.0 || std::isnan(fFps)) fFps = 24.0;
-                            double targetTime = scrubFrame / fFps;
-                            if (scrubFrame == 0) {
+                            if (fFps <= 1.0 || std::isnan(fFps)) fFps = 25.0;
+                            double targetTime = (scrubFrame <= 0) ? 0.0 : (scrubFrame / fFps);
+                            if (scrubFrame <= 0) {
                                 isPlaying.store(false, std::memory_order_release);
                             }
-                            targetSeekTime.store(std::max(0.0, targetTime), std::memory_order_release);
+                            targetSeekTime.store(targetTime, std::memory_order_release);
                             shouldSeek.store(true, std::memory_order_release);
                             playbackCv.notify_all();
+                            queueCv.notify_all();
                         } catch (...) {}
                     }
                 }
@@ -2392,7 +2403,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 int writeSlot = -1;
                 {
                     std::unique_lock<std::mutex> lock(queueMutex);
-                    queueCv.wait(lock, [&]() {
+                    queueCv.wait_for(lock, std::chrono::milliseconds(10), [&]() {
                         return !g_running || (!freeSlots.empty() && readyQueue.size() < 3) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
                     });
                     if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) continue;

@@ -4319,6 +4319,60 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   };
 
+  // Auto-deactivate Native Engine if DeckLink is stopped
+  useEffect(() => {
+    if (!deckLinkActive && useNativeEngine) {
+      setUseNativeEngine(false);
+    }
+  }, [deckLinkActive, useNativeEngine]);
+
+  // Seamless buffer sync when Native Engine is activated
+  useEffect(() => {
+    if (useNativeEngine && canvasRef.current && nativeCanvasRef.current) {
+      try {
+        const nCtx = nativeCanvasRef.current.getContext('2d');
+        if (nCtx) {
+          nCtx.drawImage(canvasRef.current, 0, 0, 960, 540);
+        }
+      } catch (_) {}
+    }
+  }, [useNativeEngine]);
+
+  const handleToggleNativeEngine = async () => {
+    if (useNativeEngine) {
+      setUseNativeEngine(false);
+      setPlaybackToast('💻 WebGL GPU Engine (Browser Mode)');
+      setTimeout(() => setPlaybackToast(null), 2000);
+      return;
+    }
+
+    // 1. DeckLink engine MUST be active for Native C++ stream
+    if (!deckLinkActive) {
+      if (deckLinkDevices.length === 0) {
+        setPlaybackToast('⚠️ No DeckLink device found for Native Engine');
+        setTimeout(() => setPlaybackToast(null), 3000);
+        return;
+      }
+      setPlaybackToast('⚡ Activating DeckLink Native Engine...');
+      await handleToggleDeckLink();
+    }
+
+    // 2. Instant seamless buffer handoff: copy current WebGL frame into native canvas
+    // so user NEVER sees even a 1-frame black screen!
+    if (canvasRef.current && nativeCanvasRef.current) {
+      try {
+        const nCtx = nativeCanvasRef.current.getContext('2d');
+        if (nCtx) {
+          nCtx.drawImage(canvasRef.current, 0, 0, 960, 540);
+        }
+      } catch (_) {}
+    }
+
+    setUseNativeEngine(true);
+    setPlaybackToast('⚡ Native C++ Engine ON (Hardware Synced)');
+    setTimeout(() => setPlaybackToast(null), 2000);
+  };
+
   // ─── Initialize WebGL Context on Component Mount ───
   useEffect(() => {
     initWebGL();
@@ -5841,8 +5895,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         {/* Right: DeckLink SDI Broadcast Output, Grade Tools, Bypass & Close */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
           <button
-            onClick={() => setUseNativeEngine(!useNativeEngine)}
-            title="Toggle Native C++ Engine WebSocket Stream"
+            onClick={handleToggleNativeEngine}
+            title={deckLinkActive ? "Toggle Native C++ Engine Viewport (Hardware Synced)" : "Start DeckLink & Enable Native C++ Engine"}
             style={{
               height: '28px',
               padding: '0 10px',
