@@ -621,6 +621,16 @@ def resolve_decklink_lut_path(path: Optional[str], dest_dir: Optional[str] = Non
         if os.path.exists(base_cand):
             return os.path.abspath(base_cand)
 
+    # Recursive subfolder search for cross-platform/relative LUT filename matching
+    target_name = os.path.basename(clean).lower()
+    for base in search_dirs:
+        if not os.path.exists(base):
+            continue
+        for root, _, files in os.walk(base):
+            for f in files:
+                if f.lower() == target_name:
+                    return os.path.abspath(os.path.join(root, f))
+
     return clean
 
 def _render_and_send_still_to_socket(still_path: str = None, left_path: str = None, right_path: str = None, split_pos: float = 50.0) -> bool:
