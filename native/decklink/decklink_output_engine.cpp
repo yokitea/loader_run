@@ -2193,15 +2193,13 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     currentParams = newParams;
                 }
 
-                // Only load/clear LUT if "lut_path" was explicitly provided in the packet
+                // Load 3D LUT only if a new non-empty path is provided.
+                // Do NOT unload/clear cached LUT from GPU memory during view assists (log/false_color/zebra),
+                // because the Metal shader already bypasses the LUT via u.view_mode!
                 if (hasLutField) {
                     std::lock_guard<std::mutex> lk(lutMutex);
-                    if (currentLUT.loaded_path != newLutPath) {
-                        if (newLutPath.empty()) {
-                            currentLUT.clear();
-                        } else {
-                            currentLUT.load(newLutPath);
-                        }
+                    if (!newLutPath.empty() && currentLUT.loaded_path != newLutPath) {
+                        currentLUT.load(newLutPath);
 #ifdef ENABLE_METAL
                         if (metalAvailable) {
                             if (currentLUT.size > 0 && !currentLUT.table.empty()) {
@@ -2209,6 +2207,13 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             } else {
                                 metalGrader.updateLut(nullptr, 0);
                             }
+                        }
+#endif
+                    } else if (newLutPath.empty() && newParams.view_mode == "lut1" && !currentLUT.loaded_path.empty()) {
+                        currentLUT.clear();
+#ifdef ENABLE_METAL
+                        if (metalAvailable) {
+                            metalGrader.updateLut(nullptr, 0);
                         }
 #endif
                     }
@@ -2239,7 +2244,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             std::lock_guard<std::mutex> lk(heldRawMutex);
                             RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[writeSlot], newParams);
                         }
-                        BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
+                        BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec, writeSlot);
                         {
                             std::lock_guard<std::mutex> qlk(queueMutex);
                             readyQueue.push(writeSlot);

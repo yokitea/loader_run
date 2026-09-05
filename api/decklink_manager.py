@@ -1325,7 +1325,14 @@ def _apply_grade_payload(body: dict) -> bool:
         if "cdl_offset" in body:     state.cdl_offset     = body["cdl_offset"]
         if "cdl_power" in body:      state.cdl_power      = body["cdl_power"]
         if "cdl_saturation" in body: state.cdl_saturation = float(body["cdl_saturation"]) if body["cdl_saturation"] is not None else None
-        if "lut_path" in body:       state.lut_path       = resolve_decklink_lut_path(body["lut_path"])
+        
+        # Only update lut_path if explicitly specified; do not wipe out cached LUT on view_mode toggle
+        if "lut_path" in body:
+            raw_lp = body["lut_path"]
+            if raw_lp:
+                state.lut_path = resolve_decklink_lut_path(raw_lp)
+            elif body.get("clear_lut") or (raw_lp == "" and state.view_mode == "lut1"):
+                state.lut_path = None
         if "lut_mix" in body and body["lut_mix"] is not None: state.lut_mix = float(body["lut_mix"])
         if "curves" in body:         state.curves         = body["curves"]
         
@@ -1335,14 +1342,14 @@ def _apply_grade_payload(body: dict) -> bool:
             if new_split != state.split_mode:
                 state.split_mode = new_split
                 has_media_change = True
-        if "split_left_path" in body:
-            new_l = body["split_left_path"]
-            if new_l != state.split_left_path:
+        if "split_left_path" in body and body["split_left_path"]:
+            new_l = resolve_decklink_media_path(body["split_left_path"])
+            if new_l and os.path.normpath(new_l) != os.path.normpath(state.split_left_path or ""):
                 state.split_left_path = new_l
                 has_media_change = True
-        if "split_right_path" in body:
-            new_r = body["split_right_path"]
-            if new_r != state.split_right_path:
+        if "split_right_path" in body and body["split_right_path"]:
+            new_r = resolve_decklink_media_path(body["split_right_path"])
+            if new_r and os.path.normpath(new_r) != os.path.normpath(state.split_right_path or ""):
                 state.split_right_path = new_r
                 has_media_change = True
         if "split_pos" in body and body["split_pos"] is not None:
@@ -1350,14 +1357,14 @@ def _apply_grade_payload(body: dict) -> bool:
             if abs(new_pos - state.split_pos) > 0.1:
                 state.split_pos = new_pos
                 has_media_change = True
-        if "still_path" in body:
-            new_still = body["still_path"]
-            if new_still != state.still_path:
+        if "still_path" in body and body["still_path"]:
+            new_still = resolve_decklink_media_path(body["still_path"])
+            if new_still and os.path.normpath(new_still) != os.path.normpath(state.still_path or ""):
                 state.still_path = new_still
                 has_media_change = True
-        if "video_path" in body:
-            new_vid = body["video_path"]
-            if new_vid != state.video_path:
+        if "video_path" in body and body["video_path"]:
+            new_vid = resolve_decklink_media_path(body["video_path"])
+            if new_vid and os.path.normpath(new_vid) != os.path.normpath(state.video_path or ""):
                 state.video_path = new_vid
                 has_media_change = True
         if "time" in body and body["time"] is not None: 
@@ -1377,8 +1384,9 @@ def _apply_grade_payload(body: dict) -> bool:
 
         _sync_decklink_grade()
 
-        # If media changed explicitly and stream is PAUSED / in still mode, re-render single frame to SDI
-        if state.is_paused and has_media_change and (state.still_path or state.video_path or (state.split_mode and state.split_left_path and state.split_right_path)):
+        # Re-render frame from python socket ONLY if a completely different still/split file is selected
+        # If video_path is active, the C++ engine renders heldRawFrame directly via Metal GPU on UDP packet (< 0.5ms)
+        if state.is_paused and has_media_change and not state.video_path and (state.still_path or (state.split_mode and state.split_left_path and state.split_right_path)):
             _send_single_frame_to_engine(state.last_known_time)
 
         return True

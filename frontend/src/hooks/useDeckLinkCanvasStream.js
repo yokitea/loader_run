@@ -1,6 +1,6 @@
 import { useEffect, useRef, useCallback } from 'react';
 
-export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws://localhost:8765') {
+export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws://127.0.0.1:8765') {
   const wsRef = useRef(null);
   const isPlayingRef = useRef(false);
   const reconnectTimerRef = useRef(null);

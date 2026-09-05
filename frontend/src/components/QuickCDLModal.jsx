@@ -30,6 +30,111 @@ const LOG_FORMAT_INDEX = {
   'rec709':         11,
 };
 
+// ─── Camera IDT / Factory Rec.709 LUT Matcher ───
+export const findFactoryLutMatch = (fmt, availableLuts = [], clipCam = '') => {
+  if (!fmt || !availableLuts || !availableLuts.length) return null;
+  const f = (fmt || '').toLowerCase();
+  const cam = (clipCam || '').toUpperCase();
+
+  let match = null;
+
+  if (f.includes('arri') || f.includes('logc')) {
+    const isC4 = f.includes('logc4') || f.includes('c4') || cam.includes('ALEXA 35');
+    if (isC4) {
+      match = availableLuts.find(l => {
+        const nl = l.name.toLowerCase();
+        return nl.endsWith('.cube') && (nl.includes('arri_alexa_logc4_to_rec709') || (nl.includes('logc4') && nl.includes('709')));
+      });
+    }
+    if (!match) {
+      match = availableLuts.find(l => {
+        const nl = l.name.toLowerCase();
+        return nl.endsWith('.cube') && (nl.includes('arri_alexa_logc3_to_rec709') || nl.includes('arri_alexa_logc_to_rec709') || (nl.includes('logc3') && nl.includes('709')) || (nl.includes('logc') && !nl.includes('logc4') && nl.includes('709')));
+      });
+    }
+  } else if (f.includes('sony') || f.includes('slog')) {
+    const isCine = f.includes('cine') || f.includes('sgamut3cine') || cam.includes('FX3') || cam.includes('FX6') || cam.includes('FX9') || cam.includes('A7S');
+    if (isCine) {
+      match = availableLuts.find(l => {
+        const nl = l.name.toLowerCase();
+        return nl.endsWith('.cube') && !nl.includes('slog2') && (nl.includes('sony_slog3_sgamut3cine_to_rec709') || nl.includes('lc-709typea'));
+      });
+    }
+    if (!match) {
+      const isSlog2 = f.includes('slog2') || f.includes('s_log2');
+      if (isSlog2) {
+        match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('slog2') && l.name.toLowerCase().includes('709'));
+      }
+    }
+    if (!match) {
+      match = availableLuts.find(l => {
+        const nl = l.name.toLowerCase();
+        return nl.endsWith('.cube') && !nl.includes('slog2') && nl.includes('sony') && (nl.includes('lc-709') || nl.includes('709'));
+      });
+    }
+  } else if (f.includes('red') || f.includes('log3g10')) {
+    match = availableLuts.find(l => {
+      const nl = l.name.toLowerCase();
+      return nl.endsWith('.cube') && (nl.includes('red_ipp2_log3g10_rwg_to_rec709') || (nl.includes('red') && !nl.includes('high_contrast') && nl.includes('rec709')));
+    });
+    if (!match) {
+      match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('red') && (l.name.toLowerCase().includes('rec709') || l.name.toLowerCase().includes('rwg') || l.name.toLowerCase().includes('ipp2')));
+    }
+  } else if (f.includes('bmd') || f.includes('blackmagic')) {
+    const isPocket4K = cam.includes('POCKET 4K') || cam.includes('BMPCC 4K') || cam.includes('BMPCC4K') || cam.includes('4K');
+    const isPocket6K = cam.includes('POCKET 6K') || cam.includes('BMPCC 6K') || cam.includes('BMPCC6K') || cam.includes('6K');
+    if (isPocket4K) {
+      match = availableLuts.find(l => {
+        const nl = l.name.toLowerCase();
+        return nl.endsWith('.cube') && nl.includes('pocket 4k') && (nl.includes('rec709') || nl.includes('video'));
+      });
+    } else if (isPocket6K) {
+      match = availableLuts.find(l => {
+        const nl = l.name.toLowerCase();
+        return nl.endsWith('.cube') && nl.includes('pocket 6k') && (nl.includes('rec709') || nl.includes('video'));
+      });
+    }
+    if (!match) {
+      const isGen5 = f.includes('gen5') || f.includes('gen 5');
+      if (isGen5) {
+        match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('gen5') && (l.name.toLowerCase().includes('video') || l.name.toLowerCase().includes('709')));
+      }
+    }
+    if (!match) {
+      match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('blackmagic') && l.name.toLowerCase().includes('rec709'));
+    }
+    if (!match) {
+      match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('blackmagic') && (l.name.toLowerCase().includes('extended video') || l.name.toLowerCase().includes('video')));
+    }
+  } else if (f.includes('canon') || f.includes('clog')) {
+    const isClog2 = f.includes('clog2') || f.includes('c_log2');
+    if (isClog2) {
+      match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('canon') && l.name.toLowerCase().includes('clog2') && l.name.toLowerCase().includes('709'));
+    }
+    if (!match) {
+      match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('canon') && l.name.toLowerCase().includes('709'));
+    }
+  } else if (f.includes('dji') || f.includes('dlog')) {
+    const isDlogM = f.includes('dlog_m') || f.includes('dlogm') || f.includes('d-log m');
+    if (isDlogM) {
+      match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('dji') && (l.name.toLowerCase().includes('d-log m') || l.name.toLowerCase().includes('dlog-m') || l.name.toLowerCase().includes('dlog_m') || l.name.toLowerCase().includes('dlog m')) && l.name.toLowerCase().includes('709'));
+    } else {
+      match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('dji') && !l.name.toLowerCase().includes('d-log m') && !l.name.toLowerCase().includes('dlog-m') && !l.name.toLowerCase().includes('dlog_m') && !l.name.toLowerCase().includes('dlog m') && l.name.toLowerCase().includes('dlog') && l.name.toLowerCase().includes('709'));
+    }
+    if (!match) {
+      match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('dji') && l.name.toLowerCase().includes('709'));
+    }
+  } else if (f.includes('panasonic') || f.includes('vlog')) {
+    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && (l.name.toLowerCase().includes('panasonic') || l.name.toLowerCase().includes('vlog')) && l.name.toLowerCase().includes('709'));
+  } else if (f.includes('fuji') || f.includes('flog')) {
+    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('fuji') && l.name.toLowerCase().includes('709'));
+  } else if (f.includes('nikon') || f.includes('nlog')) {
+    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('nikon') && l.name.toLowerCase().includes('709'));
+  }
+
+  return match;
+};
+
 // ─── Timecode & Duration Math Helpers ───
 function parseClipDuration(clip, fps = 24) {
   if (!clip) return 0;
@@ -2568,6 +2673,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [customLutMix,  setCustomLutMix]  = useState(1.0);
   const [customLutEnabled, setCustomLutEnabled] = useState(false);
   const [filePickerOpen, setFilePickerOpen] = useState(false);
+  const customLutPathRef = useRef(customLutPath);
+  useEffect(() => { customLutPathRef.current = customLutPath; }, [customLutPath]);
+  const logFormatRef = useRef(logFormat);
+  useEffect(() => { logFormatRef.current = logFormat; }, [logFormat]);
+  const savedLookLoadedRef = useRef(false);
+  const userExplicitlyUnloadedLutRef = useRef(false);
 
   // ─── EV Analysis ───
   const [analysis,     setAnalysis]     = useState(null);
@@ -3042,6 +3153,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   // ─── Unload / Clear Active 3D LUT ───
   const handleUnloadCube = useCallback(() => {
+    userExplicitlyUnloadedLutRef.current = true;
     setCustomLutName(null);
     setCustomLutPath(null);
     setCustomLutSize(0);
@@ -3059,6 +3171,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       handleUnloadCube();
       return;
     }
+    userExplicitlyUnloadedLutRef.current = false;
     try {
       const res = await fetch(`${API}/api/file?path=${encodeURIComponent(lutPath)}`);
       if (!res.ok) throw new Error(`Could not read LUT file: ${res.statusText}`);
@@ -3126,18 +3239,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const isRawOrLog = isLiveMode || isBraw || Boolean(logFormat) || (safeClip.camera_model && !['REC709', 'STANDARD'].includes((safeClip.color_space || '').toUpperCase()));
   const activeStillPath = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
 
-  const getDisplayStillUrl = () => {
-    const path = (viewMode === 'log') ? logStillPath : (isRawOrLog ? (logStillPath || stillPath) : stillPath);
-    if (!path) return null;
-    return `${API}/api/file?path=${encodeURIComponent(path)}&dest_dir=${encodeURIComponent(destDir || '')}`;
-  };
+  const getDisplayStillUrl = useCallback(() => {
+    if (!activeStillPath) return null;
+    return `${API}/api/file?path=${encodeURIComponent(activeStillPath)}&dest_dir=${encodeURIComponent(destDir || '')}`;
+  }, [activeStillPath, destDir]);
 
-  // Stable memoized URL used directly as useEffect dependency
+  // Stable memoized URL used directly as useEffect dependency (Never reload image on viewMode toggle!)
   const displayStillUrl = useMemo(() => {
-    const path = (viewMode === 'log') ? logStillPath : (isRawOrLog ? (logStillPath || stillPath) : stillPath);
-    if (!path) return null;
-    return `${API}/api/file?path=${encodeURIComponent(path)}&dest_dir=${encodeURIComponent(destDir || '')}`;
-  }, [destDir, viewMode, stillPath, logStillPath, isRawOrLog]);
+    if (!activeStillPath) return null;
+    return `${API}/api/file?path=${encodeURIComponent(activeStillPath)}&dest_dir=${encodeURIComponent(destDir || '')}`;
+  }, [activeStillPath, destDir]);
 
   const clipId = safeClip.id || safeClip.name;
 
@@ -3697,7 +3808,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const r = await fetch(`${API}/api/luts`);
       if (r.ok) {
         const d = await r.json();
-        if (d.luts) setAvailableLuts(d.luts);
+        if (d.luts) {
+          setAvailableLuts(d.luts);
+          // If no custom LUT loaded yet and not saved in look, auto-apply matching IDT LUT
+          if (!customLutPathRef.current && !savedLookLoadedRef.current && !userExplicitlyUnloadedLutRef.current) {
+            const curFmt = logFormatRef.current;
+            const camStr = `${clip?.camera_brand || ''} ${clip?.camera_model || ''} ${clip?.camera || ''} ${clip?.log_profile || ''} ${clip?.card || ''} ${clip?.name || ''} ${clip?.original_path || ''}`.toUpperCase();
+            if (curFmt) {
+              const match = findFactoryLutMatch(curFmt, d.luts, camStr);
+              if (match) {
+                handleSelectLutPath(match.path);
+              }
+            }
+          }
+        }
         if (d.path) setLutLibraryDir(d.path);
       }
     } catch (err) {
@@ -3739,7 +3863,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, []);
 
   useEffect(() => {
+    userExplicitlyUnloadedLutRef.current = false;
     // 1. First priority: restore saved CDL / Look from clip if available in metadata
+    let hasCustomLut = false;
     const savedLook = clip.cdl || {};
     if (savedLook.slope) setSlope(savedLook.slope);
     if (savedLook.offset) setOffset(savedLook.offset);
@@ -3754,7 +3880,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (savedLook.shadows !== undefined) setShadows(savedLook.shadows);
     if (savedLook.notes) setNotes(savedLook.notes);
     if (savedLook.custom_lut_path) {
+      hasCustomLut = true;
+      savedLookLoadedRef.current = true;
       handleSelectLutPath(savedLook.custom_lut_path);
+    } else {
+      savedLookLoadedRef.current = false;
     }
     if (savedLook.custom_lut_mix !== undefined) {
       setCustomLutMix(savedLook.custom_lut_mix);
@@ -3786,6 +3916,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setLogFormatDetected(false);
     }
 
+    // Auto-bind factory Rec.709 IDT LUT if no saved custom look and user hasn't explicitly unloaded
+    if (!hasCustomLut && !userExplicitlyUnloadedLutRef.current && detected && availableLuts && availableLuts.length > 0) {
+      const match = findFactoryLutMatch(detected, availableLuts, camStr);
+      if (match) {
+        handleSelectLutPath(match.path);
+      }
+    }
+
     const detectedFps = parseClipFps(clip);
     if (detectedFps) {
       setSelectedDeckLinkMode(getBestDeckLinkMode(detectedFps));
@@ -3812,6 +3950,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             if (look.notes) setNotes(look.notes);
             if (look.log_format) setLogFormat(look.log_format);
             if (look.custom_lut_path) {
+              savedLookLoadedRef.current = true;
               handleSelectLutPath(look.custom_lut_path);
             }
             if (look.custom_lut_mix !== undefined) {
@@ -3826,7 +3965,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       // Cleanly release SDI port & stop background streams if modal unmounts
       fetch(`${API}/api/decklink/stop`, { method: 'POST' }).catch(() => {});
     };
-  }, [clip, destDir, clipId, handleSelectLutPath]);
+  }, [clip, destDir, clipId, handleSelectLutPath, availableLuts]);
 
   // ─── Initialize WebGL Context ───
   const initWebGL = useCallback(() => {
@@ -4626,6 +4765,55 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath, clipFps, sdiSyncOffset, isLooping]);
 
+  // ─── Instant, Zero-Jitter ViewMode Switcher (DeckLink + WebGL) ───
+  const handleSwitchViewMode = useCallback((newMode) => {
+    setViewMode(newMode);
+    if (deckLinkSyncPendingTimerRef.current) {
+      clearTimeout(deckLinkSyncPendingTimerRef.current);
+      deckLinkSyncPendingTimerRef.current = null;
+    }
+    if (deckLinkActive) {
+      lastDeckLinkSyncTimeRef.current = performance.now();
+      const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
+      const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
+      const video = videoRef.current;
+      const currTime = video ? video.currentTime : 0;
+      const currFrame = Math.round(currTime * (clipFps || 24));
+
+      const payload = {
+        time: currTime,
+        frame: currFrame,
+        view_mode: newMode,
+        bypass: bypass,
+        zebra_mode: zebraMode,
+        log_format: logFormat,
+        exposure: exposure,
+        contrast: contrast,
+        pivot: pivot,
+        temperature: temperature,
+        tint: tint,
+        highlights: highlights,
+        shadows: shadows,
+        cdl_slope: slope,
+        cdl_offset: offset,
+        cdl_power: power,
+        cdl_saturation: saturation,
+        lut_path: absLut,
+        lut_mix: customLutMix,
+        curves: curves,
+        still_path: (activeStill ? (resolveAbsPath(activeStill) || activeStill) : null),
+        video_path: (videoPath ? (resolveAbsPath(videoPath) || videoPath) : null),
+        sync_offset_frames: sdiSyncOffset,
+        loop: isLooping,
+      };
+      fetch(`${API}/api/decklink/update_grade`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).catch(() => {});
+    }
+  }, [deckLinkActive, customLutEnabled, customLutPath, resolveAbsPath, isRawOrLog, logStillPath, stillPath, clipFps, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, videoPath, sdiSyncOffset, isLooping]);
+
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
   const seekTo = useCallback((seconds, isDragging = false) => {
     const video = videoRef.current;
@@ -5167,17 +5355,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         if (e.shiftKey) stepFrame(Math.round(clipFps || 24));
         else stepFrame(1);
       } else if (e.key === '1') {
-        setViewMode('lut1');
+        handleSwitchViewMode('lut1');
       } else if (e.key === '2') {
-        setViewMode('log');
+        handleSwitchViewMode('log');
       } else if (e.key === '3') {
-        setViewMode('false_color');
+        handleSwitchViewMode('false_color');
       } else if (e.key === '4') {
-        setViewMode('zebra');
+        handleSwitchViewMode('zebra');
       } else if (e.key === '5') {
-        setViewMode('blue_only');
+        handleSwitchViewMode('blue_only');
       } else if (e.key === '6') {
-        setViewMode('mono');
+        handleSwitchViewMode('mono');
       } else if (e.key === 'b' || e.key === 'B') {
         setBypass(prev => !prev);
       } else if ((e.metaKey || e.ctrlKey) && (e.key === 'c' || e.key === 'C')) {
@@ -5904,7 +6092,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             return (
               <button
                 key={tab.id}
-                onClick={() => setViewMode(tab.id)}
+                onClick={() => handleSwitchViewMode(tab.id)}
                 style={{
                   height: '24px',
                   padding: '0 8px',
@@ -7791,103 +7979,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 if (!availableLuts || availableLuts.length === 0) return null;
                 const fmt = logFormat || '';
                 const clipCam = `${clip?.camera_brand || ''} ${clip?.camera_model || ''} ${clip?.camera || ''} ${clip?.name || ''} ${clip?.card || ''} ${clip?.original_path || ''}`.toUpperCase();
-                let match = null;
-                if (fmt.includes('arri') || fmt.includes('logc')) {
-                  const isC4 = fmt.includes('logc4') || fmt.includes('c4');
-                  if (isC4) {
-                    match = availableLuts.find(l => {
-                      const nl = l.name.toLowerCase();
-                      return nl.endsWith('.cube') && (nl.includes('arri_alexa_logc4_to_rec709') || (nl.includes('logc4') && nl.includes('709')));
-                    });
-                  }
-                  if (!match) {
-                    match = availableLuts.find(l => {
-                      const nl = l.name.toLowerCase();
-                      return nl.endsWith('.cube') && (nl.includes('arri_alexa_logc3_to_rec709') || nl.includes('arri_alexa_logc_to_rec709') || (nl.includes('logc3') && nl.includes('709')) || (nl.includes('logc') && !nl.includes('logc4') && nl.includes('709')));
-                    });
-                  }
-                } else if (fmt.includes('sony') || fmt.includes('slog')) {
-                  const isCine = fmt.includes('cine') || fmt.includes('sgamut3cine');
-                  if (isCine) {
-                    match = availableLuts.find(l => {
-                      const nl = l.name.toLowerCase();
-                      return nl.endsWith('.cube') && !nl.includes('slog2') && (nl.includes('sony_slog3_sgamut3cine_to_rec709') || nl.includes('lc-709typea'));
-                    });
-                  }
-                  if (!match) {
-                    const isSlog2 = fmt.includes('slog2') || fmt.includes('s_log2');
-                    if (isSlog2) {
-                      match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('slog2') && l.name.toLowerCase().includes('709'));
-                    }
-                  }
-                  if (!match) {
-                    match = availableLuts.find(l => {
-                      const nl = l.name.toLowerCase();
-                      return nl.endsWith('.cube') && !nl.includes('slog2') && nl.includes('sony') && (nl.includes('lc-709') || nl.includes('709'));
-                    });
-                  }
-                } else if (fmt.includes('red') || fmt.includes('log3g10')) {
-                  // Prefer official clean IPP2 Rec709 IDT over creative high-contrast LUTs
-                  match = availableLuts.find(l => {
-                    const nl = l.name.toLowerCase();
-                    return nl.endsWith('.cube') && (nl.includes('red_ipp2_log3g10_rwg_to_rec709') || (nl.includes('red') && !nl.includes('high_contrast') && nl.includes('rec709')));
-                  });
-                  if (!match) {
-                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('red') && (l.name.toLowerCase().includes('rec709') || l.name.toLowerCase().includes('rwg') || l.name.toLowerCase().includes('ipp2')));
-                  }
-                } else if (fmt.includes('bmd') || fmt.includes('blackmagic')) {
-                  const isPocket4K = clipCam.includes('POCKET 4K') || clipCam.includes('BMPCC 4K') || clipCam.includes('BMPCC4K') || clipCam.includes('4K');
-                  const isPocket6K = clipCam.includes('POCKET 6K') || clipCam.includes('BMPCC 6K') || clipCam.includes('BMPCC6K') || clipCam.includes('6K');
-                  if (isPocket4K) {
-                    match = availableLuts.find(l => {
-                      const nl = l.name.toLowerCase();
-                      return nl.endsWith('.cube') && nl.includes('pocket 4k') && (nl.includes('rec709') || nl.includes('video'));
-                    });
-                  } else if (isPocket6K) {
-                    match = availableLuts.find(l => {
-                      const nl = l.name.toLowerCase();
-                      return nl.endsWith('.cube') && nl.includes('pocket 6k') && (nl.includes('rec709') || nl.includes('video'));
-                    });
-                  }
-                  if (!match) {
-                    const isGen5 = fmt.includes('gen5') || fmt.includes('gen 5');
-                    if (isGen5) {
-                      match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('gen5') && (l.name.toLowerCase().includes('video') || l.name.toLowerCase().includes('709')));
-                    }
-                  }
-                  if (!match) {
-                    // Prefer true Rec709 over Extended Video:
-                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('blackmagic') && l.name.toLowerCase().includes('rec709'));
-                  }
-                  if (!match) {
-                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('blackmagic') && (l.name.toLowerCase().includes('extended video') || l.name.toLowerCase().includes('video')));
-                  }
-                } else if (fmt.includes('canon') || fmt.includes('clog')) {
-                  const isClog2 = fmt.includes('clog2') || fmt.includes('c_log2');
-                  if (isClog2) {
-                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('canon') && l.name.toLowerCase().includes('clog2') && l.name.toLowerCase().includes('709'));
-                  }
-                  if (!match) {
-                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('canon') && l.name.toLowerCase().includes('709'));
-                  }
-                } else if (fmt.includes('dji') || fmt.includes('dlog')) {
-                  const isDlogM = fmt.includes('dlog_m') || fmt.includes('dlogm') || fmt.includes('d-log m');
-                  if (isDlogM) {
-                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('dji') && (l.name.toLowerCase().includes('d-log m') || l.name.toLowerCase().includes('dlog-m') || l.name.toLowerCase().includes('dlog_m') || l.name.toLowerCase().includes('dlog m')) && l.name.toLowerCase().includes('709'));
-                  } else {
-                    // Full D-Log (Zenmuse X9 / Ronin 4D / Inspire 3):
-                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('dji') && !l.name.toLowerCase().includes('d-log m') && !l.name.toLowerCase().includes('dlog-m') && !l.name.toLowerCase().includes('dlog_m') && !l.name.toLowerCase().includes('dlog m') && l.name.toLowerCase().includes('dlog') && l.name.toLowerCase().includes('709'));
-                  }
-                  if (!match) {
-                    match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('dji') && l.name.toLowerCase().includes('709'));
-                  }
-                } else if (fmt.includes('panasonic') || fmt.includes('vlog')) {
-                  match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && (l.name.toLowerCase().includes('panasonic') || l.name.toLowerCase().includes('vlog')) && l.name.toLowerCase().includes('709'));
-                } else if (fmt.includes('fuji') || fmt.includes('flog')) {
-                  match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('fuji') && l.name.toLowerCase().includes('709'));
-                } else if (fmt.includes('nikon') || fmt.includes('nlog')) {
-                  match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('nikon') && l.name.toLowerCase().includes('709'));
-                }
+                const match = findFactoryLutMatch(fmt, availableLuts, clipCam);
                 if (!match) return null;
                 const isCurrentMatch = customLutEnabled && customLutPath === match.path;
                 return (
