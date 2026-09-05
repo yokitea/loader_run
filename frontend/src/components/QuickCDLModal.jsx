@@ -2778,6 +2778,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
   const isScrubbingRef = useRef(false);
+  const latestMouseXRef = useRef(null);
+  const isScrubRafQueuedRef = useRef(false);
+  const scrubTrackRectRef = useRef(null);
+  const lastScrubSeekTimeRef = useRef(0);
+  const scrubPendingSeekRef = useRef(null);
+  const scrubSeekTimerRef = useRef(null);
   const lastScrubberPctRef = useRef(-1);
   const isLoopResettingRef = useRef(false);
   const lastReportedTimeRef = useRef(0);
@@ -2867,6 +2873,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     };
 
     const handleDeckLinkSeekAck = (e) => {
+      // If user is actively dragging the scrubber, ignore delayed seek acks so playhead never jerks backwards!
+      if (isScrubbingRef.current) return;
       const ackTime = e.detail;
       nativePendingSeekTimeRef.current = null;
       nativeCurrentTimeRef.current = ackTime;
@@ -4932,9 +4940,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
   const seekTo = useCallback((seconds, isDragging = false) => {
-    const video = videoRef.current;
-    if (!hasVideo || !video) return;
-    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (video.duration || 100);
+    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
     const safeTime = Math.max(0, Math.min(maxDur, seconds));
 
     // updateProgressBar handles the .value write with isScrubbingRef guard
@@ -4956,6 +4962,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       return;
     }
 
+    const video = videoRef.current;
+    if (!hasVideo || !video) return;
+
     // Update React state (triggers re-render of timecode/duration labels etc)
     // Guard with !isDragging: during scrub, DOM is updated directly via refs for performance.
     // React state is only committed on final pointer-up to avoid re-render storm per frame.
@@ -4963,7 +4972,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setCurrentTime(safeTime);
     }
 
-    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+    if (!isDragging && deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       fetch(`${API}/api/decklink/seek`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -4990,7 +4999,219 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         pushVideoFrameToDeckLink();
       }
     }
-  }, [hasVideo, renderWebGL, deckLinkActive, duration, pushVideoFrameToDeckLink, uploadSourceTexture, clipFps, safeClip?.start_tc, setNativePendingSeek]);
+  }, [hasVideo, renderWebGL, deckLinkActive, duration, clipDuration, pushVideoFrameToDeckLink, uploadSourceTexture, clipFps, safeClip?.start_tc, setNativePendingSeek]);
+
+  // ─── High-Performance rAF Throttled Scrubbing with Direct DOM Manipulation ───
+  // Blueprint:
+  // 1. requestAnimationFrame throttling drops event loop backlog from high-polling mice (125-1000Hz)
+  // 2. Direct DOM ref updates (needle, fill, timecode) bypass React reconciliation completely during drag
+  // 3. 35ms backend seek throttle prevents C++/Metal/WebSocket decoder congestion
+  const dispatchScrubSeek = useCallback((targetTime) => {
+    const now = performance.now();
+    const elapsed = now - lastScrubSeekTimeRef.current;
+    const SEEK_THROTTLE_MS = 35; // ~28fps throttled engine seek interval
+
+    const executeSeek = (timeVal) => {
+      if (isNativeActiveRef.current) {
+        const frameIndex = timeVal * (clipFps || 24);
+        nativeStreamRef.current?.sendScrub(frameIndex, false);
+      } else {
+        const video = videoRef.current;
+        if (video && !video.seeking) {
+          try { video.currentTime = timeVal; } catch (_) {}
+        }
+      }
+    };
+
+    if (elapsed >= SEEK_THROTTLE_MS) {
+      lastScrubSeekTimeRef.current = now;
+      if (scrubSeekTimerRef.current) {
+        clearTimeout(scrubSeekTimerRef.current);
+        scrubSeekTimerRef.current = null;
+      }
+      scrubPendingSeekRef.current = null;
+      executeSeek(targetTime);
+    } else {
+      scrubPendingSeekRef.current = targetTime;
+      if (!scrubSeekTimerRef.current) {
+        scrubSeekTimerRef.current = setTimeout(() => {
+          if (scrubPendingSeekRef.current !== null) {
+            lastScrubSeekTimeRef.current = performance.now();
+            executeSeek(scrubPendingSeekRef.current);
+            scrubPendingSeekRef.current = null;
+          }
+          scrubSeekTimerRef.current = null;
+        }, SEEK_THROTTLE_MS - elapsed);
+      }
+    }
+  }, [clipFps]);
+
+  const handleGlobalPointerMove = useCallback((e) => {
+    if (!isScrubbingRef.current) return;
+    latestMouseXRef.current = e.clientX;
+
+    if (!isScrubRafQueuedRef.current) {
+      isScrubRafQueuedRef.current = true;
+      requestAnimationFrame(() => {
+        isScrubRafQueuedRef.current = false;
+        if (!isScrubbingRef.current || latestMouseXRef.current === null) return;
+
+        const rect = scrubTrackRectRef.current;
+        if (!rect || rect.width <= 0) return;
+
+        const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 0);
+        if (maxDur <= 0) return;
+
+        const clientX = latestMouseXRef.current;
+        const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const time = pct * maxDur;
+
+        // 1. Direct DOM style update — 60fps buttery smooth visual needle/bar, bypassing React!
+        if (progressBarFillRef.current) {
+          progressBarFillRef.current.style.width = `${pct * 100}%`;
+        }
+        if (playheadThumbRef.current) {
+          playheadThumbRef.current.style.left = `${pct * 100}%`;
+        }
+        if (timecodeDisplayRef.current) {
+          timecodeDisplayRef.current.textContent = formatTimecode(time, safeClip?.start_tc, clipFps);
+        }
+
+        // 2. Throttled backend engine seek
+        dispatchScrubSeek(time);
+      });
+    }
+  }, [duration, clipDuration, clipFps, safeClip?.start_tc, dispatchScrubSeek]);
+
+  const handleGlobalPointerUp = useCallback((e) => {
+    if (!isScrubbingRef.current) return;
+    isScrubbingRef.current = false;
+
+    // Remove window drag listeners immediately
+    window.removeEventListener('pointermove', handleGlobalPointerMove);
+    window.removeEventListener('pointerup', handleGlobalPointerUp);
+    window.removeEventListener('pointercancel', handleGlobalPointerUp);
+
+    // Cancel pending throttle timer
+    if (scrubSeekTimerRef.current) {
+      clearTimeout(scrubSeekTimerRef.current);
+      scrubSeekTimerRef.current = null;
+    }
+    scrubPendingSeekRef.current = null;
+    isScrubRafQueuedRef.current = false;
+
+    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 0);
+    if (maxDur <= 0) return;
+
+    const rect = scrubTrackRectRef.current;
+    const clientX = (e && typeof e.clientX === 'number') ? e.clientX : latestMouseXRef.current;
+    let finalTime = currentTime;
+
+    if (rect && rect.width > 0 && clientX !== null) {
+      const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      finalTime = pct * maxDur;
+    }
+
+    // Final visual sync
+    updateProgressBar(finalTime);
+    if (timecodeDisplayRef.current) {
+      timecodeDisplayRef.current.textContent = formatTimecode(finalTime, safeClip?.start_tc, clipFps);
+    }
+
+    // Final commit: sets React state once and commands immediate engine frame grab
+    seekTo(finalTime, false);
+  }, [duration, clipDuration, clipFps, currentTime, safeClip?.start_tc, seekTo, updateProgressBar, handleGlobalPointerMove]);
+
+  const handleScrubPointerDown = useCallback((e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+
+    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 0);
+    if (maxDur <= 0) return;
+
+    // Cache track bounding box on pointer down — NEVER call getBoundingClientRect in mousemove loop!
+    if (scrubTrackRef.current) {
+      scrubTrackRectRef.current = scrubTrackRef.current.getBoundingClientRect();
+    }
+    const rect = scrubTrackRectRef.current;
+    if (!rect || rect.width <= 0) return;
+
+    isScrubbingRef.current = true;
+
+    // Pause immediately if user grabs scrubber during playback
+    if (isPlayingRef.current) {
+      if (isNativeActiveRef.current) {
+        nativeStreamRef.current?.sendPause(nativeCurrentTimeRef.current);
+      } else {
+        try { videoRef.current?.pause(); } catch (_) {}
+      }
+      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+        fetch(`${API}/api/decklink/pause`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ time: currentTime, video_path: videoPath, still_path: null })
+        }).catch(() => {});
+      }
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+    }
+
+    // Calculate initial click position
+    const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const time = pct * maxDur;
+    latestMouseXRef.current = e.clientX;
+
+    // Direct DOM visual update
+    if (progressBarFillRef.current) {
+      progressBarFillRef.current.style.width = `${pct * 100}%`;
+    }
+    if (playheadThumbRef.current) {
+      playheadThumbRef.current.style.left = `${pct * 100}%`;
+    }
+    if (timecodeDisplayRef.current) {
+      timecodeDisplayRef.current.textContent = formatTimecode(time, safeClip?.start_tc, clipFps);
+    }
+
+    // Immediate seek for initial click
+    lastScrubSeekTimeRef.current = performance.now();
+    if (isNativeActiveRef.current) {
+      const frameIndex = time * (clipFps || 24);
+      nativeStreamRef.current?.sendScrub(frameIndex, false);
+    } else {
+      const video = videoRef.current;
+      if (video && !video.seeking) {
+        try { video.currentTime = time; } catch (_) {}
+      }
+    }
+
+    // Attach global listeners on window so dragging is never dropped outside the track
+    window.addEventListener('pointermove', handleGlobalPointerMove, { passive: true });
+    window.addEventListener('pointerup', handleGlobalPointerUp);
+    window.addEventListener('pointercancel', handleGlobalPointerUp);
+  }, [duration, clipDuration, clipFps, currentTime, deckLinkActive, safeClip?.start_tc, videoPath, handleGlobalPointerMove, handleGlobalPointerUp]);
+
+  // Window blur & unmount safety watchdog to ensure drag lock is NEVER permanently stuck
+  useEffect(() => {
+    const handleBlur = () => {
+      if (isScrubbingRef.current) {
+        isScrubbingRef.current = false;
+        window.removeEventListener('pointermove', handleGlobalPointerMove);
+        window.removeEventListener('pointerup', handleGlobalPointerUp);
+        window.removeEventListener('pointercancel', handleGlobalPointerUp);
+        if (scrubSeekTimerRef.current) {
+          clearTimeout(scrubSeekTimerRef.current);
+          scrubSeekTimerRef.current = null;
+        }
+      }
+    };
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('pointermove', handleGlobalPointerMove);
+      window.removeEventListener('pointerup', handleGlobalPointerUp);
+      window.removeEventListener('pointercancel', handleGlobalPointerUp);
+      if (scrubSeekTimerRef.current) clearTimeout(scrubSeekTimerRef.current);
+    };
+  }, [handleGlobalPointerMove, handleGlobalPointerUp]);
 
   // ─── Frame Stepping & Simple Play/Pause ───
   const stepFrame = useCallback((frames) => {
@@ -7366,7 +7587,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 </div>
 
                 {/* Scrubber Progress Track with Visual In-to-Out Region & Thumbnail Marker */}
-                <div style={{ flex: 1, position: 'relative', display: 'flex', alignItems: 'center' }}>
+                <div style={{ flex: 1, position: 'relative', display: 'flex', alignItems: 'center', height: '32px' }}>
                   {/* Visual Base Track & Playback Progress */}
                   {duration > 0 && (
                     <div style={{
@@ -7421,7 +7642,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                         left: `${(markIn / duration) * 100}%`,
                         top: '-13px',
                         transform: 'translateX(-50%)',
-                        zIndex: 4,
+                        zIndex: 15,
                         cursor: 'pointer',
                         display: 'flex',
                         flexDirection: 'column',
@@ -7448,7 +7669,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                         left: `${(markOut / duration) * 100}%`,
                         top: '-13px',
                         transform: 'translateX(-50%)',
-                        zIndex: 4,
+                        zIndex: 15,
                         cursor: 'pointer',
                         display: 'flex',
                         flexDirection: 'column',
@@ -7475,7 +7696,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                         left: `${(thumbnailTime / duration) * 100}%`,
                         top: '-12px',
                         transform: 'translateX(-50%)',
-                        zIndex: 4,
+                        zIndex: 15,
                         cursor: 'pointer',
                         display: 'flex',
                         flexDirection: 'column',
@@ -7514,71 +7735,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   />
 
                   {/* ── Custom Scrub Zone (100% native-input-free, zero WebKit side-effects) ── */}
-                  {/* This div covers the full track area and handles ALL pointer events manually.  */}
-                  {/* Using getBoundingClientRect + pointerId capture means the thumb never lags   */}
-                  {/* or snaps back, and video.currentTime is ONLY written on final pointer-up.   */}
                   <div
                     ref={scrubTrackRef}
                     style={{
                       position: 'absolute',
                       left: 0,
                       right: 0,
-                      top: '-8px',      // enlarged hit area above and below the 8px track
-                      bottom: '-8px',
-                      zIndex: 6,
+                      top: 0,
+                      bottom: 0,
+                      height: '32px',
+                      zIndex: 10,
                       cursor: 'pointer',
+                      touchAction: 'none'
                     }}
-                    onPointerDown={e => {
-                      if (!duration || duration <= 0) return;
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      isScrubbingRef.current = true;
-
-                      // Pause immediately if user grabs scrubber during playback
-                      if (isPlayingRef.current) {
-                        if (isNativeActiveRef.current) {
-                          nativeStreamRef.current?.sendPause(nativeCurrentTimeRef.current);
-                        } else {
-                          videoRef.current?.pause();
-                        }
-                        setIsPlaying(false);
-                      }
-
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                      const time = pct * duration;
-                      updateProgressBar(time);
-                      if (timecodeDisplayRef.current) {
-                        timecodeDisplayRef.current.textContent = formatTimecode(time, clip?.start_tc, clipFps);
-                      }
-                      seekTo(time, true);
-                    }}
-                    onPointerMove={e => {
-                      if (!isScrubbingRef.current || !duration || duration <= 0) return;
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                      const time = pct * duration;
-                      updateProgressBar(time);
-                      if (timecodeDisplayRef.current) {
-                        timecodeDisplayRef.current.textContent = formatTimecode(time, clip?.start_tc, clipFps);
-                      }
-                      seekTo(time, true);
-                    }}
-                    onPointerUp={e => {
-                      if (!isScrubbingRef.current) return;
-                      isScrubbingRef.current = false;
-                      try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (_) {}
-                      if (!duration || duration <= 0) return;
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                      const time = pct * duration;
-                      seekTo(time, false);
-                    }}
-                    onPointerCancel={() => {
-                      isScrubbingRef.current = false;
-                    }}
-                    onLostPointerCapture={() => {
-                      isScrubbingRef.current = false;
-                    }}
+                    onPointerDown={handleScrubPointerDown}
                     onKeyDown={e => {
                       if (
                         e.key === 'Home' || e.key === 'h' || e.key === 'H' ||
