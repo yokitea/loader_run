@@ -6029,6 +6029,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }}
           onSeeked={() => {
             const vid = videoRef.current;
+
+            // ── WebKit Defense: Spurious play-after-seek prevention ──
+            // WebKit (pywebview) has a known bug: after setting video.currentTime on
+            // a paused video, it can emit a spurious 'play' event (firing onPlay →
+            // setIsPlaying(true)). The safest fix is to re-enforce pause state
+            // immediately inside onSeeked whenever we know the video SHOULD be paused.
+            if (vid && !isPlayingRef.current && !vid.paused) {
+              try { vid.pause(); } catch (_) {}
+            }
+
             if (vid && pendingSeekTargetRef.current !== null) {
               const nextTarget = pendingSeekTargetRef.current;
               pendingSeekTargetRef.current = null;
@@ -6045,7 +6055,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               pushVideoFrameToDeckLink();
             }
           }}
-          onPlay={() => setIsPlaying(true)}
+          onPlay={(e) => {
+            const vid = e.target;
+            // Intercept spurious WebKit 'play' events fired during scrub or when
+            // the player intentionally is paused. This is the final defense gate.
+            if (isScrubbingRef.current || !isPlayingRef.current) {
+              // Force-cancel the unintended playback immediately
+              try { vid.pause(); } catch (_) {}
+              return; // Do NOT call setIsPlaying(true)
+            }
+            setIsPlaying(true);
+          }}
           onPause={() => {
             if (isLoopResettingRef.current) return;
             setIsPlaying(false);
