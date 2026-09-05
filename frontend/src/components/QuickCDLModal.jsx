@@ -2836,7 +2836,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           nativeStreamRef.current?.sendScrub(frameIndex, true);
           nativeStreamRef.current?.sendPlay(true);
         } else {
-          nativeStreamRef.current?.sendPause();
+          nativeStreamRef.current?.sendPause(activeMarkOut);
           setIsPlaying(false);
           setCurrentTime(activeMarkOut);
         }
@@ -4989,7 +4989,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     if (isNativeActiveRef.current) {
       if (isPlayingRef.current) {
-        nativeStreamRef.current?.sendPause();
+        nativeStreamRef.current?.sendPause(nativeCurrentTimeRef.current);
         setIsPlaying(false);
       }
       const cur = nativeCurrentTimeRef.current || 0;
@@ -5111,9 +5111,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     if (isNativeActiveRef.current) {
       if (isPlayingRef.current) {
-        nativeStreamRef.current?.sendPause();
+        nativeStreamRef.current?.sendPause(nativeCurrentTimeRef.current);
         setIsPlaying(false);
         setCurrentTime(nativeCurrentTimeRef.current);
+        setScopeTrigger(prev => prev + 1);
         setPlaybackToast('⏸️ Paused');
         setTimeout(() => setPlaybackToast(null), 1500);
       } else {
@@ -5248,7 +5249,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     // 2. Immediately halt all playback states
     if (isNativeActiveRef.current) {
-      nativeStreamRef.current?.sendPause();
+      nativeStreamRef.current?.sendPause(0);
     }
     const vid = videoRef.current;
     if (vid) {
@@ -5296,12 +5297,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // 1. Clear any pending seek targets so onSeeked cannot restore old position
     pendingSeekTargetRef.current = null;
 
-    // 2. Immediately halt all playback states
-    if (isNativeActiveRef.current) {
-      nativeStreamRef.current?.sendPause();
-    }
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 0);
     const lastFrameTime = Math.max(0, maxDur - (1.0 / (clipFps || 24)));
+
+    // 2. Immediately halt all playback states
+    if (isNativeActiveRef.current) {
+      nativeStreamRef.current?.sendPause(lastFrameTime);
+    }
     const vid = videoRef.current;
     if (vid) {
       try { vid.pause(); } catch (_) {}

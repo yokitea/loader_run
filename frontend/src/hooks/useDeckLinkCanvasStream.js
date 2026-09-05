@@ -214,9 +214,13 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
     sendCommand({ cmd: 'play', loop: !!loop });
   }, [sendCommand]);
 
-  const sendPause = useCallback(() => {
+  const sendPause = useCallback((time) => {
     isPlayingRef.current = false;
-    sendCommand({ cmd: 'pause' });
+    const payload = { cmd: 'pause' };
+    if (typeof time === 'number' && isFinite(time) && time >= 0) {
+      payload.time = time;
+    }
+    sendCommand(payload);
   }, [sendCommand]);
 
   return { sendScrub, sendPlay, sendPause, sendCommand, isConnected: !!wsRef.current };

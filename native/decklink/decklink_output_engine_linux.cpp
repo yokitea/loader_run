@@ -1455,11 +1455,46 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             if (slotToDisplay >= 0) {
                 int64_t t = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
                 output->ScheduleVideoFrame(frames[slotToDisplay], (BMDTimeValue)t, fd, ts);
+
+                // If holding still/paused frame (readyQ empty), maintain a hardware queue buffer >= 3 frames
+                if (readyQ->empty()) {
+                    uint32_t bufCount = 0;
+                    if (output->GetBufferedVideoFrameCount(&bufCount) == S_OK && bufCount < 3) {
+                        while (bufCount < 3) {
+                            int64_t extraT = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
+                            output->ScheduleVideoFrame(frames[slotToDisplay], (BMDTimeValue)extraT, fd, ts);
+                            {
+                                std::lock_guard<std::mutex> lock(*qMutex);
+                                inFlightArr[slotToDisplay]++;
+                            }
+                            bufCount++;
+                        }
+                    }
+                }
             }
             return S_OK;
         }
 
-        HRESULT ScheduledPlaybackHasStopped() override { return S_OK; }
+        HRESULT ScheduledPlaybackHasStopped() override {
+            if (!active->load(std::memory_order_relaxed)) return S_OK;
+            std::cerr << "[DeckLink Engine] Warning: Scheduled playback stopped. Auto-recovering..." << std::endl;
+            int held = displayedIdx->load(std::memory_order_relaxed);
+            if (held < 0 || held >= numBufs) held = 0;
+
+            {
+                std::lock_guard<std::mutex> lock(*qMutex);
+                for (int i = 0; i < numBufs; ++i) inFlightArr[i] = 0;
+                inFlightArr[held] = 4;
+            }
+
+            int64_t t = 0;
+            for (int i = 0; i < 4; ++i, t += fd) {
+                output->ScheduleVideoFrame(frames[held], (BMDTimeValue)t, fd, ts);
+            }
+            nextTime->store(t, std::memory_order_relaxed);
+            output->StartScheduledPlayback(0, ts, 1.0);
+            return S_OK;
+        }
         HRESULT QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
         ULONG   AddRef()  override { return 1; }
         ULONG   Release() override { return 1; }
