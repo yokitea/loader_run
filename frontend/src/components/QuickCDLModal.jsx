@@ -2637,6 +2637,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const isScrubbingRef = useRef(false);
 
   const lastScrubberPctRef = useRef(-1);
+  const nativePendingSeekTimeRef = useRef(null);
+  const nativeSeekTimeoutRef = useRef(null);
+
+  const setNativePendingSeek = useCallback((targetTime) => {
+    nativePendingSeekTimeRef.current = targetTime;
+    if (nativeSeekTimeoutRef.current) clearTimeout(nativeSeekTimeoutRef.current);
+    nativeSeekTimeoutRef.current = setTimeout(() => {
+      nativePendingSeekTimeRef.current = null;
+    }, 400);
+  }, []);
 
   // Direct 60fps DOM Sync for Native DeckLink Stream (Zero HTML Video Seek Thrashing)
   useEffect(() => {
@@ -2646,6 +2656,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (isScrubbingRef.current) return;
 
       const newTime = e.detail;
+
+      // Discard lingering in-flight playback frames if a seek (Home, End, jump) is pending!
+      if (nativePendingSeekTimeRef.current !== null) {
+        if (Math.abs(newTime - nativePendingSeekTimeRef.current) > 0.08) {
+          return;
+        }
+        nativePendingSeekTimeRef.current = null;
+        if (nativeSeekTimeoutRef.current) clearTimeout(nativeSeekTimeoutRef.current);
+      }
+
       nativeCurrentTimeRef.current = newTime;
 
       if (scrubberInputRef.current) {
@@ -2664,14 +2684,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
     };
 
+    const handleDeckLinkSeekAck = () => {
+      nativePendingSeekTimeRef.current = null;
+      if (nativeSeekTimeoutRef.current) clearTimeout(nativeSeekTimeoutRef.current);
+    };
+
     const handleDeckLinkEnded = () => {
       setIsPlaying(false);
     };
 
     window.addEventListener('decklink_timeupdate', handleDeckLinkTime);
+    window.addEventListener('decklink_seek_ack', handleDeckLinkSeekAck);
     window.addEventListener('decklink_playback_ended', handleDeckLinkEnded);
     return () => {
       window.removeEventListener('decklink_timeupdate', handleDeckLinkTime);
+      window.removeEventListener('decklink_seek_ack', handleDeckLinkSeekAck);
       window.removeEventListener('decklink_playback_ended', handleDeckLinkEnded);
     };
   }, [useNativeEngine, duration, clipDuration, safeClip?.start_tc, clipFps]);
@@ -4326,15 +4353,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [deckLinkActive, useNativeEngine]);
 
-  // Seamless buffer sync when Native Engine is activated
+  // Request current held frame from Native Engine when activated
   useEffect(() => {
-    if (useNativeEngine && canvasRef.current && nativeCanvasRef.current) {
-      try {
-        const nCtx = nativeCanvasRef.current.getContext('2d');
-        if (nCtx) {
-          nCtx.drawImage(canvasRef.current, 0, 0, 960, 540);
-        }
-      } catch (_) {}
+    if (useNativeEngine) {
+      nativeStreamRef.current?.sendCommand({ cmd: 'request_frame' });
     }
   }, [useNativeEngine]);
 
@@ -4357,18 +4379,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       await handleToggleDeckLink();
     }
 
-    // 2. Instant seamless buffer handoff: copy current WebGL frame into native canvas
-    // so user NEVER sees even a 1-frame black screen!
-    if (canvasRef.current && nativeCanvasRef.current) {
-      try {
-        const nCtx = nativeCanvasRef.current.getContext('2d');
-        if (nCtx) {
-          nCtx.drawImage(canvasRef.current, 0, 0, 960, 540);
-        }
-      } catch (_) {}
-    }
-
     setUseNativeEngine(true);
+    setTimeout(() => {
+      nativeStreamRef.current?.sendCommand({ cmd: 'request_frame' });
+    }, 60);
     setPlaybackToast('⚡ Native C++ Engine ON (Hardware Synced)');
     setTimeout(() => setPlaybackToast(null), 2000);
   };
@@ -4616,13 +4630,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     if (useNativeEngineRef.current) {
-      // In native engine mode: avoid calling setCurrentTime while actively dragging
-      // to eliminate heavy React component re-renders that stall the browser event loop!
       if (!isDragging) {
+        setNativePendingSeek(safeTime);
         setCurrentTime(safeTime);
+        const frameIndex = safeTime * (clipFps || 24);
+        nativeStreamRef.current?.sendScrub(frameIndex, true);
+      } else {
+        const frameIndex = safeTime * (clipFps || 24);
+        nativeStreamRef.current?.sendScrub(frameIndex, false);
       }
-      const frameIndex = safeTime * (clipFps || 24);
-      nativeStreamRef.current?.sendScrub(frameIndex);
       return;
     }
 
@@ -4941,9 +4957,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }).catch(() => {});
     }
 
-    // 5. In native engine mode, send scrub to frame 0
+    // 5. In native engine mode, send immediate scrub to frame 0
     if (useNativeEngineRef.current) {
-      nativeStreamRef.current?.sendScrub(0);
+      setNativePendingSeek(0);
+      nativeStreamRef.current?.sendScrub(0, true);
     }
 
     // 6. Force WebGL redraw on seeked or immediately
@@ -4996,10 +5013,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }).catch(() => {});
     }
 
-    // 5. In native engine mode, send scrub to last frame
+    // 5. In native engine mode, send immediate scrub to last frame
     if (useNativeEngineRef.current) {
+      setNativePendingSeek(lastFrameTime);
       const frameIndex = lastFrameTime * (clipFps || 24);
-      nativeStreamRef.current?.sendScrub(frameIndex);
+      nativeStreamRef.current?.sendScrub(frameIndex, true);
     }
 
     // 6. Force WebGL redraw on seeked or immediately
@@ -6366,26 +6384,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 transition: 'max-width 0.2s ease'
               }}
             />
-            {useNativeEngine && (
-              <canvas
-                ref={nativeCanvasRef}
-                width={960}
-                height={540}
-                style={{
-                  width: '100%',
-                  height: '100%',
-                  maxWidth: splitScreenMode ? '50%' : '100%',
-                  maxHeight: '100%',
-                  objectFit: 'contain',
-                  display: 'block',
-                  boxShadow: '0 4px 16px rgba(0,0,0,0.6)',
-                  borderRadius: '4px',
-                  imageRendering: 'auto',
-                  willChange: 'contents',
-                  transition: 'max-width 0.2s ease'
-                }}
-              />
-            )}
+            <canvas
+              ref={nativeCanvasRef}
+              width={960}
+              height={540}
+              style={{
+                width: '100%',
+                height: '100%',
+                maxWidth: splitScreenMode ? '50%' : '100%',
+                maxHeight: '100%',
+                objectFit: 'contain',
+                display: useNativeEngine ? 'block' : 'none',
+                boxShadow: '0 16px 48px rgba(0,0,0,0.95)',
+                borderRadius: '4px',
+                imageRendering: 'auto',
+                transition: 'max-width 0.2s ease'
+              }}
+            />
 
             {/* ─── Split-Screen Reference Panel ─── */}
             {splitScreenMode && (
@@ -7038,12 +7053,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     onPointerUp={e => {
                       isScrubbingRef.current = false;
                       const val = parseFloat(e.target.value);
-                      if (useNativeEngine) setCurrentTime(val);
+                      seekTo(val, false);
                     }}
                     onKeyUp={e => {
                       isScrubbingRef.current = false;
                       const val = parseFloat(e.target.value);
-                      if (useNativeEngine) setCurrentTime(val);
+                      seekTo(val, false);
                     }}
                     onKeyDown={e => {
                       if (

@@ -1574,7 +1574,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::function<void(int)> frameScheduledHandler = [&](int slot) {
         if (slot >= 0 && slot < NUM_BUFFERS && !wsDownscaledBuf[slot].empty()) {
             std::lock_guard<std::mutex> lock(wsMutex);
-            while (wsFrameQueue.size() >= 3) {
+            while (wsFrameQueue.size() >= 2) {
                 wsFrameQueue.pop_front();
             }
             wsFrameQueue.push_back(wsDownscaledBuf[slot]);
@@ -1888,14 +1888,15 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 for (auto client : wsServer->getClients()) {
                     if (client->getReadyState() != ix::ReadyState::Open) continue;
                     if (playing) {
-                        // During active playback: allow 16 MB buffer (~8 frames) for smooth 50fps/60fps delivery
-                        if (client->bufferedAmount() > 16 * 1024 * 1024) {
+                        // During active playback: drop if more than ~1 frame buffered (>2.5 MB)
+                        // This prevents 104 MB/s network buildup and guarantees near-zero latency!
+                        if (client->bufferedAmount() > 2500000) {
                             continue;
                         }
                     } else {
-                        // During manual scrubbing / paused: single frame is ~2.07 MB.
-                        // Buffer threshold must be 8 MB so scrub & Home frames are NEVER dropped!
-                        if (client->bufferedAmount() > 8 * 1024 * 1024) {
+                        // Paused / manual scrub / seek / Home / End: NEVER drop frames!
+                        // Allow generous buffer up to 16 MB so discrete user seeks are 100% delivered!
+                        if (client->bufferedAmount() > 16 * 1024 * 1024) {
                             continue;
                         }
                     }
@@ -1961,9 +1962,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             }
                             if (fFps <= 1.0 || std::isnan(fFps)) fFps = 25.0;
                             double targetTime = (scrubFrame <= 0) ? 0.0 : (scrubFrame / fFps);
-                            if (scrubFrame <= 0) {
-                                isPlaying.store(false, std::memory_order_release);
-                            }
+                            // Discrete scrubs always pause playback
+                            isPlaying.store(false, std::memory_order_release);
                             targetSeekTime.store(targetTime, std::memory_order_release);
                             shouldSeek.store(true, std::memory_order_release);
                             playbackCv.notify_all();
@@ -2138,8 +2138,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         fFps = videoDecoder.getFramerate();
                     }
                     if (fFps <= 1.0 || std::isnan(fFps)) fFps = 60.0;
+                    isPlaying.store(false, std::memory_order_release);
                     if (seekT <= 0.001) {
-                        isPlaying.store(false, std::memory_order_release);
                         targetSeekTime.store(0.0, std::memory_order_release);
                     } else {
                         double offsetSec = syncOffsetFrames.load(std::memory_order_acquire) * (1.0 / fFps);
@@ -2311,6 +2311,15 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             }
                             displayedIndex.store(writeSlot, std::memory_order_release);
                             frameScheduledHandler(writeSlot);
+
+                            if (wsServer) {
+                                std::string ackMsg = "{\"event\":\"seek_ack\",\"time\":" + std::to_string(videoDecoder.current_pts_sec) + "}";
+                                for (auto client : wsServer->getClients()) {
+                                    if (client->getReadyState() == ix::ReadyState::Open) {
+                                        client->sendUtf8Text(ackMsg);
+                                    }
+                                }
+                            }
 
                             {
                                 std::lock_guard<std::mutex> qlk(queueMutex);

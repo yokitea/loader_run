@@ -50,6 +50,8 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
             const data = JSON.parse(event.data);
             if (data.event === 'ended' || data.event === 'paused') {
               window.dispatchEvent(new CustomEvent('decklink_playback_ended'));
+            } else if (data.event === 'seek_ack') {
+              window.dispatchEvent(new CustomEvent('decklink_seek_ack', { detail: data.time }));
             }
           } catch (_) {}
           return;
@@ -85,15 +87,14 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
           const imageData = new ImageData(pixelU8Clamped, width, height);
 
           // Direct Paced Viewport Presentation: Render immediately upon arrival at engine's hardware clock timing
-          // without waiting for unaligned 60Hz rAF polling that introduces 3:2 pulldown micro-stutter!
           const canvas = canvasRef.current;
           if (canvas) {
             if (canvas.width !== width) canvas.width = width;
             if (canvas.height !== height) canvas.height = height;
 
             let ctx = ctxRef.current;
-            if (!ctx) {
-              ctx = canvas.getContext('2d', { desynchronized: true });
+            if (!ctx || ctx.canvas !== canvas) {
+              ctx = canvas.getContext('2d');
               ctxRef.current = ctx;
             }
             if (ctx) {
@@ -119,6 +120,7 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
     connect();
 
     return () => {
+      ctxRef.current = null;
       if (wsRef.current) wsRef.current.close();
       if (throttleTimer.current) clearTimeout(throttleTimer.current);
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
@@ -132,8 +134,8 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
   const sendCommand = useCallback((cmdObj) => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
 
-    // Transport commands like play, pause, request_frame, and frame 0 seek must NOT be throttled or delayed!
-    if (cmdObj.cmd === 'play' || cmdObj.cmd === 'pause' || cmdObj.cmd === 'request_frame' || (cmdObj.cmd === 'scrub' && cmdObj.frame === 0)) {
+    // Transport commands like play, pause, request_frame, immediate commands, or frame 0 seek must NOT be throttled or delayed!
+    if (cmdObj.cmd === 'play' || cmdObj.cmd === 'pause' || cmdObj.cmd === 'request_frame' || cmdObj.immediate || (cmdObj.cmd === 'scrub' && cmdObj.frame === 0)) {
       try {
         wsRef.current.send(JSON.stringify(cmdObj));
         lastSentTime.current = performance.now();
@@ -172,8 +174,8 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
     }
   }, []);
 
-  const sendScrub = useCallback((frameIndex) => {
-    sendCommand({ cmd: 'scrub', frame: Math.round(frameIndex) });
+  const sendScrub = useCallback((frameIndex, immediate = false) => {
+    sendCommand({ cmd: 'scrub', frame: Math.round(frameIndex), immediate: !!immediate });
   }, [sendCommand]);
 
   const sendPlay = useCallback((loop = true) => {
@@ -186,5 +188,5 @@ export function useDeckLinkCanvasStream(canvasRef, isEnabled = true, wsUrl = 'ws
     sendCommand({ cmd: 'pause' });
   }, [sendCommand]);
 
-  return { sendScrub, sendPlay, sendPause, isConnected: !!wsRef.current };
+  return { sendScrub, sendPlay, sendPause, sendCommand, isConnected: !!wsRef.current };
 }
