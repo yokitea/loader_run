@@ -2789,6 +2789,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [deckLinkActive, setDeckLinkActive] = useState(false);
   const deckLinkWsRef = useRef(null);
   const deckLinkInFlightRef = useRef(0);
+  const lastDeckLinkPushTimeRef = useRef(0);
   const [selectedDeckLinkIndex, setSelectedDeckLinkIndex] = useState(0);
   const [selectedDeckLinkMode, setSelectedDeckLinkMode] = useState('1080p25');
   const [deckLinkLoading, setDeckLinkLoading] = useState(false);
@@ -2806,7 +2807,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const pbo1Ref = useRef(null);
   const pboFlipRef = useRef(false);
   const pboReadyRef = useRef(false);
-  const lastDeckLinkPushTimeRef = useRef(0);
   const gradeDebounceRef = useRef(null);
   const ipCamImgRef = useRef(null);
 
@@ -4194,8 +4194,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const ws = deckLinkWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
-    // High-performance hardware backpressure using native OS socket buffer (0ms roundtrip)
-    if (!forceSync && ws.bufferedAmount > 1920 * 1080 * 4 * 2) return;
+    // Strict zero-backlog drop policy: If socket has unread buffer data in flight, drop the frame to prevent latency build-up
+    if (!forceSync && ws.bufferedAmount > 0) return;
+
+    // Broadcast SDI Rate Pacing (Throttle to target broadcast fps, e.g. 25fps ~38ms, max 30fps)
+    const now = performance.now();
+    const targetIntervalMs = 1000 / (clipFps || 25) - 3;
+    if (!forceSync && (now - lastDeckLinkPushTimeRef.current < targetIntervalMs)) {
+      return;
+    }
+    lastDeckLinkPushTimeRef.current = now;
 
     const FRAME_BYTES = 1920 * 1080 * 4;
 
