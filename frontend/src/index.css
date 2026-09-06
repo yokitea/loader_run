@@ -1017,14 +1017,14 @@ iframe {
   left: 0;
   right: 0;
   bottom: 0;
-  background-color: var(--bg-color);
+  background-color: #12151b !important;
   z-index: 10000;
   display: flex;
   flex-direction: column;
   justify-content: center;
   align-items: center;
+  opacity: 1 !important;
   transition: background-color 0.75s cubic-bezier(0.16, 1, 0.3, 1);
-  animation: splashScreenFadeIn 0.35s ease-out forwards;
 }
 
 .splash-screen.hide {
@@ -1058,20 +1058,8 @@ iframe {
   object-fit: contain;
   background: transparent;
   border: none;
-  animation: logoBloomIn 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards, smoothPulse 1.6s infinite 0.4s ease-in-out;
-}
-
-@keyframes logoBloomIn {
-  0% {
-    opacity: 0;
-    transform: scale(0.92);
-    filter: drop-shadow(0 0 0px rgba(249, 115, 22, 0));
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1);
-    filter: drop-shadow(0 0 16px rgba(249, 115, 22, 0.4));
-  }
+  opacity: 1;
+  animation: smoothPulse 1.6s infinite ease-in-out;
 }
 
 @keyframes smoothPulse {
@@ -1232,22 +1220,4 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus {
 
 #root, .app-layout {
   animation: studioWindowFadeIn 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-@keyframes splashScreenFadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@keyframes logoBloomIn {
-  0% {
-    opacity: 0;
-    transform: scale(0.9);
-    filter: drop-shadow(0 0 0px rgba(249, 115, 22, 0));
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1);
-    filter: drop-shadow(0 0 20px rgba(249, 115, 22, 0.45));
-  }
 }

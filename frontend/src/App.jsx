@@ -3869,7 +3869,14 @@ function App() {
       
 
 
-      <div className="app-container">
+      <div 
+        className="app-container"
+        style={{
+          opacity: splashState === 'showing' ? 0 : 1,
+          transition: 'opacity 0.6s cubic-bezier(0.16, 1, 0.3, 1)',
+          pointerEvents: splashState === 'showing' ? 'none' : 'auto'
+        }}
+      >
         <div className="sidebar" style={{ width: `${sidebarWidth}px`, minWidth: `${sidebarWidth}px`, maxWidth: `${sidebarWidth}px`, flexShrink: 0 }}>
         <div 
           className="sidebar-header" 
