@@ -2909,7 +2909,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // 0. Stop live webcam / capture card tracks & IP camera
     if (ipCamImgRef.current) {
       try { ipCamImgRef.current.src = ''; } catch (e) {}
-      ipCamImgRef.current = null;
     }
     if (liveStreamRef.current) {
       try {
@@ -3175,7 +3174,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!gl || !source || !glTextureRef.current) return;
     try {
       if (source.tagName === 'VIDEO' && source.readyState < 2) return;
-      if (source.tagName === 'IMG' && (!source.complete || source.naturalWidth === 0)) return;
+      if (source.tagName === 'IMG' && source.naturalWidth === 0 && source.width === 0) return;
       const w = source.videoWidth || source.naturalWidth || source.width || 0;
       const h = source.videoHeight || source.naturalHeight || source.height || 0;
       if (w <= 0 || h <= 0) return;
@@ -3386,7 +3385,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (!selectedInputDeviceId || selectedInputDeviceId === 'default_dummy') {
         if (ipCamImgRef.current) {
           try { ipCamImgRef.current.src = ''; } catch (_) {}
-          ipCamImgRef.current = null;
         }
         liveStreamRef.current = null;
         if (videoRef.current) videoRef.current.srcObject = null;
@@ -4321,7 +4319,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       if (selectedInputDeviceId === 'ip_camera_dahua') {
         const img = ipCamImgRef.current;
-        if (img && img.complete && img.naturalWidth > 0) {
+        if (img && (img.naturalWidth > 0 || img.width > 0)) {
           uploadSourceTexture(gl, img);
         } else {
           const tcCanvas = getTestChartCanvas();
@@ -4776,10 +4774,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       } else if (isLiveMode && gl && glTextureRef.current) {
         try {
-          if (selectedInputDeviceId === 'ip_camera_dahua' && ipCamImgRef.current && ipCamImgRef.current.naturalWidth > 0) {
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ipCamImgRef.current);
+          if (selectedInputDeviceId === 'ip_camera_dahua' && ipCamImgRef.current && (ipCamImgRef.current.naturalWidth > 0 || ipCamImgRef.current.width > 0)) {
+            uploadSourceTexture(gl, ipCamImgRef.current);
             if (renderWebGLRef.current) renderWebGLRef.current(true);
             if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
               pushFrameToDeckLink();
@@ -6048,11 +6044,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         <img
           ref={ipCamImgRef}
           crossOrigin="anonymous"
-          style={{ position: 'fixed', top: -9999, left: -9999, width: 640, height: 360, opacity: 0, pointerEvents: 'none', zIndex: -1000 }}
+          style={{ position: 'fixed', top: 0, left: 0, width: 1, height: 1, opacity: 0.01, pointerEvents: 'none', zIndex: -1000 }}
           onLoad={() => {
             if (glContextRef.current && glTextureRef.current && ipCamImgRef.current) {
               uploadSourceTexture(glContextRef.current, ipCamImgRef.current);
-              renderWebGL();
+              if (renderWebGLRef.current) renderWebGLRef.current(true);
             }
             setScopeTrigger(prev => prev + 1);
           }}
