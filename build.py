@@ -311,6 +311,14 @@ def main():
     <true/>
     <key>com.apple.security.device.usb</key>
     <true/>
+    <key>com.apple.security.device.camera</key>
+    <true/>
+    <key>com.apple.security.device.microphone</key>
+    <true/>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
 </dict>
 </plist>"""
         with open(entitlements_path, "w") as f:
@@ -474,12 +482,16 @@ def main():
             pl["CFBundleVersion"] = version_short
             pl["NSHumanReadableCopyright"] = "Copyright © 2026 yokitea — CBUS Multimedia. Designed for DITs & Data Wranglers."
             pl["CFBundleGetInfoString"] = f"{version_title} Flagship Production Edition" if is_studio else f"{version_title} Hardware-Aware Edition"
-            # macOS Privacy Prompts for File Access
+            # macOS Privacy Prompts for File Access, Camera, Microphone & Device Ingest
             pl["NSDocumentsFolderUsageDescription"] = "LoaderFlow needs access to your Documents folder to load LUTs and project files."
             pl["NSDesktopFolderUsageDescription"] = "LoaderFlow needs access to your Desktop to save files and logs."
             pl["NSDownloadsFolderUsageDescription"] = "LoaderFlow needs access to your Downloads folder."
             pl["NSRemovableVolumesUsageDescription"] = "LoaderFlow needs access to external drives and camera cards for ingest and backup."
             pl["NSNetworkVolumesUsageDescription"] = "LoaderFlow needs access to network drives for ingest and backup."
+            pl["NSCameraUsageDescription"] = "LoaderFlow needs camera and video capture device access for the Live Camera Feed, Live Grade Inspector (QuickCDL), and DeckLink SDI/HDMI ingest."
+            pl["NSMicrophoneUsageDescription"] = "LoaderFlow needs microphone and audio input access for multi-channel audio monitoring, sync, and playback."
+            pl["NSAppleEventsUsageDescription"] = "LoaderFlow requires Apple Events permissions to automate NLE workflows and DaVinci Resolve conforming."
+            pl["NSSystemAdministrationUsageDescription"] = "LoaderFlow requires administrative privileges to optimize high-speed disk I/O and verify checksum integrity."
             with open(plist_path, "wb") as fp:
                 plistlib.dump(pl, fp)
         
