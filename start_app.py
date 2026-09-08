@@ -112,9 +112,13 @@ def show_splash():
         from gi.repository import Gtk, Gdk, GdkPixbuf
 
         pixbuf = GdkPixbuf.Pixbuf.new_from_file(img_path)
-        win = Gtk.Window(type=Gtk.WindowType.POPUP)
-        win.set_position(Gtk.WindowPosition.CENTER)
+        win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        win.set_type_hint(Gdk.WindowTypeHint.SPLASHSCREEN)
         win.set_decorated(False)
+        win.set_skip_taskbar_hint(True)
+        win.set_skip_pager_hint(True)
+        win.set_position(Gtk.WindowPosition.CENTER)
+        win.set_resizable(False)
         win.set_keep_above(True)
         win.set_app_paintable(True)
         
@@ -123,14 +127,36 @@ def show_splash():
         if visual and screen.is_composited():
             win.set_visual(visual)
 
+        css_provider = Gtk.CssProvider()
+        css_provider.load_from_data(b"window { background-color: transparent; border: none; box-shadow: none; padding: 0; margin: 0; } decoration { border: none; box-shadow: none; }")
+        Gtk.StyleContext.add_provider_for_screen(screen, css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
         image = Gtk.Image.new_from_pixbuf(pixbuf)
         win.add(image)
+        win.set_opacity(0.0)
         win.show_all()
 
         _splash_window = win
         _splash_start_time = time.time()
 
+        # Smooth fade-in
+        for i in range(1, 21):
+            alpha = i / 20.0
+            win.set_opacity(alpha)
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+            time.sleep(0.02)
+        win.set_opacity(1.0)
+
         while not _splash_done.is_set():
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+            time.sleep(0.02)
+
+        # Smooth fade-out
+        for i in range(1, 26):
+            alpha = max(0.0, 1.0 - (i / 25.0))
+            win.set_opacity(alpha)
             while Gtk.events_pending():
                 Gtk.main_iteration_do(False)
             time.sleep(0.02)
