@@ -1013,9 +1013,9 @@ def start_decklink_output(req: StartDeckLinkRequest):
         req.split_left_path = resolve_decklink_media_path(req.split_left_path)
         req.split_right_path = resolve_decklink_media_path(req.split_right_path)
 
-        # WebSocket Push (via WebGL2 DMA) is canonical on Linux & Windows, providing 100% UI visibility & 0ms SDI sync
+        # Native direct C++ in-memory engine with WebSocket 8765 streaming (macOS & Linux parity)
         is_ffmpeg_native = bool(
-            sys.platform == "darwin" and getattr(sys, '_enable_metal_native_decklink', False) and (
+            (
                 (req.video_path and os.path.exists(req.video_path)) or 
                 (req.still_path and os.path.exists(req.still_path)) or 
                 (req.split_mode and req.split_left_path and req.split_right_path and os.path.exists(req.split_left_path) and os.path.exists(req.split_right_path))
@@ -1072,13 +1072,9 @@ def start_decklink_output(req: StartDeckLinkRequest):
                         logger.info(f"[DeckLink] Fast-path still hold updated: {req.still_path}")
                     else:
                         _send_udp_grade({"action": "pause", "time": req.start_time, "video_path": clean_vp})
-                        if sys.platform.startswith("linux"):
-                            _send_single_frame_to_engine(req.start_time)
                         logger.info(f"[DeckLink] Fast-path video paused at t={req.start_time:.3f}s: {clean_vp}")
                 else:
                     _send_udp_grade({"action": "play", "time": req.start_time, "video_path": clean_vp, "loop": state.loop})
-                    if sys.platform.startswith("linux"):
-                        _restart_ffmpeg_only(req.start_time)
                     logger.info(f"[DeckLink] Fast-path video stream playing at t={req.start_time:.3f}s: {clean_vp}")
             else:
                 _send_single_frame_to_engine(req.start_time)
@@ -1206,8 +1202,6 @@ def start_decklink_output(req: StartDeckLinkRequest):
                     elif req.video_path:
                         clean_vp = req.video_path.replace("\\", "/")
                         _send_udp_grade({"action": "pause", "time": req.start_time, "video_path": clean_vp})
-                        if sys.platform.startswith("linux"):
-                            _send_single_frame_to_engine(req.start_time)
                         logger.info(f"[DeckLink] Started in PAUSED video hold mode at t={req.start_time:.3f}s: {clean_vp}")
                     else:
                         _send_single_frame_to_engine(req.start_time)
@@ -1218,8 +1212,6 @@ def start_decklink_output(req: StartDeckLinkRequest):
                     state.play_start_time = time.monotonic()
                     clean_vp = req.video_path.replace("\\", "/")
                     _send_udp_grade({"action": "play", "time": req.start_time, "video_path": clean_vp, "loop": state.loop})
-                    if sys.platform.startswith("linux"):
-                        _restart_ffmpeg_only(req.start_time)
                     logger.info(f"[DeckLink] Video Playing at t={req.start_time:.3f}s (mode={state.view_mode}): {clean_vp}")
 
                 return {
@@ -1265,17 +1257,14 @@ def decklink_seek(body: dict):
         seek_time = float(body.get("time", 0.0))
         state.last_known_time = seek_time
 
-        if not sys.platform.startswith("linux") and state.video_path:
+        if state.video_path:
             clean_vp = state.video_path.replace("\\", "/")
             _sync_decklink_grade(action="pause", extra={"time": seek_time, "video_path": clean_vp})
             _sync_decklink_grade(action="seek", extra={"time": seek_time, "video_path": clean_vp})
             logger.info(f"[DeckLink] Direct C++ Engine Seek & Pause to t={seek_time:.3f}s")
         else:
             _sync_decklink_grade()
-            if state.is_paused:
-                _send_single_frame_to_engine(seek_time)
-            else:
-                _restart_ffmpeg_only(seek_time)
+            _send_single_frame_to_engine(seek_time)
 
         return {"ok": True, "seek_time": seek_time, "is_paused": state.is_paused}
 
@@ -1306,8 +1295,6 @@ def decklink_pause(body: dict):
         _stop_ffmpeg_only()
         clean_vp = state.video_path.replace("\\", "/") if state.video_path else ""
         _sync_decklink_grade(action="pause", extra={"time": current_time, "video_path": clean_vp})
-        if sys.platform.startswith("linux") and state.video_path:
-            _send_single_frame_to_engine(current_time)
         logger.info(f"[DeckLink] Paused at t={current_time:.3f}s — holding frame on hardware VSYNC")
         return {"ok": True, "paused": True, "time": current_time}
 
@@ -1357,8 +1344,6 @@ def decklink_play(body: dict):
         _stop_ffmpeg_only()
         clean_vp = state.video_path.replace("\\", "/") if state.video_path else ""
         _sync_decklink_grade(action="play", extra={"time": start_time, "video_path": clean_vp, "loop": state.loop})
-        if sys.platform.startswith("linux"):
-            _restart_ffmpeg_only(start_time)
         logger.info(f"[DeckLink] Playing from t={start_time:.3f}s (mode={state.view_mode}): {state.video_path}")
         return {"ok": True, "playing": True, "time": start_time, "fps": state.fps}
 

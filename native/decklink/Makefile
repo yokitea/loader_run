@@ -7,10 +7,8 @@ ifeq ($(UNAME_S),Darwin)
     SRC = decklink_output_engine.cpp metal_color_grader.mm include/DeckLinkAPIDispatch.cpp
 else
     CXX ?= g++
-    FFMPEG_CFLAGS := $(shell pkg-config --cflags libavformat libavcodec libswscale libavutil 2>/dev/null || echo "-I/usr/include/ffmpeg")
-    FFMPEG_LIBS := $(shell pkg-config --libs libavformat libavcodec libswscale libavutil 2>/dev/null || echo "-lavformat -lavcodec -lavutil -lswscale")
-    CXXFLAGS = -std=c++17 -O3 -ffast-math -flto -Wall -Wextra -I. -Iinclude_linux $(FFMPEG_CFLAGS)
-    LDFLAGS = -flto $(FFMPEG_LIBS) -lpthread -ldl
+    CXXFLAGS = -std=c++17 -O3 -ffast-math -flto -Wall -Wextra -I. -Iinclude_linux -Ilibs/IXWebSocket
+    LDFLAGS = -flto libs/libixwebsocket_linux.a -lpthread -ldl
     SRC = decklink_output_engine_linux.cpp include_linux/DeckLinkAPIDispatch.cpp
 endif
 

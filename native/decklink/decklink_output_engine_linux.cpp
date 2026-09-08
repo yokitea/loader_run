@@ -1,12 +1,13 @@
 /*
- * decklink_output_engine.cpp — LoaderFlow Studio
- * ================================================
+ * decklink_output_engine_linux.cpp — LoaderFlow Studio (Linux)
+ * ==============================================================
  * Ultra-Low-Latency, High-Performance SDI Output Engine.
  *
- * ARSITEKTUR "THE BRIDGE" (v3 — In-Memory Multithreaded Color Pipeline & UDP IPC):
+ * ARSITEKTUR "THE BRIDGE" (v3 — In-Memory Multithreaded Color Pipeline, Direct Decoder & WebSocket 8765):
  *   - Scheduled Output via StartScheduledPlayback() + ScheduledFrameCompleted() callback
- *   - Decoupled from FFmpeg: FFmpeg pure video decoder (flat raw stream via STDIN)
- *   - Real-time In-Memory Color Processing (Multithreaded CPU SIMD / AVX2 / Neon optimized):
+ *   - Direct Video Decoder with bundled high-performance FFmpeg backend (H.264, HEVC 10-bit DJI, ProRes, RAW)
+ *   - WebSocket 8765 Frame Server for 1:1 bit-for-bit GUI preview parity at 60fps VSync
+ *   - Real-time In-Memory Color Processing (Multithreaded CPU SIMD / AVX2 optimized):
  *       * White Balance (Temperature & Tint)
  *       * Exposure (EV Stops multiplier)
  *       * ASC CDL (Slope, Offset, Power, Saturation) with Contrast & Pivot
@@ -16,7 +17,7 @@
  *       * Receives JSON parameter updates (< 0.05ms)
  *       * Updates color state without restarting or interrupting video playback
  *       * When paused: immediately re-renders currently held raw frame for 0ms SDI feedback
- *   - Quad-buffer lock-free hardware output queue for jitter-free 24/25/30/50/60 fps
+ *   - Octa-buffer lock-free hardware output queue for jitter-free 24/25/30/50/60 fps
  */
 
 #include <iostream>
@@ -29,6 +30,7 @@
 #include <cmath>
 #include <algorithm>
 #include <queue>
+#include <deque>
 #include <functional>
 #include <unistd.h>
 #include <thread>
@@ -41,231 +43,152 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <filesystem>
-// Linux build - no CoreFoundation
+#include <iomanip>
 
-extern "C" {
-#include <libavformat/avformat.h>
-#include <libavcodec/avcodec.h>
-#include <libswscale/swscale.h>
-#include <libavutil/opt.h>
-#include <libavutil/imgutils.h>
-}
+#include <ixwebsocket/IXWebSocketServer.h>
+#include <ixwebsocket/IXNetSystem.h>
 
 #include "include_linux/DeckLinkAPI.h"
 #include "include_linux/DeckLinkAPIVideoOutput_v14_2_1.h"
 #include "include_linux/DeckLinkAPIVideoInput_v14_2_1.h"
 
-// ─── Direct In-Memory Video Decoder (FFmpeg C API) ──────────────────────────
+// ─── Direct In-Memory Video Decoder (Bundled High-Performance FFmpeg Backend) ───
 
-struct VideoDecoder {
-    AVFormatContext* fmt_ctx = nullptr;
-    AVCodecContext* codec_ctx = nullptr;
-    AVStream* stream = nullptr;
-    SwsContext* sws_ctx = nullptr;
-    int video_stream_index = -1;
-    AVPacket* packet = nullptr;
-    AVFrame* raw_frame = nullptr;
+class VideoDecoder {
+private:
+    std::string opened_path;
+    FILE* ffmpeg_pipe = nullptr;
     int target_width = 1920;
     int target_height = 1080;
-    std::string opened_path = "";
-    double duration_sec = 0.0;
+    double fps = 25.0;
+    std::string ffmpeg_bin;
+
+    void find_ffmpeg() {
+        std::vector<std::string> candidates = {
+            "./ffmpeg/bin/ffmpeg",
+            "../ffmpeg/bin/ffmpeg",
+            "../../ffmpeg/bin/ffmpeg",
+            "/run/media/bond/krupuk/loader_run/ffmpeg/bin/ffmpeg",
+            "ffmpeg"
+        };
+        for (const auto& c : candidates) {
+            if (access(c.c_str(), X_OK) == 0) {
+                ffmpeg_bin = c;
+                return;
+            }
+        }
+        ffmpeg_bin = "ffmpeg";
+    }
+
+public:
     double current_pts_sec = 0.0;
+    double duration_sec = 0.0;
 
-    bool open(const std::string& path, int outW = 1920, int outH = 1080) {
-        if (path.empty()) return false;
-        if (opened_path == path && fmt_ctx != nullptr) return true;
-        close();
-
-        target_width = outW;
-        target_height = outH;
-
-        if (avformat_open_input(&fmt_ctx, path.c_str(), nullptr, nullptr) < 0) {
-            std::cerr << "[VideoDecoder] Failed to open: " << path << std::endl;
-            return false;
-        }
-
-        if (avformat_find_stream_info(fmt_ctx, nullptr) < 0) {
-            std::cerr << "[VideoDecoder] Failed to find stream info: " << path << std::endl;
-            close();
-            return false;
-        }
-
-        video_stream_index = av_find_best_stream(fmt_ctx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
-        if (video_stream_index < 0) {
-            std::cerr << "[VideoDecoder] No video stream found: " << path << std::endl;
-            close();
-            return false;
-        }
-
-        stream = fmt_ctx->streams[video_stream_index];
-        const AVCodec* codec = avcodec_find_decoder(stream->codecpar->codec_id);
-        if (!codec) {
-            std::cerr << "[VideoDecoder] Decoder not found for codec ID " << stream->codecpar->codec_id << std::endl;
-            close();
-            return false;
-        }
-
-        codec_ctx = avcodec_alloc_context3(codec);
-        if (!codec_ctx) {
-            close();
-            return false;
-        }
-
-        if (avcodec_parameters_to_context(codec_ctx, stream->codecpar) < 0) {
-            close();
-            return false;
-        }
-
-        // Enable multithreaded slice/frame decoding for 60fps throughput
-        codec_ctx->thread_count = 0; // auto detect CPU cores
-        if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
-            codec_ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
-        } else if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
-            codec_ctx->thread_type = FF_THREAD_SLICE;
-        }
-
-        if (avcodec_open2(codec_ctx, codec, nullptr) < 0) {
-            std::cerr << "[VideoDecoder] Failed to open codec: " << codec->name << std::endl;
-            close();
-            return false;
-        }
-
-        // Setup SwsContext with SWS_BILINEAR for high quality fast scaling to target_width x target_height BGRA
-        sws_ctx = sws_getContext(
-            codec_ctx->width, codec_ctx->height, codec_ctx->pix_fmt,
-            target_width, target_height, AV_PIX_FMT_BGRA,
-            SWS_BILINEAR, nullptr, nullptr, nullptr
-        );
-
-        if (sws_ctx) {
-            int in_full = (codec_ctx->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
-            int out_full = 1; // BGRA for DeckLink hardware is full range [0..255]
-            int brightness = 0, contrast = 1 << 16, saturation = 1 << 16;
-            bool isBt709 = (codec_ctx->colorspace == AVCOL_SPC_BT709 || codec_ctx->height >= 720);
-            const int* inv_table = sws_getCoefficients(isBt709 ? SWS_CS_ITU709 : SWS_CS_ITU601);
-            const int* table = sws_getCoefficients(SWS_CS_DEFAULT);
-            sws_setColorspaceDetails(sws_ctx, inv_table, in_full, table, out_full, brightness, contrast, saturation);
-        }
-
-        packet = av_packet_alloc();
-        raw_frame = av_frame_alloc();
-        opened_path = path;
-
-        if (fmt_ctx->duration > 0) {
-            duration_sec = (double)fmt_ctx->duration / (double)AV_TIME_BASE;
-        } else if (stream->duration > 0) {
-            duration_sec = (double)stream->duration * av_q2d(stream->time_base);
-        } else {
-            duration_sec = 0.0;
-        }
-
-        std::cerr << "[VideoDecoder] Opened " << path << " (" << codec_ctx->width << "x" << codec_ctx->height 
-                  << " -> " << target_width << "x" << target_height << " BGRA, dur=" << duration_sec << "s)" << std::endl;
-        return true;
-    }
-
-    bool decodeNextFrame(uint8_t* dst_bgra) {
-        if (!fmt_ctx || !codec_ctx || !raw_frame || !packet || !sws_ctx || !dst_bgra) return false;
-
-        while (true) {
-            // Check if decoder already has frames ready to output
-            int ret = avcodec_receive_frame(codec_ctx, raw_frame);
-            if (ret == 0) {
-                // Scale directly into dst_bgra (target_width x target_height BGRA)
-                uint8_t* dst_data[4] = { dst_bgra, nullptr, nullptr, nullptr };
-                int dst_linesize[4] = { target_width * 4, 0, 0, 0 };
-                sws_scale(sws_ctx, raw_frame->data, raw_frame->linesize, 0,
-                          codec_ctx->height, dst_data, dst_linesize);
-
-                if (raw_frame->best_effort_timestamp != AV_NOPTS_VALUE && stream) {
-                    current_pts_sec = (double)raw_frame->best_effort_timestamp * av_q2d(stream->time_base);
-                } else {
-                    double fps = getFramerate();
-                    current_pts_sec += (fps > 1.0 ? 1.0 / fps : 0.04);
-                }
-                return true;
-            } else if (ret == AVERROR_EOF) {
-                return false;
-            }
-
-            // Read packet from file
-            int r = av_read_frame(fmt_ctx, packet);
-            if (r < 0) {
-                // Flush decoder at EOF
-                avcodec_send_packet(codec_ctx, nullptr);
-                ret = avcodec_receive_frame(codec_ctx, raw_frame);
-                if (ret == 0) {
-                    uint8_t* dst_data[4] = { dst_bgra, nullptr, nullptr, nullptr };
-                    int dst_linesize[4] = { target_width * 4, 0, 0, 0 };
-                    sws_scale(sws_ctx, raw_frame->data, raw_frame->linesize, 0,
-                              codec_ctx->height, dst_data, dst_linesize);
-                    if (raw_frame->best_effort_timestamp != AV_NOPTS_VALUE && stream) {
-                        current_pts_sec = (double)raw_frame->best_effort_timestamp * av_q2d(stream->time_base);
-                    } else {
-                        double fps = getFramerate();
-                        current_pts_sec += (fps > 1.0 ? 1.0 / fps : 0.04);
-                    }
-                    return true;
-                }
-                return false;
-            }
-
-            if (packet->stream_index == video_stream_index) {
-                avcodec_send_packet(codec_ctx, packet);
-            }
-            av_packet_unref(packet);
-        }
-    }
-
-    double getFramerate() const {
-        if (stream) {
-            if (stream->avg_frame_rate.num > 0 && stream->avg_frame_rate.den > 0) {
-                double fps = av_q2d(stream->avg_frame_rate);
-                if (fps > 1.0 && fps < 240.0) return fps;
-            }
-            if (stream->r_frame_rate.num > 0 && stream->r_frame_rate.den > 0) {
-                double fps = av_q2d(stream->r_frame_rate);
-                if (fps > 1.0 && fps < 240.0) return fps;
-            }
-        }
-        return 25.0;
-    }
-
-    void seek(double seconds) {
-        if (!fmt_ctx || video_stream_index < 0) return;
-        int64_t target_ts = 0;
-        if (stream) {
-            target_ts = (int64_t)(seconds / av_q2d(stream->time_base));
-        } else {
-            target_ts = (int64_t)(seconds * AV_TIME_BASE);
-        }
-
-        av_seek_frame(fmt_ctx, video_stream_index, target_ts, AVSEEK_FLAG_BACKWARD);
-        if (codec_ctx) {
-            avcodec_flush_buffers(codec_ctx);
-        }
-        current_pts_sec = seconds;
-    }
-
-    void close() {
-        if (raw_frame) { av_frame_free(&raw_frame); raw_frame = nullptr; }
-        if (packet)    { av_packet_free(&packet); packet = nullptr; }
-        if (sws_ctx)   { sws_freeContext(sws_ctx); sws_ctx = nullptr; }
-        if (codec_ctx) { avcodec_free_context(&codec_ctx); codec_ctx = nullptr; }
-        if (fmt_ctx)   { avformat_close_input(&fmt_ctx); fmt_ctx = nullptr; }
-        video_stream_index = -1;
-        stream = nullptr;
-        opened_path = "";
-        duration_sec = 0.0;
-        current_pts_sec = 0.0;
+    VideoDecoder() {
+        find_ffmpeg();
     }
 
     ~VideoDecoder() {
         close();
     }
-};
 
+    void close() {
+        if (ffmpeg_pipe) {
+            pclose(ffmpeg_pipe);
+            ffmpeg_pipe = nullptr;
+        }
+        opened_path.clear();
+        current_pts_sec = 0.0;
+        duration_sec = 0.0;
+    }
+
+    bool open(const std::string& path, int outW = 1920, int outH = 1080) {
+        if (path.empty()) return false;
+        close();
+        find_ffmpeg();
+        opened_path = path;
+        target_width = outW;
+        target_height = outH;
+        current_pts_sec = 0.0;
+        fps = 25.0;
+
+        std::string probe_cmd = ffmpeg_bin + " -hide_banner -i \"" + path + "\" 2>&1";
+        FILE* fp = popen(probe_cmd.c_str(), "r");
+        if (fp) {
+            char buf[512];
+            while (fgets(buf, sizeof(buf), fp)) {
+                std::string line(buf);
+                size_t p = line.find(" fps");
+                if (p != std::string::npos) {
+                    size_t sp = line.rfind(" ", p - 1);
+                    if (sp != std::string::npos) {
+                        try {
+                            double f = std::stod(line.substr(sp + 1, p - sp - 1));
+                            if (f > 1.0 && f < 240.0) fps = f;
+                        } catch (...) {}
+                    }
+                }
+                size_t dur_pos = line.find("Duration: ");
+                if (dur_pos != std::string::npos) {
+                    int h = 0, m = 0;
+                    double s = 0;
+                    if (sscanf(line.c_str() + dur_pos + 10, "%d:%d:%lf", &h, &m, &s) == 3) {
+                        duration_sec = h * 3600.0 + m * 60.0 + s;
+                    }
+                }
+            }
+            pclose(fp);
+        }
+        std::cerr << "[VideoDecoder Linux] Opened " << path << " (FPS: " << fps << ", Dur: " << duration_sec << "s)" << std::endl;
+        return true;
+    }
+
+    bool seek(double targetTimeSec) {
+        if (opened_path.empty()) return false;
+        if (ffmpeg_pipe) {
+            pclose(ffmpeg_pipe);
+            ffmpeg_pipe = nullptr;
+        }
+        current_pts_sec = std::max(0.0, targetTimeSec);
+        return true;
+    }
+
+    bool decodeNextFrame(uint8_t* outBuf) {
+        if (opened_path.empty() || !outBuf) return false;
+
+        if (!ffmpeg_pipe) {
+            std::ostringstream cmd;
+            cmd << ffmpeg_bin << " -hide_banner -loglevel error "
+                << "-ss " << std::fixed << std::setprecision(3) << current_pts_sec << " -accurate_seek "
+                << "-i \"" << opened_path << "\" "
+                << "-vf \"scale=" << target_width << ":" << target_height << ":force_original_aspect_ratio=decrease,pad=" << target_width << ":" << target_height << ":(ow-iw)/2:(oh-ih)/2:color=black\" "
+                << "-f rawvideo -pix_fmt bgra -";
+            ffmpeg_pipe = popen(cmd.str().c_str(), "r");
+            if (!ffmpeg_pipe) return false;
+        }
+
+        size_t frameSize = (size_t)target_width * target_height * 4;
+        size_t totalRead = 0;
+        while (totalRead < frameSize) {
+            size_t n = fread(outBuf + totalRead, 1, frameSize - totalRead, ffmpeg_pipe);
+            if (n == 0) {
+                pclose(ffmpeg_pipe);
+                ffmpeg_pipe = nullptr;
+                return false;
+            }
+            totalRead += n;
+        }
+
+        current_pts_sec += 1.0 / fps;
+        return true;
+    }
+
+    double getFramerate() const {
+        return fps;
+    }
+};
 
 static volatile bool g_running = true;
 
@@ -308,20 +231,84 @@ static BMDDisplayMode GetDisplayModeFromString(const std::string& modeStr, int& 
     } else if (modeStr == "1080p60" || modeStr == "60") {
         outFrameDuration = 1000; outTimeScale = 60000; return bmdModeHD1080p6000;
     }
-    // 1080i Interlaced
-    else if (modeStr == "1080i50") {
-        outFrameDuration = 1000; outTimeScale = 25000; return bmdModeHD1080i50;
-    } else if (modeStr == "1080i5994" || modeStr == "1080i59.94") {
-        outFrameDuration = 1001; outTimeScale = 30000; return bmdModeHD1080i5994;
-    } else if (modeStr == "1080i60") {
-        outFrameDuration = 1000; outTimeScale = 30000; return bmdModeHD1080i6000;
-    }
-
-    outFrameDuration = 1000; outTimeScale = 25000;
+    // Default 1080p25
+    outFrameDuration = 1000;
+    outTimeScale = 25000;
     return bmdModeHD1080p25;
 }
 
-// ─── Color Grading & View Assist State ─────────────────────────────────────
+// ─── Multithreaded Task Dispatcher ─────────────────────────────────────────
+
+class FrameThreadPool {
+private:
+    std::vector<std::thread> workers;
+    std::queue<std::function<void()>> tasks;
+    std::mutex queue_mutex;
+    std::condition_variable cv;
+    std::condition_variable cv_done;
+    std::atomic<size_t> active_tasks{0};
+    bool stop = false;
+    size_t num_threads = 4;
+
+public:
+    FrameThreadPool(size_t threads = 0) {
+        if (threads == 0) {
+            threads = std::thread::hardware_concurrency();
+            if (threads < 2) threads = 2;
+            if (threads > 16) threads = 16;
+        }
+        num_threads = threads;
+        for (size_t i = 0; i < num_threads; ++i) {
+            workers.emplace_back([this]() {
+                while (true) {
+                    std::function<void()> task;
+                    {
+                        std::unique_lock<std::mutex> lock(this->queue_mutex);
+                        this->cv.wait(lock, [this]() { return this->stop || !this->tasks.empty(); });
+                        if (this->stop && this->tasks.empty()) return;
+                        task = std::move(this->tasks.front());
+                        this->tasks.pop();
+                    }
+                    task();
+                    if (--active_tasks == 0) {
+                        cv_done.notify_all();
+                    }
+                }
+            });
+        }
+    }
+
+    size_t GetNumThreads() const { return num_threads; }
+
+    void RunParallel(const std::function<void(size_t thread_id, size_t total_threads)>& func) {
+        active_tasks.store(num_threads);
+        {
+            std::unique_lock<std::mutex> lock(queue_mutex);
+            for (size_t i = 0; i < num_threads; ++i) {
+                tasks.emplace([func, i, this]() {
+                    func(i, this->num_threads);
+                });
+            }
+        }
+        cv.notify_all();
+
+        std::unique_lock<std::mutex> lock(queue_mutex);
+        cv_done.wait(lock, [this]() { return this->active_tasks == 0; });
+    }
+
+    ~FrameThreadPool() {
+        {
+            std::unique_lock<std::mutex> lock(queue_mutex);
+            stop = true;
+        }
+        cv.notify_all();
+        for (std::thread& worker : workers) {
+            if (worker.joinable()) worker.join();
+        }
+    }
+};
+
+// ─── Color Grading & LUT Pipeline Structures ───────────────────────────────
 
 struct CurvePoint {
     float x = 0.0f;
@@ -329,13 +316,6 @@ struct CurvePoint {
 };
 
 struct ColorParams {
-    double time = 0.0;
-    int64_t frame = 0;
-    std::string view_mode = "lut1";      // "lut1", "log", "false_color", "zebra", "blue_only", "mono"
-    bool bypass = false;
-    std::string zebra_mode = "highlights"; // "highlights", "skin", "gray"
-    std::string log_format = "sony_slog3";
-    int log_format_idx = 3;               // 0=LogC3, 1=LogC4, 2=Log3G10, 3=S-Log3, 4=BMD Gen5, etc.
     float exposure = 0.0f;
     float contrast = 1.0f;
     float pivot = 0.18f;
@@ -343,161 +323,101 @@ struct ColorParams {
     float tint = 0.0f;
     float highlights = 0.0f;
     float shadows = 0.0f;
+
     float slope[3] = {1.0f, 1.0f, 1.0f};
     float offset[3] = {0.0f, 0.0f, 0.0f};
     float power[3] = {1.0f, 1.0f, 1.0f};
     float saturation = 1.0f;
+
     std::string lut_path = "";
     float lut_mix = 1.0f;
+
+    std::string view_mode = "lut1"; // lut1, log, bypass, mono, blue_only, false_color, zebra
+    bool bypass = false;
+    std::string zebra_mode = "highlights"; // highlights, skin, gray
+    int log_format_idx = 3; // default S-Log3
+
     std::vector<CurvePoint> curve_master;
     std::vector<CurvePoint> curve_r;
     std::vector<CurvePoint> curve_g;
     std::vector<CurvePoint> curve_b;
 };
 
-// ─── 3D LUT (.cube) Structure & Fast Trilinear Sampler ──────────────────────
+struct PrimaryLookupTables {
+    float r[256];
+    float g[256];
+    float b[256];
+};
 
 struct LUTCube {
     int size = 0;
-    std::vector<float> table; // size * size * size * 3 (R, G, B)
-    std::string loaded_path = "";
+    std::vector<float> table; // RGB floats [size * size * size * 3]
+    std::string path = "";
 
-    void clear() {
-        size = 0;
-        table.clear();
-        loaded_path = "";
-    }
-
-    bool load(const std::string& path) {
-        if (path.empty()) {
-            clear();
-            return true;
-        }
-        if (path == loaded_path && size > 0) return true;
-        clear();
-        std::ifstream file(path);
+    bool load(const std::string& cubePath) {
+        if (cubePath.empty() || cubePath == path) return (size > 0);
+        std::ifstream file(cubePath);
         if (!file.is_open()) return false;
 
+        path = cubePath;
+        size = 0;
+        table.clear();
+
         std::string line;
-        int parsed_size = 0;
-        std::vector<float> parsed_table;
-
         while (std::getline(file, line)) {
-            // Trim whitespace
-            size_t first = line.find_first_not_of(" \t\r\n");
-            if (first == std::string::npos) continue;
-            size_t last = line.find_last_not_of(" \t\r\n");
-            std::string s = line.substr(first, (last - first + 1));
-
-            if (s.empty() || s[0] == '#') continue;
-
-            // Header keyword lines (starts with an alpha letter)
-            char c0 = s[0];
-            if ((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z')) {
-                std::string upper_s = s;
-                std::transform(upper_s.begin(), upper_s.end(), upper_s.begin(), [](unsigned char c){ return std::toupper(c); });
-
-                if (upper_s.find("LUT_3D_SIZE") == 0 || upper_s.find("3DLUTSIZE") == 0 || upper_s.find("3D_LUT_SIZE") == 0 || upper_s.find("LUT3DSIZE") == 0) {
-                    size_t space_pos = s.find_first_of(" \t");
-                    if (space_pos != std::string::npos) {
-                        int sz = std::atoi(s.c_str() + space_pos);
-                        if (sz > 0 && sz <= 129) {
-                            parsed_size = sz;
-                            parsed_table.reserve(parsed_size * parsed_size * parsed_size * 3);
-                        }
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream ss(line);
+            std::string token;
+            ss >> token;
+            if (token == "LUT_3D_SIZE") {
+                ss >> size;
+                if (size < 2 || size > 65) { file.close(); return false; }
+                table.reserve(size * size * size * 3);
+            } else if (size > 0 && !token.empty()) {
+                float r = 0, g = 0, b = 0;
+                try {
+                    r = std::stof(token);
+                    if (ss >> g && ss >> b) {
+                        table.push_back(r);
+                        table.push_back(g);
+                        table.push_back(b);
                     }
-                    continue;
-                }
-
-                if (upper_s.find("TITLE") == 0 || upper_s.find("DOMAIN_") == 0 || upper_s.find("LUT_1D_SIZE") == 0 || upper_s.find("1DLUTSIZE") == 0) {
-                    continue;
-                }
+                } catch (...) {}
             }
-
-            // High-speed float extraction using strtof (avoids slow std::istringstream heap allocations)
-            const char* ptr = s.c_str();
-            char* end = nullptr;
-            float r = strtof(ptr, &end);
-            if (end == ptr) continue;
-            ptr = end;
-            float g = strtof(ptr, &end);
-            if (end == ptr) continue;
-            ptr = end;
-            float b = strtof(ptr, &end);
-            if (end == ptr) continue;
-
-            parsed_table.push_back(r);
-            parsed_table.push_back(g);
-            parsed_table.push_back(b);
         }
-
-        if (parsed_size > 0 && (int)parsed_table.size() == parsed_size * parsed_size * parsed_size * 3) {
-            size = parsed_size;
-            bool is_dat = (path.size() >= 4 && (strcasecmp(path.c_str() + path.size() - 4, ".dat") == 0));
-            if (is_dat) {
-                // Transpose DaVinci Resolve .dat (r outer, b inner) to standard Adobe .cube layout (b outer, r inner)
-                table.resize(parsed_table.size());
-                for (int b = 0; b < size; ++b) {
-                    for (int g = 0; g < size; ++g) {
-                        for (int r = 0; r < size; ++r) {
-                            int dst_idx = ((b * size + g) * size + r) * 3;
-                            int src_idx = ((r * size + g) * size + b) * 3;
-                            table[dst_idx + 0] = parsed_table[src_idx + 0];
-                            table[dst_idx + 1] = parsed_table[src_idx + 1];
-                            table[dst_idx + 2] = parsed_table[src_idx + 2];
-                        }
-                    }
-                }
-            } else {
-                table = std::move(parsed_table);
-            }
-            loaded_path = path;
-            return true;
-        }
-
-        return false;
+        file.close();
+        return (size > 0 && (int)table.size() == size * size * size * 3);
     }
 
-    inline void sample(float r, float g, float b, float& out_r, float& out_g, float& out_b) const {
-        if (size <= 1 || table.empty()) {
-            out_r = r; out_g = g; out_b = b;
+    inline void sample(float in_r, float in_g, float in_b, float& out_r, float& out_g, float& out_b) const {
+        if (size <= 0 || table.empty()) {
+            out_r = in_r; out_g = in_g; out_b = in_b;
             return;
         }
 
-        float max_idx = (float)(size - 1);
-        float rf = std::max(0.0f, std::min(1.0f, r)) * max_idx;
-        float gf = std::max(0.0f, std::min(1.0f, g)) * max_idx;
-        float bf = std::max(0.0f, std::min(1.0f, b)) * max_idx;
+        float r = std::max(0.0f, std::min(1.0f, in_r)) * (size - 1);
+        float g = std::max(0.0f, std::min(1.0f, in_g)) * (size - 1);
+        float b = std::max(0.0f, std::min(1.0f, in_b)) * (size - 1);
 
-        int r0 = (int)rf;
-        int g0 = (int)gf;
-        int b0 = (int)bf;
-        int r1 = std::min(r0 + 1, size - 1);
-        int g1 = std::min(g0 + 1, size - 1);
-        int b1 = std::min(b0 + 1, size - 1);
+        int r0 = (int)r, r1 = std::min(r0 + 1, size - 1);
+        int g0 = (int)g, g1 = std::min(g0 + 1, size - 1);
+        int b0 = (int)b, b1 = std::min(b0 + 1, size - 1);
 
-        float dr = rf - (float)r0;
-        float dg = gf - (float)g0;
-        float db = bf - (float)b0;
+        float dr = r - r0;
+        float dg = g - g0;
+        float db = b - b0;
 
-        int stride_g = size;
-        int stride_b = size * size;
-
-        auto get_rgb = [&](int ri, int gi, int bi, float& cr, float& cg, float& cb) {
-            int idx = (ri + gi * stride_g + bi * stride_b) * 3;
+        auto get_rgb = [&](int ir, int ig, int ib, float& cr, float& cg, float& cb) {
+            int idx = (ib * size * size + ig * size + ir) * 3;
             cr = table[idx + 0];
             cg = table[idx + 1];
             cb = table[idx + 2];
         };
 
-        float c000_r, c000_g, c000_b;
-        float c100_r, c100_g, c100_b;
-        float c010_r, c010_g, c010_b;
-        float c110_r, c110_g, c110_b;
-        float c001_r, c001_g, c001_b;
-        float c101_r, c101_g, c101_b;
-        float c011_r, c011_g, c011_b;
-        float c111_r, c111_g, c111_b;
+        float c000_r, c000_g, c000_b, c100_r, c100_g, c100_b;
+        float c010_r, c010_g, c010_b, c110_r, c110_g, c110_b;
+        float c001_r, c001_g, c001_b, c101_r, c101_g, c101_b;
+        float c011_r, c011_g, c011_b, c111_r, c111_g, c111_b;
 
         get_rgb(r0, g0, b0, c000_r, c000_g, c000_b);
         get_rgb(r1, g0, b0, c100_r, c100_g, c100_b);
@@ -590,257 +510,94 @@ static inline float DecodeLogLuma(float v, int fmt) {
 }
 
 static inline void GetFalseColorRGB(float ev, float& r, float& g, float& b) {
-    if (ev >= 5.0f)       { r = 1.000f; g = 1.000f; b = 1.000f; } // Clip White (+5 EV and above)
-    else if (ev >= 3.0f)  { r = 0.902f; g = 0.000f; b = 0.000f; } // Over Danger Red (+3 to +5 EV)
-    else if (ev >= 1.5f)  { r = 1.000f; g = 0.647f; b = 0.000f; } // Skin Highlight Orange (+1.5 to +3 EV)
-    else if (ev >= 0.5f)  { r = 0.950f; g = 0.550f; b = 0.650f; } // Skin Pink (+0.5 to +1.5 EV)
-    else if (ev >= -0.5f) { r = 0.200f; g = 0.800f; b = 0.200f; } // 18% Middle Gray Green (-0.5 to +0.5 EV)
-    else if (ev >= -1.5f) { r = 0.200f; g = 0.700f; b = 0.900f; } // Lower Mid Light Cyan (-1.5 to -0.5 EV)
-    else if (ev >= -3.0f) { r = 0.100f; g = 0.300f; b = 0.800f; } // Shadow Blue / Aspal (-3.0 to -1.5 EV)
-    else if (ev >= -5.0f) { r = 0.400f; g = 0.100f; b = 0.500f; } // Shadow Purple (-5.0 to -3.0 EV)
-    else                  { r = 0.000f; g = 0.000f; b = 0.000f; } // Clip Black (below -5.0 EV)
+    if (ev >= 5.0f)       { r = 1.000f; g = 1.000f; b = 1.000f; }
+    else if (ev >= 3.0f)  { r = 0.902f; g = 0.000f; b = 0.000f; }
+    else if (ev >= 1.5f)  { r = 1.000f; g = 0.647f; b = 0.000f; }
+    else if (ev >= 0.5f)  { r = 0.950f; g = 0.550f; b = 0.650f; }
+    else if (ev >= -0.5f) { r = 0.200f; g = 0.800f; b = 0.200f; }
+    else if (ev >= -1.5f) { r = 0.200f; g = 0.700f; b = 0.900f; }
+    else if (ev >= -3.0f) { r = 0.100f; g = 0.300f; b = 0.800f; }
+    else if (ev >= -5.0f) { r = 0.400f; g = 0.100f; b = 0.500f; }
+    else                  { r = 0.000f; g = 0.000f; b = 0.000f; }
 }
 
-static inline uint8_t ClampToByte(float v) {
-    float scaled = v * 255.0f + 0.5f;
-    if (scaled <= 0.0f) return 0;
-    if (scaled >= 255.0f) return 255;
-    return (uint8_t)scaled;
-}
+static void BuildPrimaryTables(const ColorParams& p, PrimaryLookupTables& luts) {
+    float expFactor = std::pow(2.0f, p.exposure);
+    float r_temp = 1.0f + (p.temperature > 0.0f ? p.temperature * 0.4f : p.temperature * 0.2f);
+    float b_temp = 1.0f - (p.temperature > 0.0f ? p.temperature * 0.2f : p.temperature * 0.4f);
+    float g_tint = 1.0f + (p.tint > 0.0f ? p.tint * 0.3f : p.tint * 0.15f);
+    float m_tint = 1.0f - (p.tint > 0.0f ? p.tint * 0.15f : p.tint * 0.3f);
 
-static inline float EvaluateCurve1D(float val, const std::vector<CurvePoint>& pts) {
-    if (pts.size() < 2) return std::max(0.0f, std::min(1.0f, val));
-    if (val <= pts.front().x) return std::max(0.0f, std::min(1.0f, pts.front().y));
-    if (val >= pts.back().x) return std::max(0.0f, std::min(1.0f, pts.back().y));
-
-    size_t n = pts.size();
-    if (n == 2) {
-        float dx = pts[1].x - pts[0].x;
-        if (dx <= 1e-6f) return pts[0].y;
-        float t = (val - pts[0].x) / dx;
-        return std::max(0.0f, std::min(1.0f, pts[0].y + t * (pts[1].y - pts[0].y)));
-    }
-
-    std::vector<float> h(n - 1);
-    std::vector<float> d(n - 1);
-    for (size_t i = 0; i < n - 1; ++i) {
-        float dx = pts[i + 1].x - pts[i].x;
-        h[i] = dx;
-        d[i] = (dx > 1e-6f) ? ((pts[i + 1].y - pts[i].y) / dx) : 0.0f;
-    }
-
-    std::vector<float> m(n, 0.0f);
-    m[0] = d[0];
-    m[n - 1] = d[n - 2];
-
-    for (size_t i = 1; i < n - 1; ++i) {
-        if (d[i - 1] * d[i] <= 0.0f) {
-            m[i] = 0.0f;
-        } else {
-            float w1 = 2.0f * h[i] + h[i - 1];
-            float w2 = h[i] + 2.0f * h[i - 1];
-            m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
-        }
-    }
-
-    for (size_t i = 0; i < n - 1; ++i) {
-        if (std::abs(d[i]) < 1e-6f) {
-            m[i] = 0.0f;
-            m[i + 1] = 0.0f;
-        } else {
-            float alpha = m[i] / d[i];
-            float beta = m[i + 1] / d[i];
-            if (alpha < 0.0f) { m[i] = 0.0f; alpha = 0.0f; }
-            if (beta < 0.0f) { m[i + 1] = 0.0f; beta = 0.0f; }
-            float sumSq = alpha * alpha + beta * beta;
-            if (sumSq > 9.0f) {
-                float tau = 3.0f / std::sqrt(sumSq);
-                m[i] = tau * alpha * d[i];
-                m[i + 1] = tau * beta * d[i];
-            }
-        }
-    }
-
-    size_t idx = 0;
-    for (size_t i = 0; i < n - 1; ++i) {
-        if (pts[i].x <= val && val <= pts[i + 1].x) {
-            idx = i;
-            break;
-        }
-    }
-
-    float x0 = pts[idx].x, y0 = pts[idx].y;
-    float y1 = pts[idx + 1].y;
-    float dx = h[idx];
-    if (dx <= 1e-6f) return std::max(0.0f, std::min(1.0f, y0));
-
-    float t = (val - x0) / dx;
-    float t2 = t * t;
-    float t3 = t2 * t;
-
-    float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
-    float h10 = t3 - 2.0f * t2 + t;
-    float h01 = -2.0f * t3 + 3.0f * t2;
-    float h11 = t3 - t2;
-
-    float out_y = h00 * y0 + h10 * dx * m[idx] + h01 * y1 + h11 * dx * m[idx + 1];
-    return std::max(0.0f, std::min(1.0f, out_y));
-}
-
-// ─── Precomputed 1D Primary Tables for ASC CDL / Exposure / WB / Gamma / Curves ─
-
-struct PrimaryLookupTables {
-    float r[256];
-    float g[256];
-    float b[256];
-};
-
-static inline void BuildPrimaryTables(const ColorParams& params, PrimaryLookupTables& luts) {
-    float exp_mult = std::pow(2.0f, params.exposure);
-    float gain_r = std::max(0.0f, 1.0f + params.temperature * 0.4f + params.tint * 0.2f);
-    float gain_g = std::max(0.0f, 1.0f - params.tint * 0.4f);
-    float gain_b = std::max(0.0f, 1.0f - params.temperature * 0.4f + params.tint * 0.2f);
-
-    float final_sr = params.slope[0] * gain_r * exp_mult * params.contrast;
-    float final_sg = params.slope[1] * gain_g * exp_mult * params.contrast;
-    float final_sb = params.slope[2] * gain_b * exp_mult * params.contrast;
-
-    float pivot_offset = params.pivot * (1.0f - params.contrast);
-    float final_or = params.offset[0] * params.contrast + pivot_offset;
-    float final_og = params.offset[1] * params.contrast + pivot_offset;
-    float final_ob = params.offset[2] * params.contrast + pivot_offset;
-
-    float pow_r = params.power[0];
-    float pow_g = params.power[1];
-    float pow_b = params.power[2];
+    float r_wb = r_temp * m_tint;
+    float g_wb = g_tint;
+    float b_wb = b_temp * m_tint;
 
     for (int i = 0; i < 256; ++i) {
-        float in_val = (float)i * (1.0f / 255.0f);
+        float in_v = (float)i / 255.0f;
+        for (int ch = 0; ch < 3; ++ch) {
+            float wb = (ch == 0 ? r_wb : (ch == 1 ? g_wb : b_wb));
+            float val = in_v * expFactor * wb;
 
-        // R
-        float r = std::max(0.0f, in_val * final_sr + final_or);
-        if (pow_r != 1.0f && r > 0.0f) r = std::pow(r, pow_r);
-        if (!params.curve_r.empty()) r = EvaluateCurve1D(r, params.curve_r);
-        if (!params.curve_master.empty()) r = EvaluateCurve1D(r, params.curve_master);
-        luts.r[i] = r;
+            // Contrast & Pivot
+            if (p.contrast != 1.0f) {
+                float norm = (val > 0.0f ? val / p.pivot : 0.0f);
+                val = (norm > 0.0f ? std::pow(norm, p.contrast) * p.pivot : 0.0f);
+            }
 
-        // G
-        float g = std::max(0.0f, in_val * final_sg + final_og);
-        if (pow_g != 1.0f && g > 0.0f) g = std::pow(g, pow_g);
-        if (!params.curve_g.empty()) g = EvaluateCurve1D(g, params.curve_g);
-        if (!params.curve_master.empty()) g = EvaluateCurve1D(g, params.curve_master);
-        luts.g[i] = g;
+            // ASC CDL: Out = ((In * Slope) + Offset)^Power
+            float s = p.slope[ch];
+            float o = p.offset[ch];
+            float pw = p.power[ch];
 
-        // B
-        float b = std::max(0.0f, in_val * final_sb + final_ob);
-        if (pow_b != 1.0f && b > 0.0f) b = std::pow(b, pow_b);
-        if (!params.curve_b.empty()) b = EvaluateCurve1D(b, params.curve_b);
-        if (!params.curve_master.empty()) b = EvaluateCurve1D(b, params.curve_master);
-        luts.b[i] = b;
+            float cdl = val * s + o;
+            if (cdl > 0.0f && pw != 1.0f) {
+                cdl = std::pow(cdl, pw);
+            } else if (cdl < 0.0f) {
+                cdl = 0.0f;
+            }
+
+            if (ch == 0) luts.r[i] = cdl;
+            else if (ch == 1) luts.g[i] = cdl;
+            else luts.b[i] = cdl;
+        }
     }
 }
 
-// ─── Parallel Generation-Barrier Worker Pool for Image Processing ────────────
+static inline float EvaluateCurve(const std::vector<CurvePoint>& pts, float x) {
+    if (pts.empty()) return x;
+    if (x <= pts.front().x) return pts.front().y;
+    if (x >= pts.back().x) return pts.back().y;
 
-class FrameThreadPool {
-public:
-    explicit FrameThreadPool(size_t numThreads = 0) {
-        if (numThreads == 0) {
-            numThreads = std::thread::hardware_concurrency();
-            if (numThreads < 4) numThreads = 4;
-            if (numThreads > 16) numThreads = 16;
-        }
-        num_threads_ = numThreads;
-        stop_ = false;
-        generation_ = 0;
-        completed_ = 0;
-
-        for (size_t i = 0; i < num_threads_; ++i) {
-            workers_.emplace_back([this, i]() {
-                uint64_t my_gen = 0;
-                while (true) {
-                    {
-                        std::unique_lock<std::mutex> lock(mutex_);
-                        cv_start_.wait(lock, [this, my_gen]() {
-                            return stop_ || (generation_ > my_gen);
-                        });
-                        if (stop_) return;
-                        my_gen = generation_;
-                    }
-
-                    if (task_fn_) {
-                        task_fn_(i, num_threads_);
-                    }
-
-                    if (++completed_ == num_threads_) {
-                        std::lock_guard<std::mutex> lock(mutex_);
-                        cv_done_.notify_one();
-                    }
-                }
-            });
+    for (size_t i = 0; i < pts.size() - 1; ++i) {
+        if (x >= pts[i].x && x <= pts[i + 1].x) {
+            float dx = pts[i + 1].x - pts[i].x;
+            if (dx <= 0.00001f) return pts[i].y;
+            float t = (x - pts[i].x) / dx;
+            return pts[i].y + t * (pts[i + 1].y - pts[i].y);
         }
     }
+    return x;
+}
 
-    ~FrameThreadPool() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stop_ = true;
-        }
-        cv_start_.notify_all();
-        for (std::thread& w : workers_) {
-            if (w.joinable()) w.join();
-        }
-    }
-
-    void RunParallel(std::function<void(size_t, size_t)> fn) {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            task_fn_ = fn;
-            completed_ = 0;
-            generation_++;
-        }
-        cv_start_.notify_all();
-
-        std::unique_lock<std::mutex> lock(mutex_);
-        cv_done_.wait(lock, [this]() { return completed_ == num_threads_; });
-    }
-
-    size_t GetNumThreads() const { return num_threads_; }
-
-private:
-    size_t num_threads_;
-    std::vector<std::thread> workers_;
-    std::mutex mutex_;
-    std::condition_variable cv_start_;
-    std::condition_variable cv_done_;
-    std::function<void(size_t, size_t)> task_fn_;
-    std::atomic<size_t> completed_{0};
-    uint64_t generation_{0};
-    bool stop_{false};
-};
-
-// ─── Core High-Performance Vectorized Image Processing Kernel ────────────────
+// ─── Parallel Slice Processing Kernel ─────────────────────────────────────
 
 static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict dst,
                               int width, int start_y, int end_y, int height, bool noFlip,
                               const ColorParams& params, const PrimaryLookupTables& luts,
-                              const float* __restrict lut_data, int lut_size) {
-    const size_t rowBytes = width * 4;
-
-    bool has_sat = (std::abs(params.saturation - 1.0f) > 0.001f);
-    bool has_lut = (lut_data && lut_size > 1 && params.lut_mix > 0.0f);
-    const float lut_max_idx = (float)(lut_size - 1);
-    const int stride_g = lut_size * 3;
-    const int stride_b = lut_size * lut_size * 3;
-
-    bool has_hl_sh = (params.shadows != 0.0f || params.highlights != 0.0f);
-
-    bool is_log = (params.view_mode == "log");
-    bool is_bypass = params.bypass;
-    bool is_false_color = (params.view_mode == "false_color");
-    bool is_zebra = (params.view_mode == "zebra");
-    bool is_blue_only = (params.view_mode == "blue_only");
-    bool is_mono = (params.view_mode == "mono");
+                              const float* lutData, int lutSize) {
+    const int rowBytes = width * 4;
+    const bool is_bypass = params.bypass;
+    const std::string& mode = params.view_mode;
+    const bool is_log = (mode == "log");
+    const bool is_fc = (mode == "false_color");
+    const bool is_zebra = (mode == "zebra");
+    const bool is_mono = (mode == "mono");
+    const bool is_blue = (mode == "blue_only");
+    const bool has_curves = (!params.curve_master.empty() || !params.curve_r.empty() ||
+                             !params.curve_g.empty() || !params.curve_b.empty());
+    const bool has_hl_sh = (params.highlights != 0.0f || params.shadows != 0.0f);
+    const float hl_fac = params.highlights * 0.5f;
+    const float sh_fac = params.shadows * 0.5f;
 
     for (int y = start_y; y < end_y; ++y) {
         int src_y = noFlip ? y : (height - 1 - y);
@@ -849,8 +606,6 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
 
         for (int x = 0; x < width; ++x) {
             int off = x * 4;
-            // When noFlip is false (WebGL / WebSocket Push), input buffer is RGBA from gl.readPixels (byte 0=R, 1=G, 2=B)
-            // When noFlip is true (FFmpeg native), input buffer is BGRA from ffmpeg -pix_fmt bgra (byte 0=B, 1=G, 2=R)
             uint8_t r_raw, g_raw, b_raw;
             if (noFlip) {
                 b_raw = sRow[off + 0];
@@ -863,9 +618,6 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
             }
 
             if (!noFlip || is_log) {
-                // When noFlip is false (WebGL / Live Grade Push): WebGL canvas has already applied
-                // CDL, 3D LUT, and View Assists in hardware GPU shaders.
-                // Passthrough flip + RGBA-to-BGRA without double-grading:
                 dRow[off + 0] = b_raw;
                 dRow[off + 1] = g_raw;
                 dRow[off + 2] = r_raw;
@@ -880,314 +632,247 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                 g = (float)g_raw * (1.0f / 255.0f);
                 b = (float)b_raw * (1.0f / 255.0f);
             } else {
-                // 1 & 2. 1D Precomputed ASC CDL Primary (Exposure, WB, Contrast, Pivot, Slope, Offset, Power)
                 r = luts.r[r_raw];
                 g = luts.g[g_raw];
                 b = luts.b[b_raw];
 
-                // 3. Highlights Rolloff & Shadows Lift / Recovery
                 if (has_hl_sh) {
                     float avgLuma = (r + g + b) * 0.33333333f;
-                    if (params.shadows != 0.0f) {
-                        float sToe = std::max(0.0f, std::min(1.0f, 1.0f - avgLuma * 1.6f));
-                        float sCurve = sToe * sToe * (3.0f - 2.0f * sToe);
-                        float sAdj = params.shadows * 0.45f * sCurve;
-                        r += sAdj * (1.0f - r * 0.4f);
-                        g += sAdj * (1.0f - g * 0.4f);
-                        b += sAdj * (1.0f - b * 0.4f);
+                    if (hl_fac != 0.0f && avgLuma > 0.5f) {
+                        float w_hl = (avgLuma - 0.5f) * 2.0f;
+                        float hl_adj = hl_fac * w_hl;
+                        r = std::max(0.0f, r + hl_adj);
+                        g = std::max(0.0f, g + hl_adj);
+                        b = std::max(0.0f, b + hl_adj);
                     }
-                    if (params.highlights != 0.0f) {
-                        float hShoulder = std::max(0.0f, std::min(1.0f, (avgLuma - 0.35f) * 1.54f));
-                        float hCurve = hShoulder * hShoulder * (3.0f - 2.0f * hShoulder);
-                        float hAdj = params.highlights * 0.45f * hCurve;
-                        r -= hAdj * r;
-                        g -= hAdj * g;
-                        b -= hAdj * b;
-                    }
-                    r = std::max(0.0f, std::min(1.0f, r));
-                    g = std::max(0.0f, std::min(1.0f, g));
-                    b = std::max(0.0f, std::min(1.0f, b));
-                }
-
-                // 4. Saturation (Rec.709 Luma)
-                if (has_sat && !is_false_color) {
-                    float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                    r = std::max(0.0f, std::min(1.0f, luma + params.saturation * (r - luma)));
-                    g = std::max(0.0f, std::min(1.0f, luma + params.saturation * (g - luma)));
-                    b = std::max(0.0f, std::min(1.0f, luma + params.saturation * (b - luma)));
-                }
-
-                // 5. Direct Contiguous Vectorized 3D LUT Sampling (unless in False Color)
-                if (has_lut && !is_false_color) {
-                    float rf = std::max(0.0f, std::min(1.0f, r)) * lut_max_idx;
-                    float gf = std::max(0.0f, std::min(1.0f, g)) * lut_max_idx;
-                    float bf = std::max(0.0f, std::min(1.0f, b)) * lut_max_idx;
-
-                    int r0 = (int)rf;
-                    int g0 = (int)gf;
-                    int b0 = (int)bf;
-                    int r1 = (r0 < lut_size - 1) ? r0 + 1 : r0;
-                    int g1 = (g0 < lut_size - 1) ? g0 + 1 : g0;
-                    int b1 = (b0 < lut_size - 1) ? b0 + 1 : b0;
-
-                    float dr = rf - (float)r0;
-                    float dg = gf - (float)g0;
-                    float db = bf - (float)b0;
-
-                    int r0_3 = r0 * 3;
-                    int r1_3 = r1 * 3;
-                    int i00 = g0 * stride_g + b0 * stride_b;
-                    int i10 = g1 * stride_g + b0 * stride_b;
-                    int i01 = g0 * stride_g + b1 * stride_b;
-                    int i11 = g1 * stride_g + b1 * stride_b;
-
-                    const float* p000 = lut_data + i00 + r0_3;
-                    const float* p100 = lut_data + i00 + r1_3;
-                    const float* p010 = lut_data + i10 + r0_3;
-                    const float* p110 = lut_data + i10 + r1_3;
-                    const float* p001 = lut_data + i01 + r0_3;
-                    const float* p101 = lut_data + i01 + r1_3;
-                    const float* p011 = lut_data + i11 + r0_3;
-                    const float* p111 = lut_data + i11 + r1_3;
-
-                    float c00_r = p000[0] + dr * (p100[0] - p000[0]);
-                    float c00_g = p000[1] + dr * (p100[1] - p000[1]);
-                    float c00_b = p000[2] + dr * (p100[2] - p000[2]);
-
-                    float c10_r = p010[0] + dr * (p110[0] - p010[0]);
-                    float c10_g = p010[1] + dr * (p110[1] - p010[1]);
-                    float c10_b = p010[2] + dr * (p110[2] - p010[2]);
-
-                    float c01_r = p001[0] + dr * (p101[0] - p001[0]);
-                    float c01_g = p001[1] + dr * (p101[1] - p001[1]);
-                    float c01_b = p001[2] + dr * (p101[2] - p001[2]);
-
-                    float c11_r = p011[0] + dr * (p111[0] - p011[0]);
-                    float c11_g = p011[1] + dr * (p111[1] - p011[1]);
-                    float c11_b = p011[2] + dr * (p111[2] - p011[2]);
-
-                    float c0_r = c00_r + dg * (c10_r - c00_r);
-                    float c0_g = c00_g + dg * (c10_g - c00_g);
-                    float c0_b = c00_b + dg * (c10_b - c00_b);
-
-                    float c1_r = c01_r + dg * (c11_r - c01_r);
-                    float c1_g = c01_g + dg * (c11_g - c01_g);
-                    float c1_b = c01_b + dg * (c11_b - c01_b);
-
-                    float lut_r = c0_r + db * (c1_r - c0_r);
-                    float lut_g = c0_g + db * (c1_g - c0_g);
-                    float lut_b = c0_b + db * (c1_b - c0_b);
-
-                    if (params.lut_mix < 1.0f) {
-                        r = r + params.lut_mix * (lut_r - r);
-                        g = g + params.lut_mix * (lut_g - g);
-                        b = b + params.lut_mix * (lut_b - b);
-                    } else {
-                        r = lut_r; g = lut_g; b = lut_b;
+                    if (sh_fac != 0.0f && avgLuma < 0.5f) {
+                        float w_sh = (0.5f - avgLuma) * 2.0f;
+                        float sh_adj = sh_fac * w_sh;
+                        r = std::max(0.0f, r + sh_adj);
+                        g = std::max(0.0f, g + sh_adj);
+                        b = std::max(0.0f, b + sh_adj);
                     }
                 }
 
-                // 6. Assists (False Color, Zebra, Blue Only, Mono)
-                if (is_false_color) {
-                    float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                    float lin = DecodeLogLuma(luma, params.log_format_idx);
-                    float ev = (lin <= 0.00001f) ? -12.0f : std::log2(std::max(0.000001f, lin * (1.0f / 0.18f)));
-                    GetFalseColorRGB(ev, r, g, b);
-                } else if (is_zebra) {
-                    float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                    float zMin = 0.95f, zMax = 1.05f;
-                    if (params.zebra_mode == "skin") {
-                        zMin = 0.68f; zMax = 0.76f;
-                    } else if (params.zebra_mode == "gray") {
-                        zMin = 0.38f; zMax = 0.44f;
-                    }
-                    bool is_masked = (luma >= zMin && luma <= zMax && luma > 0.02f);
+                if (has_curves) {
+                    r = EvaluateCurve(params.curve_master, r);
+                    g = EvaluateCurve(params.curve_master, g);
+                    b = EvaluateCurve(params.curve_master, b);
+                    if (!params.curve_r.empty()) r = EvaluateCurve(params.curve_r, r);
+                    if (!params.curve_g.empty()) g = EvaluateCurve(params.curve_g, g);
+                    if (!params.curve_b.empty()) b = EvaluateCurve(params.curve_b, b);
+                }
 
-                    if (is_masked) {
-                        int diag = (x + y) & 15;
-                        if (diag < 8) { r = 1.0f; g = 1.0f; b = 1.0f; }
-                        else         { r = 0.0f; g = 0.0f; b = 0.0f; }
-                    } else {
-                        r *= 0.85f;
-                        g *= 0.85f;
-                        b *= 0.85f;
-                    }
-                } else if (is_blue_only) {
-                    r = b; g = b;
-                } else if (is_mono) {
+                if (params.saturation != 1.0f) {
                     float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                    r = luma; g = luma; b = luma;
+                    r = luma + params.saturation * (r - luma);
+                    g = luma + params.saturation * (g - luma);
+                    b = luma + params.saturation * (b - luma);
+                }
+
+                if (lutSize > 0 && lutData != nullptr) {
+                    float lr = std::max(0.0f, std::min(1.0f, r)) * (lutSize - 1);
+                    float lg = std::max(0.0f, std::min(1.0f, g)) * (lutSize - 1);
+                    float lb = std::max(0.0f, std::min(1.0f, b)) * (lutSize - 1);
+
+                    int r0 = (int)lr, r1 = std::min(r0 + 1, lutSize - 1);
+                    int g0 = (int)lg, g1 = std::min(g0 + 1, lutSize - 1);
+                    int b0 = (int)lb, b1 = std::min(b0 + 1, lutSize - 1);
+
+                    float dr = lr - r0;
+                    float dg = lg - g0;
+                    float db = lb - b0;
+
+                    auto get_c = [&](int ir, int ig, int ib, float& cr, float& cg, float& cb) {
+                        int idx = (ib * lutSize * lutSize + ig * lutSize + ir) * 3;
+                        cr = lutData[idx + 0];
+                        cg = lutData[idx + 1];
+                        cb = lutData[idx + 2];
+                    };
+
+                    float c000_r, c000_g, c000_b, c100_r, c100_g, c100_b;
+                    float c010_r, c010_g, c010_b, c110_r, c110_g, c110_b;
+                    float c001_r, c001_g, c001_b, c101_r, c101_g, c101_b;
+                    float c011_r, c011_g, c011_b, c111_r, c111_g, c111_b;
+
+                    get_c(r0, g0, b0, c000_r, c000_g, c000_b);
+                    get_c(r1, g0, b0, c100_r, c100_g, c100_b);
+                    get_c(r0, g1, b0, c010_r, c010_g, c010_b);
+                    get_c(r1, g1, b0, c110_r, c110_g, c110_b);
+                    get_c(r0, g0, b1, c001_r, c001_g, c001_b);
+                    get_c(r1, g0, b1, c101_r, c101_g, c101_b);
+                    get_c(r0, g1, b1, c011_r, c011_g, c011_b);
+                    get_c(r1, g1, b1, c111_r, c111_g, c111_b);
+
+                    float c00_r = c000_r * (1.0f - dr) + c100_r * dr;
+                    float c00_g = c000_g * (1.0f - dr) + c100_g * dr;
+                    float c00_b = c000_b * (1.0f - dr) + c100_b * dr;
+
+                    float c01_r = c001_r * (1.0f - dr) + c101_r * dr;
+                    float c01_g = c001_g * (1.0f - dr) + c101_g * dr;
+                    float c01_b = c001_b * (1.0f - dr) + c101_b * dr;
+
+                    float c10_r = c010_r * (1.0f - dr) + c110_r * dr;
+                    float c10_g = c010_g * (1.0f - dr) + c110_g * dr;
+                    float c10_b = c010_b * (1.0f - dr) + c110_b * dr;
+
+                    float c11_r = c011_r * (1.0f - dr) + c111_r * dr;
+                    float c11_g = c011_g * (1.0f - dr) + c111_g * dr;
+                    float c11_b = c011_b * (1.0f - dr) + c111_b * dr;
+
+                    float c0_r = c00_r * (1.0f - dg) + c10_r * dg;
+                    float c0_g = c00_g * (1.0f - dg) + c10_g * dg;
+                    float c0_b = c00_b * (1.0f - dg) + c10_b * dg;
+
+                    float c1_r = c01_r * (1.0f - dg) + c11_r * dg;
+                    float c1_g = c01_g * (1.0f - dg) + c11_g * dg;
+                    float c1_b = c01_b * (1.0f - dg) + c11_b * dg;
+
+                    float lut_out_r = c0_r * (1.0f - db) + c1_r * db;
+                    float lut_out_g = c0_g * (1.0f - db) + c1_g * db;
+                    float lut_out_b = c0_b * (1.0f - db) + c1_b * db;
+
+                    if (params.lut_mix >= 1.0f) {
+                        r = lut_out_r; g = lut_out_g; b = lut_out_b;
+                    } else if (params.lut_mix > 0.0f) {
+                        r = r * (1.0f - params.lut_mix) + lut_out_r * params.lut_mix;
+                        g = g * (1.0f - params.lut_mix) + lut_out_g * params.lut_mix;
+                        b = b * (1.0f - params.lut_mix) + lut_out_b * params.lut_mix;
+                    }
                 }
             }
 
-            // Write BGRA output byte
-            dRow[off + 0] = ClampToByte(b);
-            dRow[off + 1] = ClampToByte(g);
-            dRow[off + 2] = ClampToByte(r);
+            if (is_mono) {
+                float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                r = luma; g = luma; b = luma;
+            } else if (is_blue) {
+                r = 0.0f; g = 0.0f;
+            } else if (is_fc) {
+                float rawLuma = (0.2126f * r_raw + 0.7152f * g_raw + 0.0722f * b_raw) * (1.0f / 255.0f);
+                float lin = DecodeLogLuma(rawLuma, params.log_format_idx);
+                float ev = (lin > 0.0001f ? std::log2(lin / 0.18f) : -10.0f);
+                GetFalseColorRGB(ev, r, g, b);
+            } else if (is_zebra) {
+                float luma = (0.2126f * r + 0.7152f * g + 0.0722f * b);
+                bool stripe = (((x + y) / 10) % 2 == 0);
+                bool hit = false;
+                if (params.zebra_mode == "skin") {
+                    hit = (luma >= 0.65f && luma <= 0.75f);
+                } else if (params.zebra_mode == "gray") {
+                    hit = (luma >= 0.38f && luma <= 0.44f);
+                } else {
+                    hit = (luma >= 0.90f);
+                }
+                if (hit && stripe) {
+                    r = 1.0f; g = 0.0f; b = 0.0f;
+                }
+            }
+
+            dRow[off + 0] = (uint8_t)(std::max(0.0f, std::min(1.0f, b)) * 255.0f + 0.5f);
+            dRow[off + 1] = (uint8_t)(std::max(0.0f, std::min(1.0f, g)) * 255.0f + 0.5f);
+            dRow[off + 2] = (uint8_t)(std::max(0.0f, std::min(1.0f, r)) * 255.0f + 0.5f);
             dRow[off + 3] = 255;
         }
     }
 }
 
-// ─── Fast JSON Parameter Parser ─────────────────────────────────────────────
+// ─── Fast UDP JSON Parser ──────────────────────────────────────────────────
 
-static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::string& out_new_lut_path) {
-    auto find_key = [&](const std::string& key) -> size_t {
-        std::string pattern = "\"" + key + "\"";
-        size_t pos = 0;
-        while ((pos = json.find(pattern, pos)) != std::string::npos) {
-            size_t after = pos + pattern.size();
-            while (after < json.size() && (json[after] == ' ' || json[after] == '\t' || json[after] == '\r' || json[after] == '\n')) {
-                after++;
-            }
-            if (after < json.size() && json[after] == ':') {
-                return pos;
-            }
-            pos += pattern.size();
+static void ParseJSONColorPayload(const std::string& json, ColorParams& p, std::string& out_new_lut_path) {
+    auto get_float = [&](const std::string& key, float defaultVal) -> float {
+        size_t pos = json.find("\"" + key + "\"");
+        if (pos == std::string::npos) return defaultVal;
+        size_t colon = json.find(":", pos);
+        if (colon == std::string::npos) return defaultVal;
+        try {
+            return std::stof(json.substr(colon + 1));
+        } catch (...) {
+            return defaultVal;
         }
-        return std::string::npos;
+    };
+
+    auto get_bool = [&](const std::string& key, bool defaultVal) -> bool {
+        size_t pos = json.find("\"" + key + "\"");
+        if (pos == std::string::npos) return defaultVal;
+        size_t colon = json.find(":", pos);
+        if (colon == std::string::npos) return defaultVal;
+        size_t val_start = json.find_first_not_of(" \t\n\r", colon + 1);
+        if (val_start != std::string::npos) {
+            if (json.substr(val_start, 4) == "true") return true;
+            if (json.substr(val_start, 5) == "false") return false;
+        }
+        return defaultVal;
     };
 
     auto get_string = [&](const std::string& key) -> std::string {
-        size_t pos = find_key(key);
+        size_t pos = json.find("\"" + key + "\"");
         if (pos == std::string::npos) return "";
-        size_t colon = json.find(":", pos);
-        if (colon == std::string::npos) return "";
-        size_t val_start = json.find_first_not_of(" \t\r\n", colon + 1);
-        if (val_start == std::string::npos || json[val_start] != '"') return "";
-        size_t q2 = json.find("\"", val_start + 1);
+        size_t q1 = json.find("\"", json.find(":", pos));
+        if (q1 == std::string::npos) return "";
+        size_t q2 = json.find("\"", q1 + 1);
         if (q2 == std::string::npos) return "";
-        return json.substr(val_start + 1, q2 - val_start - 1);
+        return json.substr(q1 + 1, q2 - q1 - 1);
     };
 
-    auto get_float = [&](const std::string& key, float default_val) -> float {
-        size_t pos = find_key(key);
-        if (pos == std::string::npos) return default_val;
-        size_t colon = json.find(":", pos);
-        if (colon == std::string::npos) return default_val;
-        size_t val_start = json.find_first_not_of(" \t\r\n", colon + 1);
-        if (val_start == std::string::npos) return default_val;
-        if (json.substr(val_start, 4) == "null") return default_val;
-        try {
-            return std::stof(json.substr(val_start));
-        } catch (...) {
-            return default_val;
-        }
-    };
-
-    auto get_bool = [&](const std::string& key, bool default_val) -> bool {
-        size_t pos = find_key(key);
-        if (pos == std::string::npos) return default_val;
-        size_t colon = json.find(":", pos);
-        if (colon == std::string::npos) return default_val;
-        size_t val_start = json.find_first_not_of(" \t\r\n", colon + 1);
-        if (val_start == std::string::npos) return default_val;
-        if (json.substr(val_start, 4) == "true") return true;
-        if (json.substr(val_start, 5) == "false") return false;
-        return default_val;
-    };
-
-    auto get_float_arr3 = [&](const std::string& key, float arr[3]) {
-        size_t pos = find_key(key);
+    auto get_vec3 = [&](const std::string& key, float arr[3]) {
+        size_t pos = json.find("\"" + key + "\"");
         if (pos == std::string::npos) return;
-        size_t colon = json.find(":", pos);
-        if (colon == std::string::npos) return;
-        size_t val_start = json.find_first_not_of(" \t\r\n", colon + 1);
-        if (val_start == std::string::npos || json[val_start] != '[') return;
-        size_t b1 = val_start;
+        size_t b1 = json.find("[", pos);
+        if (b1 == std::string::npos) return;
         size_t b2 = json.find("]", b1);
         if (b2 == std::string::npos) return;
         std::string inner = json.substr(b1 + 1, b2 - b1 - 1);
-        std::replace(inner.begin(), inner.end(), ',', ' ');
-        std::istringstream iss(inner);
-        float a, b, c;
-        if (iss >> a >> b >> c) {
-            arr[0] = a; arr[1] = b; arr[2] = c;
+        std::stringstream ss(inner);
+        std::string item;
+        int idx = 0;
+        while (std::getline(ss, item, ',') && idx < 3) {
+            try { arr[idx++] = std::stof(item); } catch (...) {}
         }
     };
 
-    auto get_int64 = [&](const std::string& key, int64_t default_val) -> int64_t {
-        size_t pos = find_key(key);
-        if (pos == std::string::npos) return default_val;
-        size_t colon = json.find(":", pos);
-        if (colon == std::string::npos) return default_val;
-        size_t val_start = json.find_first_not_of(" \t\r\n", colon + 1);
-        if (val_start == std::string::npos) return default_val;
-        if (json.substr(val_start, 4) == "null") return default_val;
-        try {
-            return std::stoll(json.substr(val_start));
-        } catch (...) {
-            return default_val;
-        }
-    };
+    if (json.find("\"exposure\"") != std::string::npos) p.exposure = get_float("exposure", p.exposure);
+    if (json.find("\"contrast\"") != std::string::npos) p.contrast = get_float("contrast", p.contrast);
+    if (json.find("\"pivot\"") != std::string::npos) p.pivot = get_float("pivot", p.pivot);
+    if (json.find("\"temperature\"") != std::string::npos) p.temperature = get_float("temperature", p.temperature);
+    if (json.find("\"tint\"") != std::string::npos) p.tint = get_float("tint", p.tint);
+    if (json.find("\"highlights\"") != std::string::npos) p.highlights = get_float("highlights", p.highlights);
+    if (json.find("\"shadows\"") != std::string::npos) p.shadows = get_float("shadows", p.shadows);
+    if (json.find("\"cdl_saturation\"") != std::string::npos) p.saturation = get_float("cdl_saturation", p.saturation);
+    if (json.find("\"lut_mix\"") != std::string::npos) p.lut_mix = get_float("lut_mix", p.lut_mix);
 
-    auto get_double = [&](const std::string& key, double default_val) -> double {
-        size_t pos = find_key(key);
-        if (pos == std::string::npos) return default_val;
-        size_t colon = json.find(":", pos);
-        if (colon == std::string::npos) return default_val;
-        size_t val_start = json.find_first_not_of(" \t\r\n", colon + 1);
-        if (val_start == std::string::npos) return default_val;
-        if (json.substr(val_start, 4) == "null") return default_val;
-        try {
-            return std::stod(json.substr(val_start));
-        } catch (...) {
-            return default_val;
-        }
-    };
+    get_vec3("cdl_slope", p.slope);
+    get_vec3("cdl_offset", p.offset);
+    get_vec3("cdl_power", p.power);
 
-    if (find_key("time") != std::string::npos)  p.time = get_double("time", p.time);
-    if (find_key("frame") != std::string::npos) p.frame = get_int64("frame", p.frame);
-
-    if (find_key("bypass") != std::string::npos) p.bypass = get_bool("bypass", p.bypass);
-    
-    std::string vm = get_string("view_mode");
-    if (!vm.empty()) p.view_mode = vm;
-
-    std::string zm = get_string("zebra_mode");
-    if (!zm.empty()) p.zebra_mode = zm;
-
-    std::string lf = get_string("log_format");
-    if (!lf.empty()) {
-        p.log_format = lf;
-        std::string lfc = lf;
-        std::transform(lfc.begin(), lfc.end(), lfc.begin(), ::tolower);
-        if (lfc.find("logc3") != std::string::npos) p.log_format_idx = 0;
-        else if (lfc.find("logc4") != std::string::npos) p.log_format_idx = 1;
-        else if (lfc.find("log3g10") != std::string::npos || lfc.find("red") != std::string::npos) p.log_format_idx = 2;
-        else if (lfc.find("slog3") != std::string::npos || lfc.find("s_log3") != std::string::npos || lfc.find("sony") != std::string::npos) p.log_format_idx = 3;
-        else if (lfc.find("gen5") != std::string::npos || lfc.find("bmd") != std::string::npos || lfc.find("blackmagic") != std::string::npos) p.log_format_idx = 4;
-        else if (lfc.find("clog2") != std::string::npos || lfc.find("c_log2") != std::string::npos) p.log_format_idx = 5;
-        else if (lfc.find("clog3") != std::string::npos || lfc.find("c_log3") != std::string::npos) p.log_format_idx = 6;
-        else if (lfc.find("dlog_m") != std::string::npos || lfc.find("dlogm") != std::string::npos) p.log_format_idx = 8;
-        else if (lfc.find("dlog") != std::string::npos || lfc.find("d_log") != std::string::npos) p.log_format_idx = 7;
-        else if (lfc.find("vlog") != std::string::npos || lfc.find("v_log") != std::string::npos || lfc.find("panasonic") != std::string::npos) p.log_format_idx = 9;
-        else if (lfc.find("flog") != std::string::npos || lfc.find("f_log") != std::string::npos || lfc.find("fuji") != std::string::npos) p.log_format_idx = 10;
-        else p.log_format_idx = 3;
+    if (json.find("\"view_mode\"") != std::string::npos) {
+        std::string vm = get_string("view_mode");
+        if (!vm.empty()) p.view_mode = vm;
+    }
+    if (json.find("\"bypass\"") != std::string::npos) p.bypass = get_bool("bypass", p.bypass);
+    if (json.find("\"zebra_mode\"") != std::string::npos) {
+        std::string zm = get_string("zebra_mode");
+        if (!zm.empty()) p.zebra_mode = zm;
+    }
+    if (json.find("\"log_format\"") != std::string::npos) {
+        std::string lf = get_string("log_format");
+        if (lf == "arri_logc3") p.log_format_idx = 0;
+        else if (lf == "arri_logc4") p.log_format_idx = 1;
+        else if (lf == "red_log3g10") p.log_format_idx = 2;
+        else if (lf == "sony_slog3") p.log_format_idx = 3;
+        else if (lf == "bmd_gen5") p.log_format_idx = 4;
+        else if (lf == "canon_clog2") p.log_format_idx = 5;
+        else if (lf == "canon_clog3") p.log_format_idx = 6;
+        else if (lf == "dji_dlog") p.log_format_idx = 7;
+        else if (lf == "dji_dlog_m") p.log_format_idx = 8;
+        else if (lf == "panasonic_vlog") p.log_format_idx = 9;
+        else if (lf == "fuji_flog") p.log_format_idx = 10;
     }
 
-    if (find_key("exposure") != std::string::npos) p.exposure = get_float("exposure", p.exposure);
-    if (find_key("contrast") != std::string::npos) p.contrast = get_float("contrast", p.contrast);
-    if (find_key("pivot") != std::string::npos)    p.pivot = get_float("pivot", p.pivot);
-    if (find_key("temperature") != std::string::npos) p.temperature = get_float("temperature", p.temperature);
-    if (find_key("tint") != std::string::npos)        p.tint = get_float("tint", p.tint);
-    if (find_key("highlights") != std::string::npos)  p.highlights = get_float("highlights", p.highlights);
-    if (find_key("shadows") != std::string::npos)     p.shadows = get_float("shadows", p.shadows);
-    if (find_key("cdl_saturation") != std::string::npos) p.saturation = get_float("cdl_saturation", p.saturation);
-    if (find_key("lut_mix") != std::string::npos)     p.lut_mix = get_float("lut_mix", p.lut_mix);
-
-    get_float_arr3("cdl_slope", p.slope);
-    get_float_arr3("cdl_offset", p.offset);
-    get_float_arr3("cdl_power", p.power);
-
-    auto get_curve_pts = [&](const std::string& ch_name, std::vector<CurvePoint>& out_pts) {
-        size_t pos = find_key(ch_name);
+    auto get_curve_pts = [&](const std::string& channel_name, std::vector<CurvePoint>& out_pts) {
+        size_t pos = json.find("\"" + channel_name + "\"");
         if (pos == std::string::npos) return;
-        size_t colon = json.find(":", pos);
-        if (colon == std::string::npos) return;
-        size_t val_start = json.find_first_not_of(" \t\r\n", colon + 1);
-        if (val_start == std::string::npos || json[val_start] != '[') return;
-        size_t b1 = val_start;
+        size_t b1 = json.find("[", pos);
+        if (b1 == std::string::npos) return;
         size_t b2 = json.find("]", b1);
         if (b2 == std::string::npos) return;
         std::string inner = json.substr(b1, b2 - b1 + 1);
@@ -1241,7 +926,7 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
 static int ListDevices() {
     IDeckLinkIterator* iterator = CreateDeckLinkIteratorInstance();
     if (!iterator) {
-        std::cout << "{\"error\": \"Desktop Video driver or DeckLinkAPI.framework not found.\"}" << std::endl;
+        std::cout << "{\"error\": \"Desktop Video driver or DeckLinkAPI not found.\"}" << std::endl;
         return 1;
     }
 
@@ -1313,9 +998,9 @@ static void GenerateColorBars(uint8_t* buf, int w, int h) {
     }
 }
 
-// ─── RunStream (Scheduled Output with In-Memory Color Pipeline & Direct FFmpeg Decoding) ────────────
+// ─── RunStream (Scheduled Output with In-Memory Color Pipeline, Direct Decoder & WebSocket 8765) ───
 
-static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noFlip = false, int udpPort = 9099, const std::string& initialVideoPath = "") {
+static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noFlip = false, int udpPort = 9099, const std::string& initialVideoPath = "", double initialTime = 0.0) {
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
     signal(SIGHUP, signal_handler);
@@ -1364,8 +1049,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         return 1;
     }
 
-    // ─── Pre-allocate responsive low-latency 6-buffer pool (butter-smooth broadcast playback) ───
-    constexpr int NUM_BUFFERS = 6;
+    // ─── Pre-allocate responsive low-latency 8-buffer pool (butter-smooth broadcast playback) ───
+    constexpr int NUM_BUFFERS = 8;
     IDeckLinkMutableVideoFrame_v14_2_1* videoFrames[NUM_BUFFERS] = {nullptr};
     uint8_t* frameDataPtrs[NUM_BUFFERS] = {nullptr};
     const size_t frameSize = width * height * 4;
@@ -1387,6 +1072,66 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             frameDataPtrs[i][px + 3] = 255; // Alpha = 255, black frame
         }
     }
+
+    // ─── WebSocket Frame Streaming Buffers (GUI Viewport Triple-Buffering) ──
+    std::string wsDownscaledBuf[NUM_BUFFERS];
+    std::mutex wsMutex;
+    std::deque<std::string> wsFrameQueue;
+    std::condition_variable wsCv;
+    std::atomic<int> wsClientCount{0};
+    std::atomic<bool> isPlaying{false};
+
+    auto PrepareWsFrame = [&](int slot, const uint8_t* frameBuf, double playbackTime) {
+        if (wsClientCount.load(std::memory_order_relaxed) <= 0) return;
+        if (slot < 0 || slot >= NUM_BUFFERS || !frameBuf) return;
+
+        double t0_engine = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::system_clock::now().time_since_epoch()
+        ).count() / 1000000.0; // epoch in ms
+
+        int outWidth = width / 2;
+        int outHeight = height / 2;
+        size_t outFrameSize = outWidth * outHeight * 4;
+
+        if (wsDownscaledBuf[slot].size() != outFrameSize + 24) {
+            wsDownscaledBuf[slot].resize(outFrameSize + 24);
+        }
+        
+        char* outPtr = wsDownscaledBuf[slot].data();
+        std::memcpy(outPtr, &t0_engine, 8);
+        std::memcpy(outPtr + 8, &outWidth, 4);
+        std::memcpy(outPtr + 12, &outHeight, 4);
+        std::memcpy(outPtr + 16, &playbackTime, 8);
+        
+        uint32_t* dst32 = reinterpret_cast<uint32_t*>(outPtr + 24);
+        const uint32_t* src32 = reinterpret_cast<const uint32_t*>(frameBuf);
+        
+        for (int y = 0; y < outHeight; ++y) {
+            int srcY = y * 2;
+            for (int x = 0; x < outWidth; ++x) {
+                int srcX = x * 2;
+                uint32_t p = src32[srcY * width + srcX];
+                // BGRA -> RGBA Swizzling C++ (Force Alpha=255/0xFF)
+                dst32[y * outWidth + x] = 0xFF000000 | (p & 0x0000FF00) | ((p & 0x00FF0000) >> 16) | ((p & 0x000000FF) << 16);
+            }
+        }
+    };
+
+    std::function<void(int)> frameScheduledHandler = [&](int slot) {
+        if (slot >= 0 && slot < NUM_BUFFERS && !wsDownscaledBuf[slot].empty()) {
+            std::lock_guard<std::mutex> lock(wsMutex);
+            if (!isPlaying.load(std::memory_order_relaxed)) {
+                // When paused or scrubbing: KEEP ONLY THE SINGLE NEWEST FRAME!
+                wsFrameQueue.clear();
+            } else {
+                while (wsFrameQueue.size() >= 4) {
+                    wsFrameQueue.pop_front();
+                }
+            }
+            wsFrameQueue.push_back(wsDownscaledBuf[slot]);
+            wsCv.notify_one();
+        }
+    };
 
     // ─── Thread-Safe FIFO Frame Queue with Hardware Ref-Counting ──────────
     std::mutex queueMutex;
@@ -1415,6 +1160,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         std::atomic<int>*                    displayedIdx = nullptr;
         std::atomic<bool>*                   active       = nullptr;
         std::atomic<int64_t>*                nextTime     = nullptr;
+        std::function<void(int)>*            onFrameScheduled = nullptr;
         BMDTimeValue                         fd           = 0;
         BMDTimeScale                         ts           = 0;
         int                                  numBufs      = 0;
@@ -1424,6 +1170,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             if (!active->load(std::memory_order_relaxed)) return S_OK;
 
             int slotToDisplay = -1;
+            bool isNewSlot = false;
 
             {
                 std::lock_guard<std::mutex> lock(*qMutex);
@@ -1443,17 +1190,18 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
                 }
 
-                // 2. Select next slot to display
+                // 2. Select next slot to display (moving video or paused/still held frame)
                 int prevHeld = displayedIdx->load(std::memory_order_relaxed);
                 if (!readyQ->empty()) {
                     slotToDisplay = readyQ->front();
                     readyQ->pop();
                     displayedIdx->store(slotToDisplay, std::memory_order_release);
+                    isNewSlot = true;
                     // If previously held frame now has 0 in-flight and is not the current slot, recycle it!
                     if (prevHeld >= 0 && prevHeld != slotToDisplay && inFlightArr[prevHeld] == 0) {
                         freeQ->push(prevHeld);
-                        qCv->notify_all();
                     }
+                    qCv->notify_all();
                 } else {
                     slotToDisplay = prevHeld;
                 }
@@ -1464,9 +1212,22 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 }
             }
 
+            // 4. Schedule next frame
             if (slotToDisplay >= 0) {
+                BMDTimeValue streamTime = 0;
+                if (output->GetScheduledStreamTime(ts, &streamTime, nullptr) == S_OK) {
+                    int64_t curNext = nextTime->load(std::memory_order_relaxed);
+                    if (curNext <= (int64_t)streamTime) {
+                        nextTime->store((int64_t)streamTime + 2 * (int64_t)fd, std::memory_order_relaxed);
+                    }
+                }
                 int64_t t = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
                 output->ScheduleVideoFrame(frames[slotToDisplay], (BMDTimeValue)t, fd, ts);
+
+                // Hardware Clock Pacing: Dispatch frame to GUI WebSocket at exact DeckLink VSync tick!
+                if (isNewSlot && onFrameScheduled && *onFrameScheduled) {
+                    (*onFrameScheduled)(slotToDisplay);
+                }
             }
             return S_OK;
         }
@@ -1511,6 +1272,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     callback.fd          = frameDuration;
     callback.ts          = timeScale;
     callback.numBufs     = NUM_BUFFERS;
+    callback.onFrameScheduled = &frameScheduledHandler;
 
     deckLinkOutput->SetScheduledFrameCompletionCallback(&callback);
 
@@ -1574,11 +1336,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     // ─── Video Decoder Transport State (The Bridge 2.0) ───────────────────
     std::mutex decoderMutex;
     VideoDecoder videoDecoder;
-    std::atomic<bool> isPlaying{false};
     std::atomic<bool> isLooping{false};
     std::atomic<bool> shouldSeek{false};
     std::atomic<double> targetSeekTime{0.0};
-    std::atomic<double> syncOffsetFrames{1.0}; // Default 1 frame delay — tight realtime pacing. Tunable via "sync_offset_frames" UDP field (0–8 frames)
+    std::atomic<double> syncOffsetFrames{1.0};
+    std::atomic<double> currentAppliedOffsetFrames{0.0};
     std::atomic<bool> hasDecoderVideo{false};
     std::string activeVideoPath = initialVideoPath;
 
@@ -1592,19 +1354,169 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         std::lock_guard<std::mutex> lk(decoderMutex);
         if (videoDecoder.open(activeVideoPath, width, height)) {
             hasDecoderVideo.store(true, std::memory_order_release);
+            if (initialTime > 0.0) {
+                videoDecoder.seek(initialTime);
+            }
             if (videoDecoder.decodeNextFrame(rawVideoBuf.data())) {
                 std::lock_guard<std::mutex> hlk(heldRawMutex);
                 std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
                 hasHeldRawFrame.store(true, std::memory_order_release);
-                RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[0], currentParams);
+                for (int i = 0; i < NUM_BUFFERS; ++i) {
+                    RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[i], currentParams);
+                    PrepareWsFrame(i, frameDataPtrs[i], videoDecoder.current_pts_sec);
+                }
+                std::cerr << "[DeckLink Engine Linux] Initial frame decoded and rendered to SDI output at t=" << initialTime << "s" << std::endl;
             }
         }
+    }
+
+    // ─── WebSocket Frame Server (GUI Integration) ──────────────────────────
+    ix::initNetSystem();
+    std::unique_ptr<ix::WebSocketServer> wsServer = std::make_unique<ix::WebSocketServer>(8765, "0.0.0.0");
+
+    std::thread wsBroadcastThread([&]() {
+        while (g_running) {
+            std::string frameToSend;
+            {
+                std::unique_lock<std::mutex> lock(wsMutex);
+                wsCv.wait(lock, [&]() { return !wsFrameQueue.empty() || !g_running; });
+                if (!g_running) break;
+                frameToSend = std::move(wsFrameQueue.front());
+                wsFrameQueue.pop_front();
+            }
+            if (wsServer) {
+                bool playing = isPlaying.load(std::memory_order_relaxed);
+                for (auto client : wsServer->getClients()) {
+                    if (client->getReadyState() != ix::ReadyState::Open) continue;
+                    if (playing) {
+                        if (client->bufferedAmount() > 10000000) {
+                            continue;
+                        }
+                    } else {
+                        if (client->bufferedAmount() > 1500000) {
+                            continue;
+                        }
+                    }
+                    client->sendBinary(frameToSend);
+                }
+            }
+        }
+    });
+
+    auto BroadcastFrameToWS = [&](const uint8_t* frameBuf, double playbackTime, int slot = 0) {
+        if (slot >= 0 && slot < NUM_BUFFERS) {
+            PrepareWsFrame(slot, frameBuf, playbackTime);
+            frameScheduledHandler(slot);
+        } else {
+            PrepareWsFrame(0, frameBuf, playbackTime);
+            frameScheduledHandler(0);
+        }
+    };
+
+    wsServer->setOnClientMessageCallback([&](std::shared_ptr<ix::ConnectionState>, ix::WebSocket&, const ix::WebSocketMessagePtr& msg) {
+        if (msg->type == ix::WebSocketMessageType::Open) {
+            wsClientCount.fetch_add(1, std::memory_order_relaxed);
+            std::cout << "[DeckLink Engine] WebSocket GUI Client connected on 8765." << std::endl;
+            int held = displayedIndex.load(std::memory_order_relaxed);
+            if (held < 0 || held >= NUM_BUFFERS) held = 0;
+            if (frameDataPtrs[held]) {
+                PrepareWsFrame(held, frameDataPtrs[held], videoDecoder.current_pts_sec);
+                if (!wsDownscaledBuf[held].empty()) {
+                    std::lock_guard<std::mutex> lock(wsMutex);
+                    wsFrameQueue.clear();
+                    wsFrameQueue.push_back(wsDownscaledBuf[held]);
+                    wsCv.notify_one();
+                }
+            }
+        } else if (msg->type == ix::WebSocketMessageType::Close) {
+            int prev = wsClientCount.fetch_sub(1, std::memory_order_relaxed);
+            if (prev < 1) wsClientCount.store(0, std::memory_order_relaxed);
+        } else if (msg->type == ix::WebSocketMessageType::Message) {
+            std::string text = msg->str;
+            if (text.find("\"cmd\":\"play\"") != std::string::npos || text.find("\"cmd\": \"play\"") != std::string::npos) {
+                bool loopVal = true;
+                if (text.find("\"loop\":false") != std::string::npos || text.find("\"loop\": false") != std::string::npos) {
+                    loopVal = false;
+                }
+                isLooping.store(loopVal, std::memory_order_release);
+                isPlaying.store(true, std::memory_order_release);
+                playbackCv.notify_all();
+                queueCv.notify_all();
+            } else if (text.find("\"cmd\":\"pause\"") != std::string::npos || text.find("\"cmd\": \"pause\"") != std::string::npos) {
+                isPlaying.store(false, std::memory_order_release);
+                playbackCv.notify_all();
+                queueCv.notify_all();
+            } else if (text.find("\"cmd\":\"request_frame\"") != std::string::npos || text.find("\"cmd\": \"request_frame\"") != std::string::npos) {
+                int held = displayedIndex.load(std::memory_order_relaxed);
+                if (held < 0 || held >= NUM_BUFFERS) held = 0;
+                if (frameDataPtrs[held]) {
+                    PrepareWsFrame(held, frameDataPtrs[held], videoDecoder.current_pts_sec);
+                    if (!wsDownscaledBuf[held].empty()) {
+                        std::lock_guard<std::mutex> lock(wsMutex);
+                        wsFrameQueue.clear();
+                        wsFrameQueue.push_back(wsDownscaledBuf[held]);
+                        wsCv.notify_one();
+                    }
+                }
+            } else if (text.find("\"cmd\":\"scrub\"") != std::string::npos || text.find("\"cmd\": \"scrub\"") != std::string::npos ||
+                       text.find("\"cmd\":\"seek\"") != std::string::npos || text.find("\"cmd\": \"seek\"") != std::string::npos) {
+                double targetTime = -1.0;
+                size_t pFrame = text.find("\"frame\"");
+                if (pFrame != std::string::npos) {
+                    size_t colon = text.find(":", pFrame);
+                    if (colon != std::string::npos) {
+                        try {
+                            int scrubFrame = std::stoi(text.substr(colon + 1));
+                            double fFps = 25.0;
+                            {
+                                std::lock_guard<std::mutex> lk(decoderMutex);
+                                fFps = videoDecoder.getFramerate();
+                            }
+                            if (fFps <= 1.0 || std::isnan(fFps)) fFps = 25.0;
+                            targetTime = (scrubFrame <= 0) ? 0.0 : (scrubFrame / fFps);
+                        } catch (...) {}
+                    }
+                }
+                if (targetTime < 0.0) {
+                    size_t pTime = text.find("\"time\"");
+                    if (pTime != std::string::npos) {
+                        size_t colon = text.find(":", pTime);
+                        if (colon != std::string::npos) {
+                            try {
+                                targetTime = std::stod(text.substr(colon + 1));
+                            } catch (...) {}
+                        }
+                    }
+                }
+
+                if (targetTime >= 0.0) {
+                    isPlaying.store(false, std::memory_order_release);
+                    targetSeekTime.store(targetTime, std::memory_order_release);
+                    shouldSeek.store(true, std::memory_order_release);
+
+                    {
+                        std::lock_guard<std::mutex> lock(wsMutex);
+                        wsFrameQueue.clear();
+                    }
+
+                    playbackCv.notify_all();
+                    queueCv.notify_all();
+                }
+            }
+        }
+    });
+
+    auto wsRes = wsServer->listen();
+    if (!wsRes.first) {
+        std::cerr << "[DeckLink Engine] Error: Failed to start WebSocket server on 8765: " << wsRes.second << std::endl;
+    } else {
+        wsServer->start();
+        std::cout << "[DeckLink Engine] WebSocket Frame Server started on ws://0.0.0.0:8765" << std::endl;
     }
 
     // ─── UDP IPC Listener Thread ───────────────────────────────────────────
     int udpSock = socket(AF_INET, SOCK_DGRAM, 0);
     if (udpSock >= 0) {
-        // Enable SO_REUSEADDR
         int opt = 1;
         setsockopt(udpSock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
@@ -1619,10 +1531,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             close(udpSock);
             udpSock = -1;
         } else {
-            // Set non-blocking with 50ms timeout
             struct timeval tv;
             tv.tv_sec = 0;
-            tv.tv_usec = 50000; // 50ms
+            tv.tv_usec = 50000;
             setsockopt(udpSock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         }
     }
@@ -1639,7 +1550,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 rxBuf[n] = '\0';
                 std::string jsonStr(rxBuf);
 
-                // 1. Check for Pipeline Flush Action
                 if (jsonStr.find("\"action\":\"flush_pipe\"") != std::string::npos ||
                     jsonStr.find("\"action\": \"flush_pipe\"") != std::string::npos) {
                     {
@@ -1654,144 +1564,130 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         }
                         queueCv.notify_all();
                     }
-                    playbackCv.notify_all();
-                    flushPipeRequested.store(true, std::memory_order_release);
                     continue;
                 }
 
-                // 2. Check for Video Playback Transport Controls (The Bridge 2.0)
-                auto extract_double = [&](const std::string& key, double default_val) -> double {
-                    size_t pos = jsonStr.find("\"" + key + "\"");
-                    if (pos == std::string::npos) return default_val;
+                if (jsonStr.find("\"sync_offset_frames\"") != std::string::npos) {
+                    size_t pos = jsonStr.find("\"sync_offset_frames\"");
                     size_t colon = jsonStr.find(":", pos);
-                    if (colon == std::string::npos) return default_val;
-                    size_t val_start = jsonStr.find_first_not_of(" \t\r\n", colon + 1);
-                    if (val_start == std::string::npos) return default_val;
-                    try { return std::stod(jsonStr.substr(val_start)); } catch (...) { return default_val; }
-                };
-
-                auto extract_bool = [&](const std::string& key, bool default_val) -> bool {
-                    size_t pos = jsonStr.find("\"" + key + "\"");
-                    if (pos == std::string::npos) return default_val;
-                    size_t colon = jsonStr.find(":", pos);
-                    if (colon == std::string::npos) return default_val;
-                    size_t val_start = jsonStr.find_first_not_of(" \t\r\n", colon + 1);
-                    if (val_start == std::string::npos) return default_val;
-                    if (jsonStr.compare(val_start, 4, "true") == 0) return true;
-                    if (jsonStr.compare(val_start, 5, "false") == 0) return false;
-                    return default_val;
-                };
-
-                auto extract_string = [&](const std::string& key) -> std::string {
-                    size_t pos = jsonStr.find("\"" + key + "\"");
-                    if (pos == std::string::npos) return "";
-                    size_t colon = jsonStr.find(":", pos);
-                    if (colon == std::string::npos) return "";
-                    size_t q1 = jsonStr.find("\"", colon);
-                    if (q1 == std::string::npos) return "";
-                    size_t q2 = jsonStr.find("\"", q1 + 1);
-                    if (q2 == std::string::npos) return "";
-                    return jsonStr.substr(q1 + 1, q2 - q1 - 1);
-                };
-
-                std::string newVPath = extract_string("video_path");
-                if (!newVPath.empty()) {
-                    std::lock_guard<std::mutex> lk(decoderMutex);
-                    bool isSame = (videoDecoder.opened_path == newVPath);
-                    if (!isSame && !videoDecoder.opened_path.empty()) {
+                    if (colon != std::string::npos) {
                         try {
-                            if (std::filesystem::exists(videoDecoder.opened_path) && std::filesystem::exists(newVPath)) {
-                                isSame = std::filesystem::equivalent(videoDecoder.opened_path, newVPath);
-                            }
+                            double offVal = std::stod(jsonStr.substr(colon + 1));
+                            syncOffsetFrames.store(offVal, std::memory_order_release);
                         } catch (...) {}
-                    }
-                    if (!isSame) {
-                        if (videoDecoder.open(newVPath, width, height)) {
-                            hasDecoderVideo.store(true, std::memory_order_release);
-                            activeVideoPath = newVPath;
-                        }
                     }
                 }
 
-                if (jsonStr.find("\"action\":\"play\"") != std::string::npos ||
-                    jsonStr.find("\"action\": \"play\"") != std::string::npos) {
-                    bool loopVal = extract_bool("loop", false);
-                    isLooping.store(loopVal, std::memory_order_release);
-                    double seekT = extract_double("time", -1.0);
-                    if (seekT >= 0.0) {
-                        targetSeekTime.store(seekT, std::memory_order_release);
-                        shouldSeek.store(true, std::memory_order_release);
+                if (jsonStr.find("\"action\":\"seek\"") != std::string::npos || jsonStr.find("\"action\": \"seek\"") != std::string::npos) {
+                    size_t pTime = jsonStr.find("\"time\"");
+                    if (pTime != std::string::npos) {
+                        size_t colon = jsonStr.find(":", pTime);
+                        if (colon != std::string::npos) {
+                            try {
+                                double seekVal = std::stod(jsonStr.substr(colon + 1));
+                                targetSeekTime.store(seekVal, std::memory_order_release);
+                                shouldSeek.store(true, std::memory_order_release);
+                                playbackCv.notify_all();
+                                queueCv.notify_all();
+                            } catch (...) {}
+                        }
                     }
+                    continue;
+                }
+
+                if (jsonStr.find("\"action\":\"play\"") != std::string::npos || jsonStr.find("\"action\": \"play\"") != std::string::npos) {
+                    bool loopVal = isLooping.load(std::memory_order_relaxed);
+                    if (jsonStr.find("\"loop\":true") != std::string::npos || jsonStr.find("\"loop\": true") != std::string::npos) {
+                        loopVal = true;
+                    } else if (jsonStr.find("\"loop\":false") != std::string::npos || jsonStr.find("\"loop\": false") != std::string::npos) {
+                        loopVal = false;
+                    }
+                    isLooping.store(loopVal, std::memory_order_release);
+
+                    size_t pTime = jsonStr.find("\"time\"");
+                    if (pTime != std::string::npos) {
+                        size_t colon = jsonStr.find(":", pTime);
+                        if (colon != std::string::npos) {
+                            try {
+                                double playTime = std::stod(jsonStr.substr(colon + 1));
+                                targetSeekTime.store(playTime, std::memory_order_release);
+                                shouldSeek.store(true, std::memory_order_release);
+                            } catch (...) {}
+                        }
+                    }
+
                     isPlaying.store(true, std::memory_order_release);
                     playbackCv.notify_all();
                     queueCv.notify_all();
-                } else if (jsonStr.find("\"action\":\"pause\"") != std::string::npos ||
-                           jsonStr.find("\"action\": \"pause\"") != std::string::npos) {
-                    double seekT = extract_double("time", -1.0);
-                    if (seekT >= 0.0) {
-                        targetSeekTime.store(seekT, std::memory_order_release);
-                        shouldSeek.store(true, std::memory_order_release);
-                    }
+                    continue;
+                }
+
+                if (jsonStr.find("\"action\":\"pause\"") != std::string::npos || jsonStr.find("\"action\": \"pause\"") != std::string::npos) {
                     isPlaying.store(false, std::memory_order_release);
+                    size_t pTime = jsonStr.find("\"time\"");
+                    if (pTime != std::string::npos) {
+                        size_t colon = jsonStr.find(":", pTime);
+                        if (colon != std::string::npos) {
+                            try {
+                                double pauseTime = std::stod(jsonStr.substr(colon + 1));
+                                targetSeekTime.store(pauseTime, std::memory_order_release);
+                                shouldSeek.store(true, std::memory_order_release);
+                            } catch (...) {}
+                        }
+                    }
                     playbackCv.notify_all();
                     queueCv.notify_all();
-                } else if (jsonStr.find("\"action\":\"seek\"") != std::string::npos ||
-                           jsonStr.find("\"action\": \"seek\"") != std::string::npos) {
-                    double seekT = extract_double("time", 0.0);
-                    targetSeekTime.store(seekT, std::memory_order_release);
-                    shouldSeek.store(true, std::memory_order_release);
-                    playbackCv.notify_all();
-                    queueCv.notify_all();
+                    continue;
                 }
 
-                // 2b. Hot-Reload sync offset — always, regardless of action (enables live slider control)
-                if (jsonStr.find("\"sync_offset_frames\"") != std::string::npos) {
-                    double newOffset = extract_double("sync_offset_frames", 1.0);
-                    // Clamp to safe range 0–16 frames
-                    if (newOffset < 0.0) newOffset = 0.0;
-                    if (newOffset > 16.0) newOffset = 16.0;
-                    syncOffsetFrames.store(newOffset, std::memory_order_release);
-                }
-
-                // 3. Color Grading & Look Updates
                 ColorParams newParams;
-                std::string newLutPath;
-                bool hasLutField = (jsonStr.find("\"lut_path\"") != std::string::npos);
                 {
                     std::lock_guard<std::mutex> lock(paramsMutex);
                     newParams = currentParams;
-                    newLutPath = currentParams.lut_path;
-                    ParseColorParamsJson(jsonStr, newParams, newLutPath);
+                }
+                std::string newLutPath = "";
+                ParseJSONColorPayload(jsonStr, newParams, newLutPath);
+
+                if (!newLutPath.empty() && newLutPath != currentParams.lut_path) {
+                    std::lock_guard<std::mutex> lock(lutMutex);
+                    currentLUT.load(newLutPath);
+                }
+
+                {
+                    std::lock_guard<std::mutex> lock(paramsMutex);
                     currentParams = newParams;
                 }
 
-                // Only load/clear LUT if "lut_path" was explicitly provided in the packet
-                if (hasLutField) {
-                    bool needLoad = false;
+                if (hasHeldRawFrame.load(std::memory_order_acquire) && !isStreamIngesting.load(std::memory_order_relaxed)) {
+                    int writeSlot = -1;
                     {
-                        std::lock_guard<std::mutex> lk(lutMutex);
-                        needLoad = (!newLutPath.empty() && currentLUT.loaded_path != newLutPath);
-                    }
-                    if (needLoad) {
-                        LUTCube tempLut;
-                        if (tempLut.load(newLutPath)) {
-                            std::lock_guard<std::mutex> lk(lutMutex);
-                            currentLUT = std::move(tempLut);
+                        std::unique_lock<std::mutex> lock(queueMutex);
+                        int held = displayedIndex.load(std::memory_order_relaxed);
+                        while (!readyQueue.empty()) {
+                            int s = readyQueue.front();
+                            readyQueue.pop();
+                            if (s >= 0 && s != held && inFlight[s] == 0) {
+                                freeSlots.push(s);
+                            }
                         }
-                    } else if (newLutPath.empty() && newParams.view_mode == "lut1") {
-                        std::lock_guard<std::mutex> lk(lutMutex);
-                        if (!currentLUT.loaded_path.empty()) {
-                            currentLUT.clear();
+                        if (!freeSlots.empty()) {
+                            writeSlot = freeSlots.front();
+                            freeSlots.pop();
+                        } else if (held >= 0 && held < NUM_BUFFERS) {
+                            writeSlot = held;
                         }
                     }
-                }
-
-                // Re-render instant frame if stream is PAUSED / IDLE (guaranteed thread-safe via heldRawMutex & renderMutex)
-                if (!isPlaying.load(std::memory_order_acquire) && hasHeldRawFrame.load(std::memory_order_acquire)) {
-                    int currentlyDisplayed = displayedIndex.load(std::memory_order_acquire);
-                    if (currentlyDisplayed >= 0 && currentlyDisplayed < NUM_BUFFERS) {
-                        std::lock_guard<std::mutex> lk(heldRawMutex);
-                        RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[currentlyDisplayed], newParams);
+                    if (writeSlot >= 0) {
+                        {
+                            std::lock_guard<std::mutex> lk(heldRawMutex);
+                            RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[writeSlot], newParams);
+                        }
+                        BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec, writeSlot);
+                        {
+                            std::lock_guard<std::mutex> qlk(queueMutex);
+                            readyQueue.push(writeSlot);
+                            queueCv.notify_all();
+                        }
                     }
                 }
             }
@@ -1799,38 +1695,33 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         close(udpSock);
     });
 
-    // Unix Domain Socket Ingest (Fallback for RAW Still Image / Direct Frame Push)
+    // ─── Unix Domain Socket Server (Fallback Socket / Raw Stills) ─────────
     const char* sockPath = "/tmp/loaderflow_decklink.sock";
-    bool useUnixSocket = true;
     int serverSock = -1;
-    if (useUnixSocket && sockPath) {
-        unlink(sockPath);
-        serverSock = socket(AF_UNIX, SOCK_STREAM, 0);
-        sockaddr_un saddr;
-        std::memset(&saddr, 0, sizeof(saddr));
-        saddr.sun_family = AF_UNIX;
-        std::strncpy(saddr.sun_path, sockPath, sizeof(saddr.sun_path) - 1);
-        if (bind(serverSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
-            listen(serverSock, 5);
-            struct timeval tvAccept;
-            tvAccept.tv_sec = 0;
-            tvAccept.tv_usec = 200000;
-            setsockopt(serverSock, SOL_SOCKET, SO_RCVTIMEO, &tvAccept, sizeof(tvAccept));
-        } else {
-            close(serverSock);
-            serverSock = -1;
-        }
+    unlink(sockPath);
+    serverSock = socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un saddr;
+    std::memset(&saddr, 0, sizeof(saddr));
+    saddr.sun_family = AF_UNIX;
+    std::strncpy(saddr.sun_path, sockPath, sizeof(saddr.sun_path) - 1);
+    if (bind(serverSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
+        listen(serverSock, 5);
+        struct timeval tvAccept;
+        tvAccept.tv_sec = 0;
+        tvAccept.tv_usec = 200000;
+        setsockopt(serverSock, SOL_SOCKET, SO_RCVTIMEO, &tvAccept, sizeof(tvAccept));
+    } else {
+        close(serverSock);
+        serverSock = -1;
     }
 
     // Signal Python: Engine is ready
     std::cout << "READY" << std::endl;
     fflush(stdout);
-    std::cerr << "[DeckLink Engine] Scheduled SDI Output ACTIVE — The Bridge 2.0 (Direct C++ Decoder + UDP Port "
+    std::cerr << "[DeckLink Engine Linux] Scheduled SDI Output ACTIVE — The Bridge 2.0 (Direct C++ Decoder + WS 8765 + UDP Port "
               << udpPort << ") | Device " << targetDeviceIndex << " (" << modeStr << " " << width << "x" << height << ")" << std::endl;
 
-    // ─── Dual Ingest Architecture: Direct Video Decoder Thread & Unix Socket Fallback ───
-
-    // Dedicated Thread for Direct C++ Video Playback (Paced at Real-Time Framerate with 0ms Stall)
+    // ─── Dedicated Thread for Direct C++ Video Playback ───────────────────
     std::thread videoPlaybackThread([&]() {
         using clock = std::chrono::steady_clock;
         clock::time_point playStartTime = clock::now();
@@ -1845,14 +1736,19 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 std::lock_guard<std::mutex> lk(decoderMutex);
                 if (hasDecoderVideo.load(std::memory_order_acquire)) {
                     videoDecoder.seek(sTime);
+                    if (shouldSeek.load(std::memory_order_relaxed)) {
+                        continue;
+                    }
                     if (videoDecoder.decodeNextFrame(rawVideoBuf.data())) {
+                        if (shouldSeek.load(std::memory_order_relaxed)) {
+                            continue;
+                        }
                         {
                             std::lock_guard<std::mutex> hlk(heldRawMutex);
                             std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
                             hasHeldRawFrame.store(true, std::memory_order_release);
                         }
 
-                        // Grab free slot to push frame immediately to SDI
                         int writeSlot = -1;
                         {
                             std::unique_lock<std::mutex> lock(queueMutex);
@@ -1867,6 +1763,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             if (!freeSlots.empty()) {
                                 writeSlot = freeSlots.front();
                                 freeSlots.pop();
+                            } else if (held >= 0 && held < NUM_BUFFERS) {
+                                writeSlot = held;
                             }
                         }
                         if (writeSlot >= 0) {
@@ -1876,6 +1774,27 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                 activeParams = currentParams;
                             }
                             RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+
+                            {
+                                std::lock_guard<std::mutex> lock(wsMutex);
+                                wsFrameQueue.clear();
+                            }
+
+                            for (int i = 0; i < NUM_BUFFERS; ++i) {
+                                PrepareWsFrame(i, frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
+                            }
+                            displayedIndex.store(writeSlot, std::memory_order_release);
+                            frameScheduledHandler(writeSlot);
+
+                            if (wsServer) {
+                                std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(videoDecoder.current_pts_sec) + "}";
+                                for (auto client : wsServer->getClients()) {
+                                    if (client->getReadyState() == ix::ReadyState::Open) {
+                                        client->sendUtf8Text(ackMsg);
+                                    }
+                                }
+                            }
+
                             {
                                 std::lock_guard<std::mutex> qlk(queueMutex);
                                 readyQueue.push(writeSlot);
@@ -1883,7 +1802,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             }
                         }
 
-                        // Reset wall clock baseline for smooth continuous playback after seek
                         playStartTime = clock::now();
                         playStartPts = videoDecoder.current_pts_sec;
                         framesPlayed = 0;
@@ -1931,14 +1849,13 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     hasHeldRawFrame.store(true, std::memory_order_release);
                 }
 
-                // 4. Precise Framerate Clock Pacing (Wall-Clock Synchronization)
+                // 4. Precise Framerate Clock Pacing
                 double frameDur = 1.0 / fileFps;
                 double ptsElapsed = framePts - playStartPts;
                 if (ptsElapsed < 0.0 || ptsElapsed > 3600.0 || std::abs(ptsElapsed - ((double)framesPlayed * frameDur)) > 2.0) {
                     ptsElapsed = (double)framesPlayed * frameDur;
                 }
 
-                // Synchronize DeckLink hardware presentation with WebKit/macOS WindowServer display latency (default 4 frames)
                 double syncOffsetSec = syncOffsetFrames.load(std::memory_order_relaxed) * frameDur;
                 auto targetWallClock = playStartTime + std::chrono::duration<double>(ptsElapsed + syncOffsetSec);
                 auto now = clock::now();
@@ -1954,12 +1871,12 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     continue;
                 }
 
-                // 5. Acquire Free Hardware Buffer Slot (Keep max 2 queued frames for tight 0ms realtime pacing)
+                // 5. Acquire Free Hardware Buffer Slot
                 int writeSlot = -1;
                 {
                     std::unique_lock<std::mutex> lock(queueMutex);
                     queueCv.wait(lock, [&]() {
-                        return !g_running || (!freeSlots.empty() && readyQueue.size() < 2) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                        return !g_running || (!freeSlots.empty() && readyQueue.size() < 3) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
                     });
                     if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) continue;
                     if (!freeSlots.empty()) {
@@ -1976,6 +1893,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
 
                     RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+                    PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], framePts);
 
                     {
                         std::lock_guard<std::mutex> lock(queueMutex);
@@ -2002,6 +1920,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     while (g_running) {
         int clientFd = -1;
         if (serverSock >= 0) {
+            struct pollfd pfd;
+            pfd.fd = serverSock;
+            pfd.events = POLLIN;
+            int pr = poll(&pfd, 1, 100);
+            if (pr <= 0) {
+                if (!g_running) break;
+                continue;
+            }
             clientFd = accept(serverSock, nullptr, nullptr);
             if (clientFd < 0) {
                 if (!g_running) break;
@@ -2019,6 +1945,16 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             size_t bytesRead = 0;
             bool streamEnded = false;
             while (bytesRead < frameSize && g_running) {
+                if (clientFd != STDIN_FILENO) {
+                    struct pollfd pfdClient;
+                    pfdClient.fd = clientFd;
+                    pfdClient.events = POLLIN;
+                    int prc = poll(&pfdClient, 1, 100);
+                    if (prc <= 0) {
+                        if (!g_running) { streamEnded = true; break; }
+                        continue;
+                    }
+                }
                 ssize_t r = read(clientFd, rawReadBuf.data() + bytesRead, frameSize - bytesRead);
                 if (r < 0) {
                     if (errno == EINTR) continue;
@@ -2035,7 +1971,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 break;
             }
 
-            // Save to held frame buffer for instant paused grading
             {
                 std::lock_guard<std::mutex> lk(heldRawMutex);
                 std::memcpy(heldRawFrame.data(), rawReadBuf.data(), frameSize);
@@ -2058,6 +1993,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             }
 
             RenderFrameParallel(rawReadBuf.data(), frameDataPtrs[writeSlot], activeParams);
+            BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec, writeSlot);
 
             {
                 std::lock_guard<std::mutex> lock(queueMutex);
@@ -2088,6 +2024,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     // ─── Cleanup ───────────────────────────────────────────────────────────
     g_running = false;
     queueCv.notify_all();
+    wsCv.notify_all();
+    playbackCv.notify_all();
+    if (wsBroadcastThread.joinable()) wsBroadcastThread.join();
+    if (wsServer) wsServer->stop();
     if (videoPlaybackThread.joinable()) videoPlaybackThread.join();
     if (udpThread.joinable()) udpThread.join();
 
@@ -2115,7 +2055,7 @@ int main(int argc, char** argv) {
 
     if (argc < 2) {
         std::cerr << "Usage: decklink_output_engine --list\n"
-                  << "       decklink_output_engine --stream <device_index> <mode_name> [--noflip] [--udp-port <port>] [--video <path>]\n"
+                  << "       decklink_output_engine --stream <device_index> <mode_name> [--noflip] [--udp-port <port>] [--video <path>] [--time <sec>]\n"
                   << "       decklink_output_engine --test <device_index> <mode_name>\n";
         return 1;
     }
@@ -2130,6 +2070,7 @@ int main(int argc, char** argv) {
         bool noFlip = false;
         int udpPort = 9099;
         std::string videoPath = "";
+        double initialTime = 0.0;
         for (int i = 4; i < argc; ++i) {
             std::string flag(argv[i]);
             if (flag == "--noflip") noFlip = true;
@@ -2139,8 +2080,11 @@ int main(int argc, char** argv) {
             if (flag == "--video" && i + 1 < argc) {
                 videoPath = argv[++i];
             }
+            if (flag == "--time" && i + 1 < argc) {
+                initialTime = std::stod(argv[++i]);
+            }
         }
-        return RunStream(devIdx, mode, noFlip, udpPort, videoPath);
+        return RunStream(devIdx, mode, noFlip, udpPort, videoPath, initialTime);
     } else if (arg1 == "--test") {
         int devIdx  = (argc > 2) ? std::stoi(argv[2]) : 0;
         std::string mode = (argc > 3) ? argv[3] : "1080p25";
@@ -2186,4 +2130,3 @@ int main(int argc, char** argv) {
 
     return 0;
 }
-

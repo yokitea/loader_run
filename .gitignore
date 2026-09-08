@@ -24,8 +24,12 @@ scratch/
 *.so
 *.dylib
 *.a
+!native/decklink/libs/*.a
 *.lib
 node_modules/
 venv_pdf/
 EDITION_STUDIO
 oc_temp/
+._*
+**/._*
+native/decklink/decklink_output_engine
