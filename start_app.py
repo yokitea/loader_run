@@ -1,5 +1,10 @@
 import os
 import sys
+
+if sys.platform.startswith("linux"):
+    if "GDK_BACKEND" not in os.environ:
+        os.environ["GDK_BACKEND"] = "x11,wayland"
+
 import subprocess
 import time
 import threading
@@ -112,27 +117,49 @@ def show_splash():
         from gi.repository import Gtk, Gdk, GdkPixbuf
 
         pixbuf = GdkPixbuf.Pixbuf.new_from_file(img_path)
-        win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
-        win.set_type_hint(Gdk.WindowTypeHint.SPLASHSCREEN)
+        sw = pixbuf.get_width()
+        sh = pixbuf.get_height()
+
+        win = Gtk.Window(type=Gtk.WindowType.POPUP)
         win.set_decorated(False)
+        win.set_resizable(False)
         win.set_skip_taskbar_hint(True)
         win.set_skip_pager_hint(True)
-        win.set_position(Gtk.WindowPosition.CENTER)
-        win.set_resizable(False)
         win.set_keep_above(True)
         win.set_app_paintable(True)
-        
-        screen = win.get_screen()
-        visual = screen.get_rgba_visual()
-        if visual and screen.is_composited():
-            win.set_visual(visual)
+        win.set_default_size(sw, sh)
+
+        screen = Gdk.Screen.get_default()
+        if screen:
+            visual = screen.get_rgba_visual()
+            if visual and screen.is_composited():
+                win.set_visual(visual)
+            try:
+                geom = screen.get_monitor_geometry(0)
+                x = geom.x + (geom.width - sw) // 2
+                y = geom.y + (geom.height - sh) // 2
+                win.move(x, y)
+            except Exception:
+                win.set_position(Gtk.WindowPosition.CENTER)
+        else:
+            win.set_position(Gtk.WindowPosition.CENTER)
 
         css_provider = Gtk.CssProvider()
         css_provider.load_from_data(b"window { background-color: transparent; border: none; box-shadow: none; padding: 0; margin: 0; } decoration { border: none; box-shadow: none; }")
-        Gtk.StyleContext.add_provider_for_screen(screen, css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        if screen:
+            Gtk.StyleContext.add_provider_for_screen(screen, css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
         image = Gtk.Image.new_from_pixbuf(pixbuf)
         win.add(image)
+
+        win.realize()
+        gdk_win = win.get_window()
+        if gdk_win:
+            try:
+                gdk_win.set_override_redirect(True)
+            except Exception:
+                pass
+
         win.set_opacity(0.0)
         win.show_all()
 
@@ -406,7 +433,7 @@ def detect_edition_at_launch() -> str:
     if any(a in ('--studio', 'studio', '-studio', '-s') for a in args):
         os.environ['LOADERFLOW_EDITION'] = 'STUDIO'
         return 'STUDIO'
-    if any(a in ('--pro', 'pro', '-pro', '-p') for a in args):
+    elif any(a in ('--pro', 'pro', '-pro', '-p') for a in args):
         os.environ['LOADERFLOW_EDITION'] = 'PRO'
         return 'PRO'
 

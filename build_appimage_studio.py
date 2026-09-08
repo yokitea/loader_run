@@ -83,6 +83,7 @@ export PATH="${HERE}/usr/bin:${PATH}"
 export LD_LIBRARY_PATH="${HERE}/usr/lib:${HERE}/usr/lib64:${LD_LIBRARY_PATH}"
 export LOADERFLOW_EDITION="STUDIO"
 export DESKTOPINTEGRATION=1
+export GDK_BACKEND="x11,wayland"
 exec "${HERE}/usr/bin/LoaderFlow Studio" "$@"
 """
     with open(f"{appdir}/AppRun", "w", encoding="utf-8") as f:

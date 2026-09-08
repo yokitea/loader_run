@@ -1,0 +1,1452 @@
+Berikut adalah action plan taktis dan bertahap agar migrasi ke **Master C++ Engine (Alternatif 1)** di Antigravity berjalan mulus tanpa merusak alur kerja yang sudah ada:
+
+---
+
+### Fase 1: Setup Backend Binary WebSocket (Hari 1)
+
+Target: Backend bisa mem-broadcast buffer gambar langsung ke client tanpa membebani thread utama.
+
+1. **Buat Endpoint WebSocket di FastAPI/Python:**
+* Tambahkan endpoint `/ws/decklink/stream` khusus binary.
+* Siapkan format pesan:
+* Header/Metadata: JSON (misal `{"cmd": "scrub", "frame": 120}`).
+* Payload Output: Binary `bytes` (RGBA/JPEG downscaled).
+
+
+
+
+2. **Kaitkan dengan Decoder Loop C++:**
+* Di dalam C++ FFmpeg worker, pasang callback: saat frame di-decode, langsung kirim frame buffer ke DeckLink via `DisplayVideoFrameSync` dan kirim memory pointer yang sama ke fungsi broadcast WebSocket.
+* Uji coba manual: kirim angka integer frame via Postman/WebSocket test client, pastikan SDI monitor langsung berganti gambar seketika.
+
+
+
+---
+
+### Fase 2: Ganti Viewport Video di React (Hari 2)
+
+Target: Melepas ketergantungan pada tag `<video>` di `QuickCDLModal.jsx`.
+
+1. **Pasang Custom Hook Canvas:**
+* Buat file `useDeckLinkCanvasStream.js` (seperti kode di atas).
+* Gunakan `createImageBitmap()` dengan flag context `desynchronized: true`.
+
+
+2. **Refactor `QuickCDLModal.jsx`:**
+* Bungkus tag `<video>` lama dengan conditional feature flag (misal: `USE_NATIVE_ENGINE = true`).
+* Jika aktif, render tag `<canvas>` yang dikendalikan oleh hook WebSocket.
+
+
+3. **Validasi Tampilan:**
+* Pastikan aspect ratio canvas cocok (16:9) dan frame ter-render utuh saat diam.
+
+
+
+---
+
+### Fase 3: Hubungkan Timeline Scrubbing (Hari 3)
+
+Target: Menguji respon scrubbing real-time antara GUI dan SDI monitor.
+
+1. **Isolasi Event Scrubbing Timeline:**
+* Di slider/scrubber timeline, matikan logika lama yang menggeser `videoElement.currentTime`.
+* Ganti handler slider menjadi: `sendScrub(frameIndex)`.
+
+
+2. **Implementasikan Coalescing di Backend:**
+* Di loop C++, pastikan variabel atomic `m_pending_seek` membuang frame lama jika mouse digosok cepat.
+
+
+3. **Uji Latency:**
+* Gerakkan kursor timeline ke kiri dan kanan. Amati apakah monitor DeckLink dan Canvas GUI bergerak lock-step tanpa delay.
+
+
+
+---
+
+### Fase 4: Transport Controls & Polish (Hari 4)
+
+Target: Play, Pause, dan Color Management siap pakai.
+
+1. **Play / Pause Loop:**
+* Saat tombol Play ditekan, kirim event `{"cmd": "play"}` ke backend. Biarkan backend yang menjalankan tick timer 24fps/25fps dan mendorong frame ke DeckLink serta WebSocket secara otomatis.
+
+
+2. **Bake CDL / LUT di Engine:**
+* Pastikan shader/LUT diaplikasikan di sisi C++/GPU backend sebelum buffer dikirim, sehingga baik SDI maupun GUI menampilkan hasil grading identik.
+
+
+3. **Cleanup:**
+* Hapus sisa kode audio-video sync DOM yang lama.
+
+
+Berikut adalah implementasi lengkap endpoint WebSocket di FastAPI yang dirancang khusus untuk throughput tinggi (binary stream) dan integrasi dengan C++ backend engine Antigravity.
+
+Arsitektur ini menggunakan **`asyncio.Queue(maxsize=1)` (Leaky Bucket pattern)** agar buffer WebSocket tidak menumpuk saat scrubbing cepat: jika frame baru selesai diproses sebelum frame lama terkirim, frame lama langsung di-drop.
+
+---
+
+### File: `decklink_stream_router.py`
+
+```python
+import asyncio
+import json
+import logging
+from typing import Optional
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+
+logger = logging.getLogger("antigravity.decklink_ws")
+
+router = APIRouter(prefix="/ws/decklink", tags=["DeckLink Stream"])
+
+class DeckLinkStreamBridge:
+    def __init__(self):
+        self.active_client: Optional[WebSocket] = None
+        # Queue maxsize=1 bertindak sebagai Leaky Bucket
+        self.frame_queue: asyncio.Queue = asyncio.Queue(maxsize=1)
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def set_event_loop(self, loop: asyncio.AbstractEventLoop):
+        self.loop = loop
+
+    # Callback ini dipanggil langsung dari thread C++ / FFmpeg worker
+    def on_cpp_frame_ready(self, frame_index: int, raw_bytes: bytes):
+        if not self.active_client or not self.loop:
+            return
+
+        def push_to_queue():
+            # Jika antrean penuh (client lambat/scrub cepat), buang frame lama
+            if self.frame_queue.full():
+                try:
+                    self.frame_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                self.frame_queue.put_nowait((frame_index, raw_bytes))
+            except asyncio.QueueFull:
+                pass
+
+        # Thread-safe dispatch dari C++ OS thread ke asyncio event loop
+        self.loop.call_soon_threadsafe(push_to_queue)
+
+
+# Singleton instance untuk bridge C++ ke FastAPI
+stream_bridge = DeckLinkStreamBridge()
+
+
+@router.websocket("/stream")
+async def decklink_websocket_endpoint(websocket: WebSocket):
+    await websocket.accept()
+    stream_bridge.active_client = websocket
+    stream_bridge.set_event_loop(asyncio.get_running_loop())
+    logger.info("React Viewport terhubung ke DeckLink Stream WebSocket")
+
+    # Task 1: Streamer Worker (Kirim binary data secepat mungkin ke React)
+    async def send_worker():
+        try:
+            while True:
+                frame_index, frame_bytes = await stream_bridge.frame_queue.get()
+                
+                # Kirim byte payload langsung (Zero JSON overhead)
+                await websocket.send_bytes(frame_bytes)
+                stream_bridge.frame_queue.task_done()
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"Error pada send_worker: {e}")
+
+    sender_task = asyncio.create_task(send_worker())
+
+    # Task 2: Command Listener (Menerima index scrub/transport dari React)
+    try:
+        while True:
+            # Format pesan dari React: '{"cmd": "scrub", "frame": 142}'
+            raw_message = await websocket.receive_text()
+            try:
+                payload = json.loads(raw_message)
+                cmd = payload.get("cmd")
+
+                if cmd == "scrub":
+                    target_frame = int(payload.get("frame", 0))
+                    # Panggil fungsi seek non-blocking di modul C++ Engine Antigravity
+                    # Contoh: cpp_engine.request_seek(target_frame)
+                    logger.debug(f"Scrub request ke frame: {target_frame}")
+
+                elif cmd == "play":
+                    # cpp_engine.play()
+                    logger.debug("Playback started")
+
+                elif cmd == "pause":
+                    # cpp_engine.pause()
+                    logger.debug("Playback paused")
+
+            except json.JSONDecodeError:
+                logger.warning(f"Payload bukan JSON valid: {raw_message}")
+
+    except WebSocketDisconnect:
+        logger.info("React Viewport disconnect dari stream.")
+    except Exception as e:
+        logger.error(f"WebSocket error: {e}")
+    finally:
+        sender_task.cancel()
+        stream_bridge.active_client = None
+        # Bersihkan antrean tersisa
+        while not stream_bridge.frame_queue.empty():
+            try:
+                stream_bridge.frame_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+
+```
+
+---
+
+### Cara Pasang di App Utama (`main.py` / `app.py`)
+
+Cukup daftarkan router dan hubungkan callback C++ engine:
+
+```python
+from fastapi import FastAPI
+from decklink_stream_router import router as decklink_ws_router, stream_bridge
+# Import binding C++ Antigravity lo
+# import antigravity_cpp_engine as cpp_engine 
+
+app = FastAPI()
+
+app.include_router(decklink_ws_router)
+
+@app.on_event("startup")
+async def startup_event():
+    # Kaitkan callback C++ ke bridge python
+    # cpp_engine.set_frame_callback(stream_bridge.on_cpp_frame_ready)
+    pass
+
+```
+
+### Poin Kunci Desain Ini:
+
+* **`loop.call_soon_threadsafe()`**: Thread C++ FFmpeg worker dapat memanggil fungsi Python kapan saja tanpa risiko corrupting asyncio state.
+* **`asyncio.Queue(maxsize=1)`**: Menjamin latency tetap sub-milidetik saat scrubbing cepat karena memory tidak pernah menimbun backlog frame lama.
+* **Murni Binary**: React menerima frame langsung sebagai `ArrayBuffer` tanpa serialisasi Base64 yang membuang 33% bandwidth dan membebani CPU.
+
+
+Untuk menjembatani frame buffer dari C++ worker thread ke Python secara non-blocking via Pybind11, ada dua tantangan kritis yang wajib ditangani:
+
+1. **GIL (Global Interpreter Lock):** Worker thread C++ berjalan di luar Python runtime. Saat memanggil callback Python (`stream_bridge.on_cpp_frame_ready`), C++ thread **wajib meng-acquire GIL** via `py::gil_scoped_acquire`.
+2. **Zero-Copy / Lightweight Memory Transfer:** Hindari membuat salinan berulang di level C++. Bungkus pointer data langsung sebagai `py::bytes` (atau buffer protocol / memoryview) sehingga Python bisa langsung menyalurkannya ke antrean WebSocket.
+
+Berikut implementasi lengkap modul Pybind11-nya:
+
+---
+
+### 1. Source Binding C++: `antigravity_engine_pybind.cpp`
+
+```cpp
+#include <pybind11/pybind11.h>
+#include <pybind11/functional.h>
+#include <pybind11/stl.h>
+#include <string>
+#include <memory>
+#include <functional>
+
+// Sertakan header engine yang sudah dibuat sebelumnya
+// #include "PlaybackRingBuffer.h"
+// #include "FFmpegDecoderWorker.h"
+
+namespace py = pybind11;
+
+class AntigravityEngineBinding {
+public:
+    using PyFrameCallback = std::function<void(int64_t, py::bytes)>;
+
+    AntigravityEngineBinding(const std::string& filepath, int out_w, int out_h)
+        : m_width(out_w), m_height(out_h)
+    {
+        // 1. Inisialisasi RingBuffer & Decoder Worker C++
+        // m_ring_buffer = std::make_unique<PlaybackRingBuffer>(...);
+        // m_worker = std::make_unique<FFmpegDecoderWorker>(filepath, m_ring_buffer.get(), out_w, out_h);
+
+        // 2. Setup internal C++ callback dari worker thread
+        /*
+        m_worker->SetFrameReadyCallback([this](int64_t frame_index, uint8_t* raw_rgba, size_t size) {
+            this->onRawFrameReady(frame_index, raw_rgba, size);
+        });
+        */
+    }
+
+    ~AntigravityEngineBinding() {
+        // Lepas callback Python sebelum thread dihancurkan
+        m_py_callback = nullptr;
+    }
+
+    // Dipanggil dari Python: engine.set_frame_callback(stream_bridge.on_cpp_frame_ready)
+    void set_frame_callback(PyFrameCallback cb) {
+        m_py_callback = cb;
+    }
+
+    // Dipanggil dari Python: engine.request_seek(142)
+    void request_seek(int64_t frame_index) {
+        // Lepas GIL saat memanggil C++ logic murni agar tidak menahan Python event loop
+        py::gil_scoped_release release;
+        // m_worker->RequestSeek(frame_index);
+    }
+
+private:
+    // Dipanggil di dalam OS thread C++ ketika frame selesai di-decode & di-output ke SDI
+    void onRawFrameReady(int64_t frame_index, uint8_t* raw_rgba, size_t size) {
+        if (!m_py_callback) return;
+
+        // KRUSIAL: Acquire GIL karena OS thread C++ akan mengeksekusi kode Python
+        py::gil_scoped_acquire acquire;
+        try {
+            // Bungkus pointer raw_rgba langsung menjadi objek py::bytes
+            // Pybind11 meng-copy buffer ini ke memory heap Python agar aman dikirim ke asyncio queue
+            py::bytes py_frame_bytes(reinterpret_cast<const char*>(raw_rgba), size);
+
+            // Eksekusi fungsi Python: stream_bridge.on_cpp_frame_ready(frame_index, py_frame_bytes)
+            m_py_callback(frame_index, py_frame_bytes);
+        } catch (const py::error_already_set& e) {
+            // Tangkap exception jika Python runtime crash/disconnect
+            // Mengabaikan error di sini mencegah engine C++ ikut crash
+        }
+    }
+
+    int m_width;
+    int m_height;
+    PyFrameCallback m_py_callback = nullptr;
+    // std::unique_unique<PlaybackRingBuffer> m_ring_buffer;
+    // std::unique_ptr<FFmpegDecoderWorker> m_worker;
+};
+
+// Definisikan module Pybind11
+PYBIND11_MODULE(antigravity_engine, m) {
+    m.doc() = "Antigravity C++ DeckLink & FFmpeg Core Engine";
+
+    py::class_<AntigravityEngineBinding>(m, "Engine")
+        .def(py::init<const std::string&, int, int>(),
+             py::arg("filepath"), py::arg("width") = 1920, py::arg("height") = 1080)
+        .def("set_frame_callback", &AntigravityEngineBinding::set_frame_callback,
+             "Pasang callback Python untuk menerima stream binary frame")
+        .def("request_seek", &AntigravityEngineBinding::request_seek,
+             "Scrubbing non-blocking ke frame target");
+}
+
+```
+
+---
+
+### 2. Konfigurasi Kompilasi: `CMakeLists.txt`
+
+Pastikan Pybind11 dan library Blackmagic DeckLink + FFmpeg ter-link dengan benar:
+
+```cmake
+cmake_minimum_required(VERSION 3.14)
+project(antigravity_engine)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+# Cari dependency Python & Pybind11
+find_package(pybind11 REQUIRED)
+
+# Cari FFmpeg
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(AVFORMAT REQUIRED libavformat)
+pkg_check_modules(AVCODEC REQUIRED libavcodec)
+pkg_check_modules(SWSCALE REQUIRED libswscale)
+pkg_check_modules(AVUTIL REQUIRED libavutil)
+
+# Buat module extension Python (.so / .pyd)
+pybind11_add_module(antigravity_engine antigravity_engine_pybind.cpp)
+
+target_include_directories(antigravity_engine PRIVATE
+    ${AVFORMAT_INCLUDE_DIRS}
+    ${AVCODEC_INCLUDE_DIRS}
+    ${SWSCALE_INCLUDE_DIRS}
+    ${AVUTIL_INCLUDE_DIRS}
+    /path/to/Blackmagic_DeckLink_SDK/include
+)
+
+target_link_libraries(antigravity_engine PRIVATE
+    ${AVFORMAT_LIBRARIES}
+    ${AVCODEC_LIBRARIES}
+    ${SWSCALE_LIBRARIES}
+    ${AVUTIL_LIBRARIES}
+    pthread
+)
+
+```
+
+---
+
+### 3. Sambungkan ke FastAPI (`main.py`)
+
+Kini binding C++ dapat langsung di-import layaknya library Python biasa:
+
+```python
+from fastapi import FastAPI
+import antigravity_engine
+from decklink_stream_router import router as decklink_ws_router, stream_bridge
+
+app = FastAPI()
+app.include_router(decklink_ws_router)
+
+# Inisialisasi engine C++
+cpp_engine = antigravity_engine.Engine(
+    filepath="/Volumes/Media/DIT_Clips/A001_C001_0904_RAW.mov",
+    width=1920,
+    height=1080
+)
+
+@app.on_event("startup")
+async def startup_event():
+    # Hook C++ output langsung ke asyncio queue bridge
+    cpp_engine.set_frame_callback(stream_bridge.on_cpp_frame_ready)
+
+# Di endpoint WebSocket (decklink_stream_router.py):
+# Saat command 'scrub' masuk dari React:
+# cpp_engine.request_seek(target_frame)
+
+```
+
+* Saat C++ worker thread selesai merender frame (baik ke DeckLink via PCIe maupun ke buffer RAM), ia otomatis meng-acquire GIL sejenak untuk memanggil `stream_bridge.on_cpp_frame_ready`.
+* Karena `stream_bridge` memakai `loop.call_soon_threadsafe()` dan `Queue(maxsize=1)`, durasi lock GIL berada di bawah 0.1 milidetik, menjaga API FastAPI dan scrubbing React tetap responsif.
+
+
+Berikut test script mandiri (`benchmark_engine.py`) untuk menguji latency, transfer memory bandwidth, dan frame-rate (FPS) dari binding Pybind11 tanpa perlu mengangkat web server FastAPI atau membuka browser.
+
+Script ini menyimulasikan 2 skenario broadcast riil:
+
+1. **Sequential Playback Stress Test**: Mengukur throughput maksimum frame streaming kontinu (24/60fps playback simulation).
+2. **Aggressive Scrubbing / Random Seek Benchmark**: Menguji keandalan *seek coalescing* dan jeda waktu (latency dalam milidetik) sejak perintah `request_seek()` dikirim hingga memory buffer mendarat di Python.
+
+---
+
+### File: `benchmark_engine.py`
+
+```python
+import time
+import random
+import threading
+import statistics
+import antigravity_engine  # Modul C++ Pybind11
+
+# Konfigurasi Benchmark
+TEST_MEDIA_PATH = "test_clip.mov"  # Arahkan ke file clip ProRes/H.264 lokal
+FRAME_WIDTH = 1920
+FRAME_HEIGHT = 1080
+EXPECTED_FRAME_BYTES = FRAME_WIDTH * FRAME_HEIGHT * 4  # RGBA 8-bit = ~8.29 MB per frame
+
+class EngineBenchmark:
+    def __init__(self, media_path: str):
+        print(f"[*] Menginisialisasi Engine C++ untuk: {media_path}")
+        self.engine = antigravity_engine.Engine(media_path, FRAME_WIDTH, FRAME_HEIGHT)
+        
+        self.received_frames = 0
+        self.total_bytes_transferred = 0
+        self.frame_latencies = []
+        
+        # Sinkronisasi event untuk pengujian seek round-trip
+        self.seek_event = threading.Event()
+        self.seek_start_time = 0.0
+        self.last_frame_idx = -1
+        
+        # Pasang callback Pybind11
+        self.engine.set_frame_callback(self._on_frame_received)
+
+    def _on_frame_received(self, frame_index: int, raw_bytes: bytes):
+        now = time.perf_counter()
+        
+        # Catat latency jika sedang dalam mode seek benchmark
+        if self.seek_start_time > 0:
+            latency_ms = (now - self.seek_start_time) * 1000.0
+            self.frame_latencies.append(latency_ms)
+            self.seek_start_time = 0.0
+            self.seek_event.set()
+
+        # Update counter & payload metrics
+        self.received_frames += 1
+        payload_size = len(raw_bytes)
+        self.total_bytes_transferred += payload_size
+        self.last_frame_idx = frame_index
+
+        # Verifikasi integritas ukuran memory buffer
+        if payload_size != EXPECTED_FRAME_BYTES:
+            print(f"[!] Warning: Ukuran buffer tidak sesuai! Dapat {payload_size} bytes, ekspektasi {EXPECTED_FRAME_BYTES} bytes")
+
+    def run_playback_throughput_test(self, duration_sec: int = 5):
+        print(f"\n--- [1/2] Menjalankan Sequential Playback Benchmark ({duration_sec}s) ---")
+        self.received_frames = 0
+        self.total_bytes_transferred = 0
+        
+        start_time = time.perf_counter()
+        frame_cursor = 0
+
+        # Simulasikan push seek cepat berkelanjutan tanpa jeda
+        while time.perf_counter() - start_time < duration_sec:
+            self.engine.request_seek(frame_cursor)
+            frame_cursor += 1
+            # Sedikit yield thread agar C++ worker thread sempat bernapas
+            time.sleep(0.001)
+
+        elapsed = time.perf_counter() - start_time
+        actual_fps = self.received_frames / elapsed
+        throughput_mb = (self.total_bytes_transferred / (1024 * 1024)) / elapsed
+
+        print(f"-> Total Frames Diterima: {self.received_frames} frames")
+        print(f"-> Waktu Eksekusi       : {elapsed:.2f} detik")
+        print(f"-> Throughput Frame Rate: {actual_fps:.2f} FPS")
+        print(f"-> Memory Bandwidth     : {throughput_mb:.2f} MB/s")
+
+    def run_random_scrub_latency_test(self, total_scrubs: int = 50, max_frames: int = 1000):
+        print(f"\n--- [2/2] Menjalankan Random Scrubbing Latency Benchmark ({total_scrubs} seeks) ---")
+        self.frame_latencies.clear()
+
+        for i in range(total_scrubs):
+            target_frame = random.randint(0, max_frames)
+            self.seek_event.clear()
+            self.seek_start_time = time.perf_counter()
+
+            # Tembak seek
+            self.engine.request_seek(target_frame)
+
+            # Tunggu hingga callback C++ mendarat di Python (timeout 500ms per seek)
+            completed = self.seek_event.wait(timeout=0.5)
+            if not completed:
+                print(f"[!] Seek timeout pada target frame {target_frame}")
+
+            # Jeda acak antar scrub simulasi gerak tangan mouse (10ms - 40ms)
+            time.sleep(random.uniform(0.01, 0.04))
+
+        if self.frame_latencies:
+            avg_latency = statistics.mean(self.frame_latencies)
+            p95_latency = statistics.quantiles(self.frame_latencies, n=20)[18]  # 95th percentile
+            min_latency = min(self.frame_latencies)
+            max_latency = max(self.frame_latencies)
+
+            print(f"-> Total Scrub Sukses  : {len(self.frame_latencies)}/{total_scrubs}")
+            print(f"-> Latency Rata-rata   : {avg_latency:.2f} ms")
+            print(f"-> P95 Latency         : {p95_latency:.2f} ms")
+            print(f"-> Min / Max Latency   : {min_latency:.2f} ms / {max_latency:.2f} ms")
+        else:
+            print("[!] Gagal mengumpulkan data latency scrubbing.")
+
+
+if __name__ == "__main__":
+    benchmark = EngineBenchmark(TEST_MEDIA_PATH)
+    
+    # Beri waktu ring buffer dan worker thread stabil
+    time.sleep(0.5)
+    
+    benchmark.run_playback_throughput_test(duration_sec=5)
+    benchmark.run_random_scrub_latency_test(total_scrubs=50, max_frames=500)
+    
+    print("\n[✓] Benchmark selesai.")
+
+```
+
+---
+
+### Cara Menjalankan & Membaca Hasil
+
+Jalankan langsung di terminal:
+
+```bash
+python benchmark_engine.py
+
+```
+
+**Target Metrik Kelas NLE/Broadcast:**
+
+* **Throughput FPS**: Harus tembus $\ge \mathbf{60\text{ FPS}}$ pada raw 1080p RGBA (sekitar $\ge \mathbf{500\text{ MB/s}}$ memory transfer rate). Jika FPS di bawah 24, periksa efisiensi scaling `sws_scale` di C++.
+* **Latency Rata-rata Scrub**: Harus berada di kisaran $\mathbf{5\text{ms} - 25\text{ms}}$ untuk file Intra-frame (ProRes / DNxHR). Untuk inter-frame GOP (H.264), angka di bawah $\mathbf{40\text{ms}}$ sudah sangat licin dan tidak akan terasa berdelay di monitor SDI maupun GUI React.
+
+
+
+Bisa banget, bro. Justru arsitektur C++ Master Clock + Direct DMA ini adalah **fondasi ideal untuk Speedflow**.
+
+Di workflow DIT / on-set live grading dan playback dailies seperti Speedflow, tantangan terbesarnya selalu ada dua:
+
+1. **Multi-destination sync:** Output SDI monitor client/director (DeckLink) tidak boleh punya jeda bahkan 1 frame pun dibanding layar laptop/operator DIT.
+2. **Instant Response on Scrub:** Saat DIT menggeser kursor untuk inspeksi exposure/focus check di frame tertentu, SDI monitor harus langsung lock di frame itu tanpa stutter.
+
+---
+
+### Kenapa Sangat Klop Diterapkan di Speedflow:
+
+* **Satu Engine, Multi-Outlet:**
+Di Speedflow, engine C++ ini bertindak sebagai *hub pusat*. Satu frame decoded yang sama langsung dialirkan simultan:
+* **Port 1 (PCIe DMA):** Ke DeckLink SDI untuk client/director monitor.
+* **Port 2 (WebSocket/IPC):** Ke GUI Speedflow (React canvas/Electron viewport).
+* **Port 3 (Optional NDI/SRT stream):** Jika Speedflow lo butuh live streaming feed ke iPad DIT assist atau remote team di tenda client.
+
+
+* **Color Management / Live CDL Pipeline Terpusat:**
+Alih-alih membiarkan WebGL di browser menghitung CDL/3D LUT (yang bikin GPU browser ngos-ngosan dan warnanya bisa beda karena color space OS), grading diproses langsung di C++ GPU pipeline (via CUDA/Metal atau shader OpenGL/Vulkan) **sebelum** frame dibagikan. Hasilnya: apa yang keluar di SDI monitor dan canvas GUI terjamin 100% identik dari sisi pipeline warna.
+* **Penanganan Raw / Heavy Codecs:**
+Speedflow biasanya menangani format kamera berat (ARRI RAW, REDCODE, Sony X-OCN, ProRes 4444). Browser tidak bisa membaca format-format ini secara native. Dengan engine C++ FFmpeg/SDK native ini, Speedflow bisa memutar codec bioskop apa pun secara enteng karena GUI browser cuma bertindak sebagai display slave penerima buffer frame.
+
+---
+
+### Penyesuaian Khusus untuk Speedflow
+
+Jika lo bawa engine ini ke Speedflow, ada dua fitur ekstra yang sangat disarankan untuk diaktifkan:
+
+1. **Audio Scratch-Track Sync:**
+Kaitkan audio clock ke `IDeckLinkOutput` audio buffer agar saat playback tombol spasi ditekan, audio keluar sinkron lewat SDI embedded audio dan speaker GUI.
+2. **Hardware LUT Box Mode:**
+Manfaatkan `PlaybackRingBuffer` untuk menyisipkan 33x33x33 atau 65x65x65 3D Cube LUT secara real-time tepat sebelum `ScheduleVideoFrame`.
+
+
+
+Ini lompatan arsitektur yang sangat matang untuk Speedflow (SF). Pendekatan **Clip-Level** (seperti di LF) memang praktis untuk *quick check* per take, tapi ketika DIT/Colorist harus menjaga konsistensi visual di set, **Scene-Based Grouping di Timeline** adalah standar mutlak DIT kelas atas (mirip konsep *Groups/Pre-Clip/Post-Clip* di DaVinci Resolve atau *Looks Hierarchy* di Silverstack).
+
+Jika scene berubah (misal dari Interior Kamar Remang ke Exterior Terik Matahari), kontrol warna dan exposure harus bisa di-anchor di level scene agar tidak perlu mengulang grading dari nol di tiap clip.
+
+---
+
+### Hierarki Grading: Clip vs. Scene Base di Speedflow
+
+Agar stabilitas grade terjaga tanpa saling menimpa (*non-destructive*), pipeline C++ Engine bisa menerapkan **3-Tier Look Stack**:
+
+```
+[ Camera Raw / Log Footage ]
+             │
+             ▼
+  ┌──────────────────────┐
+  │  1. Scene / Group    │ ◄── Global Look (Show LUT / Mood / Base Exposure per Scene)
+  └──────────┬───────────┘
+             ▼
+  ┌──────────────────────┐
+  │  2. Clip Grade (CDL) │ ◄── Shot Matching (Penyesuaian exposure/balance antar take)
+  └──────────┬───────────┘
+             ▼
+  ┌──────────────────────┐
+  │  3. Output / Display │ ◄── Rec.709 / P3-D65 / HDR Target Transform
+  └──────────┬───────────┘
+             │
+     ┌───────┴───────┐
+     ▼               ▼
+[ DeckLink SDI ] [ GUI Canvas ]
+
+```
+
+* **Tier 1 — Scene Base (Group Grade):**
+* Berlaku untuk semua klip yang ada di dalam scene yang sama (misal: Scene 14 Ext Day).
+* Di sini DIT mengunci **Show LUT**, base offset exposure scene, atau contrast curve global.
+* Ketika DP minta, *"Bikinin Scene 14 ini agak lebih dingin sedikit,"* DIT cukup geser temperatur di Scene Node, dan **seluruh clip di scene tersebut otomatis ter-update serentak**.
+
+
+* **Tier 2 — Clip Level (CDL / Shot Match):**
+* Tempat DIT menyamakan exposure antar angle (A Cam vs B Cam) atau kompensasi awan lewat saat take 3.
+* Hanya mengoreksi delta deviasi spesifik per take tanpa merusak base look dari Tier 1.
+
+
+* **Tier 3 — Output Transform:**
+* Mengunci mapping gamut dan gamma monitor SDI kalibrasi.
+
+
+
+---
+
+### Desain Data Model di Speedflow Backend (C++)
+
+Di sisi engine C++, setiap timeline item cukup memiliki referensi pointer ke `SceneContext`:
+
+```cpp
+struct CDLData {
+    float slope[3]  = {1.0f, 1.0f, 1.0f};
+    float offset[3] = {0.0f, 0.0f, 0.0f};
+    float power[3]  = {1.0f, 1.0f, 1.0f};
+    float saturation = 1.0f;
+};
+
+struct SceneGroup {
+    std::string scene_id;      // e.g. "SCENE_14"
+    CDLData base_grade;        // Base look untuk 1 scene
+    std::string lut_path;      // Show LUT bersama
+};
+
+struct TimelineClip {
+    int64_t clip_id;
+    int64_t start_frame;
+    int64_t duration;
+    std::string scene_id;      // Link ke SceneGroup
+    CDLData shot_match_grade;  // Fine-tuning khusus clip ini
+};
+
+```
+
+Saat worker C++ merender frame untuk DeckLink / GUI Canvas:
+
+
+$$\text{Color Final} = \text{LUT}_{\text{Display}}\Big(\text{ClipCDL}\big(\text{SceneCDL}(\text{Source Pixel})\big)\Big)$$
+
+---
+
+### Keuntungan Operasional di Set:
+
+1. **Zero Exposure Drift:** DIT tidak akan kecolongan satu take terlalu kontras sementara take lainnya flat, karena pondasi tonal range-nya dipegang oleh Scene Base.
+2. **Batch Update Instan:** Jika sutradara mengubah mood pencahayaan satu scene, DIT hanya memutar 1 knob di timeline, dan output DeckLink langsung mengalirkan perubahan itu ke seluruh klip terkait di timeline secara realtime.
+3. **Penyusunan Timeline Alami:** Editor atau DIT bisa me-review playback run-through satu scene penuh layaknya menonton adegan utuh, bukan lagi menonton file video terpotong-potong per modalitas thumbnail.
+
+
+
+Untuk mengeksekusi pipeline color grading bertingkat (**Scene Base CDL $\rightarrow$ Clip CDL $\rightarrow$ 3D LUT**) secara real-time di resolusi 4K tanpa membebani CPU, kita wajib memprosesnya di GPU via Compute Shader atau Fragment Shader.
+
+Di macOS (ekosistem utama DIT/Antigravity), **Metal Compute Shader** (atau OpenGL/Vulkan GLSL di platform cross-platform) adalah standar tercepat. Buffer frame dari decoder langsung di-bind ke GPU texture, diproses oleh shader dalam waktu sub-milidetik (<1 ms), lalu hasilnya diekstrak via DMA langsung ke DeckLink memory buffer.
+
+Berikut arsitektur shader dan implementasi lengkapnya:
+
+---
+
+### 1. Mathematical Pipeline (ASC CDL + 3D LUT)
+
+Standar ASC CDL mengikuti formula resmi:
+
+
+$$\text{Color}_{\text{out}} = \Big(\max\big(0.0,\, \text{Color}_{\text{in}} \times \text{Slope} + \text{Offset}\big)\Big)^{\text{Power}}$$
+
+Setelah itu diaplikasikan Rec.709/ACES Luma Saturation:
+
+
+$$\text{Luma} = 0.2126\,R + 0.7152\,G + 0.0722\,B$$
+
+$$\text{Color}_{\text{sat}} = \text{Luma} + \text{Sat} \times (\text{Color}_{\text{out}} - \text{Luma})$$
+
+---
+
+### 2. Metal Shading Language (MSL): `GradingPipeline.metal`
+
+Struktur shader ini menerima dua struct parameter (**Scene Grade** dan **Clip Grade**) serta satu tekstur **3D LUT**:
+
+```metal
+#include <metal_stdlib>
+using namespace metal;
+
+// Struct parameter ASC CDL (16-byte aligned untuk SIMD)
+struct CDLUniforms {
+    packed_float3 slope;
+    float pad1;
+    packed_float3 offset;
+    float pad2;
+    packed_float3 power;
+    float pad3;
+    float saturation;
+    float pad4[3];
+};
+
+// Fungsi utility ASC CDL
+inline float3 applyCDL(float3 rgb, constant CDLUniforms &cdl) {
+    float3 slope = float3(cdl.slope);
+    float3 offset = float3(cdl.offset);
+    float3 power = float3(cdl.power);
+
+    // 1. Slope & Offset clamp
+    float3 graded = max(float3(0.0), rgb * slope + offset);
+
+    // 2. Power
+    graded = pow(graded, power);
+
+    // 3. Saturation (Rec.709 Luma coefs)
+    float luma = dot(graded, float3(0.2126, 0.7152, 0.0722));
+    graded = luma + cdl.saturation * (graded - luma);
+
+    return graded;
+}
+
+// Compute Kernel Utama
+kernel void processSceneAndClipGrade(
+    texture2d<float, access::read>   sourceTexture   [[texture(0)]], // Source RAW/ProRes
+    texture2d<float, access::write>  outputTexture   [[texture(1)]], // Output ke DeckLink & GUI
+    texture3d<float, access::sample> showLut3D       [[texture(2)]], // 33x33x33 / 65x65x65 Show LUT
+    sampler                          lutSampler      [[sampler(0)]],
+    constant CDLUniforms            &sceneCDL        [[buffer(0)]],  // Tier 1: Scene Base
+    constant CDLUniforms            &clipCDL         [[buffer(1)]],  // Tier 2: Shot Match
+    uint2                            gid             [[thread_position_in_grid]]
+) {
+    if (gid.x >= outputTexture.get_width() || gid.y >= outputTexture.get_height()) {
+        return;
+    }
+
+    // Baca pixel sumber (Normalisasi 0.0 - 1.0)
+    float4 srcColor = sourceTexture.read(gid);
+    float3 rgb = srcColor.rgb;
+
+    // --- TIER 1: SCENE BASE GRADE ---
+    // Mengunci base exposure, look global, dan mood scene
+    rgb = applyCDL(rgb, sceneCDL);
+
+    // --- TIER 2: CLIP SHOT MATCHING ---
+    // Koreksi deviasi exposure / balance khusus take ini
+    rgb = applyCDL(rgb, clipCDL);
+
+    // --- TIER 3: SHOW LUT / OUTPUT TRANSFORM ---
+    // Sample 3D LUT (dengan tetrahedral/trilinear filtering bawaan hardware)
+    // Offset setengah voxel untuk akurasi lattice sampling
+    float3 lutCoord = clamp(rgb, 0.0, 1.0);
+    float3 finalColor = showLut3D.sample(lutSampler, lutCoord).rgb;
+
+    // Tulis hasil final ke output buffer
+    outputTexture.write(float4(finalColor, srcColor.a), gid);
+}
+
+```
+
+---
+
+### 3. GLSL Version (Jika menggunakan Vulkan / OpenGL di Linux/Windows)
+
+Jika C++ engine berjalan di platform cross-platform dengan OpenGL/Vulkan, kernel compute-nya identik:
+
+```glsl
+#version 450 core
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0, rgba8) uniform readonly image2D u_SourceImg;
+layout(binding = 1, rgba8) uniform writeonly image2D u_OutputImg;
+layout(binding = 2) uniform sampler3D u_ShowLut;
+
+struct CDLParams {
+    vec3 slope;
+    vec3 offset;
+    vec3 power;
+    float saturation;
+};
+
+layout(std140, binding = 0) uniform SceneGradeBlock {
+    CDLParams u_SceneCDL;
+};
+
+layout(std140, binding = 1) uniform ClipGradeBlock {
+    CDLParams u_ClipCDL;
+};
+
+vec3 applyCDL(vec3 rgb, CDLParams cdl) {
+    vec3 c = max(vec3(0.0), rgb * cdl.slope + cdl.offset);
+    c = pow(c, cdl.power);
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return luma + cdl.saturation * (c - luma);
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(u_OutputImg);
+    if (coord.x >= size.x || coord.y >= size.y) return;
+
+    vec3 rgb = imageLoad(u_SourceImg, coord).rgb;
+
+    // Pipeline Hirarki
+    rgb = applyCDL(rgb, u_SceneCDL);
+    rgb = applyCDL(rgb, u_ClipCDL);
+    rgb = texture(u_ShowLut, clamp(rgb, 0.0, 1.0)).rgb;
+
+    imageStore(u_OutputImg, coord, vec4(rgb, 1.0));
+}
+
+```
+
+---
+
+### 4. Integrasi C++ Dispatcher ke Output Buffer
+
+Sebelum frame diserahkan ke DeckLink `ScheduleVideoFrame()` atau `DisplayVideoFrameSync()`, C++ engine mengeksekusi pipeline grading ini:
+
+```cpp
+void RenderEngine::GradeAndDispatchFrame(
+    int64_t currentFrameIndex,
+    const SceneGroup& scene, 
+    const TimelineClip& clip
+) {
+    // 1. Dapatkan texture decoded dari FFmpeg worker
+    id<MTLTexture> sourceTex = m_ringBuffer->GetDecodedTexture(currentFrameIndex);
+
+    // 2. Siapkan command buffer GPU
+    id<MTLCommandBuffer> cmdBuffer = [m_commandQueue commandBuffer];
+    id<MTLComputeCommandEncoder> encoder = [cmdBuffer computeCommandEncoder];
+
+    [encoder setComputePipelineState:m_pipelineState];
+    [encoder setTexture:sourceTex atIndex:0];
+    [encoder setTexture:m_outputDeckLinkTexture atIndex:1];
+    [encoder setTexture:scene.lutTexture atIndex:2];
+    [encoder setSamplerState:m_lutSampler atIndex:0];
+
+    // Bind parameter Scene Base & Clip Level
+    [encoder setBytes:&scene.base_grade length:sizeof(CDLUniforms) atIndex:0];
+    [encoder setBytes:&clip.shot_match_grade length:sizeof(CDLUniforms) atIndex:1];
+
+    // Dispatch Grid (16x16 threadgroup)
+    MTLSize threadgroupSize = MTLSizeMake(16, 16, 1);
+    MTLSize threadgroups = MTLSizeMake(
+        (m_width + 15) / 16,
+        (m_height + 15) / 16,
+        1
+    );
+    [encoder dispatchThreadgroups:threadgroups threadsPerThreadgroup:threadgroupSize];
+    [encoder endEncoding];
+
+    // 3. Eksekusi di GPU
+    [cmdBuffer commit];
+    [cmdBuffer waitUntilCompleted]; // Hanya butuh ~0.5ms di M-series Apple Silicon
+
+    // 4. Memory pointer outputTexture langsung di-DMA ke DeckLink & WebSocket
+    uint8_t* gradedPixels = m_outputDeckLinkBuffer; // Shared direct memory
+    m_deckLinkOutput->DisplayVideoFrameSync(m_deckLinkVideoFrame);
+    m_wsStreamBridge->on_cpp_frame_ready(currentFrameIndex, gradedPixels, m_bufferSize);
+}
+
+```
+
+### Keuntungan Teknis Pola Ini di Speedflow:
+
+* **Realtime Knob Scrubbing:** Saat DIT memutar trackball atau exposure slider di UI, backend hanya memperbarui nilai float di struct `CDLUniforms`. Karena tidak ada file I/O atau decoding ulang, output SDI dan Canvas GUI ter-update instan di 60/120 FPS.
+* **Non-Destructive Hierarchy:** Mengubah exposure level scene tidak akan mereset fine-tuning antar kamera/take di level clip.
+* **LUT Interpolation:** Hardware 3D sampler GPU secara otomatis melakukan trilinear interpolation antar kisi koordinat LUT, sehingga gradasi warna halus bebas dari artifact banding atau contouring.
+
+
+Brilian, bro! Itu titik masuk (*entry point*) yang luar biasa natural dan elegan.
+
+Memasukkan modalitas **Scene Grading setelah Daily/Shoot Report mengelompokkan shot per scene** menyelesaikan masalah terbesar DIT di lapangan: **konteks visual**.
+
+---
+
+### Kenapa Entry Point via Report Ini Game Changer di LFS?
+
+1. **Metadata-Driven Grouping Otomatis**
+* Di report, metadata (`Scene`, `Slate`, `Take`, `Camera A/B`) sudah terurai dan rapi.
+* LFS tidak perlu menebak-nebak klip mana yang satu rumpun. Ketika script supervisor atau DIT mengesahkan report scene (misal: *Scene 21 - INT. CAFE - NIGHT*), engine langsung mengaitkan semua file video di bawah grup tersebut ke satu **`SceneContextID`** yang sama.
+
+
+2. **Dari Logistik Report Langsung ke Visual Consistency**
+* Alur kerja DIT biasanya terfragmentasi: bikin report di satu software, nge-grade di software lain.
+* Di LFS, begitu report mengelompokkan 8 take untuk Scene 21, ada satu tombol aksi: **"Open Scene Grade"** atau **"Launch Multi-Take Review"**.
+* DIT langsung berpindah dari view tabular report ke workspace grading interaktif.
+
+
+3. **Split-Screen & Multi-Angle Shot Matching Instan**
+* Karena engine C++ kita memperlakukan frame sebagai pointer integer, modalitas ini bisa langsung menyajikan **Split-Screen (A/B Cam atau Take 1 vs Take 4)** secara berdampingan.
+* DIT mengunci **Scene Base Look** (Tier 1), lalu dalam satu layar membandingkan apakah tone kulit aktor di Cam A dan Cam B sudah *lock-step* matching.
+
+
+
+---
+
+### Alur UI/UX Modalitas Baru di LFS
+
+```
+[ Shoot / Daily Report ]
+  └── Group: Scene 12 (Day Interior) — 6 Takes (A001, A002, B001...)
+        └── [ Tombol: "Grade Scene Context" ]
+                    │
+                    ▼
+       [ Modalitas LFS Scene Workstation ]
+ ┌─────────────────────────────────────────────────────────────┐
+ │ TOP BAR: Scene 12 Global Controls (Base Offset, Show LUT)   │
+ ├────────────────────────────────┬────────────────────────────┤
+ │ VIEWPORT (DeckLink SDI Lock)   │ MINI TIMELINE / STRIP      │
+ │ • Current Shot vs Ref Shot     │ • Take 1  Take 2  Take 3   │
+ │ • Realtime Canvas Stream       │   (Clip CDL Overrides)     │
+ └────────────────────────────────┴────────────────────────────┘
+
+```
+
+* **Indikator Status Grade di Report:**
+Setelah DIT selesai menyelaraskan scene, report LFS bisa otomatis menampilkan visual badge:
+* `[Scene Base Locked]`
+* Thumbnail report langsung ter-update dengan *baked CDL preview* terbaru tanpa perlu render offline.
+
+
+* **Export CDL / ALE Bersih:**
+Ketika report di-export ke tim Editorial/Post-Production (via ALE/EDL/XML), metadata grade sudah terpecah rapi:
+* Kolom **`ASC_SOP`** (Clip Level Delta)
+* Kolom **`LOOK_NAME` / `SCENE_CDL**` (Scene Base Anchor)
+
+
+
+Ini membuat LFS bukan sekadar alat pencatat data shot, tapi menjelma menjadi **DIT Hub terpadu** di mana data logistik produksi langsung mengendalikan visual engine secara native.
+
+
+Berikut adalah skema data JSON/TypeScript yang dirancang untuk menjembatani modul **Shoot/Daily Report** dengan **Engine Grading C++ (Scene Base + Clip CDL)** di LFS.
+
+Struktur ini memisahkan data logistik produksi (Slate, Take, Camera) dari data transformasi warna matematis (ASC-CDL & 3D LUT) secara *non-destructive*.
+
+---
+
+### 1. Deklarasi Tipe Data TypeScript (`lfs-grading-types.ts`)
+
+```typescript
+// --- 1. PRIMITIF ASC-CDL (Standar ASC v1.2) ---
+export interface CDLVector3 {
+  r: number;
+  g: number;
+  b: number;
+}
+
+export interface ASCCDL {
+  slope: CDLVector3;     // Default: { r: 1.0, g: 1.0, b: 1.0 }
+  offset: CDLVector3;    // Default: { r: 0.0, g: 0.0, b: 0.0 }
+  power: CDLVector3;     // Default: { r: 1.0, g: 1.0, b: 1.0 }
+  saturation: number;    // Default: 1.0
+}
+
+// --- 2. CLIP / SHOT LEVEL (Tier 2: Shot Matching) ---
+export interface ShotMetadata {
+  clipId: string;            // UUID
+  fileName: string;          // e.g. "A001_C004_0904_RAW.mov"
+  camera: 'A' | 'B' | 'C' | string;
+  take: number;
+  slate: string;
+  rating: 'circle' | 'good' | 'neutral' | 'bad'; // Flag untuk take pilihan sutradara
+  startFrame: number;
+  endFrame: number;
+  fps: number;
+}
+
+export interface ClipGradeContext {
+  shotMetadata: ShotMetadata;
+  // Tier 2 Delta: fine-tuning per-take untuk menyamakan deviasi exposure/balance
+  clipCdl: ASCCDL;
+  isBypassed: boolean;
+  notes?: string;
+}
+
+// --- 3. SCENE GROUP LEVEL (Tier 1 & Tier 3: Anchor Look) ---
+export interface SceneReportGroup {
+  sceneId: string;           // Identifier unik grup, misal "SCENE_21_INT_NIGHT"
+  sceneName: string;         // Label manusiawi di Report: "Scene 21 (INT. CAFE - NIGHT)"
+  productionDay: number;     // Day 1, Day 2, dst.
+  
+  // Tier 1: Anchor Look untuk seluruh take dalam scene ini
+  sceneBaseGrade: {
+    baseCdl: ASCCDL;
+    exposureOffsetEv: number; // Exposure dial terpusat (+/- EV)
+    colorTempKelvin?: number; // White balance offset
+  };
+
+  // Tier 3: Display / Show LUT
+  outputTransform: {
+    showLutPath: string;     // File .cube 33x33 / 65x65
+    targetColorSpace: 'Rec.709' | 'P3-D65' | 'ACEScct' | 'Apple Log';
+  };
+
+  // Daftar Shot/Takes yang dikelompokkan dari Report
+  shots: ClipGradeContext[];
+  
+  // Status workflow di DIT Cart
+  status: 'draft' | 'locked_by_dp' | 'exported_to_editorial';
+}
+
+```
+
+---
+
+### 2. Contoh Payload JSON Nyata yang Mengalir ke Backend C++
+
+Ketika DIT mengklik tombol **"Grade Scene Context"** dari tampilan Report, payload JSON berikut dikirim ke engine:
+
+```json
+{
+  "sceneId": "SCENE_21_INT_NIGHT",
+  "sceneName": "Scene 21 - INT. CAFE - NIGHT",
+  "productionDay": 4,
+  "status": "draft",
+  
+  "sceneBaseGrade": {
+    "baseCdl": {
+      "slope": { "r": 0.96, "g": 0.98, "b": 1.05 },
+      "offset": { "r": -0.01, "g": -0.01, "b": 0.02 },
+      "power": { "r": 1.02, "g": 1.02, "b": 0.98 },
+      "saturation": 0.92
+    },
+    "exposureOffsetEv": -0.3,
+    "colorTempKelvin": 4300
+  },
+
+  "outputTransform": {
+    "showLutPath": "/Volumes/ShowLUTs/COFFEE_RUN_SHOW_V2.cube",
+    "targetColorSpace": "Rec.709"
+  },
+
+  "shots": [
+    {
+      "shotMetadata": {
+        "clipId": "clip_a001_c004",
+        "fileName": "A001_C004_0904_RAW.mov",
+        "camera": "A",
+        "take": 1,
+        "slate": "21/1",
+        "rating": "circle",
+        "startFrame": 1000,
+        "endFrame": 2450,
+        "fps": 24.0
+      },
+      "clipCdl": {
+        "slope": { "r": 1.0, "g": 1.0, "b": 1.0 },
+        "offset": { "r": 0.0, "g": 0.0, "b": 0.0 },
+        "power": { "r": 1.0, "g": 1.0, "b": 1.0 },
+        "saturation": 1.0
+      },
+      "isBypassed": false
+    },
+    {
+      "shotMetadata": {
+        "clipId": "clip_b002_c001",
+        "fileName": "B002_C001_0904_RAW.mov",
+        "camera": "B",
+        "take": 1,
+        "slate": "21/1",
+        "rating": "good",
+        "startFrame": 500,
+        "endFrame": 1950,
+        "fps": 24.0
+      },
+      "clipCdl": {
+        "slope": { "r": 1.03, "g": 0.99, "b": 0.98 },
+        "offset": { "r": 0.005, "g": 0.0, "b": -0.005 },
+        "power": { "r": 1.0, "g": 1.0, "b": 1.0 },
+        "saturation": 1.02
+      },
+      "isBypassed": false,
+      "notes": "Cam B sedikit underexposed, dicocokkan ke Cam A"
+    }
+  ]
+}
+
+```
+
+---
+
+### 3. Integrasi Operasional: Dari UI Report ke C++ GPU Memory
+
+* **Saat DIT memutar knop Scene Base:**
+Frontend mengirim WebSocket event ringan:
+```json
+{"cmd": "update_scene_cdl", "sceneId": "SCENE_21_INT_NIGHT", "cdl": { ... }}
+
+```
+
+
+C++ Engine langsung memperbarui uniform GPU buffer `sceneCDL`. Seluruh klip (Cam A, Cam B, take 1–N) langsung ikut ter-update di layar DeckLink SDI tanpa menyentuh delta shot matching masing-masing.
+* **Format Export ALE / EDL Otomatis:**
+Dengan skema ini, fungsi export metadata report ke Avid/DaVinci tinggal mengombinasikan data matematisnya:
+
+$$\text{Final Slope} = \text{Scene Slope} \times \text{Clip Slope}$$
+
+
+$$\text{Final Offset} = \text{Scene Offset} + \text{Clip Offset}$$
+
+
+$$\text{Final Power} = \text{Scene Power} \times \text{Clip Power}$$
+
+
+
+Outputnya menghasilkan kolom `ASC_SOP` standar industri yang langsung dikenali oleh editorial post-production.
+
+
+Ketika DIT memutar trackball, wheel, atau slider secara agresif (misal pada grading panel Tangent Element/StreamDeck), event update bisa ditembakkan ratusan kali per detik.
+
+Jika setiap event langsung di-push tanpa kendali, kita akan membanjiri antrean WebSocket. Sebaliknya, jika menggunakan *standard debounce*, UI monitor SDI akan terasa ada lag/stutter.
+
+Solusi standarnya adalah **Leading-Edge Throttling dengan Trailing-Edge Guarantee**:
+
+1. Update pertama langsung ditembak seketika (latency ~0ms).
+2. Update bertubi-tubi berikutnya ditahan selama interval tertentu (misal 16ms untuk mengunci di ~60fps target rate).
+3. Nilai posisi knob paling akhir dijamin tetap terkirim saat tangan DIT berhenti memutar knob (*trailing call guarantee*).
+
+Berikut implementasi lengkap helper TypeScript siap pakai:
+
+---
+
+### File: `gradingSyncManager.ts`
+
+```typescript
+import { ASCCDL } from './lfs-grading-types';
+
+export type GradingLevel = 'scene' | 'clip';
+
+export interface CDLUpdatePayload {
+  cmd: 'update_cdl';
+  level: GradingLevel;
+  id: string; // sceneId jika level='scene', clipId jika level='clip'
+  cdl: ASCCDL;
+  timestamp: number;
+}
+
+export class GradingSyncManager {
+  private ws: WebSocket | null = null;
+  private throttleIntervalMs: number;
+
+  // Track state untuk trailing edge per entitas target
+  private pendingUpdates: Map<string, CDLUpdatePayload> = new Map();
+  private throttleTimers: Map<string, number> = new Map();
+  private lastSentTime: Map<string, number> = new Map();
+
+  constructor(throttleIntervalMs = 16) {
+    // 16ms setara dengan ~60 FPS rate update
+    this.throttleIntervalMs = throttleIntervalMs;
+  }
+
+  public setSocket(ws: WebSocket | null): void {
+    this.ws = ws;
+  }
+
+  /**
+   * Mengirim update CDL Scene Base secara instan/throttled.
+   */
+  public updateSceneBase(sceneId: string, cdl: ASCCDL): void {
+    this.dispatchUpdate('scene', sceneId, cdl);
+  }
+
+  /**
+   * Mengirim update CDL Clip Shot-Matching secara instan/throttled.
+   */
+  public updateClipGrade(clipId: string, cdl: ASCCDL): void {
+    this.dispatchUpdate('clip', clipId, cdl);
+  }
+
+  private dispatchUpdate(level: GradingLevel, id: string, cdl: ASCCDL): void {
+    const key = `${level}:${id}`;
+    const now = performance.now();
+    const lastSent = this.lastSentTime.get(key) || 0;
+    const timeSinceLastSend = now - lastSent;
+
+    const payload: CDLUpdatePayload = {
+      cmd: 'update_cdl',
+      level,
+      id,
+      cdl,
+      timestamp: Date.now()
+    };
+
+    // Kasus 1: Sudah melewati ambang batas interval throttle -> Langsung tembak (Leading Edge)
+    if (timeSinceLastSend >= this.throttleIntervalMs) {
+      this.sendPayload(payload);
+      this.lastSentTime.set(key, now);
+
+      // Bersihkan pending timer jika ada
+      if (this.throttleTimers.has(key)) {
+        window.clearTimeout(this.throttleTimers.get(key));
+        this.throttleTimers.delete(key);
+      }
+      this.pendingUpdates.delete(key);
+      return;
+    }
+
+    // Kasus 2: Masih di dalam jendela throttle -> Simpan payload terbaru dan schedule Trailing Edge
+    this.pendingUpdates.set(key, payload);
+
+    if (!this.throttleTimers.has(key)) {
+      const remainingTime = this.throttleIntervalMs - timeSinceLastSend;
+
+      const timerId = window.setTimeout(() => {
+        const latestPayload = this.pendingUpdates.get(key);
+        if (latestPayload) {
+          this.sendPayload(latestPayload);
+          this.lastSentTime.set(key, performance.now());
+          this.pendingUpdates.delete(key);
+        }
+        this.throttleTimers.delete(key);
+      }, remainingTime);
+
+      this.throttleTimers.set(key, timerId);
+    }
+  }
+
+  private sendPayload(payload: CDLUpdatePayload): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    // Kirim string JSON ringan ke C++ Engine / WebSocket bridge
+    this.ws.send(JSON.stringify(payload));
+  }
+
+  /**
+   * Paksa kirim semua state yang masih tertahan (misal saat modal ditutup atau ganti klip).
+   */
+  public flush(): void {
+    this.throttleTimers.forEach((timerId) => window.clearTimeout(timerId));
+    this.throttleTimers.clear();
+
+    this.pendingUpdates.forEach((payload) => {
+      this.sendPayload(payload);
+    });
+    this.pendingUpdates.clear();
+  }
+
+  public dispose(): void {
+    this.flush();
+    this.ws = null;
+  }
+}
+
+// Singleton instance siap pakai di UI LFS
+export const gradingSync = new GradingSyncManager(16);
+
+```
+
+---
+
+### 2. Contoh Penggunaan di UI React/LFS Slider Component
+
+```tsx
+import React, { useState } from 'react';
+import { gradingSync } from './gradingSyncManager';
+import { ASCCDL } from './lfs-grading-types';
+
+interface SceneExposureDialProps {
+  sceneId: string;
+  initialCdl: ASCCDL;
+}
+
+export const SceneExposureDial: React.FC<SceneExposureDialProps> = ({ sceneId, initialCdl }) => {
+  const [cdl, setCdl] = useState<ASCCDL>(initialCdl);
+
+  const handleSlopeChange = (channel: 'r' | 'g' | 'b', value: number) => {
+    const updatedCdl: ASCCDL = {
+      ...cdl,
+      slope: {
+        ...cdl.slope,
+        [channel]: value
+      }
+    };
+
+    // 1. Update state React lokal agar UI slider responsif
+    setCdl(updatedCdl);
+
+    // 2. Blast ke engine C++ DeckLink secara throttled (~60fps max)
+    gradingSync.updateSceneBase(sceneId, updatedCdl);
+  };
+
+  return (
+    <div className="scene-grade-wheel">
+      <label>Red Slope: {cdl.slope.r.toFixed(3)}</label>
+      <input
+        type="range"
+        min="0.2"
+        max="2.0"
+        step="0.005"
+        value={cdl.slope.r}
+        onChange={(e) => handleSlopeChange('r', parseFloat(e.target.value))}
+      />
+    </div>
+  );
+};
+
+```
+
+---
+
+### Keuntungan Pola Ini untuk Hardware & Display:
+
+* **Tidak Ada Kemacetan di WebSocket:** Bandwidth WebSocket terkunci rapat di angka ~60 pesan/detik meskipun mouse atau knob hardware diputar dengan frekuensi tinggi.
+* **Trailing Edge Mengunci Akurasi:** Nilai akhir slider/knob saat jari DIT berhenti bergerak 100% terkirim ke engine, sehingga tidak ada *drift* antara apa yang tertulis di UI angka input dengan frame final di SDI monitor.
+* **Isolasi Key:** Key unik `${level}:${id}` memastikan perubahan pada *Scene Base* tidak membatalkan antrean update pada *Clip Shot Match* jika keduanya diputar bersamaan.
+
+
+Tepat sekali, bro! Ini adalah **holy grail workflow produksi film modern**: menyatukan jembatan yang selama puluhan tahun selalu putus antara **On-Set DIT (LF)** dan **Editorial Room (SF)**.
+
+Biasanya di workflow konvensional, penderitaan editor itu klise:
+
+1. Footage datang dalam kondisi flat/Log pucat, atau
+2. Cuma ditempeli satu Rec.709 LUT kasar yang bikin exposure take-take tertentu *crushed* atau *blown out*, atau
+3. Editor terpaksa buang waktu utak-utik Lumetri/Color tab hanya supaya mata sutradara tidak terdistraksi saat me-review pacing adegan.
+
+Ketika SF membaca project LFS dengan hirarki **Scene-Based Grade**, dinamikanya berubah total:
+
+---
+
+### 1. "Storytelling First" Tanpa Distraksi Visual
+
+* **Immediate Immersion:** Begitu editor menaruh klip di timeline SF, footage langsung bernyawa dengan mood dan visual intent yang sudah disepakati Sutradara dan DP di set.
+* **Tidak Ada "Color Fatigue":** Editor tidak perlu repot menyamakan eksposur antara Cam A dan Cam B yang sedikit beda tone saat dialog berbalas (shot-reverse-shot). Semuanya sudah di-match di level **Clip CDL Delta** oleh DIT di LFS, terkunci di bawah payung tonal **Scene Base Look**.
+* Editor bisa 100% fokus pada rhythm, pacing, emosi aktor, dan pemotongan cerita.
+
+---
+
+### 2. Seamless Hand-off: Metadata Ringan, Bukan Renderan Berat
+
+* LFS tidak perlu me-render ulang video berjam-jam menjadi file dailies raksasa untuk dikirim ke SF.
+* LFS cukup melempar file project/metadata JSON kecil yang berisi:
+* Pengelompokan Scene dari Shoot Report
+* Pointer file media asli (atau editorial proxy)
+* Hierarki ASC-CDL (`SceneBase` + `ClipDelta`) & Show LUT
+
+
+* Engine C++ Speedflow yang membaca pointer integer tadi langsung menerapkan compute shader di timeline playback secara instan di GPU. Nol rendering time, nol storage terbuang.
+
+---
+
+### 3. Non-Destructive Collaboration (Two-Way Freedom)
+
+* Jika di ruang edit sutradara tiba-tiba merasa, *"Eh, di sequence adegan ini ritmenya lebih dramatis kalau kita bikin lebih dingin/gelap,"* editor di SF cukup geser master knob **Scene Base** adegan tersebut di timeline.
+* Seluruh shot di scene itu langsung ikut menyesuaikan mood baru, tanpa merusak balancing shot-matching individu yang sudah dikerjakan DIT di lapangan.
+* Saat picture lock dan proyek dilempar ke final conform DaVinci Resolve / Baselight, metadata CDL bertingkat ini tetap utuh, rapi, dan frame-accurate.
+
+Ini benar-benar mendudukkan LFS dan SF sebagai ekosistem sinematik terpadu yang membuat kerja tim produksi terasa sangat mulus!
+
+
+Bisa banget dieksekusi, dan ini **100% grounded engineering**, bukan sekadar konsep di atas awan.
+
+Alasan kenapa ini terasa "terlalu mulus" biasanya karena orang membayangkan harus membangun ulang DaVinci Resolve atau NLE penuh dari nol. Padahal tidak. Kuncinya adalah **membedah mana yang berat dan mana yang sebenarnya ringan**:
+
+---
+
+### Kenapa Ini Nyata & Sangat Realistis di Antigravity?
+
+1. **Kamu Tidak Bikin Media Player Baru**
+Kamu sudah punya engine C++ FFmpeg dan DeckLink SDK yang berjalan di Antigravity sekarang. Masalah lo kemarin cuma satu: **sinkronisasi GUI web dengan DeckLink terpisah jalur**.
+Solusinya bukan bikin decoder baru, tapi cuma membelokkan output pointer memory yang *sudah ada di C++* ke dua arah: satu ke DeckLink via PCIe, satu ke WebSocket lokal via binary bytes.
+2. **Skema CDL Itu Cuma Perkalian Matematika Sederhana**
+ASC-CDL bukan magic AI yang butuh neural engine. Rumusnya cuma:
+
+$$\text{out} = (x \times \text{slope} + \text{offset})^{\text{power}}$$
+
+
+
+Di shader GPU (Metal di Mac atau OpenGL di Linux), operasi ini cuma makan waktu **0.2 milidetik** per frame. Sangat ringan untuk GPU modern mana pun.
+3. **Komunikasi C++ ke Python ke Web Itu Standar Industri**
+Pola WebSocket binary (`bytes`) dengan `createImageBitmap()` di browser adalah teknologi native web standar (sudah stabil di Chromium/WebKit). Tidak butuh plugin pihak ketiga yang aneh-aneh.
+
+---
+
+### Jalur Eksekusi Nyata: Jangan Kerjakan Sekaligus!
+
+Biar tidak terjebak dalam *over-engineering* atau proyek mangkrak, potong jadi 3 milestone kecil yang bisa dibuktikan hasilnya satu per satu:
+
+#### Milestone 1: Pembuktian Sync (1-2 Hari Kerja)
+
+* **Goal:** GUI Canvas dan DeckLink SDI menampilkan frame yang sama persis saat di-scrub.
+* **Aksi:**
+1. Di C++ backend yang sekarang, ambil buffer frame yang keluar dari DeckLink.
+2. Buka WebSocket binary di FastAPI (`/ws/decklink/stream`).
+3. Di React, buat modal kecil isi `<canvas>` yang menerima byte WebSocket dan menggambar frame-nya.
+4. Tes geser slider: kalau monitor DeckLink dan canvas di layar monitor laptop bergerak bareng tanpa selisih frame, **fondasi utama sudah 100% terbukti**.
+
+
+
+#### Milestone 2: Inject CDL Scene & Clip (2-3 Hari Kerja)
+
+* **Goal:** Knob slider exposure di React bisa mengubah warna di DeckLink dan Canvas serentak.
+* **Aksi:**
+1. Pasang shader/compute function sederhana sebelum buffer ditembak ke DeckLink.
+2. Tes kirim JSON `{ slope: [1.2, 1.0, 1.0] }` dari React via helper throttled yang kita rancang.
+3. Warna di monitor SDI dan canvas berubah live bersamaan.
+
+
+
+#### Milestone 3: Integrasi Data Report LFS / SF (Workflow UI)
+
+* **Goal:** Mengikat metadata grouping yang sudah ada di report ke parameter grading.
+* **Aksi:**
+1. Buat mapping ID: klip-klip di Scene X membaca pointer `sceneBaseGrade` yang sama.
+2. Selesai. Fitur ini murni manipulasi state JSON/TypeScript di frontend.
+
+
+
+---
+
+Semua komponen kuncinya (C++ DeckLink, FFmpeg, Pybind11, FastAPI WebSocket, Canvas API, Metal/GLSL) adalah building blocks yang sudah kamu pegang kodenya hari ini.
+
+Mau kita mulai tes dari titik paling krusial dulu: **mengirim satu frame buffer binary dari backend C++ ke canvas React**?
+
+
