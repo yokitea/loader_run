@@ -778,12 +778,13 @@ def main():
 
 
     api = AppAPI()
+    is_linux = sys.platform.startswith("linux")
     window = webview.create_window(
         _app_name,
         f'http://localhost:8000?v={_v}', 
         width=1920, 
         height=1080,
-        hidden=True, # Initially hidden so user never sees an empty blank box
+        hidden=False if is_linux else True, # On Linux, keep hidden=False so GTK window manager maps it reliably
         background_color='#12151b',
         text_select=False,
         js_api=api
@@ -793,10 +794,14 @@ def main():
         # Once WebEngine has finished loading the DOM and React is painted, reveal the window
         def _reveal():
             time.sleep(0.15)
-            window.show()
+            try:
+                window.show()
+            except Exception:
+                pass
         threading.Thread(target=_reveal, daemon=True).start()
 
-    window.events.loaded += on_loaded
+    if not is_linux:
+        window.events.loaded += on_loaded
     
     def prevent_system_quit():
         if getattr(api, 'force_quit', False):
