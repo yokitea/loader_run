@@ -403,7 +403,22 @@ def main():
             sys.exit(1)
         print(f"Beta version valid. {days_left} days remaining.")
     
-    # --- Intercept Resolve CLI ---
+    # --- Single-Instance Check & Port 8000 Guard ---
+    import socket
+    def _is_port_in_use(port=8000):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.5)
+            return s.connect_ex(('127.0.0.1', port)) == 0
+
+    if _is_port_in_use(8000):
+        import urllib.request as _ur
+        try:
+            with _ur.urlopen("http://127.0.0.1:8000/", timeout=1) as resp:
+                if resp.status == 200:
+                    print(f"[{_app_name}] Another instance is already active and running on port 8000.")
+                    sys.exit(0)
+        except Exception:
+            pass
     if len(sys.argv) > 1:
         if sys.argv[1] == "--resolve-import":
             from resolve.resolve_import import import_metadata_to_resolve
