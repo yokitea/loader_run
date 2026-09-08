@@ -24,19 +24,29 @@ def build_appimage_studio():
     shutil.copy2(exe_path, f"{appdir}/usr/bin/LoaderFlow Studio")
     os.chmod(f"{appdir}/usr/bin/LoaderFlow Studio", 0o755)
 
-    # 1. Icons generation (LF logo)
-    logo_src = os.path.join(root_dir, "frontend", "public", "logo.png")
+    # 1. Icons generation (Official high-res LF logo)
+    logo_src = os.path.join(root_dir, "Icon", "ICON_LOADERFLOW_CROP.png")
     if not os.path.exists(logo_src):
-        logo_src = os.path.join(root_dir, "Icon", "loaderflow_256.png")
+        logo_src = os.path.join(root_dir, "Icon", "ICON_LOADERFLOW_FINAL.png")
+    if not os.path.exists(logo_src):
+        logo_src = os.path.join(root_dir, "Icon", "ICON_LOADERFLOW.png")
+    if not os.path.exists(logo_src):
+        logo_src = os.path.join(root_dir, "frontend", "public", "logo.png")
         
     print(f"Using LF logo source: {logo_src}")
-    img = Image.open(logo_src)
+    img = Image.open(logo_src).convert("RGBA")
     
     # Root icon and .DirIcon
     img.save(f"{appdir}/LoaderFlow-Studio.png", format="PNG")
     img.save(f"{appdir}/loaderflow-studio.png", format="PNG")
     img.save(f"{appdir}/loaderflow.png", format="PNG")
     img.save(f"{appdir}/.DirIcon", format="PNG")
+    
+    # Pixmaps for X11 / GTK / Desktop environment fallback
+    os.makedirs(f"{appdir}/usr/share/pixmaps", exist_ok=True)
+    img.save(f"{appdir}/usr/share/pixmaps/LoaderFlow-Studio.png", format="PNG")
+    img.save(f"{appdir}/usr/share/pixmaps/loaderflow-studio.png", format="PNG")
+    img.save(f"{appdir}/usr/share/pixmaps/loaderflow.png", format="PNG")
     
     # Multi-resolution hicolor icons
     sizes = [16, 24, 32, 48, 64, 128, 256, 512, 1024]
@@ -48,7 +58,7 @@ def build_appimage_studio():
         resized.save(f"{icon_dir}/loaderflow-studio.png", format="PNG")
         resized.save(f"{icon_dir}/loaderflow.png", format="PNG")
 
-    # 2. Desktop file
+    # 2. Desktop file with StartupNotify=true for OS cursor bouncing animation
     desktop_content = """[Desktop Entry]
 Name=LoaderFlow Studio
 GenericName=DIT & Media Management Studio
@@ -58,6 +68,7 @@ Icon=LoaderFlow-Studio
 Terminal=false
 Type=Application
 Categories=AudioVideo;Video;AudioVideoEditing;Utility;
+StartupNotify=true
 StartupWMClass=LoaderFlow Studio
 MimeType=application/x-loaderflow;
 """
@@ -73,6 +84,7 @@ HERE="$(dirname "$(readlink -f "${0}")")"
 export PATH="${HERE}/usr/bin:${PATH}"
 export LD_LIBRARY_PATH="${HERE}/usr/lib:${HERE}/usr/lib64:${LD_LIBRARY_PATH}"
 export LOADERFLOW_EDITION="STUDIO"
+export DESKTOPINTEGRATION=1
 exec "${HERE}/usr/bin/LoaderFlow Studio" "$@"
 """
     with open(f"{appdir}/AppRun", "w", encoding="utf-8") as f:
@@ -82,8 +94,10 @@ exec "${HERE}/usr/bin/LoaderFlow Studio" "$@"
     # 4. Run appimagetool
     tool_path = "/tmp/appimagetool.AppImage"
     if not os.path.exists(tool_path):
-        print(f"Error: appimagetool not found at {tool_path}")
-        return False
+        print(f"Downloading appimagetool to {tool_path}...")
+        url = "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage"
+        subprocess.run(["curl", "-L", "-o", tool_path, url], check=True)
+        os.chmod(tool_path, 0o755)
         
     output_appimage = os.path.join(dist_dir, "LoaderFlow_Studio-x86_64.AppImage")
     if os.path.exists(output_appimage):
