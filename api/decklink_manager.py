@@ -691,15 +691,26 @@ def _render_and_send_still_to_socket(still_path: str = None, left_path: str = No
         else:
             return False
 
-        # Convert to BGRA byte buffer (1920 * 1080 * 4 = 8,294,400 bytes)
+        # Convert to byte buffer (1920 * 1080 * 4 = 8,294,400 bytes)
         import numpy as np
         arr_rgb = np.array(final_img, dtype=np.uint8)
-        arr_bgra = np.empty((1080, 1920, 4), dtype=np.uint8)
-        arr_bgra[..., 0] = arr_rgb[..., 2] # B
-        arr_bgra[..., 1] = arr_rgb[..., 1] # G
-        arr_bgra[..., 2] = arr_rgb[..., 0] # R
-        arr_bgra[..., 3] = 255             # A
-        raw_bytes = arr_bgra.tobytes()
+        if state.bgra_native:
+            # Direct top-down BGRA (for --noflip mode)
+            arr_bgra = np.empty((1080, 1920, 4), dtype=np.uint8)
+            arr_bgra[..., 0] = arr_rgb[..., 2] # B
+            arr_bgra[..., 1] = arr_rgb[..., 1] # G
+            arr_bgra[..., 2] = arr_rgb[..., 0] # R
+            arr_bgra[..., 3] = 255             # A
+            raw_bytes = arr_bgra.tobytes()
+        else:
+            # Standard bottom-up RGBA (for default stream mode)
+            arr_rgba = np.empty((1080, 1920, 4), dtype=np.uint8)
+            arr_rgba[..., 0] = arr_rgb[..., 0] # R
+            arr_rgba[..., 1] = arr_rgb[..., 1] # G
+            arr_rgba[..., 2] = arr_rgb[..., 2] # B
+            arr_rgba[..., 3] = 255             # A
+            arr_rgba = np.flipud(arr_rgba)
+            raw_bytes = arr_rgba.tobytes()
 
         if sys.platform == "win32":
             connected = False
@@ -1002,10 +1013,13 @@ def start_decklink_output(req: StartDeckLinkRequest):
         req.split_left_path = resolve_decklink_media_path(req.split_left_path)
         req.split_right_path = resolve_decklink_media_path(req.split_right_path)
 
+        # WebSocket Push (via WebGL2 DMA) is canonical on Linux & Windows, providing 100% UI visibility & 0ms SDI sync
         is_ffmpeg_native = bool(
-            (req.video_path and os.path.exists(req.video_path)) or 
-            (req.still_path and os.path.exists(req.still_path)) or 
-            (req.split_mode and req.split_left_path and req.split_right_path and os.path.exists(req.split_left_path) and os.path.exists(req.split_right_path))
+            sys.platform == "darwin" and getattr(sys, '_enable_metal_native_decklink', False) and (
+                (req.video_path and os.path.exists(req.video_path)) or 
+                (req.still_path and os.path.exists(req.still_path)) or 
+                (req.split_mode and req.split_left_path and req.split_right_path and os.path.exists(req.split_left_path) and os.path.exists(req.split_right_path))
+            )
         )
 
         # FAST PATH: If engine is ALREADY running on the requested device and display mode,
