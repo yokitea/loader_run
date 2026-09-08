@@ -1810,6 +1810,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     queueCv.notify_all();
                 } else if (jsonStr.find("\"action\":\"pause\"") != std::string::npos ||
                            jsonStr.find("\"action\": \"pause\"") != std::string::npos) {
+                    double seekT = extract_double("time", -1.0);
+                    if (seekT >= 0.0) {
+                        targetSeekTime.store(seekT, std::memory_order_release);
+                        shouldSeek.store(true, std::memory_order_release);
+                    }
                     isPlaying.store(false, std::memory_order_release);
                     playbackCv.notify_all();
                     queueCv.notify_all();
@@ -1873,6 +1878,26 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
         closesocket(udpSock);
     });
+
+    // ─── Main Ingest Loop: TCP Socket Server (127.0.0.1:9098) + stdin fallback ────
+    SOCKET tcpServerSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (tcpServerSock != INVALID_SOCKET) {
+        BOOL opt = TRUE;
+        setsockopt(tcpServerSock, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
+
+        sockaddr_in saddr;
+        std::memset(&saddr, 0, sizeof(saddr));
+        saddr.sin_family = AF_INET;
+        saddr.sin_addr.s_addr = inet_addr("127.0.0.1");
+        saddr.sin_port = htons(9098);
+
+        if (bind(tcpServerSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
+            listen(tcpServerSock, 5);
+        } else {
+            closesocket(tcpServerSock);
+            tcpServerSock = INVALID_SOCKET;
+        }
+    }
 
     // Signal Python: Engine is ready
     std::cout << "READY" << std::endl;
@@ -2066,26 +2091,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             }
         }
     });
-
-    // ─── Main Ingest Loop: TCP Socket Server (127.0.0.1:9098) + stdin fallback ────
-    SOCKET tcpServerSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (tcpServerSock != INVALID_SOCKET) {
-        BOOL opt = TRUE;
-        setsockopt(tcpServerSock, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
-
-        sockaddr_in saddr;
-        std::memset(&saddr, 0, sizeof(saddr));
-        saddr.sin_family = AF_INET;
-        saddr.sin_addr.s_addr = inet_addr("127.0.0.1");
-        saddr.sin_port = htons(9098);
-
-        if (bind(tcpServerSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
-            listen(tcpServerSock, 5);
-        } else {
-            closesocket(tcpServerSock);
-            tcpServerSock = INVALID_SOCKET;
-        }
-    }
 
     _setmode(_fileno(stdin), _O_BINARY);
     std::vector<uint8_t> rawReadBuf(frameSize);

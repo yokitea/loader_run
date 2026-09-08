@@ -2192,6 +2192,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     queueCv.notify_all();
                 } else if (jsonStr.find("\"action\":\"pause\"") != std::string::npos ||
                            jsonStr.find("\"action\": \"pause\"") != std::string::npos) {
+                    double seekT = extract_double("time", -1.0);
+                    if (seekT >= 0.0) {
+                        targetSeekTime.store(seekT, std::memory_order_release);
+                        shouldSeek.store(true, std::memory_order_release);
+                    }
                     isPlaying.store(false, std::memory_order_release);
                     playbackCv.notify_all();
                     queueCv.notify_all();
@@ -2322,6 +2327,29 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
         close(udpSock);
     });
+
+    // Unix Domain Socket Ingest (Fallback for RAW Still Image / Direct Frame Push)
+    const char* sockPath = "/tmp/loaderflow_decklink.sock";
+    bool useUnixSocket = true;
+    int serverSock = -1;
+    if (useUnixSocket && sockPath) {
+        unlink(sockPath);
+        serverSock = socket(AF_UNIX, SOCK_STREAM, 0);
+        sockaddr_un saddr;
+        std::memset(&saddr, 0, sizeof(saddr));
+        saddr.sun_family = AF_UNIX;
+        std::strncpy(saddr.sun_path, sockPath, sizeof(saddr.sun_path) - 1);
+        if (bind(serverSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
+            listen(serverSock, 5);
+            struct timeval tvAccept;
+            tvAccept.tv_sec = 0;
+            tvAccept.tv_usec = 200000;
+            setsockopt(serverSock, SOL_SOCKET, SO_RCVTIMEO, &tvAccept, sizeof(tvAccept));
+        } else {
+            close(serverSock);
+            serverSock = -1;
+        }
+    }
 
     // Signal Python: Engine is ready
     std::cout << "READY" << std::endl;
@@ -2560,29 +2588,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             }
         }
     });
-
-    // Unix Domain Socket Ingest (Fallback for RAW Still Image / Direct Frame Push)
-    const char* sockPath = "/tmp/loaderflow_decklink.sock";
-    bool useUnixSocket = true;
-    int serverSock = -1;
-    if (useUnixSocket && sockPath) {
-        unlink(sockPath);
-        serverSock = socket(AF_UNIX, SOCK_STREAM, 0);
-        sockaddr_un saddr;
-        std::memset(&saddr, 0, sizeof(saddr));
-        saddr.sun_family = AF_UNIX;
-        std::strncpy(saddr.sun_path, sockPath, sizeof(saddr.sun_path) - 1);
-        if (bind(serverSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
-            listen(serverSock, 5);
-            struct timeval tvAccept;
-            tvAccept.tv_sec = 0;
-            tvAccept.tv_usec = 200000;
-            setsockopt(serverSock, SOL_SOCKET, SO_RCVTIMEO, &tvAccept, sizeof(tvAccept));
-        } else {
-            close(serverSock);
-            serverSock = -1;
-        }
-    }
 
     std::vector<uint8_t> rawReadBuf(frameSize);
 

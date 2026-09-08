@@ -1395,8 +1395,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::queue<int> freeSlots;        // slots available for writing
     int inFlight[NUM_BUFFERS] = {0};
 
-    // Pre-roll: slot 0 is scheduled 2 times for instant startup
-    inFlight[0] = 2;
+    // Pre-roll: slot 0 is scheduled 4 times for instant startup
+    inFlight[0] = 4;
     for (int i = 1; i < NUM_BUFFERS; ++i) {
         freeSlots.push(i);
     }
@@ -1585,10 +1585,19 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::condition_variable playbackCv;
     std::mutex playbackCvMutex;
 
+    // Buffer for reading raw frames
+    std::vector<uint8_t> rawVideoBuf(frameSize, 0);
+
     if (!activeVideoPath.empty()) {
         std::lock_guard<std::mutex> lk(decoderMutex);
         if (videoDecoder.open(activeVideoPath, width, height)) {
             hasDecoderVideo.store(true, std::memory_order_release);
+            if (videoDecoder.decodeNextFrame(rawVideoBuf.data())) {
+                std::lock_guard<std::mutex> hlk(heldRawMutex);
+                std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
+                hasHeldRawFrame.store(true, std::memory_order_release);
+                RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[0], currentParams);
+            }
         }
     }
 
@@ -1718,6 +1727,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     queueCv.notify_all();
                 } else if (jsonStr.find("\"action\":\"pause\"") != std::string::npos ||
                            jsonStr.find("\"action\": \"pause\"") != std::string::npos) {
+                    double seekT = extract_double("time", -1.0);
+                    if (seekT >= 0.0) {
+                        targetSeekTime.store(seekT, std::memory_order_release);
+                        shouldSeek.store(true, std::memory_order_release);
+                    }
                     isPlaying.store(false, std::memory_order_release);
                     playbackCv.notify_all();
                     queueCv.notify_all();
@@ -1785,6 +1799,29 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         close(udpSock);
     });
 
+    // Unix Domain Socket Ingest (Fallback for RAW Still Image / Direct Frame Push)
+    const char* sockPath = "/tmp/loaderflow_decklink.sock";
+    bool useUnixSocket = true;
+    int serverSock = -1;
+    if (useUnixSocket && sockPath) {
+        unlink(sockPath);
+        serverSock = socket(AF_UNIX, SOCK_STREAM, 0);
+        sockaddr_un saddr;
+        std::memset(&saddr, 0, sizeof(saddr));
+        saddr.sun_family = AF_UNIX;
+        std::strncpy(saddr.sun_path, sockPath, sizeof(saddr.sun_path) - 1);
+        if (bind(serverSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
+            listen(serverSock, 5);
+            struct timeval tvAccept;
+            tvAccept.tv_sec = 0;
+            tvAccept.tv_usec = 200000;
+            setsockopt(serverSock, SOL_SOCKET, SO_RCVTIMEO, &tvAccept, sizeof(tvAccept));
+        } else {
+            close(serverSock);
+            serverSock = -1;
+        }
+    }
+
     // Signal Python: Engine is ready
     std::cout << "READY" << std::endl;
     fflush(stdout);
@@ -1792,9 +1829,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
               << udpPort << ") | Device " << targetDeviceIndex << " (" << modeStr << " " << width << "x" << height << ")" << std::endl;
 
     // ─── Dual Ingest Architecture: Direct Video Decoder Thread & Unix Socket Fallback ───
-
-    // Buffer for reading raw frames
-    std::vector<uint8_t> rawVideoBuf(frameSize, 0);
 
     // Dedicated Thread for Direct C++ Video Playback (Paced at Real-Time Framerate with 0ms Stall)
     std::thread videoPlaybackThread([&]() {
@@ -1962,29 +1996,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             }
         }
     });
-
-    // Unix Domain Socket Ingest (Fallback for RAW Still Image / Direct Frame Push)
-    const char* sockPath = "/tmp/loaderflow_decklink.sock";
-    bool useUnixSocket = true;
-    int serverSock = -1;
-    if (useUnixSocket && sockPath) {
-        unlink(sockPath);
-        serverSock = socket(AF_UNIX, SOCK_STREAM, 0);
-        sockaddr_un saddr;
-        std::memset(&saddr, 0, sizeof(saddr));
-        saddr.sun_family = AF_UNIX;
-        std::strncpy(saddr.sun_path, sockPath, sizeof(saddr.sun_path) - 1);
-        if (bind(serverSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
-            listen(serverSock, 5);
-            struct timeval tvAccept;
-            tvAccept.tv_sec = 0;
-            tvAccept.tv_usec = 200000;
-            setsockopt(serverSock, SOL_SOCKET, SO_RCVTIMEO, &tvAccept, sizeof(tvAccept));
-        } else {
-            close(serverSock);
-            serverSock = -1;
-        }
-    }
 
     std::vector<uint8_t> rawReadBuf(frameSize);
 
