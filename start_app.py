@@ -960,6 +960,8 @@ def main():
         start_kwargs = {'debug': enable_debug, 'private_mode': False}
         if sys.platform.startswith("darwin"):
             start_kwargs['menu'] = menu_items
+        elif sys.platform.startswith("linux"):
+            start_kwargs['gui'] = 'gtk'
         else:
             icon_path = os.path.join(get_base_path(), 'Icon', 'loaderflow_final.ico')
             if os.path.exists(icon_path):
