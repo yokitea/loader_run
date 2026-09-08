@@ -105,7 +105,44 @@ def show_splash():
     except Exception:
         pass
 
-    # 2. Native PyQt6 QPainter Fallback (Linux / Rocky Linux standard)
+    # 2. Native GTK3 Splash (Linux standard - rock solid, uses installed GTK3 / GdkPixbuf)
+    try:
+        import gi
+        gi.require_version('Gtk', '3.0')
+        from gi.repository import Gtk, Gdk, GdkPixbuf
+
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file(img_path)
+        win = Gtk.Window(type=Gtk.WindowType.POPUP)
+        win.set_position(Gtk.WindowPosition.CENTER)
+        win.set_decorated(False)
+        win.set_keep_above(True)
+        win.set_app_paintable(True)
+        
+        screen = win.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual and screen.is_composited():
+            win.set_visual(visual)
+
+        image = Gtk.Image.new_from_pixbuf(pixbuf)
+        win.add(image)
+        win.show_all()
+
+        _splash_window = win
+        _splash_start_time = time.time()
+
+        while not _splash_done.is_set():
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+            time.sleep(0.02)
+
+        win.destroy()
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        return
+    except Exception:
+        pass
+
+    # 3. Native PyQt6 QPainter Fallback
     try:
         from PyQt6 import QtWidgets, QtGui, QtCore
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
@@ -147,26 +184,23 @@ def show_splash():
         _splash_window = splash
         _splash_start_time = time.time()
 
-        # Smooth Cinematic Fade In (~600ms)
         steps_in = 25
         for i in range(1, steps_in + 1):
             t = i / steps_in
-            op = 1.0 - (1.0 - t)**3 # cubic ease-out
+            op = 1.0 - (1.0 - t)**3
             splash.set_opacity(op)
             app.processEvents()
             time.sleep(0.024)
         splash.set_opacity(1.0)
 
-        # Hold & Poll until ready
         while not _splash_done.is_set():
             app.processEvents()
             time.sleep(0.03)
 
-        # Smooth Cinematic Fade Out (~750ms)
         steps_out = 30
         for i in range(1, steps_out + 1):
             t = i / steps_out
-            op = (1.0 - t)**2 # cubic ease-in
+            op = (1.0 - t)**2
             splash.set_opacity(op)
             app.processEvents()
             time.sleep(0.025)
