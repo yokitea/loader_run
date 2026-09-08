@@ -24,14 +24,12 @@ def build_appimage_pro():
     shutil.copy2(exe_path, f"{appdir}/usr/bin/LoaderFlow")
     os.chmod(f"{appdir}/usr/bin/LoaderFlow", 0o755)
 
-    # 1. Icons generation (Official high-res LF logo)
-    logo_src = os.path.join(root_dir, "Icon", "ICON_LOADERFLOW_CROP.png")
+    # 1. Icons generation (Official LF orange icon)
+    logo_src = os.path.join(root_dir, "Icon", "loaderflow_final_orange.ico")
     if not os.path.exists(logo_src):
-        logo_src = os.path.join(root_dir, "Icon", "ICON_LOADERFLOW_FINAL.png")
+        logo_src = os.path.join(root_dir, "Icon", "loaderflow_final_orange.png")
     if not os.path.exists(logo_src):
-        logo_src = os.path.join(root_dir, "Icon", "ICON_LOADERFLOW.png")
-    if not os.path.exists(logo_src):
-        logo_src = os.path.join(root_dir, "frontend", "public", "logo.png")
+        logo_src = os.path.join(root_dir, "Icon", "ICON_LOADERFLOW_CROP.png")
         
     print(f"Using LF logo source: {logo_src}")
     img = Image.open(logo_src).convert("RGBA")
