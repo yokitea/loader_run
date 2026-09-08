@@ -33,13 +33,27 @@ def get_font_file():
         ]
     else:
         paths = [
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/TTF/DejaVuSans.ttf",
-            "/usr/share/fonts/liberation/LiberationSans-Regular.ttf"
+            "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/cantarell/Cantarell-Regular.otf",
+            "/usr/share/fonts/cantarell/Cantarell-VF.otf"
         ]
     for p in paths:
         if os.path.exists(p):
             return p
+
+    # Dynamic fallback scan on Linux
+    if not sys.platform.startswith("win") and not sys.platform.startswith("darwin"):
+        for root_dir in ["/usr/share/fonts", "/usr/local/share/fonts", os.path.expanduser("~/.fonts"), os.path.expanduser("~/.local/share/fonts")]:
+            if os.path.isdir(root_dir):
+                for root, _, files in os.walk(root_dir):
+                    for f in files:
+                        if f.lower().endswith((".ttf", ".otf")):
+                            return os.path.join(root, f)
     return None
 
 def escape_ffmpeg_path(path):
