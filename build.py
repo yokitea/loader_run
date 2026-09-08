@@ -380,6 +380,7 @@ def main():
             linux_engine = os.path.join("native", "decklink", "decklink_output_engine")
             if os.path.exists(linux_engine):
                 cmd.extend(["--add-binary", f"{linux_engine}{os.pathsep}native/decklink"])
+                cmd.extend(["--add-data", f"{linux_engine}{os.pathsep}native/decklink"])
     cmd.extend([
         "--hidden-import", "resolve.resolve_import",
         "--hidden-import", "resolve.resolve_transcode",
