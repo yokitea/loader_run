@@ -3059,9 +3059,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // Load all clips list when split mode opens
   useEffect(() => {
     if (splitScreenMode && allClips.length === 0 && destDir) {
-      fetch(`${API}/api/metadata?dest_dir=${encodeURIComponent(destDir)}`)
-        .then(r => r.json())
-        .then(d => {
+      import('../services/tauriMetadata').then(({ loadMetadata }) =>
+        loadMetadata(destDir)
+      ).then(d => {
           const all = d.clips || [];
           const others = all.filter(c => !(c.id === clip.id && c.name === clip.name));
           setAllClips(others.length > 0 ? others : all);

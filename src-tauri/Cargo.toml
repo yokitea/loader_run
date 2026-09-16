@@ -1,0 +1,29 @@
+[package]
+name = "loaderflow-studio"
+version = "1.2.0"
+edition = "2021"
+
+[lib]
+name = "loaderflow_lib"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[[bin]]
+name = "loaderflow-studio"
+path = "src/main.rs"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-shell = "2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+vf-metadata = { path = "../crates/vf-metadata" }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

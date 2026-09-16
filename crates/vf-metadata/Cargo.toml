@@ -1,0 +1,12 @@
+[package]
+name = "vf-metadata"
+version = "0.1.0"
+edition = "2021"
+description = "Broadcast metadata schemas, SMPTE timecode math, EDL and FCP7 XML generators for the Flow Ecosystem"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+tempfile = "3.10"

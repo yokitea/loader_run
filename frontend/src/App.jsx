@@ -9,6 +9,7 @@ import ProjectMergeModal from './components/ProjectMergeModal'
 import PDFCoverModal from './components/PDFCoverModal'
 import ObserverPortalModal from './components/ObserverPortalModal'
 import LiveBroadcastMonitor from './components/LiveBroadcastMonitor'
+import { loadMetadata as loadMetadataTauri } from './services/tauriMetadata'
 
 // ─── Modal Error Boundary Guard (Zero Blank Screen) ───
 class ModalErrorBoundary extends React.Component {
@@ -2644,10 +2645,9 @@ function App() {
     setLoadingClips(true)
     let resultData = null
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/metadata?dest_dir=${encodeURIComponent(dir)}`)
-      console.log('[LOAD_META] fetch status:', res.status)
-      if (res.ok) {
-        const data = await res.json()
+      const data = await loadMetadataTauri(dir)
+      console.log('[LOAD_META] data loaded')
+      if (data) {
         resultData = data
         console.log('[LOAD_META] clips received:', data.clips?.length)
         setClips(data.clips || [])
@@ -7000,21 +7000,21 @@ function App() {
                   
                   const matchProject = !searchProject || c.project_title === searchProject;
                   const matchLocation = !searchLocation || c.location === searchLocation;
-                  const matchScene = !searchScene || (c.scene || '').toLowerCase().includes(searchScene.toLowerCase());
-                  const matchShot = !searchShot || (c.shot || '').toLowerCase().includes(searchShot.toLowerCase());
-                  const matchTake = !searchTake || (c.take || '').toLowerCase().includes(searchTake.toLowerCase());
-                  const matchRating = !searchRating || c.rating === searchRating;
-                  const matchCard = !searchCard || (c.card || '').toLowerCase().includes(searchCard.toLowerCase());
+                  const matchScene = !searchScene || String(c.scene || '').toLowerCase().includes(searchScene.toLowerCase());
+                  const matchShot = !searchShot || String(c.shot || '').toLowerCase().includes(searchShot.toLowerCase());
+                  const matchTake = !searchTake || String(c.take || '').toLowerCase().includes(searchTake.toLowerCase());
+                  const matchRating = !searchRating || String(c.rating || '') === String(searchRating);
+                  const matchCard = !searchCard || String(c.card || '').toLowerCase().includes(searchCard.toLowerCase());
                   
                   const matchGlobal = !query || (
-                                (c.scene || '').toLowerCase().includes(query) ||
-                                (c.shot || '').toLowerCase().includes(query) ||
-                                (c.take || '').toLowerCase().includes(query) ||
-                                (c.shoot_date || '').toLowerCase().includes(query) ||
-                                (c.card || '').toLowerCase().includes(query) ||
-                                (c.rating || '').toLowerCase().includes(query) ||
-                                (c.name || '').toLowerCase().includes(query) ||
-                                (c.notes || '').toLowerCase().includes(query)
+                                String(c.scene || '').toLowerCase().includes(query) ||
+                                String(c.shot || '').toLowerCase().includes(query) ||
+                                String(c.take || '').toLowerCase().includes(query) ||
+                                String(c.shoot_date || '').toLowerCase().includes(query) ||
+                                String(c.card || '').toLowerCase().includes(query) ||
+                                String(c.rating || '').toLowerCase().includes(query) ||
+                                String(c.name || '').toLowerCase().includes(query) ||
+                                String(c.notes || '').toLowerCase().includes(query)
                   );
                                 
                   return matchProject && matchLocation && matchScene && matchShot && matchTake && matchRating && matchCard && matchGlobal;

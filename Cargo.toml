@@ -1,0 +1,6 @@
+[workspace]
+members = [
+    "src-tauri",
+    "crates/vf-metadata",
+]
+resolver = "2"
