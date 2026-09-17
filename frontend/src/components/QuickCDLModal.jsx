@@ -3216,12 +3216,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-      if (glTextureWidthRef.current === w && glTextureHeightRef.current === h) {
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
-      } else {
+      if (source.tagName === 'VIDEO') {
+        // macOS WebKit Hardware Zero-Copy: texImage2D with HTMLVideoElement directly binds
+        // the underlying CVPixelBuffer/IOSurface with zero CPU copying (< 0.1ms).
+        // texSubImage2D forces a synchronous CPU buffer copy (8.3MB - 33MB per frame), which causes slomo!
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
         glTextureWidthRef.current = w;
         glTextureHeightRef.current = h;
+      } else {
+        if (glTextureWidthRef.current === w && glTextureHeightRef.current === h) {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        } else {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+          glTextureWidthRef.current = w;
+          glTextureHeightRef.current = h;
+        }
       }
     } catch (err) {
       console.warn('uploadSourceTexture error:', err);
@@ -4713,10 +4722,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     let rvfcId = null;
     let lastTimecodeUpdate = 0;
     let lastScrubberUpdate = 0;
+    const lastRvfcDeliveredTimeRef = { current: performance.now() };
 
     // ─── Direct Hardware-Paced Frame Presentation (1:1 with Video Decoder) ───
     const onVideoFrame = (now, metadata) => {
       if (!active) return;
+      lastRvfcDeliveredTimeRef.current = performance.now();
       const vid = videoRef.current;
       let gl = glContextRef.current;
       if (!gl) {
@@ -4743,11 +4754,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           if (renderWebGLRef.current) renderWebGLRef.current(true);
 
           // Zero-IPC Timecode & Scrubber UI Update directly from rVFC decoder metadata
-          if (timecodeDisplayRef.current) {
-            timecodeDisplayRef.current.textContent = formatTimecode(mediaTime, clip?.start_tc, clipFps);
+          const nowMs = performance.now();
+          if (nowMs - lastTimecodeUpdate > 30) {
+            lastTimecodeUpdate = nowMs;
+            if (timecodeDisplayRef.current) {
+              timecodeDisplayRef.current.textContent = formatTimecode(mediaTime, clip?.start_tc, clipFps);
+            }
+            updateProgressBar(mediaTime);
           }
-          // updateProgressBar handles .value write + progress fill + thumb, with scrubbing guard
-          updateProgressBar(mediaTime);
 
           // Mark In/Out Playback Boundary Check (Latched to prevent WebKit rapid seek aborts)
           const activeMarkOut = markOutRef.current;
@@ -4816,19 +4830,26 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
 
       const hasRVFC = Boolean(vid && 'requestVideoFrameCallback' in vid);
+      const isVideoPlaying = Boolean(vid && !vid.paused && !vid.ended);
 
-      // Video frame presentation watchdog: handles non-rVFC browsers and catches missed rVFC events
-      if (vid && !vid.paused && !vid.ended && gl && glTextureRef.current) {
+      // Watchdog check: only trigger texture upload in renderLoop if:
+      // 1. Browser has NO rVFC support, OR
+      // 2. rVFC has stalled / ceased delivering frames for > 150ms while video is actively playing
+      const now = performance.now();
+      const timeSinceLastRvfc = now - lastRvfcDeliveredTimeRef.current;
+      const isRvfcStalled = hasRVFC && isVideoPlaying && (timeSinceLastRvfc > 150);
+
+      if ((!hasRVFC || isRvfcStalled) && isVideoPlaying && gl && glTextureRef.current) {
         const currTime = vid.currentTime;
         const timeDelta = Math.abs(currTime - lastRenderedVideoTimeRef.current);
+        const frameThreshold = 0.5 / (clipFps || 25);
 
-        if (timeDelta > 0.008 || !initialVideoFramePaintedRef.current) {
+        if (timeDelta >= frameThreshold || !initialVideoFramePaintedRef.current) {
           lastRenderedVideoTimeRef.current = currTime;
           initialVideoFramePaintedRef.current = true;
           uploadSourceTexture(gl, vid, true);
           if (renderWebGLRef.current) renderWebGLRef.current(true);
 
-          const now = performance.now();
           if (now - lastTimecodeUpdate > 30) {
             lastTimecodeUpdate = now;
             if (timecodeDisplayRef.current) {
@@ -4837,8 +4858,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             updateProgressBar(currTime);
           }
 
-          // Watchdog: If rVFC is supported but its callback chain is idle while playing, re-arm it
-          if (hasRVFC && !rvfcId && startRVFCRef.current) {
+          // Watchdog: If rVFC stalled while playing, re-arm the callback chain
+          if (isRvfcStalled && startRVFCRef.current) {
             startRVFCRef.current();
           }
         }
