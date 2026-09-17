@@ -14,6 +14,7 @@ struct MetalColorParams {
     float saturation = 1.0f;
     float lut_mix = 1.0f;
     bool has_lut = false;
+    float exposure = 0.0f;   // EV offset applied to False Color zone thresholds
     float primary_lut_r[256];
     float primary_lut_g[256];
     float primary_lut_b[256];

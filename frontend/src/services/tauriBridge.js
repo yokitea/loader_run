@@ -209,18 +209,11 @@ export function isVideoPath(filePath) {
 }
 
 /**
- * Dedicated video URL resolver ensuring native zero-copy playback in Tauri
- * and HTTP 206 byte-range streaming fallback in Electron/web.
+ * Dedicated video URL resolver ensuring HTTP 206 byte-range streaming
+ * and native AVFoundation hardware acceleration in macOS WebKit.
  */
 export function videoFileUrl(filePath, extraParams) {
   if (!filePath) return '';
-  if (isTauri()) {
-    const fn = _convertFileSrc || window.__TAURI_INTERNALS__?.convertFileSrc;
-    if (typeof fn === 'function') {
-      const base = fn(filePath);
-      return extraParams ? `${base}?${extraParams}` : base;
-    }
-  }
   const params = extraParams ? `&${extraParams}` : '';
   return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(filePath)}${params}`;
 }

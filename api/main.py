@@ -6335,7 +6335,7 @@ def stream_prores_on_the_fly(path: str):
                 
     return StreamingResponse(stream_generator(), media_type="video/webm")
 
-@app.get("/api/file")
+@app.api_route("/api/file", methods=["GET", "HEAD"])
 def get_file(path: str, dest_dir: Optional[str] = None):
     from fastapi.responses import FileResponse
     from cli.exporters import resolve_still
