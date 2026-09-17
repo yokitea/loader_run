@@ -378,7 +378,62 @@ fn get_backend_status() -> BackendStatus {
     backend_status_holder()
         .lock()
         .map(|status| status.clone())
-        .unwrap_or_default()
+                .unwrap_or_default()
+}
+
+/// Default HTTP method when the caller omits `method` from the proxy request.
+fn default_method() -> String {
+    "GET".to_string()
+}
+
+/// Single native bridge for EVERY FastAPI call made from the webview.
+///
+/// Instead of letting the built app issue `fetch('http://127.0.0.1:8000/...')`
+/// directly from the WKWebView (which needs the Tauri `network` host permission
+/// and is blocked by default in a shipped app), the frontend calls
+/// `tauriInvoke('invoke_backend', { path, method, body, headers })` and the
+/// native process performs the loopback HTTP request itself.
+///
+/// `path` must be an absolute FastAPI route (leading "/"), e.g. "/api/status/1".
+#[derive(serde::Deserialize)]
+pub struct BackendRequest {
+    #[allow(dead_code)]
+    pub path: String,
+    #[serde(default = "default_method")]
+    pub method: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub headers: Option<std::collections::HashMap<String, String>>,
+}
+
+#[tauri::command]
+fn invoke_backend(req: BackendRequest) -> Result<serde_json::Value, String> {
+    let url = format!("http://127.0.0.1:{}{}", BACKEND_PORT, req.path);
+    let method = reqwest::Method::from_bytes(req.method.trim().to_uppercase().as_bytes())
+        .map_err(|e| format!("invalid http method: {}", e))?;
+    let client = reqwest::blocking::Client::new();
+    let mut builder = client.request(method, &url);
+    if let Some(headers) = &req.headers {
+        for (key, value) in headers {
+            builder = builder.header(key, value);
+        }
+    }
+    if let Some(body) = &req.body {
+        if !body.is_empty() {
+            builder = builder
+                .header("Content-Type", "application/json")
+                .body(body.clone());
+        }
+    }
+    let response = builder
+        .send()
+        .map_err(|e| format!("backend proxy request failed: {}", e))?;
+    let status = response.status().as_u16();
+    let text = response.text().unwrap_or_default();
+    let parsed: serde_json::Value = serde_json::from_str(&text)
+        .unwrap_or_else(|_| serde_json::Value::String(text));
+    Ok(serde_json::json!({ "status": status, "body": parsed }))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -431,8 +486,10 @@ pub fn run() {
                         // Native Metal Viewport commands
             update_viewport_rect_command,
             get_active_telemetry_frame_command,
-            // Backend lifecycle diagnostics
+                        // Backend lifecycle diagnostics
             get_backend_status,
+            // Native HTTP proxy: routes all webview -> sidecar calls through Rust
+            invoke_backend,
         ])
         .on_window_event(|window, event| {
             // Only the MAIN window may tear the app down. Closing the scopes /

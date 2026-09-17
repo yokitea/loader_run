@@ -1964,6 +1964,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     }
 
     double slotPts[NUM_BUFFERS] = {0.0};
+    std::string slotVideoPath[NUM_BUFFERS];
     std::atomic<int> wsClientCount{0};
     std::atomic<bool> isPlaying{false};
     std::atomic<int>     displayedIndex{0}; // currently/most recently displayed slot (for hold/pause)
@@ -3476,6 +3477,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 // Pre-render actual first frame into slot 0 immediately so held pre-roll displays the real picture!
                 RenderFrameParallel(initRawBuf.data(), frameDataPtrs[0], currentParams);
                 slotPts[0] = activeDecoder->current_pts_sec;
+                slotVideoPath[0] = activeVideoPath;
 
                 // Also push a pre-rendered frame into readyQueue so hardware callback immediately has it
                 int writeSlot = -1;
@@ -3486,6 +3488,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 if (writeSlot >= 0) {
                     RenderFrameParallel(initRawBuf.data(), frameDataPtrs[writeSlot], currentParams);
                     slotPts[writeSlot] = activeDecoder->current_pts_sec;
+                    slotVideoPath[writeSlot] = activeVideoPath;
                     std::lock_guard<std::mutex> qlk(queueMutex);
                     isWriting[writeSlot] = false;
                     isQueued[writeSlot] = true;
@@ -3500,6 +3503,23 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     // ─── WebSocket Server (GUI Integration) ──────────────────────────
     ix::initNetSystem();
     std::unique_ptr<ix::WebSocketServer> wsServer = std::make_unique<ix::WebSocketServer>(8765, "0.0.0.0");
+
+    auto UpdateSharedSurfaceFrame = [&](int slot, const uint8_t* frameBuf, double playbackTime) {
+        if (slot >= 0 && slot < NUM_BUFFERS) {
+            slotPts[slot] = playbackTime;
+            slotVideoPath[slot] = activeVideoPath;
+        }
+#if defined(__APPLE__) && TARGET_OS_MAC
+        if (frameBuf && width > 0 && height > 0) {
+            PushFrameToSharedIOSurface(frameBuf, width, height, (int64_t)(playbackTime * 1000000.0));
+        }
+#endif
+    };
+
+    // Pre-push initial frame into shared IOSurface
+    if (frameDataPtrs[0]) {
+        UpdateSharedSurfaceFrame(0, frameDataPtrs[0], slotPts[0]);
+    }
 
     std::atomic<bool> flushPipeRequested{false};
     std::atomic<bool> isStreamIngesting{false};
@@ -3768,6 +3788,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
 
         double prevSpd = playbackSpeed.load(std::memory_order_relaxed);
+        bool wasPlayingBefore = isPlaying.load(std::memory_order_relaxed);
         bool isSeamlessTransEntry = false;
         if (isPlayAction || isPauseAction || isSeekAction || isReqFrame) {
             if (isPlayAction) {
@@ -4078,7 +4099,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             activeVideoPath.clear();
                         }
                     }
-                } else if (isPlayAction) {
+                } else if (isPlayAction && !activeDecoder) {
                     // Solid black generator / gap playout mode (e.g. CG scrolling on black)
                     hasDecoderVideo.store(true, std::memory_order_release);
                     activeDecoder = nullptr;
@@ -4151,7 +4172,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     bool ptsDiscontinuity = isCut ? (std::fabs(activeDecoder->current_pts_sec - targetT) > 0.08)
                                                   : (std::fabs(activeDecoder->current_pts_sec - targetT) > 1.5);
                     bool willSeek = (pathChanged || isSeekAction || isPauseAction || isReqFrame ||
-                                     (!isCurrentlyPlaying && seekT >= 0.0) ||
+                                     (!wasPlayingBefore && seekT >= 0.0) ||
                                      isSpeedDirectionReversed ||
                                      ptsDiscontinuity);
 
@@ -4383,6 +4404,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                     }
 
                                     slotPts[writeSlot] = activeDecoder->current_pts_sec;
+                                    UpdateSharedSurfaceFrame(writeSlot, frameDataPtrs[writeSlot], activeDecoder->current_pts_sec);
 
                                     {
                                         std::lock_guard<std::mutex> qlk(queueMutex);
@@ -4409,6 +4431,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         }
                     }
                     currentAppliedOffsetFrames.store(syncOffsetFrames.load(std::memory_order_acquire), std::memory_order_release);
+                }
+            }
+
+            if (isPauseAction || isReqFrame) {
+                int held = displayedIndex.load(std::memory_order_relaxed);
+                if (held < 0 || held >= NUM_BUFFERS) held = 0;
+                if (frameDataPtrs[held]) {
+                    UpdateSharedSurfaceFrame(held, frameDataPtrs[held], slotPts[held]);
                 }
             }
 
@@ -4715,14 +4745,30 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     readyQueue.push(writeSlot);
                     queueCv.notify_all();
                 }
+                UpdateSharedSurfaceFrame(writeSlot, frameDataPtrs[writeSlot], activeDecoder ? activeDecoder->current_pts_sec : 0.0);
             }
         }
     };
 
-    wsServer->setOnClientMessageCallback([&](std::shared_ptr<ix::ConnectionState>, ix::WebSocket&, const ix::WebSocketMessagePtr& msg) {
+    wsServer->setOnClientMessageCallback([&](std::shared_ptr<ix::ConnectionState>, ix::WebSocket& clientWs, const ix::WebSocketMessagePtr& msg) {
         if (msg->type == ix::WebSocketMessageType::Open) {
             wsClientCount.fetch_add(1, std::memory_order_relaxed);
-            std::cout << "[DeckLink Engine] WebSocket GUI Client connected." << std::endl;
+            std::cout << "[DeckLink Engine] WebSocket GUI Client connected on 8765." << std::endl;
+            int held = displayedIndex.load(std::memory_order_relaxed);
+            if (held < 0 || held >= NUM_BUFFERS) held = 0;
+            double curTime = slotPts[held];
+            if (curTime <= 0.0 && activeDecoder) curTime = activeDecoder->current_pts_sec;
+            std::string curPath = slotVideoPath[held];
+            if (curPath.empty()) curPath = activeVideoPath;
+            std::ostringstream initStream;
+            initStream << "{\"event\":\"timeupdate\",\"type\":\"timeupdate\",\"hardwareTime\":"
+                       << std::fixed << std::setprecision(4) << curTime
+                       << ",\"time\":" << std::fixed << std::setprecision(4) << curTime
+                       << ",\"video_path\":\"" << curPath << "\"}";
+            clientWs.sendUtf8Text(initStream.str());
+            if (frameDataPtrs[held]) {
+                UpdateSharedSurfaceFrame(held, frameDataPtrs[held], curTime);
+            }
         } else if (msg->type == ix::WebSocketMessageType::Close) {
             int prev = wsClientCount.fetch_sub(1, std::memory_order_relaxed);
             if (prev < 1) wsClientCount.store(0, std::memory_order_relaxed);
@@ -4736,7 +4782,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         std::cerr << "[DeckLink Engine] Error: Failed to start WebSocket server on 8765: " << wsRes.second << std::endl;
     } else {
         wsServer->start();
-        std::cout << "[DeckLink Engine] WebSocket Frame Server started on ws://0.0.0.0:8765" << std::endl;
+        std::cout << "[DeckLink Engine] WebSocket Command Server started on ws://0.0.0.0:8765" << std::endl;
     }
 
     // ─── UDP IPC Listener Thread ───────────────────────────────────────────
@@ -4902,6 +4948,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                 readyQueue.push(writeSlot);
                                 queueCv.notify_all();
                             }
+
+                            UpdateSharedSurfaceFrame(writeSlot, frameDataPtrs[writeSlot], actualPts);
 
                             if (wsServer) {
                                 std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(actualPts) + "}";
@@ -5627,6 +5675,23 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         isQueued[writeSlot] = true;
                         readyQueue.push(writeSlot);
                         queueCv.notify_all();
+                    }
+
+                    // ─── GUI Timeline Sync: Broadcast timeupdate & frame to WebSocket clients ───
+                    // Throttle to ~25fps to avoid flooding the WS connection while keeping GUI silky smooth.
+                    {
+                        static std::chrono::steady_clock::time_point lastTimeupdateSent{};
+                        auto now = std::chrono::steady_clock::now();
+                        auto msSinceLast = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTimeupdateSent).count();
+                        if (msSinceLast >= 35 && wsServer) {
+                            lastTimeupdateSent = now;
+                            std::string tuMsg = "{\"event\":\"timeupdate\",\"time\":" + std::to_string(framePts) + "}";
+                            for (auto client : wsServer->getClients()) {
+                                if (client->getReadyState() == ix::ReadyState::Open) {
+                                    client->sendUtf8Text(tuMsg);
+                                }
+                            }
+                        }
                     }
                 }
             } else {

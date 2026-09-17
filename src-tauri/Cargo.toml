@@ -17,6 +17,10 @@ tauri-plugin-shell = "2"
 tauri-plugin-process = "2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# Used by invoke_backend() to proxy webview HTTP traffic to the localhost FastAPI
+# sidecar from the native side, so the built app needs no `network` webview
+# permission. Blocking client is sufficient for sub-second loopback responses.
+reqwest = { version = "0.13", default-features = false, features = ["blocking"] }
 vf-metadata = { path = "../crates/vf-metadata" }
 vf-color = { path = "../crates/vf-color" }
 vf-decklink = { path = "../crates/vf-decklink" }

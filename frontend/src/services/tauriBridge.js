@@ -41,10 +41,46 @@ export async function tauriInvoke(cmd, args) {
  *   await apiFetch('/api/status/123', { method: 'POST', headers: {...}, body });
  */
 export const API_BASE = 'http://127.0.0.1:8000';
-export async function apiFetch(input, init) {
-  const url = typeof input === 'string'
-    ? `${API_BASE}${input.startsWith('/') ? '' : '/'}${input}`
-    : input;
+
+/**
+ * Central API transport for the FastAPI sidecar.
+ *
+ * Native Tauri route: a single `invoke_backend` Rust command performs the
+ * loopback HTTP call, so the webview needs NO `network` host permission and the
+ * base URL lives in exactly one place. If the native invoke is unavailable or
+ * throws, it transparently falls back to a direct fetch() to the loopback
+ * sidecar, preserving the previous browser/Electron-fallback behaviour.
+ *
+ * Returns a Response-like object ({ ok, status, json(), text() }) so existing
+ * `await res.json()` / `res.ok` call-sites stay unchanged.
+ */
+export async function apiFetch(input, init = {}) {
+  const path = typeof input === 'string' ? input : '';
+  const method = (init && init.method) || 'GET';
+  const body = init && init.body !== undefined ? init.body : null;
+  const headers = init && init.headers ? init.headers : null;
+
+  try {
+    const inv = await tauriInvoke('invoke_backend', {
+      path,
+      method,
+      body: body ? String(body) : null,
+      headers,
+    });
+    if (inv && typeof inv.status === 'number') {
+      const ok = inv.status >= 200 && inv.status < 300;
+      return {
+        ok,
+        status: inv.status,
+        json: async () => inv.body,
+        text: async () => (typeof inv.body === 'string' ? inv.body : JSON.stringify(inv.body)),
+      };
+    }
+  } catch (e) {
+    console.warn('[Tauri] invoke_backend unavailable, falling back to fetch:', e);
+  }
+
+  const url = `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`;
   return fetch(url, init);
 }
 
