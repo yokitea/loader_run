@@ -2219,16 +2219,13 @@ function App() {
       .then(res => res.json())
       .then(data => {
         if (data && typeof data === 'object') {
-          if (isTauri() || data.edition === 'STUDIO') {
-            setSystemEdition({
-              ...data,
-              edition: 'STUDIO',
-              is_studio: true,
-              tagline: 'Flagship Production & DIT Suite'
-            });
-          } else {
-            setSystemEdition(data);
-          }
+          const isStudio = data.edition === 'STUDIO' || Boolean(data.is_studio);
+          setSystemEdition({
+            edition: isStudio ? 'STUDIO' : 'PRO',
+            version: data.version || '1.2.0',
+            tagline: isStudio ? 'Flagship Production & DIT Suite' : 'Professional DIT & Ingest Suite',
+            is_studio: isStudio
+          });
         }
       })
       .catch(() => {})

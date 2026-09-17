@@ -7,12 +7,18 @@
     "electron": "electron . --studio",
     "build:ui": "npm --prefix frontend run build",
     "dev:backend": "LOADERFLOW_EDITION=STUDIO python3 -m uvicorn api.main:app --host 127.0.0.1 --port 8000",
+    "dev:backend:studio": "LOADERFLOW_EDITION=STUDIO python3 -m uvicorn api.main:app --host 127.0.0.1 --port 8000",
+    "dev:backend:pro": "LOADERFLOW_EDITION=PRO python3 -m uvicorn api.main:app --host 127.0.0.1 --port 8000",
     "start": "npm run build:ui && electron . --studio",
     "start:studio": "npm run build:ui && electron . --studio",
     "start:pro": "npm run build:ui && electron . --pro",
     "dev:tauri": "LOADERFLOW_EDITION=STUDIO tauri dev",
     "tauri:dev": "LOADERFLOW_EDITION=STUDIO tauri dev",
-    "build:tauri": "LOADERFLOW_EDITION=STUDIO tauri build"
+    "tauri:studio": "LOADERFLOW_EDITION=STUDIO tauri dev",
+    "tauri:pro": "LOADERFLOW_EDITION=PRO tauri dev",
+    "build:tauri": "LOADERFLOW_EDITION=STUDIO tauri build",
+    "build:tauri:studio": "LOADERFLOW_EDITION=STUDIO tauri build",
+    "build:tauri:pro": "LOADERFLOW_EDITION=PRO tauri build"
   },
   "dependencies": {
     "jsdom": "^30.0.1"
