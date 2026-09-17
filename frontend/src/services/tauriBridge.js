@@ -196,13 +196,46 @@ export const pywebview = {
   },
 };
 
+const VIDEO_EXTENSIONS = new Set([
+  '.mov', '.mp4', '.m4v', '.webm', '.mxf', '.qt', '.avi', '.mkv', '.ts'
+]);
+
+export function isVideoPath(filePath) {
+  if (!filePath || typeof filePath !== 'string') return false;
+  const clean = filePath.split('?')[0].toLowerCase();
+  const lastDot = clean.lastIndexOf('.');
+  if (lastDot === -1) return false;
+  return VIDEO_EXTENSIONS.has(clean.substring(lastDot));
+}
+
+/**
+ * Dedicated video URL resolver ensuring HTTP 206 byte-range streaming.
+ * macOS WKWebView drops frames and stutters/slomos when playing video over asset://.
+ */
+export function videoFileUrl(filePath, extraParams) {
+  if (!filePath) return '';
+  const params = extraParams ? `&${extraParams}` : '';
+  return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(filePath)}${params}`;
+}
+
 /**
  * Convert a local file path to a URL that the webview can load.
- * Tauri mode: uses asset:// protocol via convertFileSrc (synchronously if runtime available)
- * Electron/Web mode: falls back to HTTP API /api/file
+ * - Video files (.mov, .mp4, .m4v, .mxf, etc.): Always routed through HTTP /api/file
+ *   to support HTTP 206 Partial Content (Range requests) and native macOS AVFoundation
+ *   hardware-accelerated decoding without slomo/stutter.
+ * - Image/still files (.jpg, .png, .webp): Loaded via Tauri asset:// protocol for
+ *   instant zero-copy disk access, with HTTP /api/file fallback.
  */
 export function fileUrl(filePath, extraParams) {
   if (!filePath) return '';
+
+  const params = extraParams ? `&${extraParams}` : '';
+  const httpUrl = `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(filePath)}${params}`;
+
+  // Video files require HTTP 206 Byte-Range streaming for smooth hardware playback in WKWebView
+  if (isVideoPath(filePath)) {
+    return httpUrl;
+  }
 
   if (isTauri()) {
     const fn = _convertFileSrc || window.__TAURI_INTERNALS__?.convertFileSrc;
@@ -213,8 +246,7 @@ export function fileUrl(filePath, extraParams) {
   }
 
   // HTTP fallback
-  const params = extraParams ? `&${extraParams}` : '';
-  return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(filePath)}${params}`;
+  return httpUrl;
 }
 
 export async function loadMetadata(dir) {

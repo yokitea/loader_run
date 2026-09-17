@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import FilePicker from './FilePicker';
 import { useDeckLinkCanvasStream } from '../hooks/useDeckLinkCanvasStream';
-import { fileUrl, pywebview } from '../services/tauriBridge';
+import { fileUrl, videoFileUrl, pywebview } from '../services/tauriBridge';
 
 const API = 'http://localhost:8000';
 
@@ -3247,7 +3247,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   const videoPath = getVideoPath();
   const hasVideo = isLiveMode || Boolean(videoPath);
-  const videoUrl = (!isLiveMode && hasVideo) ? fileUrl(videoPath) : null;
+  const videoUrl = (!isLiveMode && hasVideo) ? videoFileUrl(videoPath) : null;
 
   const stillPath = useMemo(() => {
     if (isLiveMode) return null;
