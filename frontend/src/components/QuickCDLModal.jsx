@@ -2779,6 +2779,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const lastScrubberPctRef = useRef(-1);
   const isLoopResettingRef = useRef(false);
   const lastReportedTimeRef = useRef(0);
+  const startRVFCRef = useRef(null);
 
   // ─── Blackmagic DeckLink SDI Broadcast Output State ───
   const [deckLinkDevices, setDeckLinkDevices] = useState([]);
@@ -2916,6 +2917,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     };
 
     const handleDeckLinkEnded = () => {
+      isPlayingRef.current = false;
       setIsPlaying(false);
     };
 
@@ -4787,8 +4789,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       if (vid && !vid.paused && !vid.ended && 'requestVideoFrameCallback' in vid) {
         rvfcId = vid.requestVideoFrameCallback(onVideoFrame);
+      } else {
+        rvfcId = null;
       }
     };
+
+    const startRVFC = () => {
+      if (!active) return;
+      const v = videoRef.current;
+      if (!v || !('requestVideoFrameCallback' in v)) return;
+      if (rvfcId && 'cancelVideoFrameCallback' in v) {
+        try { v.cancelVideoFrameCallback(rvfcId); } catch (_) {}
+      }
+      rvfcId = v.requestVideoFrameCallback(onVideoFrame);
+    };
+    startRVFCRef.current = startRVFC;
 
     const renderLoop = () => {
       if (!active) return;
@@ -4800,27 +4815,32 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         gl = glContextRef.current;
       }
 
-      // If rVFC is active and handling video playback, renderLoop does NOT touch video or poll currentTime!
       const hasRVFC = Boolean(vid && 'requestVideoFrameCallback' in vid);
 
-      if (!hasRVFC && vid && !vid.paused && !vid.ended && gl && glTextureRef.current) {
-        // Fallback for browsers that do not support requestVideoFrameCallback
+      // Video frame presentation watchdog: handles non-rVFC browsers and catches missed rVFC events
+      if (vid && !vid.paused && !vid.ended && gl && glTextureRef.current) {
         const currTime = vid.currentTime;
-        if (Math.abs(currTime - lastRenderedVideoTimeRef.current) > 0.002 || !initialVideoFramePaintedRef.current) {
+        const timeDelta = Math.abs(currTime - lastRenderedVideoTimeRef.current);
+
+        if (timeDelta > 0.008 || !initialVideoFramePaintedRef.current) {
           lastRenderedVideoTimeRef.current = currTime;
           initialVideoFramePaintedRef.current = true;
           uploadSourceTexture(gl, vid, true);
           if (renderWebGLRef.current) renderWebGLRef.current(true);
-        }
 
-        const now = performance.now();
-        if (now - lastTimecodeUpdate > 40) {
-          lastTimecodeUpdate = now;
-          if (timecodeDisplayRef.current) {
-            timecodeDisplayRef.current.textContent = formatTimecode(currTime, clip?.start_tc, clipFps);
+          const now = performance.now();
+          if (now - lastTimecodeUpdate > 30) {
+            lastTimecodeUpdate = now;
+            if (timecodeDisplayRef.current) {
+              timecodeDisplayRef.current.textContent = formatTimecode(currTime, clip?.start_tc, clipFps);
+            }
+            updateProgressBar(currTime);
           }
-          // updateProgressBar handles .value write with scrubbing guard
-          updateProgressBar(currTime);
+
+          // Watchdog: If rVFC is supported but its callback chain is idle while playing, re-arm it
+          if (hasRVFC && !rvfcId && startRVFCRef.current) {
+            startRVFCRef.current();
+          }
         }
       } else if (isLiveMode && gl && glTextureRef.current) {
         try {
@@ -4850,14 +4870,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const vid = videoRef.current;
     if (vid && 'requestVideoFrameCallback' in vid && !vid.paused) {
-      rvfcId = vid.requestVideoFrameCallback(onVideoFrame);
+      startRVFC();
     }
     animId = requestAnimationFrame(renderLoop);
 
     return () => {
       active = false;
+      startRVFCRef.current = null;
       if (vid && 'cancelVideoFrameCallback' in vid && rvfcId) {
         try { vid.cancelVideoFrameCallback(rvfcId); } catch (e) {}
+        rvfcId = null;
       }
       if (animId) cancelAnimationFrame(animId);
     };
@@ -5157,6 +5179,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     video.pause();
     video.playbackRate = 1.0;
+    isPlayingRef.current = false;
     setIsPlaying(false);
     const newTime = Math.max(0, Math.min(maxDur, video.currentTime + (frames / (clipFps || 24))));
     video.currentTime = newTime;
@@ -5190,6 +5213,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         try { vid.pause(); } catch (_) {}
       }
       nativeStreamRef.current?.sendPlay(isLoopingRef.current);
+      isPlayingRef.current = true;
       setIsPlaying(true);
       return;
     }
@@ -5198,11 +5222,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!hasVideo || !video) return;
 
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
-    const currentPos = (typeof startPos === 'number') ? startPos : video.currentTime;
+    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
 
-    // Set video position
-    video.currentTime = currentPos;
+    let currentPos = (typeof startPos === 'number') ? startPos : video.currentTime;
+
+    // Auto-rewind if video is ended or at the very end of clip / markOut boundary
+    const activeMarkIn = markInRef.current;
+    const activeMarkOut = markOutRef.current;
+    const isAtEnd = video.ended || currentPos >= (maxDur - 0.05);
+    const isPastMarkOut = activeMarkOut !== null && currentPos >= (activeMarkOut - 0.02);
+    if (isAtEnd || isPastMarkOut) {
+      currentPos = (activeMarkIn !== null) ? activeMarkIn : 0;
+    }
+
+    // Only update currentTime if significantly different to avoid aborting play() in WebKit
+    if (Math.abs(video.currentTime - currentPos) > 0.01) {
+      video.currentTime = currentPos;
+    }
     video.playbackRate = 1.0;
+    isLoopResettingRef.current = false;
 
     const startDeckLinkPlayback = (exactPos) => {
       if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
@@ -5247,15 +5285,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setIsPlaying(true);
     video.play().then(() => {
       if (video.paused) {
+        isPlayingRef.current = false;
         setIsPlaying(false);
+      } else {
+        if (startRVFCRef.current) {
+          startRVFCRef.current();
+        }
       }
     }).catch((e) => {
+      isPlayingRef.current = false;
       setIsPlaying(false);
       if (e.name === 'AbortError') return;
       setPlaybackToast(`⚠️ Video play error: ${e.message}`);
       setTimeout(() => setPlaybackToast(null), 3000);
     });
-  }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, isLooping]);
+  }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, isLooping, duration, clipDuration]);
 
   useEffect(() => {
     playVideoRef.current = playVideo;
@@ -5293,6 +5337,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!video.paused) {
       // Pause
       video.pause();
+      isPlayingRef.current = false;
       setIsPlaying(false);
       setScopeTrigger(prev => prev + 1);
       if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
@@ -5461,6 +5506,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       try { vid.pause(); } catch (_) {}
       try { vid.currentTime = 0; } catch (_) {}
     }
+    isPlayingRef.current = false;
     setIsPlaying(false);
 
     // 3. Update scrubber slider DOM and Timecode display immediately to Frame 0
@@ -5510,6 +5556,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       try { vid.pause(); } catch (_) {}
       try { vid.currentTime = lastFrameTime; } catch (_) {}
     }
+    isPlayingRef.current = false;
     setIsPlaying(false);
 
     // 3. Update scrubber slider DOM and Timecode display immediately to lastFrameTime
@@ -6218,10 +6265,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               try { vid.pause(); } catch (_) {}
               return;
             }
+            isPlayingRef.current = true;
             setIsPlaying(true);
+            if (startRVFCRef.current) {
+              startRVFCRef.current();
+            }
           }}
           onPause={() => {
             if (isLoopResettingRef.current) return;
+            isPlayingRef.current = false;
             setIsPlaying(false);
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
               uploadSourceTexture(glContextRef.current, videoRef.current, false);
@@ -6238,9 +6290,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               const vid = videoRef.current;
               if (vid) {
                 vid.currentTime = targetIn;
-                vid.play().catch(() => {});
+                vid.play().then(() => {
+                  if (startRVFCRef.current) startRVFCRef.current();
+                }).catch(() => {});
               }
             } else {
+              isPlayingRef.current = false;
               setIsPlaying(false);
               if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
                 fetch(`${API}/api/decklink/pause`, {
