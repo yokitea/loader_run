@@ -1,10 +1,70 @@
 mod commands;
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn init_native_viewport(ns_window_ptr: *mut std::ffi::c_void);
+    fn update_native_viewport_rect(x: f64, y: f64, width: f64, height: f64);
+    fn get_native_viewport_frame(out_rgb: *mut u8, out_w: i32, out_h: i32, out_frame_idx: *mut u64) -> bool;
+}
+
+#[tauri::command]
+fn update_viewport_rect_command(x: f64, y: f64, width: f64, height: f64) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        update_native_viewport_rect(x, y, width, height);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (x, y, width, height);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_active_telemetry_frame_command(width: Option<i32>, height: Option<i32>) -> Result<serde_json::Value, String> {
+    let w = width.unwrap_or(240).clamp(16, 1920);
+    let h = height.unwrap_or(135).clamp(9, 1080);
+    let total_bytes = (w * h * 3) as usize;
+    let mut buf = vec![0u8; total_bytes];
+    let mut frame_idx: u64 = 0;
+
+    #[cfg(target_os = "macos")]
+    {
+        unsafe {
+            if get_native_viewport_frame(buf.as_mut_ptr(), w, h, &mut frame_idx) {
+                return Ok(serde_json::json!({
+                    "width": w,
+                    "height": h,
+                    "frameIndex": frame_idx,
+                    "rgb": buf
+                }));
+            }
+        }
+    }
+
+    Err("No active native hardware frame available".to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_process::init())
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::Manager;
+                if let Some(window) = app.get_webview_window("main") {
+                    if let Ok(ns_win) = window.ns_window() {
+                        unsafe {
+                            init_native_viewport(ns_win);
+                        }
+                        println!("[LoaderFlow Native] Initialized CAMetalLayer Viewport on NSWindow: {:?}", ns_win);
+                    }
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             // Metadata & Project commands
             commands::metadata::load_metadata,
@@ -30,6 +90,9 @@ pub fn run() {
             // vf-io fast hashing & MHL commands
             commands::io::hash_file_checksum,
             commands::io::generate_mhl,
+            // Native Metal Viewport commands
+            update_viewport_rect_command,
+            get_active_telemetry_frame_command,
         ])
         .on_window_event(|_window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed = event {

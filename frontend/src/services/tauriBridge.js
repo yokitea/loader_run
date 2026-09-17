@@ -628,3 +628,8 @@ export async function generateMhl(entries, creatorName = 'LoaderFlow Studio') {
   }
   return null;
 }
+
+// ─── Native Metal Viewport (CAMetalLayer) Bridge ───
+
+export { syncNativeViewportRect, hideNativeViewport, getActiveTelemetryFrame } from './nativeViewportService.js';
+

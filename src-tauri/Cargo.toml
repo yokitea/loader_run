@@ -25,4 +25,5 @@ dirs = "5"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+cc = "1.0"
 

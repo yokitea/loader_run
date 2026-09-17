@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import FilePicker from './FilePicker';
 import { useDeckLinkCanvasStream } from '../hooks/useDeckLinkCanvasStream';
-import { fileUrl, videoFileUrl, pywebview } from '../services/tauriBridge';
+import { fileUrl, videoFileUrl, pywebview, isTauri, syncNativeViewportRect, hideNativeViewport } from '../services/tauriBridge';
 
 const API = 'http://localhost:8000';
 
@@ -2595,6 +2595,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const liveStreamRef = useRef(null);
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
+  const viewportContainerRef = useRef(null);
   const testChartCanvasRef = useRef(null);
   const glContextRef = useRef(null);
   const glProgramRef = useRef(null);
@@ -2825,6 +2826,42 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }, 400);
   }, []);
 
+  // ─── SpeedFlow Native CAMetalLayer Hardware Viewport Sync ───
+  useEffect(() => {
+    if (!isTauri()) return;
+
+    const el = viewportContainerRef.current || canvasRef.current;
+    if (!el) return;
+
+    const updateRect = () => {
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        syncNativeViewportRect(rect);
+      }
+    };
+
+    updateRect();
+    const raf1 = requestAnimationFrame(updateRect);
+    const t1 = setTimeout(updateRect, 80);
+    const t2 = setTimeout(updateRect, 300);
+
+    const ro = new ResizeObserver(() => {
+      updateRect();
+    });
+    ro.observe(el);
+
+    window.addEventListener('resize', updateRect);
+    return () => {
+      cancelAnimationFrame(raf1);
+      clearTimeout(t1);
+      clearTimeout(t2);
+      ro.disconnect();
+      window.removeEventListener('resize', updateRect);
+      hideNativeViewport();
+    };
+  }, []);
+
   // Direct 60fps DOM Sync for Native DeckLink Stream (Zero HTML Video Seek Thrashing)
   useEffect(() => {
     if (!isNativeActive) return;
@@ -2930,6 +2967,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     try {
       pywebview.close_scopes_external();
     } catch (e) { /* silent */ }
+
+    // 3. Hide Native Metal Viewport
+    hideNativeViewport();
 
     onClose();
   }, [onClose]);
@@ -6846,15 +6886,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           position: 'relative'
         }}>
           {/* Main WebGL Canvas Viewport */}
-          <div style={{
-            flex: 1,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '0.75rem',
-            overflow: 'hidden',
-            position: 'relative'
-          }}>
+          <div
+            ref={viewportContainerRef}
+            style={{
+              flex: 1,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '0.75rem',
+              overflow: 'hidden',
+              position: 'relative'
+            }}
+          >
             <canvas
               ref={canvasRef}
               width={1920}
