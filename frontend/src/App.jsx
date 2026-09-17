@@ -547,6 +547,8 @@ function App() {
   }
 
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [splashState, setSplashState] = useState('showing')
+  const [licenseStatus, setLicenseStatus] = useState(null)
   const [systemEdition, setSystemEdition] = useState(() => ({
     edition: 'STUDIO',
     version: '1.2.0',
