@@ -29,6 +29,26 @@ export async function tauriInvoke(cmd, args) {
 }
 
 /**
+ * Central API transport for the FastAPI sidecar.
+ *
+ * Tauri (default webview) permits fetch() to the local loopback sidecar, so the
+ * native seam keeps the exact same transport as the browser fallback. Centralising
+ * the base URL here removes the hardcoded `http://127.0.0.1:8000` from ~90 call
+ * sites, and is the single seam the future full-Rust port will override with
+ * per-endpoint `tauriInvoke` calls.
+ *
+ * Usage mirrors `fetch`:
+ *   await apiFetch('/api/status/123', { method: 'POST', headers: {...}, body });
+ */
+export const API_BASE = 'http://127.0.0.1:8000';
+export async function apiFetch(input, init) {
+  const url = typeof input === 'string'
+    ? `${API_BASE}${input.startsWith('/') ? '' : '/'}${input}`
+    : input;
+  return fetch(url, init);
+}
+
+/**
  * Pure Tauri Native Desktop Windowing & System Controller.
  * Replaces all legacy pywebview and Electron window controls.
  *
@@ -297,7 +317,7 @@ export async function loadMetadata(dir) {
   }
 
   // HTTP fallback
-  const res = await fetch(`http://127.0.0.1:8000/api/metadata?dest_dir=${encodeURIComponent(dir)}`);
+  const res = await apiFetch(`/api/metadata?dest_dir=${encodeURIComponent(dir)}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return await res.json();
 }
@@ -319,7 +339,7 @@ export async function saveMetadata(dir, project) {
   }
 
   // HTTP fallback
-  const res = await fetch('http://127.0.0.1:8000/api/metadata/save', {
+  const res = await apiFetch('/api/metadata/save', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ dest_dir: dir, data: project })
@@ -385,7 +405,7 @@ export async function startTranscode(params) {
   if (tauriResult) return tauriResult;
 
   try {
-    const res = await fetch('http://127.0.0.1:8000/api/transcode', {
+    const res = await apiFetch('/api/transcode', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params)
@@ -403,7 +423,7 @@ export async function cancelTranscode(jobId) {
   if (tauriResult) return tauriResult;
 
   try {
-    const res = await fetch(`http://127.0.0.1:8000/api/transcode/cancel/${jobId}`, {
+    const res = await apiFetch(`/api/transcode/cancel/${jobId}`, {
       method: 'POST'
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -419,7 +439,7 @@ export async function exportReport(dir, type, projectData = {}) {
   if (tauriResult) return tauriResult;
 
   try {
-    const res = await fetch('http://127.0.0.1:8000/api/reports/export', {
+    const res = await apiFetch('/api/reports/export', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -470,7 +490,7 @@ export async function openLutFolder(customDir) {
   }
 
   try {
-    const res = await fetch('http://127.0.0.1:8000/api/luts/open_folder', { method: 'POST' });
+    const res = await apiFetch('/api/luts/open_folder', { method: 'POST' });
     return res.ok;
   } catch {
     return false;
@@ -513,7 +533,7 @@ export async function decklinkListDevices() {
   }
 
   try {
-    const res = await fetch('http://127.0.0.1:8000/api/decklink/devices');
+    const res = await apiFetch('/api/decklink/devices');
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data)) return data;
@@ -542,7 +562,7 @@ export async function decklinkStart(deviceIndex = 0, displayMode = '1080p25', vi
   }
 
   try {
-    const res = await fetch('http://127.0.0.1:8000/api/decklink/start', {
+    const res = await apiFetch('/api/decklink/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ device_index: deviceIndex, display_mode: displayMode, video_path: videoPath, time }),
@@ -565,7 +585,7 @@ export async function decklinkStop() {
   }
 
   try {
-    const res = await fetch('http://127.0.0.1:8000/api/decklink/stop', { method: 'POST' });
+    const res = await apiFetch('/api/decklink/stop', { method: 'POST' });
     return res.ok;
   } catch {
     return false;
@@ -584,7 +604,7 @@ export async function decklinkUpdateGrade(gradePayload) {
   }
 
   try {
-    const res = await fetch('http://127.0.0.1:8000/api/decklink/grade', {
+    const res = await apiFetch('/api/decklink/grade', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(gradePayload),
@@ -607,7 +627,7 @@ export async function decklinkSendTransport(payload) {
   }
 
   try {
-    const res = await fetch('http://127.0.0.1:8000/api/decklink/transport', {
+    const res = await apiFetch('/api/decklink/transport', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -628,7 +648,7 @@ export async function decklinkGetStatus() {
   }
 
   try {
-    const res = await fetch('http://127.0.0.1:8000/api/decklink/status');
+    const res = await apiFetch('/api/decklink/status');
     if (res.ok) return await res.json();
   } catch (e) {
     console.warn('[HTTP] decklinkGetStatus failed:', e);
@@ -648,7 +668,7 @@ export async function hashFileChecksum(path) {
   }
 
   try {
-    const res = await fetch(`http://127.0.0.1:8000/api/checksum?path=${encodeURIComponent(path)}`);
+    const res = await apiFetch(`/api/checksum?path=${encodeURIComponent(path)}`);
     if (res.ok) return await res.json();
   } catch (e) {
     console.warn('[HTTP] hashFileChecksum failed:', e);

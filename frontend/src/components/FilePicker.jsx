@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiFetch } from '../services/tauriBridge';
 
 let invoke = null;
 async function getInvoke() {
@@ -31,7 +32,7 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
         setItems(data.items || []);
         setCurrentProject(data.current_project || null);
       } else {
-        const res = await fetch(`http://127.0.0.1:8000/api/fs/list?path=${encodeURIComponent(path)}`);
+        const res = await apiFetch(`/api/fs/list?path=${encodeURIComponent(path)}`);
         if (res.ok) {
           const data = await res.json();
           setCurrentPath(data.current_path);

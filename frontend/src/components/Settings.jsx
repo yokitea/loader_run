@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { apiFetch } from '../services/tauriBridge';
 
 export default function Settings({ onClose, lang, toggleLanguage, destDir, currentTheme, setCurrentTheme, themesList, isStudio }) {
   const [engines, setEngines] = useState(null);
@@ -21,7 +22,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
     setOptimizing(true);
     setOptimizeResult(null);
     try {
-      const res = await fetch("http://127.0.0.1:8000/api/workspace/optimize-stills", {
+      const res = await apiFetch("/api/workspace/optimize-stills", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ dest_dir: destDir })
@@ -53,7 +54,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
 
   const fetchEngines = async () => {
     try {
-      const res = await fetch("http://127.0.0.1:8000/api/engines");
+      const res = await apiFetch("/api/engines");
       const data = await res.json();
       setEngines(data);
     } catch (err) {
@@ -67,7 +68,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
   const fetchLuts = async (showSpin = false) => {
     if (showSpin) setIsLutRefreshing(true);
     try {
-      const res = await fetch("http://127.0.0.1:8000/api/luts/status");
+      const res = await apiFetch("/api/luts/status");
       const data = await res.json();
       setLutStatus(data);
     } catch (err) {
@@ -96,7 +97,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
 
   const handleOpenLutFolder = async () => {
     try {
-      await fetch("http://127.0.0.1:8000/api/luts/open_folder", { method: "POST" });
+      await apiFetch("/api/luts/open_folder", { method: "POST" });
       setTimeout(() => fetchLuts(true), 1500);
       setTimeout(fetchLuts, 3500);
       setTimeout(fetchLuts, 6000);
@@ -108,7 +109,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
   const handleRestorePresets = async () => {
     try {
       setIsLutRefreshing(true);
-      const res = await fetch("http://127.0.0.1:8000/api/luts/restore_factory_presets", { method: "POST" });
+      const res = await apiFetch("/api/luts/restore_factory_presets", { method: "POST" });
       const data = await res.json();
       setLutStatus(data);
     } catch (err) {
@@ -123,7 +124,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
     setInstalling(engineName);
     setError(null);
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/engines/pick_and_install?engine_name=${engineName}`, {
+      const res = await apiFetch(`/api/engines/pick_and_install?engine_name=${engineName}`, {
         method: 'POST'
       });
       const data = await res.json();
@@ -147,7 +148,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
     setInstalling(engineName + "_auto");
     setError(null);
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/engines/autodetect?engine_name=${engineName}`, {
+      const res = await apiFetch(`/api/engines/autodetect?engine_name=${engineName}`, {
         method: 'POST'
       });
       const data = await res.json();
@@ -186,7 +187,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
                 style={styles.btnSecondary}
                 onClick={async () => {
                   try {
-                    const res = await fetch("http://127.0.0.1:8000/api/license/pick_and_activate", {
+                    const res = await apiFetch("/api/license/pick_and_activate", {
                       method: "POST"
                     });
                     const result = await res.json();

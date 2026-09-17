@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { FileText, Image, Check, X, Shield, Sparkles, Film, Calendar, Clapperboard, Layers } from 'lucide-react';
-import { fileUrl } from '../services/tauriBridge';
+import { fileUrl, apiFetch } from '../services/tauriBridge';
 
 export default function PDFCoverModal({
   isOpen,
@@ -144,7 +144,7 @@ export default function PDFCoverModal({
     try {
       if (setIncludeCover) setIncludeCover(localIncludeCover);
       
-      const res = await fetch('http://127.0.0.1:8000/api/reports/set_cover', {
+      const res = await apiFetch('/api/reports/set_cover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

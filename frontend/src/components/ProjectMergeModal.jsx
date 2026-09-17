@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react'
+import { apiFetch } from '../services/tauriBridge';
 import { FolderOpen, Layers, CheckCircle2, AlertTriangle, HardDrive, ArrowRight, ShieldCheck, RefreshCw, X } from 'lucide-react'
 import FilePicker from './FilePicker'
 
@@ -34,7 +35,7 @@ export default function ProjectMergeModal({ isOpen, onClose, targetDestDir, onMe
     setErrorMsg(null)
     setInspection(null)
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/project/merge/inspect', {
+      const res = await apiFetch('/api/project/merge/inspect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -57,7 +58,7 @@ export default function ProjectMergeModal({ isOpen, onClose, targetDestDir, onMe
     setMerging(true)
     setErrorMsg(null)
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/project/merge/execute', {
+      const res = await apiFetch('/api/project/merge/execute', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

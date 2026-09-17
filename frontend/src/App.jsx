@@ -9,7 +9,7 @@ import ProjectMergeModal from './components/ProjectMergeModal'
 import PDFCoverModal from './components/PDFCoverModal'
 import ObserverPortalModal from './components/ObserverPortalModal'
 import { loadMetadata as loadMetadataTauri } from './services/tauriMetadata'
-import { isTauri, tauriInvoke, fileUrl, appShell } from './services/tauriBridge'
+import { isTauri, tauriInvoke, fileUrl, appShell, apiFetch } from './services/tauriBridge'
 
 // ─── Modal Error Boundary Guard (Zero Blank Screen) ───
 class ModalErrorBoundary extends React.Component {
@@ -564,7 +564,7 @@ function App() {
   const fetchDriveBusInfo = async (path) => {
     if (!path || driveBusMap[path]) return
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/inspect_drive_bus?path=${encodeURIComponent(path)}`)
+      const res = await apiFetch(`/api/inspect_drive_bus?path=${encodeURIComponent(path)}`)
       if (res.ok) {
         const data = await res.json()
         setDriveBusMap(prev => ({ ...prev, [path]: data }))
@@ -833,7 +833,7 @@ function App() {
           setIsStandaloneFilesLoading(true)
           try {
             let cardPath = `${destDir}/ingested_raw/${standaloneTranscodeCard}`
-            const res = await fetch(`http://127.0.0.1:8000/api/fs/list_videos?path=${encodeURIComponent(cardPath)}`)
+            const res = await apiFetch(`/api/fs/list_videos?path=${encodeURIComponent(cardPath)}`)
             const data = await res.json()
             if (data && data.videos) {
               setStandaloneCardFiles(data.videos)
@@ -871,7 +871,7 @@ function App() {
         dest_dir: destDir || '',
         clip_name: clip.name || ''
       })
-      const res = await fetch(`http://127.0.0.1:8000/api/clip/raw_metadata?${queryParams.toString()}`)
+      const res = await apiFetch(`/api/clip/raw_metadata?${queryParams.toString()}`)
       if (res.ok) {
         const d = await res.json()
         setMetaData(d)
@@ -913,7 +913,7 @@ function App() {
   const refreshHtmlReport = async () => {
     if (!destDir) return;
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/reports/generate_html', {
+      const res = await apiFetch('/api/reports/generate_html', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
@@ -947,7 +947,7 @@ function App() {
 
   const openExternalUrl = async (url) => {
     try {
-      await fetch('http://127.0.0.1:8000/api/system/open_url', {
+      await apiFetch('/api/system/open_url', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url })
@@ -960,7 +960,7 @@ function App() {
   const loadFullLicenses = async () => {
     setLoadingLicenseText(true);
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/system/licenses_text');
+      const res = await apiFetch('/api/system/licenses_text');
       const data = await res.json();
       if (data.success && data.text) {
         setFullLicenseText(data.text);
@@ -977,7 +977,7 @@ function App() {
 
   const openLicensesFileExternally = async () => {
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/system/open_licenses_file', { method: 'POST' });
+      const res = await apiFetch('/api/system/open_licenses_file', { method: 'POST' });
       const data = await res.json();
       if (!res.ok) {
         alert('Failed to open LICENSES.txt: ' + (data.detail || 'Error'));
@@ -1003,7 +1003,7 @@ function App() {
     if (!dirToFetch) return;
     setLoadingTree(true);
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/project/tree?dest_dir=${encodeURIComponent(dirToFetch)}&max_depth=5`);
+      const res = await apiFetch(`/api/project/tree?dest_dir=${encodeURIComponent(dirToFetch)}&max_depth=5`);
       if (res.ok) {
         const data = await res.json();
         if (data && data.status === 'ok' && data.tree) {
@@ -1026,7 +1026,7 @@ function App() {
   const revealInFinder = async (path) => {
     if (!path) return;
     try {
-      await fetch('http://127.0.0.1:8000/api/system/reveal_in_finder', {
+      await apiFetch('/api/system/reveal_in_finder', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path })
@@ -1110,7 +1110,7 @@ function App() {
           detail: `${node.name}${fileSizeLabel ? ` (${fileSizeLabel})` : ''} — moving all associated assets to _quarantine/`,
           cardName: node.name
         });
-        const res = await fetch('http://127.0.0.1:8000/api/project/quarantine_folder', {
+        const res = await apiFetch('/api/project/quarantine_folder', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ dest_dir: destDir, folder_path: node.path })
@@ -1141,7 +1141,7 @@ function App() {
           detail: `Moving media & generating fresh thumbnails for ${targetCard}`,
           cardName: targetCard
         });
-        const res = await fetch('http://127.0.0.1:8000/api/project/restore_quarantine', {
+        const res = await apiFetch('/api/project/restore_quarantine', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ 
@@ -1181,7 +1181,7 @@ function App() {
           detail: `${node.name}${fileSizeLabel ? ` (${fileSizeLabel})` : ''} — removing all associated assets from disk`,
           cardName: node.name
         });
-        const res = await fetch('http://127.0.0.1:8000/api/project/delete_folder', {
+        const res = await apiFetch('/api/project/delete_folder', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ dest_dir: destDir, folder_path: node.path, permanent })
@@ -1214,7 +1214,7 @@ function App() {
           detail: `Scanning files & generating frame thumbnails for ${targetCard}`,
           cardName: targetCard
         });
-        const res = await fetch('http://127.0.0.1:8000/api/project/reindex_folder', {
+        const res = await apiFetch('/api/project/reindex_folder', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ 
@@ -1267,7 +1267,7 @@ function App() {
       cardName: 'All Cards'
     });
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/project/regenerate_stills', {
+      const res = await apiFetch('/api/project/regenerate_stills', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ dest_dir: destDir, folder_path: destDir })
@@ -1346,12 +1346,12 @@ function App() {
   }, [isResizingSidebar, sidebarWidth]);
   
   useEffect(() => {
-    fetch('http://127.0.0.1:8000/api/trial-status')
+    apiFetch('/api/trial-status')
       .then(res => res.json())
       .then(data => setTrialStatus(data))
       .catch(err => console.error("Failed to fetch trial status:", err))
       
-    fetch('http://127.0.0.1:8000/api/get-system-user')
+    apiFetch('/api/get-system-user')
       .then(res => res.json())
       .then(data => setSystemLoaderName(data.username || "Unknown"))
       .catch(() => setSystemLoaderName("Unknown"))
@@ -1513,7 +1513,7 @@ function App() {
       return;
     }
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/project/storage_telemetry?dest_dir=${encodeURIComponent(destDir)}`);
+      const res = await apiFetch(`/api/project/storage_telemetry?dest_dir=${encodeURIComponent(destDir)}`);
       if (res.ok) {
         const data = await res.json();
         setStorageTelemetry(data);
@@ -2119,7 +2119,7 @@ function App() {
   const fetchLuts = async (showSpin = false) => {
     if (showSpin) setIsLutRefreshing(true);
     try {
-      const res = await fetch("http://127.0.0.1:8000/api/luts");
+      const res = await apiFetch("/api/luts");
       if (res.ok) {
         const data = await res.json();
         setAvailableLuts(data.luts || []);
@@ -2134,7 +2134,7 @@ function App() {
 
   const handleOpenLutFolder = async () => {
     try {
-      await fetch("http://127.0.0.1:8000/api/luts/open_folder", { method: "POST" });
+      await apiFetch("/api/luts/open_folder", { method: "POST" });
       setTimeout(() => fetchLuts(true), 1500);
     } catch (err) {
       console.error("Failed to open LUT folder", err);
@@ -2158,7 +2158,7 @@ function App() {
     document.addEventListener('visibilitychange', onWindowFocus);
 
     // Fetch license status
-    fetch("http://127.0.0.1:8000/api/license/status")
+    apiFetch("/api/license/status")
       .then(res => res.json())
       .then(data => {
         setLicenseStatus(data)
@@ -2170,7 +2170,7 @@ function App() {
       })
       .catch(err => console.error("Failed to fetch license status", err))
     // Fetch system edition (Pro vs Studio)
-    fetch("http://127.0.0.1:8000/api/system/edition")
+    apiFetch("/api/system/edition")
       .then(res => res.json())
       .then(data => {
         if (data && typeof data === 'object') {
@@ -2222,7 +2222,7 @@ function App() {
   useEffect(() => {
     const checkSDKs = async () => {
       try {
-        const res = await fetch("http://127.0.0.1:8000/api/engines")
+        const res = await apiFetch("/api/engines")
         const data = await res.json()
         const missing = Object.values(data).some(engine => !engine.installed)
         if (missing) {
@@ -2437,7 +2437,7 @@ function App() {
   const openPicker = async (target) => {
     if (target.startsWith('lut') || target === 'standalone_lut') {
       try {
-        const res = await fetch("http://127.0.0.1:8000/api/settings/pick_lut_file", { method: 'POST' });
+        const res = await apiFetch("/api/settings/pick_lut_file", { method: 'POST' });
         const data = await res.json();
         if (data.path) {
           if (target === 'lut') setLutDir(data.path);
@@ -2479,7 +2479,7 @@ function App() {
         if (tauriResult) {
           data = tauriResult;
         } else {
-          const res = await fetch("http://127.0.0.1:8000/api/project/scan_root", {
+          const res = await apiFetch("/api/project/scan_root", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ target_dir: path })
           });
@@ -2536,7 +2536,7 @@ function App() {
       const targetDir = path;
       if (targetDir && targetDir !== destDir) {
         try {
-          const moveRes = await fetch("http://127.0.0.1:8000/api/clips/move", {
+          const moveRes = await apiFetch("/api/clips/move", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ source_dir: destDir, target_dir: targetDir, clip_ids: selectedClips })
           });
@@ -2566,7 +2566,7 @@ function App() {
       if (reportType === 'html_daily' && dailyReportDate) {
         payload.report_date = dailyReportDate;
       }
-      const res = await fetch('http://127.0.0.1:8000/api/reports/open', {
+      const res = await apiFetch('/api/reports/open', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -2586,7 +2586,7 @@ function App() {
     setDailyReportLoading(true);
     try {
       const activeCoverStill = projectCoverMap[reportPreviewType] || selectedCoverStill || null;
-      const res = await fetch('http://127.0.0.1:8000/api/reports/generate_pdf', {
+      const res = await apiFetch('/api/reports/generate_pdf', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2616,7 +2616,7 @@ function App() {
     if (!destDir || !targetPath) return;
     await showAlert("Copying reports to " + targetPath + "...");
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/reports/copy', {
+      const res = await apiFetch('/api/reports/copy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ dest_dir: destDir, target_dir: targetPath })
@@ -2638,7 +2638,7 @@ function App() {
     if (!destDir || !targetPath) return;
     await showAlert("Exporting Premiere & FCPXML to selected folder...");
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/export_fcp', {
+      const res = await apiFetch('/api/export_fcp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ dest_dir: destDir, target_dir: targetPath })
@@ -2715,7 +2715,7 @@ function App() {
       }
       // Also load audio cards from ingested_audio subfolders
       try {
-        const audioRes = await fetch(`http://127.0.0.1:8000/api/fs/list?path=${encodeURIComponent(dir + '/ingested_audio')}`)
+        const audioRes = await apiFetch(`/api/fs/list?path=${encodeURIComponent(dir + '/ingested_audio')}`)
         if (audioRes.ok) {
           const fsData = await audioRes.json()
           const audioDirs = (fsData.items || []).filter(i => i.is_dir).map(i => i.name)
@@ -2767,7 +2767,7 @@ function App() {
       allDests.push(...validAdditionalDirs)
       allDests.push(...validCardDirs)
       
-      const res = await fetch('http://127.0.0.1:8000/api/ingest', {
+      const res = await apiFetch('/api/ingest', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
@@ -2807,7 +2807,7 @@ function App() {
         const pollKey = `ingest_${jobId}`;
         const pollStatus = async () => {
           try {
-            const statusRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`)
+            const statusRes = await apiFetch(`/api/status/${jobId}`)
             if (statusRes.ok) {
               const state = await statusRes.json()
               console.log('[POLL] state:', state.overall_status, '| projectDir:', projectDir)
@@ -2856,7 +2856,7 @@ function App() {
     const clipCard = typeof clip === 'object' ? clip.card : undefined;
     
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/clip/delete', {
+      const res = await apiFetch('/api/clip/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2929,7 +2929,7 @@ function App() {
     if (!projectRoot) return
     setScanningDb(true)
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/database/scan?project_root=${encodeURIComponent(projectRoot)}`)
+      const res = await apiFetch(`/api/database/scan?project_root=${encodeURIComponent(projectRoot)}`)
       if (res.ok) {
         const data = await res.json()
         setDbClips(data.clips || [])
@@ -2961,7 +2961,7 @@ function App() {
           return;
         }
         try {
-          const res = await fetch('http://127.0.0.1:8000/api/transcode_single', {
+          const res = await apiFetch('/api/transcode_single', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ 
@@ -2986,7 +2986,7 @@ function App() {
             const pollKey = `livegrade_${jobId}`;
             const pollStatus = async () => {
               try {
-                const statusRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`);
+                const statusRes = await apiFetch(`/api/status/${jobId}`);
                 if (statusRes.ok) {
                   const state = await statusRes.json();
                   setProgressState(state);
@@ -3035,7 +3035,7 @@ function App() {
   const handleCancelTranscode = async () => {
     if (!jobIdRef.current) return;
     try {
-      await fetch("http://127.0.0.1:8000/api/transcode/cancel", {
+      await apiFetch("/api/transcode/cancel", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ job_id: jobIdRef.current })
@@ -3057,7 +3057,7 @@ function App() {
     }
 
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/transcode_single', {
+      const res = await apiFetch('/api/transcode_single', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
@@ -3082,7 +3082,7 @@ function App() {
         const pollKey = `standalone_${jobId}`;
         const pollStatus = async () => {
           try {
-            const statusRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`)
+            const statusRes = await apiFetch(`/api/status/${jobId}`)
             if (statusRes.ok) {
               const state = await statusRes.json()
               setProgressState(state)
@@ -3119,7 +3119,7 @@ function App() {
       return;
     }
 
-    const res = await fetch('http://127.0.0.1:8000/api/transcode', {
+    const res = await apiFetch('/api/transcode', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ 
@@ -3165,7 +3165,7 @@ function App() {
       const pollKey = `transcode_${jobId}`;
       const pollStatus = async () => {
         try {
-          const statusRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`)
+          const statusRes = await apiFetch(`/api/status/${jobId}`)
           if (statusRes.ok) {
             const state = await statusRes.json()
             setProgressState(state)
@@ -3202,7 +3202,7 @@ function App() {
       return;
     }
 
-    const res = await fetch('http://127.0.0.1:8000/api/transcode/preview_stills', {
+    const res = await apiFetch('/api/transcode/preview_stills', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ 
@@ -3232,7 +3232,7 @@ function App() {
       const pollKey = `stills_${jobId}`;
       const pollStatus = async () => {
         try {
-          const statusRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`)
+          const statusRes = await apiFetch(`/api/status/${jobId}`)
           if (statusRes.ok) {
             const state = await statusRes.json()
             setProgressState(state)
@@ -3352,7 +3352,7 @@ function App() {
       const rightPath = rightKey === 'lut1' ? lut1Src : (rightKey === 'lut2' ? lut2Src : logSrc);
 
       if (leftPath && rightPath) {
-        fetch('http://127.0.0.1:8000/api/decklink/start', {
+        apiFetch('/api/decklink/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3385,7 +3385,7 @@ function App() {
 
     if (!activeStill) return;
 
-    fetch('http://127.0.0.1:8000/api/decklink/start', {
+    apiFetch('/api/decklink/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -3403,7 +3403,7 @@ function App() {
   useEffect(() => {
     if (!previewStillModalClip && deckLinkModalActive) {
       setDeckLinkModalActive(false);
-      fetch('http://127.0.0.1:8000/api/decklink/stop', { method: 'POST' }).catch(() => {});
+      apiFetch('/api/decklink/stop', { method: 'POST' }).catch(() => {});
     }
   }, [previewStillModalClip, deckLinkModalActive]);
 
@@ -3411,7 +3411,7 @@ function App() {
     if (deckLinkModalActive) {
       setDeckLinkModalActive(false);
       try {
-        await fetch('http://127.0.0.1:8000/api/decklink/stop', { method: 'POST' });
+        await apiFetch('/api/decklink/stop', { method: 'POST' });
       } catch (e) {}
     } else {
       setDeckLinkModalLoading(true);
@@ -3468,7 +3468,7 @@ function App() {
           const rightPath = rightKey === 'lut1' ? lut1Src : (rightKey === 'lut2' ? lut2Src : logSrc);
 
           if (leftPath && rightPath) {
-            await fetch('http://127.0.0.1:8000/api/decklink/start', {
+            await apiFetch('/api/decklink/start', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -3500,7 +3500,7 @@ function App() {
         }
 
         if (activeStill) {
-          await fetch('http://127.0.0.1:8000/api/decklink/start', {
+          await apiFetch('/api/decklink/start', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -3525,7 +3525,7 @@ function App() {
 
   const handleMetadataUpdate = async () => {
     if (!destDir) return
-    const res = await fetch('http://127.0.0.1:8000/api/export_organized', {
+    const res = await apiFetch('/api/export_organized', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ 
@@ -3550,7 +3550,7 @@ function App() {
       
       const pollProgress = async () => {
         try {
-          const pRes = await fetch(`http://127.0.0.1:8000/api/status/${jobId}`)
+          const pRes = await apiFetch(`/api/status/${jobId}`)
           const pState = await pRes.json()
           setProgressState(pState)
           if (pState.status === 'completed' || pState.overall_status === 'completed') {
@@ -3562,7 +3562,7 @@ function App() {
             setReportsAvailable(true)
             // Regenerate Gallery Report to immediately reflect confirmed metadata & moved stills
             try {
-              await fetch('http://127.0.0.1:8000/api/reports/generate_html', {
+              await apiFetch('/api/reports/generate_html', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -3597,7 +3597,7 @@ function App() {
 
   const handleExport = async () => {
     if (!destDir) return
-    const res = await fetch('http://127.0.0.1:8000/api/export_organized', {
+    const res = await apiFetch('/api/export_organized', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ 
@@ -3622,7 +3622,7 @@ function App() {
       const pollKey = `export_${data.job_id}`;
       const pollProgress = async () => {
         try {
-          const pRes = await fetch(`http://127.0.0.1:8000/api/status/${data.job_id}`)
+          const pRes = await apiFetch(`/api/status/${data.job_id}`)
           const pState = await pRes.json()
           if (pState.status === 'completed') {
             setJobId(null)
@@ -3655,7 +3655,7 @@ function App() {
       return
     }
     setShowDeliveryModal(false)
-    const res = await fetch('http://127.0.0.1:8000/api/export_delivery', {
+    const res = await apiFetch('/api/export_delivery', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ 
@@ -3680,7 +3680,7 @@ function App() {
       const pollKey = `delivery_${data.job_id}`;
       const pollProgress = async () => {
         try {
-          const pRes = await fetch(`http://127.0.0.1:8000/api/status/${data.job_id}`)
+          const pRes = await apiFetch(`/api/status/${data.job_id}`)
           const pState = await pRes.json()
           if (pState.status === 'completed') {
             setJobId(null)
@@ -3711,7 +3711,7 @@ function App() {
     setSyncReport(null);
     try {
       const validPairs = syncPairs.filter(p => p.videoCard && p.audioCard)
-      const res = await fetch('http://127.0.0.1:8000/api/sync/auto', {
+      const res = await apiFetch('/api/sync/auto', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -3735,7 +3735,7 @@ function App() {
   const handleSendToFcp = async () => {
     if (!destDir) return;
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/fcp/send', {
+      const res = await apiFetch('/api/fcp/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ dest_dir: destDir, ok_only: true })
@@ -3757,7 +3757,7 @@ function App() {
     
     // Pre-flight check
     try {
-      const statusRes = await fetch('http://127.0.0.1:8000/api/resolve/status')
+      const statusRes = await apiFetch('/api/resolve/status')
       const statusData = await statusRes.json()
       if (!statusData.is_running) {
         await showAlert("⚠️ DaVinci Resolve is NOT running!\n\nPlease open DaVinci Resolve first, create or open a project, then try sending again.")
@@ -3768,7 +3768,7 @@ function App() {
     }
     
     await showAlert("Sending to DaVinci Resolve...")
-    const res = await fetch('http://127.0.0.1:8000/api/resolve', {
+    const res = await apiFetch('/api/resolve', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ dest_dir: destDir, clips: clips })
@@ -3796,7 +3796,7 @@ function App() {
     }
 
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/preview', {
+      const res = await apiFetch('/api/preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ clip_path: clipPath, mode: 'fullscreen' })
@@ -3829,7 +3829,7 @@ function App() {
 
     // Plain-browser fallback (vite dev without the Tauri shell).
     try {
-      await fetch('http://127.0.0.1:8000/api/exit', { method: 'POST' });
+      await apiFetch('/api/exit', { method: 'POST' });
     } catch (e) {
       console.error("Exit failed:", e);
     }
@@ -4973,7 +4973,7 @@ function App() {
                           try {
                             const jId = progressState.job_id || jobId;
                             if (jId) {
-                              await fetch(`http://127.0.0.1:8000/api/ingest/cancel/${jId}`, { method: 'POST' });
+                              await apiFetch(`/api/ingest/cancel/${jId}`, { method: 'POST' });
                             }
                           } catch (err) {
                             console.error("Cancel error:", err);
@@ -6736,7 +6736,7 @@ function App() {
                         const val = e.target.checked;
                         setIncludeCoverPdf(val);
                         if (destDir) {
-                          fetch('http://127.0.0.1:8000/api/reports/set_cover', {
+                          apiFetch('/api/reports/set_cover', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
@@ -7198,7 +7198,7 @@ function App() {
                             className="btn btn-secondary"
                             style={{ padding: '0.15rem 0.4rem', fontSize: '0.65rem', display: 'flex', alignItems: 'center', gap: '0.2rem' }}
                             onClick={() => {
-                              fetch("http://127.0.0.1:8000/api/system/open_in_finder", {
+                              apiFetch("/api/system/open_in_finder", {
                                 method: "POST",
                                 headers: { "Content-Type": "application/json" },
                                 body: JSON.stringify({ path: clip.ingested_path || clip.folder_location })
@@ -7939,7 +7939,7 @@ function App() {
                     director: '', dop: '', ph_studio: '', editor: '', loader: '', location: '', shoot_date: ''
                   };
                   
-                  const initRes = await fetch("http://127.0.0.1:8000/api/project/init", {
+                  const initRes = await apiFetch("/api/project/init", {
                     method: "POST", headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ target_dir: targetDir, project_metadata: newMeta })
                   });
@@ -7950,7 +7950,7 @@ function App() {
                   }
                   
                   if (isMovingClips) {
-                    const moveRes = await fetch("http://127.0.0.1:8000/api/clips/move", {
+                    const moveRes = await apiFetch("/api/clips/move", {
                       method: "POST", headers: { "Content-Type": "application/json" },
                       body: JSON.stringify({ source_dir: destDir, target_dir: targetDir, clip_ids: selectedClips })
                     });
@@ -7994,7 +7994,7 @@ function App() {
             onLookSaved={(clipId, updatedLooks) => {
               if (updatedLooks) setSessionLooks(updatedLooks);
               // Reload session looks so badge updates immediately
-              fetch(`http://127.0.0.1:8000/api/color/looks?dest_dir=${encodeURIComponent(destDir)}`)
+              apiFetch(`/api/color/looks?dest_dir=${encodeURIComponent(destDir)}`)
                 .then(r => r.json())
                 .then(d => { if (d.looks) setSessionLooks(d.looks); })
                 .catch(() => {});
