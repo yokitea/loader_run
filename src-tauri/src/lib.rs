@@ -45,12 +45,350 @@ fn get_active_telemetry_frame_command(width: Option<i32>, height: Option<i32>) -
     Err("No active native hardware frame available".to_string())
 }
 
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Loopback endpoint of the FastAPI sidecar. Must stay in sync with the
+/// frontend (`http://127.0.0.1:8000/...` in App.jsx / tauriBridge.js).
+const BACKEND_PORT: u16 = 8000;
+/// Handshake route: only a real LoaderFlow backend answers this one.
+const BACKEND_HANDSHAKE_PATH: &str = "/api/system/edition";
+/// How long startup is allowed to wait for the sidecar handshake.
+const BACKEND_READY_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// Observable sidecar state, surfaced to the frontend through `get_backend_status`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BackendStatus {
+    /// The handshake succeeded, so the API is answering.
+    pub running: bool,
+    /// True when this process spawned the backend (and therefore owns its lifecycle).
+    pub managed: bool,
+    pub pid: Option<u32>,
+    pub python: Option<String>,
+    pub root: Option<String>,
+    /// Set when the backend could not be started, so the UI can surface it instead
+    /// of silently losing every HTTP-backed feature.
+    pub last_error: Option<String>,
+}
+
+impl Default for BackendStatus {
+    fn default() -> Self {
+        Self { running: false, managed: false, pid: None, python: None, root: None, last_error: None }
+    }
+}
+
+static PYTHON_CHILD: OnceLock<Arc<Mutex<Option<Child>>>> = OnceLock::new();
+static BACKEND_STATUS: OnceLock<Arc<Mutex<BackendStatus>>> = OnceLock::new();
+
+fn backend_child_holder() -> &'static Arc<Mutex<Option<Child>>> {
+    PYTHON_CHILD.get_or_init(|| Arc::new(Mutex::new(None)))
+}
+
+fn backend_status_holder() -> &'static Arc<Mutex<BackendStatus>> {
+    BACKEND_STATUS.get_or_init(|| Arc::new(Mutex::new(BackendStatus::default())))
+}
+
+fn set_backend_status(mutate: impl FnOnce(&mut BackendStatus)) {
+    if let Ok(mut status) = backend_status_holder().lock() {
+        mutate(&mut status);
+    }
+}
+
+fn backend_addr() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], BACKEND_PORT))
+}
+
+/// Minimal HTTP/1.0 GET probe. Deliberately dependency-free: pulling in an HTTP
+/// client crate just to verify the local sidecar is not worth the build cost.
+fn http_probe(addr: SocketAddr, path: &str, timeout: Duration) -> Option<String> {
+    let mut stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let request = format!(
+        "GET {} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        path, addr
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut buf = [0u8; 160];
+    let read = stream.read(&mut buf).ok()?;
+    if read == 0 {
+        return None;
+    }
+    let status_line = String::from_utf8_lossy(&buf[..read])
+        .lines()
+        .next()?
+        .trim()
+        .to_string();
+    if status_line.starts_with("HTTP/") { Some(status_line) } else { None }
+}
+
+/// True only when *our* backend answers the handshake on the port.
+fn backend_is_ours() -> bool {
+    matches!(
+        http_probe(backend_addr(), BACKEND_HANDSHAKE_PATH, Duration::from_millis(500)),
+        Some(line) if line.contains(" 200")
+    )
+}
+
+fn port_is_taken() -> bool {
+    TcpStream::connect_timeout(&backend_addr(), Duration::from_millis(300)).is_ok()
+}
+
+/// Locate the project root (the directory holding `api/main.py`).
+/// Order: LOADERFLOW_ROOT env -> executable dir (bundled app, incl. macOS Resources)
+/// -> current dir -> parent. Never falls back to a hardcoded developer path.
+fn resolve_project_root() -> PathBuf {
+    if let Ok(explicit) = std::env::var("LOADERFLOW_ROOT") {
+        let candidate = PathBuf::from(explicit);
+        if candidate.join("api").join("main.py").is_file() {
+            return candidate;
+        }
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.to_path_buf());
+            // macOS bundle: <App>.app/Contents/MacOS/<bin> -> Contents/Resources
+            if let Some(contents) = dir.parent() {
+                candidates.push(contents.join("Resources"));
+                candidates.push(contents.join("Resources").join("app"));
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.clone());
+        if let Some(parent) = cwd.parent() {
+            candidates.push(parent.to_path_buf());
+        }
+    }
+
+    for candidate in &candidates {
+        if candidate.join("api").join("main.py").is_file() {
+            return candidate.clone();
+        }
+    }
+
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+/// Resolve the interpreter running the FastAPI sidecar.
+/// Order: LOADERFLOW_PYTHON env -> bundled sidecar runtime -> workspace venv -> PATH.
+fn resolve_python(root_dir: &Path) -> String {
+    if let Ok(explicit) = std::env::var("LOADERFLOW_PYTHON") {
+        if !explicit.is_empty() {
+            return explicit;
+        }
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let bundled: Vec<PathBuf> = if cfg!(target_os = "windows") {
+                vec![dir.join("python-runtime").join("python.exe")]
+            } else {
+                vec![
+                    dir.join("python-runtime").join("bin").join("python3"),
+                    dir.join("python3-runtime"),
+                    dir.join("..").join("Resources").join("python-runtime").join("bin").join("python3"),
+                ]
+            };
+            for candidate in bundled {
+                if candidate.is_file() {
+                    return candidate.to_string_lossy().to_string();
+                }
+            }
+        }
+    }
+
+    let venvs = [
+        ".venv/bin/python3",
+        ".venv_mac/bin/python3",
+        ".venv_linux/bin/python3",
+    ];
+    for venv in venvs {
+        let candidate = root_dir.join(venv);
+        if candidate.is_file() {
+            return candidate.to_string_lossy().to_string();
+        }
+    }
+
+    if cfg!(target_os = "windows") { "python".to_string() } else { "python3".to_string() }
+}
+
+fn ensure_python_backend() {
+    let child_holder = backend_child_holder();
+
+    // 1. Someone already answers our handshake -> reuse it, never spawn a second copy.
+    if backend_is_ours() {
+        println!("[LoaderFlow Backend] Existing LoaderFlow backend detected on 127.0.0.1:{}.", BACKEND_PORT);
+        set_backend_status(|s| { s.running = true; s.managed = false; s.last_error = None; });
+        return;
+    }
+
+    // 2. Port occupied by something that is NOT our backend: refuse loudly instead
+    //    of silently talking to a foreign process or spawning a duplicate.
+    if port_is_taken() {
+        let message = format!(
+            "Port {} is already in use by another process; the LoaderFlow backend was not started.",
+            BACKEND_PORT
+        );
+        eprintln!("[LoaderFlow Backend] {}", message);
+        set_backend_status(|s| { s.running = false; s.managed = false; s.last_error = Some(message); });
+        return;
+    }
+
+    let root_dir = resolve_project_root();
+    let python = resolve_python(&root_dir);
+    let edition = std::env::var("LOADERFLOW_EDITION").unwrap_or_else(|_| "STUDIO".to_string());
+
+    if !root_dir.join("api").join("main.py").is_file() {
+        let message = format!(
+            "Cannot locate api/main.py from {:?}. Set LOADERFLOW_ROOT to the install directory.",
+            root_dir
+        );
+        eprintln!("[LoaderFlow Backend] {}", message);
+        set_backend_status(|s| {
+            s.running = false;
+            s.last_error = Some(message);
+            s.root = Some(root_dir.to_string_lossy().to_string());
+            s.python = Some(python.clone());
+        });
+        return;
+    }
+
+    println!(
+        "[LoaderFlow Backend] Launching FastAPI sidecar: {} -m uvicorn (Edition: {}, root: {:?})",
+        python, edition, root_dir
+    );
+
+    let mut command = Command::new(&python);
+    command
+        .args([
+            "-m", "uvicorn", "api.main:app",
+            "--host", "127.0.0.1",
+            "--port", &BACKEND_PORT.to_string(),
+            "--no-access-log",
+        ])
+        .current_dir(&root_dir)
+        .env("PYTHONUNBUFFERED", "1")
+        .env("LOADERFLOW_EDITION", &edition)
+        .stdin(Stdio::null());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Own process group: lets stop_python_backend() signal uvicorn AND the
+        // ffmpeg/transcode children it spawns instead of orphaning them.
+        command.process_group(0);
+    }
+
+    match command.spawn() {
+        Ok(child) => {
+            let pid = child.id();
+            println!("[LoaderFlow Backend] FastAPI sidecar spawned (PID: {})", pid);
+            if let Ok(mut lock) = child_holder.lock() {
+                *lock = Some(child);
+            }
+            set_backend_status(|s| {
+                s.pid = Some(pid);
+                s.managed = true;
+                s.python = Some(python.clone());
+                s.root = Some(root_dir.to_string_lossy().to_string());
+                s.last_error = None;
+            });
+
+                        // 3. Handshake on a background thread so the window never blocks on a
+            //    25 s backend startup / timeout. The UI polls get_backend_status()
+            //    instead of racing an unready sidecar.
+            std::thread::spawn(move || {
+                let deadline = Instant::now() + BACKEND_READY_TIMEOUT;
+                while Instant::now() < deadline {
+                    if backend_is_ours() {
+                        println!("[LoaderFlow Backend] Handshake OK - FastAPI sidecar is ready.");
+                        set_backend_status(|s| { s.running = true; s.last_error = None; });
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                let message = format!(
+                    "LoaderFlow backend did not answer {} within {:?}.",
+                    BACKEND_HANDSHAKE_PATH, BACKEND_READY_TIMEOUT
+                );
+                eprintln!("[LoaderFlow Backend] {}", message);
+                set_backend_status(|s| { s.running = false; s.last_error = Some(message); });
+            });
+        }
+        Err(e) => {
+            let message = format!("Failed to spawn '{}': {}", python, e);
+            eprintln!("[LoaderFlow Backend] {}", message);
+            set_backend_status(|s| {
+                s.running = false;
+                s.last_error = Some(message);
+                s.python = Some(python.clone());
+                s.root = Some(root_dir.to_string_lossy().to_string());
+            });
+        }
+    }
+}
+
+/// Terminate the whole sidecar process tree (uvicorn + the ffmpeg/transcode
+/// children it spawned), not just the direct child.
+fn stop_python_backend() {
+    if let Some(child_holder) = PYTHON_CHILD.get() {
+        if let Ok(mut lock) = child_holder.lock() {
+            if let Some(mut child) = lock.take() {
+                let pid = child.id();
+                println!("[LoaderFlow Backend] Terminating backend process group (PID: {})...", pid);
+
+                #[cfg(unix)]
+                {
+                    // Negative PID targets the process group created by process_group(0).
+                    let _ = Command::new("kill").arg("-TERM").arg(format!("-{}", pid)).status();
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = child.kill();
+                }
+
+                // Give uvicorn a moment to exit cleanly, then make sure it is gone.
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    match child.try_wait() {
+                        Ok(Some(_)) => break,
+                        Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                        Err(_) => break,
+                    }
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+    set_backend_status(|s| { s.running = false; s.managed = false; s.pid = None; });
+}
+
+/// Sidecar diagnostics for the frontend, so a failed backend is reported in the UI
+/// instead of silently breaking every HTTP-backed feature.
+#[tauri::command]
+fn get_backend_status() -> BackendStatus {
+    backend_status_holder()
+        .lock()
+        .map(|status| status.clone())
+        .unwrap_or_default()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
+            ensure_python_backend();
+
             #[cfg(target_os = "macos")]
             {
                 use tauri::Manager;
@@ -90,14 +428,23 @@ pub fn run() {
             // vf-io fast hashing & MHL commands
             commands::io::hash_file_checksum,
             commands::io::generate_mhl,
-            // Native Metal Viewport commands
+                        // Native Metal Viewport commands
             update_viewport_rect_command,
             get_active_telemetry_frame_command,
+            // Backend lifecycle diagnostics
+            get_backend_status,
         ])
-        .on_window_event(|_window, event| {
+        .on_window_event(|window, event| {
+            // Only the MAIN window may tear the app down. Closing the scopes /
+            // gallery / external-monitor webviews must NOT kill the DeckLink
+            // engine or the FastAPI sidecar (K1 fix).
+            if window.label() != "main" {
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed = event {
                 // Ensure DeckLink SDI hardware blanks out on window close
                 let _ = vf_decklink::stop_playout();
+                stop_python_backend();
             }
         })
         .build(tauri::generate_context!())
@@ -106,6 +453,7 @@ pub fn run() {
     app.run(|_app_handle, event| {
         if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
             let _ = vf_decklink::stop_playout();
+            stop_python_backend();
         }
     });
 }

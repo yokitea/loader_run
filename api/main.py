@@ -4628,9 +4628,10 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
             lut_to_use = lut if lut else card_lut
             clean_lut1 = clean_ffmpeg_lut(lut_to_use, dest_dir) if lut_to_use else None
             if clean_lut1:
-                # Apply artistic LUT on top of clean Rec709 baseline (braw_baseline_src / r3d_baseline_src)
-                lut1_source = r3d_baseline_src if r3d_baseline_src else (braw_baseline_src if braw_baseline_src else (arri_log_src if arri_log_src else (existing_proxy or input_path)))
-                lut1_is_img = True if (r3d_baseline_src or braw_baseline_src or arri_log_src) else is_image
+                # Apply 3D LUT on pure camera Log signal (r3d_log_src / braw_log_src / arri_log_src)
+                # to prevent double IDT/CST gamma distortion (matches cli/transcoder.py line 200/262)
+                lut1_source = r3d_log_src if r3d_log_src else (braw_log_src if braw_log_src else (arri_log_src if arri_log_src else (existing_proxy or input_path)))
+                lut1_is_img = True if (r3d_log_src or braw_log_src or arri_log_src) else is_image
                 res_lut1 = grab_still_from_proxy(
                     proxy_path=lut1_source, still_path=log_path, duration_seconds=c_dur,
                     start_tc=c_tc, fps=c_fps, clip_name=c_name,
@@ -4655,8 +4656,9 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
                 
             clean_lut2 = clean_ffmpeg_lut(lut2, dest_dir) if lut2 else None
             if clean_lut2:
-                lut2_source = r3d_baseline_src if r3d_baseline_src else (braw_baseline_src if braw_baseline_src else (arri_log_src if arri_log_src else (existing_proxy or input_path)))
-                lut2_is_img = True if (r3d_baseline_src or braw_baseline_src or arri_log_src) else is_image
+                # Apply 3D LUT2 on pure camera Log signal without double CST
+                lut2_source = r3d_log_src if r3d_log_src else (braw_log_src if braw_log_src else (arri_log_src if arri_log_src else (existing_proxy or input_path)))
+                lut2_is_img = True if (r3d_log_src or braw_log_src or arri_log_src) else is_image
                 res_lut2 = grab_still_from_proxy(
                     proxy_path=lut2_source, still_path=log_path, duration_seconds=c_dur,
                     start_tc=c_tc, fps=c_fps, clip_name=c_name,

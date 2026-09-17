@@ -29,170 +29,188 @@ export async function tauriInvoke(cmd, args) {
 }
 
 /**
- * pywebview adapter — drop-in replacement for window.pywebview.api.*
- * In Tauri mode: calls native Tauri APIs.
- * In Electron / Python Webview / Browser mode: delegates to window.pywebview.api or falls back cleanly.
+ * Pure Tauri Native Desktop Windowing & System Controller.
+ * Replaces all legacy pywebview and Electron window controls.
+ *
+ * Tauri migration note: this controller used to be exported as `pywebview`.
+ * Every call-site now imports `appShell`. Do NOT reintroduce the legacy alias -
+ * the pywebview and Electron runtimes no longer exist in this build.
  */
-export const pywebview = {
-  set_title: async (title) => {
-    if (isTauri()) {
-      try {
-        const { getCurrentWindow } = await import('@tauri-apps/api/window');
-        await getCurrentWindow().setTitle(title);
-      } catch (e) {
-        console.warn('[Tauri] setTitle failed:', e);
-      }
-    } else if (window.pywebview?.api?.set_title) {
-      window.pywebview.api.set_title(title);
-    }
-  },
 
-  confirm_dialog: async (title, message) => {
-    if (isTauri()) {
-      return window.confirm(`${title}\n\n${message}`);
-    } else if (window.pywebview?.api?.confirm_dialog) {
-      return await window.pywebview.api.confirm_dialog(title, message);
+/** Window label of the external / live broadcast monitor webview. */
+export const LIVE_MONITOR_LABEL = 'live-monitor';
+
+/** Same-origin control channel shared by every LoaderFlow webview. */
+export const LIVE_CONTROL_CHANNEL = 'loaderflow_live_control';
+
+/**
+ * Fan a control action out to every LoaderFlow webview.
+ * - BroadcastChannel reaches all same-origin webviews (every Tauri window shares one origin).
+ * - The DOM event keeps the contract observable for tests / non-Tauri hosts.
+ * The Tauri event bus is emitted by broadcastLiveControl() below.
+ */
+function broadcastControl(action) {
+  try {
+    const bc = new BroadcastChannel(LIVE_CONTROL_CHANNEL);
+    bc.postMessage({ type: action });
+    bc.close();
+  } catch (_) { /* BroadcastChannel unavailable - the DOM event below still fires */ }
+  try {
+    window.dispatchEvent(new CustomEvent(`loaderflow:${action}`));
+  } catch (_) { /* non-DOM host */ }
+}
+
+async function broadcastLiveControl(action) {
+  broadcastControl(action);
+  try {
+    const { emit } = await import('@tauri-apps/api/event');
+    await emit('loaderflow://live-control', { action });
+  } catch (_) { /* not running inside Tauri - BroadcastChannel already notified the peers */ }
+}
+
+export const appShell = {
+  set_title: async (title) => {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().setTitle(title);
+    } catch (e) {
+      if (typeof document !== 'undefined') document.title = title;
     }
-    return window.confirm(`${title}\n\n${message}`);
   },
 
   quit_app: async () => {
-    if (isTauri()) {
-      try {
-        const { exit } = await import('@tauri-apps/plugin-process');
-        await exit(0);
-        return;
-      } catch {
-        // Fallback to window close
-      }
+    try {
+      const { exit } = await import('@tauri-apps/plugin-process');
+      await exit(0);
+      return;
+    } catch (_) {
       try {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
         await getCurrentWindow().close();
       } catch (e) {
-        console.warn('[Tauri] quit_app failed:', e);
+        window.close();
       }
-    } else if (window.pywebview?.api?.quit_app) {
-      window.pywebview.api.quit_app();
     }
   },
 
   open_external_monitor: async (clipPath) => {
-    if (isTauri()) {
-      try {
-        const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-        const label = 'external-monitor-' + Date.now();
-        new WebviewWindow(label, {
-          url: clipPath,
-          title: 'External Monitor',
-          width: 1920,
-          height: 1080,
-        });
-      } catch (e) {
-        console.error('[Tauri] open_external_monitor failed:', e);
-      }
-    } else if (window.pywebview?.api?.open_external_monitor) {
-      window.pywebview.api.open_external_monitor(clipPath);
+    try {
+      const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+      // The media URL (asset:// URL in Tauri, HTTP fallback in a browser) can
+      // never be used as a window URL directly, so the external monitor webview
+      // boots the player route of the app bundle instead.
+      const mediaUrl = videoFileUrl(clipPath);
+      const label = 'external-monitor-' + Date.now();
+      new WebviewWindow(label, {
+        url: `index.html?player=true&videoUrl=${encodeURIComponent(mediaUrl)}`,
+        title: 'External Monitor',
+        width: 1920,
+        height: 1080,
+        center: true,
+      });
+    } catch (e) {
+      console.error('[Tauri] open_external_monitor failed:', e);
     }
   },
 
   open_gallery_external: async (url) => {
-    if (isTauri()) {
-      try {
-        const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-        new WebviewWindow('gallery', {
-          url,
-          title: 'Gallery',
-          width: 1200,
-          height: 800,
-        });
-      } catch (e) {
-        console.error('[Tauri] open_gallery_external failed:', e);
-      }
-    } else if (window.pywebview?.api?.open_gallery_external) {
-      window.pywebview.api.open_gallery_external(url);
+    try {
+      const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+      new WebviewWindow('gallery', {
+        url,
+        title: 'Gallery',
+        width: 1200,
+        height: 800,
+      });
+    } catch (e) {
+      console.error('[Tauri] open_gallery_external failed:', e);
     }
   },
 
   close_gallery_external: async () => {
-    if (isTauri()) {
-      try {
-        const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-        const wins = await WebviewWindow.getByLabel('gallery');
-        if (wins) await wins.close();
-      } catch (e) {
-        console.error('[Tauri] close_gallery_external failed:', e);
-      }
-    } else if (window.pywebview?.api?.close_gallery_external) {
-      window.pywebview.api.close_gallery_external();
+    try {
+      const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+      const wins = await WebviewWindow.getByLabel('gallery');
+      if (wins) await wins.close();
+    } catch (e) {
+      console.error('[Tauri] close_gallery_external failed:', e);
     }
   },
 
   open_scopes_external: async (url) => {
-    if (isTauri()) {
-      try {
-        const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-        new WebviewWindow('scopes', {
-          url: url || 'http://localhost:8000/scopes.html',
-          title: 'Scopes',
-          width: 1280,
-          height: 720,
-        });
-      } catch (e) {
-        console.error('[Tauri] open_scopes_external failed:', e);
-      }
-    } else if (window.pywebview?.api?.open_scopes_external) {
-      window.pywebview.api.open_scopes_external();
-    } else {
-      window.open(url || 'http://localhost:8000/scopes.html', 'LoaderFlowScopes', 'width=1100,height=750,left=1920,top=0');
+    try {
+      const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+      new WebviewWindow('scopes', {
+        // App-relative: shipped in frontend/public, so it is served from the
+        // bundled dist instead of relying on the Python static mount.
+        url: url || 'scopes.html',
+        title: 'Scopes',
+        width: 1280,
+        height: 720,
+      });
+    } catch (e) {
+      console.error('[Tauri] open_scopes_external failed:', e);
     }
   },
 
   close_scopes_external: async () => {
-    if (isTauri()) {
-      try {
-        const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-        const wins = await WebviewWindow.getByLabel('scopes');
-        if (wins) await wins.close();
-      } catch (e) {
-        console.error('[Tauri] close_scopes_external failed:', e);
+    try {
+      const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+      const wins = await WebviewWindow.getByLabel('scopes');
+      if (wins) await wins.close();
+    } catch (e) {
+      console.error('[Tauri] close_scopes_external failed:', e);
+    }
+  },
+
+  /**
+   * Open (or re-focus) the external broadcast monitor webview.
+   * Restores the pywebview-era `open_live_broadcast_monitor` contract that had
+   * no Tauri equivalent yet.
+   */
+  open_live_broadcast_monitor: async () => {
+    try {
+      const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+      const existing = await WebviewWindow.getByLabel(LIVE_MONITOR_LABEL);
+      if (existing) {
+        await existing.show();
+        await existing.setFocus();
+        return existing;
       }
-    } else if (window.pywebview?.api?.close_scopes_external) {
-      window.pywebview.api.close_scopes_external();
+      // `index.html` is resolved by Tauri against the webview origin, so the same
+      // call works on the Vite dev server and on the bundled dist.
+      return new WebviewWindow(LIVE_MONITOR_LABEL, {
+        url: `index.html?live_monitor=true&v=${Date.now()}`,
+        title: 'LoaderFlow Studio — External Monitor',
+        width: 1280,
+        height: 720,
+        minWidth: 640,
+        minHeight: 360,
+        backgroundColor: '#000000',
+      });
+    } catch (e) {
+      console.error('[Tauri] open_live_broadcast_monitor failed:', e);
+      return null;
     }
   },
 
   close_live_broadcast_monitor: async () => {
-    if (isTauri()) {
-      try {
-        const { emit } = await import('@tauri-apps/api/event');
-        await emit('close-live-broadcast');
-      } catch (e) {
-        console.error('[Tauri] close_live_broadcast_monitor failed:', e);
-      }
-    } else if (window.pywebview?.api?.close_live_broadcast_monitor) {
-      window.pywebview.api.close_live_broadcast_monitor();
-    } else {
-      window.close();
+    // 1. Ask the monitor webview to shut itself down cleanly (stops the live feed).
+    await broadcastLiveControl('close-live-broadcast');
+    // 2. Fallback: close the dedicated webview even if it missed the control message.
+    try {
+      const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+      const win = await WebviewWindow.getByLabel(LIVE_MONITOR_LABEL);
+      if (win) await win.close();
+    } catch (e) {
+      console.error('[Tauri] close_live_broadcast_monitor failed:', e);
     }
   },
 
   toggle_live_broadcast_fullscreen: async () => {
-    if (isTauri()) {
-      try {
-        const { emit } = await import('@tauri-apps/api/event');
-        await emit('toggle-live-broadcast-fullscreen');
-      } catch (e) {
-        console.error('[Tauri] toggle_live_broadcast_fullscreen failed:', e);
-      }
-    } else if (window.pywebview?.api?.toggle_live_broadcast_fullscreen) {
-      window.pywebview.api.toggle_live_broadcast_fullscreen();
-    } else {
-      if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen().catch(() => {});
-      } else {
-        document.exitFullscreen().catch(() => {});
-      }
-    }
+    // Single owner: the monitor webview flips its own fullscreen state, so the
+    // flag can never be toggled twice from two different places.
+    await broadcastLiveControl('toggle-live-broadcast-fullscreen');
   },
 };
 
@@ -214,17 +232,6 @@ export function isVideoPath(filePath) {
  */
 export function videoFileUrl(filePath, extraParams) {
   if (!filePath) return '';
-  const params = extraParams ? `&${extraParams}` : '';
-  return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(filePath)}${params}`;
-}
-
-/**
- * Convert a local file path to a URL that the webview can load.
- * - In Tauri: uses convertFileSrc() for native zero-copy disk access.
- * - In Electron / Browser: routes via HTTP /api/file.
- */
-export function fileUrl(filePath, extraParams) {
-  if (!filePath) return '';
 
   if (isTauri()) {
     const fn = _convertFileSrc || window.__TAURI_INTERNALS__?.convertFileSrc;
@@ -236,6 +243,42 @@ export function fileUrl(filePath, extraParams) {
 
   const params = extraParams ? `&${extraParams}` : '';
   return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(filePath)}${params}`;
+}
+
+/**
+ * Convert a local file path to a URL that the webview can load.
+ * - In Tauri: uses convertFileSrc() for native zero-copy disk access.
+ * - In Electron / Browser: routes via HTTP /api/file.
+ */
+export function fileUrl(filePath, extraParams, destDir) {
+  if (!filePath) return '';
+  let cleanPath = String(filePath).replace(/\\/g, '/');
+
+  // Try extracting dest_dir from extraParams if not explicitly passed
+  let effectiveDestDir = destDir;
+  if (!effectiveDestDir && extraParams && typeof extraParams === 'string' && extraParams.includes('dest_dir=')) {
+    try {
+      const match = extraParams.match(/dest_dir=([^&]+)/);
+      if (match) effectiveDestDir = decodeURIComponent(match[1]);
+    } catch (_) {}
+  }
+
+  // If path is relative, prepend effectiveDestDir to form absolute path
+  if (effectiveDestDir && !cleanPath.startsWith('http') && !cleanPath.startsWith('/') && !cleanPath.match(/^[a-zA-Z]:/)) {
+    const cleanDest = String(effectiveDestDir).replace(/\\/g, '/').replace(/\/$/, '');
+    cleanPath = `${cleanDest}/${cleanPath.replace(/^\//, '')}`;
+  }
+
+  if (isTauri()) {
+    const fn = _convertFileSrc || window.__TAURI_INTERNALS__?.convertFileSrc;
+    if (typeof fn === 'function') {
+      const base = fn(cleanPath);
+      return extraParams ? `${base}?${extraParams}` : base;
+    }
+  }
+
+  const params = extraParams ? `&${extraParams}` : '';
+  return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(cleanPath)}${params}`;
 }
 
 export async function loadMetadata(dir) {
@@ -461,7 +504,9 @@ export async function parseLutInfo(path) {
 export async function decklinkListDevices() {
   if (isTauri()) {
     try {
-      return await tauriInvoke('decklink_list_devices', {});
+      const res = await tauriInvoke('decklink_list_devices', {});
+      if (Array.isArray(res)) return res;
+      if (res && Array.isArray(res.devices)) return res.devices;
     } catch (e) {
       console.error('[Tauri] decklink_list_devices failed:', e);
     }
@@ -469,7 +514,11 @@ export async function decklinkListDevices() {
 
   try {
     const res = await fetch('http://127.0.0.1:8000/api/decklink/devices');
-    if (res.ok) return await res.json();
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data)) return data;
+      if (data && Array.isArray(data.devices)) return data.devices;
+    }
   } catch (e) {
     console.warn('[HTTP] decklinkListDevices failed:', e);
   }

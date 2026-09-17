@@ -5,7 +5,6 @@ uvicorn
 websockets
 python-multipart
 pydantic
-pywebview
 xxhash
 fpdf2
 pyaaf2

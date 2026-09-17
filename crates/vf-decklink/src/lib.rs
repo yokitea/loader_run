@@ -124,15 +124,24 @@ pub fn get_engine_candidates() -> Vec<PathBuf> {
         }
     }
 
-    // 2. Monorepo workspace and legacy paths
+    // 2. Workspace-relative locations. Resolved from CARGO_MANIFEST_DIR so the
+    //    engine is found whether the crate is built from the monorepo or linked
+    //    transitively by the Tauri sidecar — and contains NO developer-specific
+    //    absolute paths (K3 fix).
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workspace_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap_or(&manifest_dir)
+        .to_path_buf();
     candidates.extend([
-        PathBuf::from("/Volumes/krupuk/SpeedFlow/native_decklink/decklink_output_engine"),
-        PathBuf::from("native_decklink/decklink_output_engine"),
-        PathBuf::from("../../native_decklink/decklink_output_engine"),
-        PathBuf::from("/Volumes/krupuk/SpeedFlow/src-tauri/bin/decklink_output_engine"),
-        PathBuf::from("/run/media/bond/krupuk/SpeedFlow/src-tauri/bin/decklink_output_engine_linux"),
-        PathBuf::from("/Volumes/krupuk/loader_run/native/decklink/decklink_output_engine"),
-        PathBuf::from("bin/decklink_output_engine"),
+        // Shipped next to the app bundle
+        workspace_root.join("native").join("decklink").join("decklink_output_engine"),
+        workspace_root.join("src-tauri").join("bin").join("decklink_output_engine"),
+        workspace_root.join("src-tauri").join("bin").join("decklink_output_engine_mac"),
+        // Legacy dev-tree locations (relative only)
+        workspace_root.join("native_decklink").join("decklink_output_engine"),
+        PathBuf::from("native/decklink/decklink_output_engine"),
         PathBuf::from("src-tauri/bin/decklink_output_engine"),
     ]);
 

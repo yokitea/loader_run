@@ -3656,13 +3656,13 @@ def export_gallery_report(clips_data, output_path, project_metadata=None):
 
             // Allow closing via ESC or double click
             window.addEventListener('keydown', (e) => {
-                if (e.key === 'Escape' && window.pywebview && window.pywebview.api) {
-                    window.pywebview.api.close_gallery_external();
+                if (e.key === 'Escape' && window.appShell && window.appShell.close_gallery_external) {
+                    window.appShell.close_gallery_external();
                 }
             });
             document.body.addEventListener('dblclick', () => {
-                if (window.pywebview && window.pywebview.api) {
-                    window.pywebview.api.close_gallery_external();
+                if (window.appShell && window.appShell.close_gallery_external) {
+                    window.appShell.close_gallery_external();
                 }
             });
         }

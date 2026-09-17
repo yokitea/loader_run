@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import FilePicker from './FilePicker';
 import { useDeckLinkCanvasStream } from '../hooks/useDeckLinkCanvasStream';
-import { fileUrl, videoFileUrl, pywebview, isTauri, syncNativeViewportRect, hideNativeViewport } from '../services/tauriBridge';
+import { fileUrl, videoFileUrl, appShell, isTauri, syncNativeViewportRect, hideNativeViewport, decklinkListDevices } from '../services/tauriBridge';
 
-const API = 'http://localhost:8000';
+const API = 'http://127.0.0.1:8000';
 
 // ─── Supported log formats (fetched from /api/color/formats) ───
 const FALLBACK_FORMATS = [
@@ -624,7 +624,7 @@ const isValidScopeSource = (src) => {
 };
 
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade / Histogram) ───
-function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement, nativeCanvasRef, useNativeEngine, updateScopesRef, isScrubbingRef }) {
+function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement, useNativeEngine, updateScopesRef, isScrubbingRef }) {
   const [scopeMode, setScopeMode] = useState('waveform');
   const [scopeZoom, setScopeZoom] = useState(1); // 1 | 2 | 4 (for Vectorscope)
   const [isExpanded, setIsExpanded] = useState(false); // false (140px) | true (260px)
@@ -706,11 +706,11 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
 
   const toggleExternalMonitor = () => {
     if (isExtMonitorOpen) {
-      pywebview.close_scopes_external();
+      appShell.close_scopes_external();
       setIsExtMonitorOpen(false);
       isExtMonitorOpenRef.current = false;
     } else {
-      pywebview.open_scopes_external();
+      appShell.open_scopes_external();
       setIsExtMonitorOpen(true);
       isExtMonitorOpenRef.current = true;
       setTimeout(() => { if (drawRef.current) drawRef.current(); }, 50);
@@ -801,9 +801,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
 
     const draw = () => {
       let source = null;
-      if (useNativeEngine && nativeCanvasRef && nativeCanvasRef.current && isValidScopeSource(nativeCanvasRef.current)) {
-        source = nativeCanvasRef.current;
-      } else if (videoElement && isValidScopeSource(videoElement)) {
+      if (videoElement && isValidScopeSource(videoElement)) {
         source = videoElement;
       } else if (renderSource && isValidScopeSource(renderSource)) {
         source = renderSource;
@@ -1236,7 +1234,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       isDisposed = true;
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip, nativeCanvasRef, useNativeEngine, updateScopesRef]);
+  }, [renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip, useNativeEngine, updateScopesRef]);
 
   // ─── Canvas height: float uses floatSize, else compact/expanded ───
   const effectiveH = isFloating ? floatSize.h : (isExpanded ? 260 : 140);
@@ -2806,11 +2804,39 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const pboReadyRef = useRef(false);
   const gradeDebounceRef = useRef(null);
   const ipCamImgRef = useRef(null);
+  // Proxy transcode polling is owned by refs so it can be torn down on unmount.
+  const proxyPollIntervalRef = useRef(null);
+  const proxyToastTimeoutRef = useRef(null);
 
-  // ─── Automatic Native C++ Engine Canvas Stream Integration ───
+  const stopProxyPoll = () => {
+    if (proxyPollIntervalRef.current) {
+      clearInterval(proxyPollIntervalRef.current);
+      proxyPollIntervalRef.current = null;
+    }
+  };
+
+  // Never leave a transcode poll or a pending toast timer behind on unmount.
+  useEffect(() => {
+    return () => {
+      if (proxyPollIntervalRef.current) clearInterval(proxyPollIntervalRef.current);
+      if (proxyToastTimeoutRef.current) clearTimeout(proxyToastTimeoutRef.current);
+    };
+  }, []);
+
+  // ─── Multi-Cam Split Screen & Color Matcher ───
+  const [splitScreenMode, setSplitScreenMode] = useState(false);
+  const [refClip, setRefClip] = useState(null);
+  const [refStillUrl, setRefStillUrl] = useState(null);
+  const [matchLoading, setMatchLoading] = useState(false);
+  const [matchResult, setMatchResult] = useState(null);
+  const [allClips, setAllClips] = useState([]);
+  const [splitPickerOpen, setSplitPickerOpen] = useState(false);
+  const [loadedImageElement, setLoadedImageElement] = useState(null);
+  const isImageLoadedRef = useRef(false);
+
+  // ─── Automatic Native C++ Engine Hardware Integration (SpeedFlow CAMetalLayer) ───
   const isNativeActive = Boolean(deckLinkActive && deckLinkMode === 'ffmpeg_native');
-  const nativeCanvasRef = useRef(null);
-  const nativeStream = useDeckLinkCanvasStream(nativeCanvasRef, isNativeActive);
+  const nativeStream = useDeckLinkCanvasStream(null, isNativeActive);
   const nativeCurrentTimeRef = useRef(0);
   const isNativeActiveRef = useRef(isNativeActive);
   isNativeActiveRef.current = isNativeActive;
@@ -2831,11 +2857,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   useEffect(() => {
     if (!isTauri()) return;
 
-    const el = viewportContainerRef.current || canvasRef.current;
+    if (!isNativeActive) {
+      hideNativeViewport();
+      return;
+    }
+
+    const el = viewportContainerRef.current;
     if (!el) return;
 
     const updateRect = () => {
       if (!el) return;
+      if (!isNativeActiveRef.current) {
+        hideNativeViewport();
+        return;
+      }
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         syncNativeViewportRect(rect);
@@ -2861,7 +2896,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       window.removeEventListener('resize', updateRect);
       hideNativeViewport();
     };
-  }, []);
+  }, [isNativeActive, splitScreenMode]);
 
   // Direct 60fps DOM Sync for Native DeckLink Stream (Zero HTML Video Seek Thrashing)
   useEffect(() => {
@@ -2897,7 +2932,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
         const frameIndex = targetIn * (clipFps || 24);
         nativeStreamRef.current?.sendScrub(frameIndex, true);
-        nativeStreamRef.current?.sendPlay(true);
+        nativeStreamRef.current?.sendPlay(true, targetIn);
       }
     };
 
@@ -2967,7 +3002,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     // 2. Close external scope monitor window (2nd monitor)
     try {
-      pywebview.close_scopes_external();
+      appShell.close_scopes_external();
     } catch (e) { /* silent */ }
 
     // 3. Hide Native Metal Viewport
@@ -3004,10 +3039,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const connectDeckLinkWs = () => {
       if (isDisposed || !deckLinkActive) return;
       try {
-        const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const wsHost = window.location.hostname || 'localhost';
-        const wsPort = window.location.port ? `:${window.location.port}` : (window.location.protocol === 'http:' ? ':8000' : '');
-        ws = new WebSocket(`${wsProto}//${wsHost}${wsPort}/api/decklink/ws`);
+        const ws = new WebSocket('ws://127.0.0.1:8000/api/decklink/ws');
         ws.binaryType = 'arraybuffer';
         deckLinkWsRef.current = ws;
         ws.onopen = () => {
@@ -3057,6 +3089,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // Probe available DeckLink devices on modal mount
   const probeDeckLink = useCallback(async () => {
     try {
+      // 1. Query native Rust IPC for instant hardware listing
+      const nativeDevs = await decklinkListDevices();
+      if (Array.isArray(nativeDevs) && nativeDevs.length > 0) {
+        setDeckLinkDevices(nativeDevs);
+      }
+
+      // 2. Query FastAPI for active session telemetry
       const r = await fetch(`${API}/api/decklink/devices`);
       const d = await r.json();
       if (d.ok && Array.isArray(d.devices)) {
@@ -3079,17 +3118,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   useEffect(() => {
     probeDeckLink();
   }, [probeDeckLink]);
-
-  // ─── Multi-Cam Split Screen & Color Matcher ───
-  const [splitScreenMode, setSplitScreenMode] = useState(false);
-  const [refClip, setRefClip] = useState(null);
-  const [refStillUrl, setRefStillUrl] = useState(null);
-  const [matchLoading, setMatchLoading] = useState(false);
-  const [matchResult, setMatchResult] = useState(null);
-  const [allClips, setAllClips] = useState([]);
-  const [splitPickerOpen, setSplitPickerOpen] = useState(false);
-  const [loadedImageElement, setLoadedImageElement] = useState(null);
-  const isImageLoadedRef = useRef(false);
 
   // Load all clips list when split mode opens
   useEffect(() => {
@@ -3290,7 +3318,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (safeClip.proxy_path) return resolveAbsPath(safeClip.proxy_path);
     const master = safeClip.ingested_path || safeClip.path || '';
     const absMaster = resolveAbsPath(master);
-    if (absMaster && ['.mov', '.mp4', '.m4v'].some(e => absMaster.toLowerCase().endsWith(e))) {
+    if (absMaster && ['.mov', '.mp4', '.m4v', '.mxf', '.mkv', '.avi', '.ts', '.webm'].some(e => absMaster.toLowerCase().endsWith(e))) {
       return absMaster;
     }
     return null;
@@ -3345,47 +3373,102 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const enumerateInputs = async () => {
       let allInputs = [];
+
+      // 1. One-time AVFoundation device label unlock in WebKit
+      if (typeof navigator !== 'undefined' && navigator.mediaDevices) {
+        try {
+          const initialDevs = await navigator.mediaDevices.enumerateDevices();
+          const hasHiddenLabels = initialDevs.some(d => d.kind === 'videoinput' && !d.label);
+          if (hasHiddenLabels && navigator.mediaDevices.getUserMedia) {
+            try {
+              const probeStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+              probeStream.getTracks().forEach(t => t.stop());
+            } catch (err) {
+              console.warn('[LiveFeed] Initial camera permission unlock:', err);
+            }
+          }
+        } catch (e) {
+          console.warn('[LiveFeed] Device label unlock check:', e);
+        }
+      }
+
+      // 2. Discover AVFoundation video devices
+      let videoDevs = [];
       if (typeof navigator !== 'undefined' && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
         try {
           const devices = await navigator.mediaDevices.enumerateDevices();
-          const videoDevs = devices.filter(d => d.kind === 'videoinput');
-          videoDevs.forEach((d, idx) => {
-            const isDeckLinkDev = d.label && d.label.toLowerCase().includes('decklink');
-            allInputs.push({
-              deviceId: d.deviceId || `cam_${idx}`,
-              name: d.label
-                ? (isDeckLinkDev ? `🎬 ${d.label} (SDI In)` : `📷 ${d.label}`)
-                : `📷 Video Input ${idx + 1}`,
-              is_webcam: !isDeckLinkDev,
-              is_decklink: isDeckLinkDev
-            });
-          });
+          videoDevs = devices.filter(d => d.kind === 'videoinput');
         } catch (e) {
           console.error('[LiveFeed] enumerateDevices error', e);
         }
       }
 
-      // Add DeckLink devices from backend API if not already discovered via AVFoundation
+      // 3. Query native DeckLink hardware devices
+      let dlDevices = [];
       try {
-        const res = await fetch(`${API}/api/decklink/devices`);
-        const data = await res.json();
-        if (data.ok && Array.isArray(data.devices)) {
-          data.devices.filter(d => d.can_input).forEach(d => {
-            const alreadyPresent = allInputs.some(item =>
-              item.name.toLowerCase().includes(`(${d.index + 1})`) ||
-              item.name.toLowerCase().includes(d.name.toLowerCase())
-            );
-            if (!alreadyPresent) {
-              allInputs.push({
-                deviceId: `decklink_${d.index}`,
-                index: d.index,
-                name: `🎬 ${d.name} (SDI In)`,
-                is_decklink: true
-              });
-            }
-          });
-        }
+        const nativeDevs = await decklinkListDevices();
+        if (Array.isArray(nativeDevs)) dlDevices = nativeDevs;
       } catch (e) {}
+
+      if (dlDevices.length === 0) {
+        try {
+          const res = await fetch(`${API}/api/decklink/devices`);
+          const data = await res.json();
+          if (data.ok && Array.isArray(data.devices)) dlDevices = data.devices;
+        } catch (e) {}
+      }
+
+      // 4. Map DeckLink channels (0 to 7) to AVFoundation video inputs
+      const matchedDeviceIds = new Set();
+      if (dlDevices.length > 0) {
+        dlDevices.filter(d => d.can_input !== false).forEach(d => {
+          const channelNum = d.index + 1;
+          const avMatch = videoDevs.find(vd =>
+            vd.label && (
+              vd.label.includes(`(${channelNum})`) ||
+              vd.label.includes(`Quad ${channelNum}`) ||
+              vd.label.toLowerCase().includes(d.name.toLowerCase())
+            )
+          );
+
+          if (avMatch) {
+            matchedDeviceIds.add(avMatch.deviceId);
+            allInputs.push({
+              deviceId: avMatch.deviceId,
+              index: d.index,
+              name: `🎬 ${d.name} (SDI In)`,
+              is_decklink: true
+            });
+          } else {
+            allInputs.push({
+              deviceId: `decklink_${d.index}`,
+              index: d.index,
+              name: `🎬 ${d.name} (SDI In)`,
+              is_decklink: true
+            });
+          }
+        });
+      }
+
+      // 5. Add any remaining non-DeckLink webcams/virtual cameras
+      videoDevs.forEach((d, idx) => {
+        if (!matchedDeviceIds.has(d.deviceId)) {
+          const isDeckLinkDev = d.label && d.label.toLowerCase().includes('decklink');
+          if (isDeckLinkDev) {
+            allInputs.push({
+              deviceId: d.deviceId || `cam_${idx}`,
+              name: `🎬 ${d.label} (SDI In)`,
+              is_decklink: true
+            });
+          } else {
+            allInputs.push({
+              deviceId: d.deviceId || `cam_${idx}`,
+              name: d.label ? `📷 ${d.label}` : `📷 Video Input ${idx + 1}`,
+              is_webcam: true
+            });
+          }
+        }
+      });
 
       allInputs.push({
         deviceId: 'default_dummy',
@@ -3412,7 +3495,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setSelectedInputDeviceId(prev => {
           const exists = allInputs.some(d => d.deviceId === prev);
           if (exists && prev) return prev;
-          const firstRealWebcam = allInputs.find(d => (d.is_webcam || d.is_decklink) && !d.is_ip_camera && !d.is_dummy);
+          const firstDeckLink = allInputs.find(d => d.is_decklink);
+          if (firstDeckLink) return firstDeckLink.deviceId;
+          const firstRealWebcam = allInputs.find(d => d.is_webcam && !d.is_ip_camera && !d.is_dummy);
           if (firstRealWebcam) return firstRealWebcam.deviceId;
           return 'default_dummy';
         });
@@ -3479,8 +3564,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           const match = vInputs.find(d => d.label && (d.label.includes(`(${channelNum})`) || d.label.includes(`Quad ${channelNum}`)));
           if (match && match.deviceId) {
             targetDeviceId = match.deviceId;
-          } else if (vInputs[dIdx]) {
-            targetDeviceId = vInputs[dIdx].deviceId;
           }
         } catch (e) {}
       }
@@ -3854,13 +3937,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (!res.ok) throw new Error(data.detail || 'Transcode failed to start');
 
       const jobId = data.job_id;
-      const pollInterval = setInterval(async () => {
+      if (proxyPollIntervalRef.current) clearInterval(proxyPollIntervalRef.current);
+      proxyPollIntervalRef.current = setInterval(async () => {
         try {
           const progRes = await fetch(`${API}/api/progress/${jobId}`);
           const prog = await progRes.json();
 
           if (prog.status === 'completed' || prog.progress >= 100) {
-            clearInterval(pollInterval);
+            stopProxyPoll();
             setTranscodeProgress({ pct: 100, desc: 'Complete! Linking 60fps live player...' });
 
             const metaRes = await fetch(`${API}/api/project/metadata?dest_dir=${encodeURIComponent(destDir)}`);
@@ -3870,13 +3954,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               setProxyGenerated(updated.proxy_path);
             }
 
-            setTimeout(() => {
+            if (proxyToastTimeoutRef.current) clearTimeout(proxyToastTimeoutRef.current);
+            proxyToastTimeoutRef.current = setTimeout(() => {
               setTranscodingProxy(false);
               setPlaybackToast('✅ Live 60fps Playback Active! Hit Spacebar to Play.');
-              setTimeout(() => setPlaybackToast(null), 4000);
+              proxyToastTimeoutRef.current = setTimeout(() => setPlaybackToast(null), 4000);
             }, 800);
           } else if (prog.status === 'failed') {
-            clearInterval(pollInterval);
+            stopProxyPoll();
             setTranscodingProxy(false);
             setPlaybackToast(`❌ Transcode error: ${prog.error || 'Failed'}`);
           } else {
@@ -3886,7 +3971,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             });
           }
         } catch (e) {
-          clearInterval(pollInterval);
+          stopProxyPoll();
           setTranscodingProxy(false);
         }
       }, 500);
@@ -3904,8 +3989,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         const d = await r.json();
         if (d.luts) {
           setAvailableLuts(d.luts);
-          // If no custom LUT loaded yet and not saved in look, auto-apply matching IDT LUT
-          if (!customLutPathRef.current && !savedLookLoadedRef.current && !userExplicitlyUnloadedLutRef.current) {
+          // If no custom LUT loaded yet and not saved in look, auto-apply matching IDT LUT (unless proxy already has baked LUT)
+          const hasBakedProxy = Boolean(safeClip?.proxy_path && (safeClip?.lut1_name || safeClip?.has_baked_lut || safeClip?.proxy_lut));
+          if (!hasBakedProxy && !customLutPathRef.current && !savedLookLoadedRef.current && !userExplicitlyUnloadedLutRef.current) {
             const curFmt = logFormatRef.current;
             const camStr = `${clip?.camera_brand || ''} ${clip?.camera_model || ''} ${clip?.camera || ''} ${clip?.log_profile || ''} ${clip?.card || ''} ${clip?.name || ''} ${clip?.original_path || ''}`.toUpperCase();
             if (curFmt) {
@@ -4017,9 +4103,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setLogFormatDetected(false);
     }
 
-    // Auto-bind factory Rec.709 IDT LUT if no saved custom look and user hasn't explicitly unloaded
+    // Auto-bind factory Rec.709 IDT LUT if no saved custom look and user hasn't explicitly unloaded (unless proxy already has baked LUT)
     const curLuts = availableLutsRef.current || availableLuts;
-    if (!hasCustomLut && !userExplicitlyUnloadedLutRef.current && detected && curLuts && curLuts.length > 0) {
+    const hasBakedProxy = Boolean(safeClip?.proxy_path && (safeClip?.lut1_name || safeClip?.has_baked_lut || safeClip?.proxy_lut));
+    if (!hasBakedProxy && !hasCustomLut && !userExplicitlyUnloadedLutRef.current && detected && curLuts && curLuts.length > 0) {
       const match = findFactoryLutMatch(detected, curLuts, camStr);
       if (match) {
         handleSelectLutPath(match.path);
@@ -5190,6 +5277,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (isNativeActiveRef.current) {
       if (isPlayingRef.current) {
         nativeStreamRef.current?.sendPause(nativeCurrentTimeRef.current);
+        isPlayingRef.current = false;
         setIsPlaying(false);
       }
       const cur = nativeCurrentTimeRef.current || 0;
@@ -5233,9 +5321,44 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (vid && !vid.paused) {
         try { vid.pause(); } catch (_) {}
       }
-      nativeStreamRef.current?.sendPlay(isLoopingRef.current);
+      const playheadPos = (typeof startPos === 'number') ? startPos : (nativeCurrentTimeRef.current || 0);
+      nativeStreamRef.current?.sendPlay(isLoopingRef.current, playheadPos);
       isPlayingRef.current = true;
       setIsPlaying(true);
+
+      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+        const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
+        fetch(`${API}/api/decklink/play`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            time: playheadPos,
+            video_path: videoPath,
+            still_path: null,
+            loop: isLooping,
+            view_mode: viewMode,
+            bypass: bypass,
+            zebra_mode: zebraMode,
+            log_format: logFormat,
+            exposure: exposure,
+            contrast: contrast,
+            pivot: pivot,
+            temperature: temperature,
+            tint: tint,
+            highlights: highlights,
+            shadows: shadows,
+            cdl_slope: slope,
+            cdl_offset: offset,
+            cdl_power: power,
+            cdl_saturation: saturation,
+            lut_path: absLut,
+            lut_mix: customLutMix,
+            curves: curves,
+          })
+        }).catch((err) => {
+          console.warn('[DeckLink] Play request error:', err);
+        });
+      }
       return;
     }
 
@@ -5337,18 +5460,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (isNativeActiveRef.current) {
       if (isPlayingRef.current) {
         nativeStreamRef.current?.sendPause(nativeCurrentTimeRef.current);
+        isPlayingRef.current = false;
         setIsPlaying(false);
         setCurrentTime(nativeCurrentTimeRef.current);
         setScopeTrigger(prev => prev + 1);
+        if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+          fetch(`${API}/api/decklink/pause`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ time: nativeCurrentTimeRef.current, video_path: videoPath, still_path: null })
+          }).catch(() => {});
+        }
         setPlaybackToast('⏸️ Paused');
         setTimeout(() => setPlaybackToast(null), 1500);
       } else {
-        const vid = videoRef.current;
-        if (vid && !vid.paused) {
-          try { vid.pause(); } catch (_) {}
-        }
-        nativeStreamRef.current?.sendPlay(isLoopingRef.current);
-        setIsPlaying(true);
+        await playVideo();
         setPlaybackToast('▶️ Play');
         setTimeout(() => setPlaybackToast(null), 1500);
       }
@@ -6137,7 +6263,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         position: 'fixed',
         inset: 0,
         zIndex: 99999,
-        background: 'rgba(8, 10, 14, 0.98)',
+        background: '#080a0e',
         backdropFilter: 'blur(12px)',
         display: 'flex',
         flexDirection: 'column',
@@ -6956,12 +7082,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           flex: '1 1 64%',
           display: 'flex',
           flexDirection: 'column',
-          background: '#040507',
+          background: isNativeActive ? 'transparent' : '#040507',
           borderRight: '1px solid var(--border-color)',
           overflow: 'hidden',
           position: 'relative'
         }}>
-          {/* Main WebGL Canvas Viewport */}
+          {/* Main WebGL / Native Metal Viewport Container */}
           <div
             ref={viewportContainerRef}
             style={{
@@ -6971,7 +7097,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               justifyContent: 'center',
               padding: '0.75rem',
               overflow: 'hidden',
-              position: 'relative'
+              position: 'relative',
+              background: 'transparent'
             }}
           >
             <canvas
@@ -6985,26 +7112,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 maxHeight: '100%',
                 objectFit: 'contain',
                 display: isNativeActive ? 'none' : 'block',
-                boxShadow: '0 16px 48px rgba(0,0,0,0.95)',
-                borderRadius: '4px',
-                willChange: 'transform',
-                transform: 'translateZ(0)',
-                transition: 'max-width 0.2s ease'
-              }}
-            />
-
-            {/* Native C++ Engine Canvas Stream (100% Bit-for-Bit SDI Hardware Playout Parity) */}
-            <canvas
-              ref={nativeCanvasRef}
-              width={960}
-              height={540}
-              style={{
-                width: '100%',
-                height: '100%',
-                maxWidth: splitScreenMode ? '50%' : '100%',
-                maxHeight: '100%',
-                objectFit: 'contain',
-                display: isNativeActive ? 'block' : 'none',
                 boxShadow: '0 16px 48px rgba(0,0,0,0.95)',
                 borderRadius: '4px',
                 willChange: 'transform',
@@ -8601,17 +8708,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
           <VideoScopes
             renderSource={
-              isNativeActive && nativeCanvasRef.current
-                ? nativeCanvasRef.current
-                : (String(selectedInputDeviceId).startsWith('ip_camera_dahua')
-                    ? (ipCamImgRef.current && ipCamImgRef.current.naturalWidth > 0 ? ipCamImgRef.current : (testChartCanvasRef.current || getTestChartCanvas()))
-                    : (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement)))
+              (String(selectedInputDeviceId).startsWith('ip_camera_dahua')
+                  ? (ipCamImgRef.current && ipCamImgRef.current.naturalWidth > 0 ? ipCamImgRef.current : (testChartCanvasRef.current || getTestChartCanvas()))
+                  : (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement)))
             }
             fallbackSource={
               String(selectedInputDeviceId).startsWith('ip_camera_dahua') ? (testChartCanvasRef.current || getTestChartCanvas()) : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement)
             }
             videoElement={String(selectedInputDeviceId).startsWith('ip_camera_dahua') ? null : videoRef.current}
-            nativeCanvasRef={nativeCanvasRef}
             useNativeEngine={isNativeActive}
             isLiveMode={isLiveMode}
             exposure={exposure}

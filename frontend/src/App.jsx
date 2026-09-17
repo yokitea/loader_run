@@ -8,9 +8,8 @@ import QuickCDLModal from './components/QuickCDLModal'
 import ProjectMergeModal from './components/ProjectMergeModal'
 import PDFCoverModal from './components/PDFCoverModal'
 import ObserverPortalModal from './components/ObserverPortalModal'
-import LiveBroadcastMonitor from './components/LiveBroadcastMonitor'
 import { loadMetadata as loadMetadataTauri } from './services/tauriMetadata'
-import { isTauri, tauriInvoke, fileUrl, pywebview } from './services/tauriBridge'
+import { isTauri, tauriInvoke, fileUrl, appShell } from './services/tauriBridge'
 
 // ─── Modal Error Boundary Guard (Zero Blank Screen) ───
 class ModalErrorBoundary extends React.Component {
@@ -185,7 +184,7 @@ function FloatingPreview({ clip, onClose }) {
   )
 }
 
-const getClipThumbnailUrl = (clip) => {
+const getClipThumbnailUrl = (clip, effectiveDest = null) => {
   if (!clip) return '';
   const p = clip.proxy_still_path ||
     clip.still_path ||
@@ -195,7 +194,8 @@ const getClipThumbnailUrl = (clip) => {
     clip.ingest_still_path;
   if (!p) return '';
   const ts = clip.thumbnail_updated_at ? `_v=${encodeURIComponent(clip.thumbnail_updated_at)}` : '';
-  return fileUrl(p, ts);
+  const targetDir = effectiveDest || clip.dest_dir || clip.project_dir || null;
+  return fileUrl(p, ts, targetDir);
 };
 
 const resolveClipStills = (clip) => {
@@ -496,55 +496,8 @@ function FolderTreeNode({ node, isRoot = false, onReveal, onQuarantine, onDelete
 }
 
 function App() {
-  const urlParams = new URLSearchParams(window.location.search)
-  const isPlayer = urlParams.get('player') === 'true'
-  const isLiveMonitor = urlParams.get('live_monitor') === 'true'
-  const videoUrl = urlParams.get('videoUrl')
-
-  if (isLiveMonitor) {
-    return <LiveBroadcastMonitor />
-  }
-
-  if (isPlayer) {
-    return (
-      <div style={{ width: '100vw', height: '100vh', background: '#000', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <video 
-          src={videoUrl} 
-          autoPlay 
-          controls 
-          onLoadedData={(e) => {
-            const video = e.target;
-            const tc = new URLSearchParams(window.location.search).get('tc');
-            let padding = 0;
-            if (tc) {
-              const p = tc.split(':').map(Number);
-              if (p.length >= 3) padding = p[0] * 3600 + p[1] * 60 + p[2];
-            }
-            if (padding > 0 && video.duration > padding + 1) {
-              if (video.currentTime < padding) {
-                video.currentTime = padding;
-              }
-            }
-          }}
-          onTimeUpdate={(e) => {
-            const video = e.target;
-            const tc = new URLSearchParams(window.location.search).get('tc');
-            let padding = 0;
-            if (tc) {
-              const p = tc.split(':').map(Number);
-              if (p.length >= 3) padding = p[0] * 3600 + p[1] * 60 + p[2];
-            }
-            if (padding > 0 && video.duration > padding + 1) {
-              if (video.currentTime < padding) {
-                video.currentTime = padding;
-              }
-            }
-          }}
-          style={{ width: '100%', height: '100%', objectFit: 'contain' }} 
-        />
-      </div>
-    )
-  }
+  /* Window roles (`player`, `live_monitor`) are routed in main.jsx, so this
+     component always runs the exact same hooks in the same order. */
 
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [splashState, setSplashState] = useState('showing')
@@ -2348,7 +2301,7 @@ function App() {
     document.title = titleStr;
     
     const updateTitle = () => {
-      pywebview.set_title(titleStr);
+      appShell.set_title(titleStr);
     };
     
     updateTitle();
@@ -2429,6 +2382,48 @@ function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [previewStillModalClip, clips, previewStillSplitActive]);
+
+  // ─── Global Keyboard-First Shortcut: Live Grade Toggle (Alt+L or Cmd/Ctrl+G) ───
+  useEffect(() => {
+    const handleGlobalLiveGradeKey = (e) => {
+      if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+      if (document.activeElement?.isContentEditable) return;
+
+      const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
+      const isCmdOrCtrl = isMac ? e.metaKey : e.ctrlKey;
+      const isAltL = e.altKey && (e.key === 'l' || e.key === 'L' || e.code === 'KeyL');
+      const isGradeShortcut = (isCmdOrCtrl && (e.key === 'g' || e.key === 'G')) || isAltL;
+
+      if (isGradeShortcut) {
+        e.preventDefault();
+        if (colorInspectorClip) {
+          setColorInspectorClip(null);
+        } else if (systemEdition?.is_studio) {
+          const targetClip = (clips && clips.length > 0) ? clips[0] : null;
+          if (targetClip) {
+            setColorInspectorClip(targetClip);
+          } else {
+            setColorInspectorClip({
+              id: 'live_feed',
+              name: 'LIVE CAMERA FEED',
+              is_live_feed: true,
+              camera_brand: 'LIVE',
+              camera_model: 'SDI / USB IN',
+              card: 'LIVE',
+              scene: '1',
+              shot: '1',
+              take: '1',
+              fps: 25.0,
+              duration_seconds: 0
+            });
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalLiveGradeKey);
+    return () => window.removeEventListener('keydown', handleGlobalLiveGradeKey);
+  }, [colorInspectorClip, clips, systemEdition]);
 
   const handleCreateNewProject = () => {
     setNewProjectType('movie');
@@ -3793,7 +3788,7 @@ function App() {
     
     if (monitor === 'secondary') {
       try {
-        await pywebview.open_external_monitor(clipPath);
+        await appShell.open_external_monitor(clipPath);
         return;
       } catch (e) {
         console.error("Failed to open on secondary monitor:", e);
@@ -3823,25 +3818,22 @@ function App() {
   }
 
   const handleQuit = async () => {
+    if (!await showConfirm("Are you sure you want to quit LoaderFlow?")) return;
+
+    // Tauri owns the process lifecycle: quit_app() ends the app and the Rust side
+    // stops the Python sidecar + DeckLink engine on RunEvent::Exit.
     if (isTauri()) {
-      if (await showConfirm("Are you sure you want to quit LoaderFlow?")) {
-        await pywebview.quit_app();
-      }
-    } else if (window.pywebview && window.pywebview.api && window.pywebview.api.confirm_dialog) {
-      const ok = await window.pywebview.api.confirm_dialog("Quit LoaderFlow", "Are you sure you want to quit LoaderFlow?");
-      if (ok) {
-        window.pywebview.api.quit_app();
-      }
-    } else {
-      if (await showConfirm("Are you sure you want to quit LoaderFlow?")) {
-        try {
-          await fetch('http://127.0.0.1:8000/api/exit', { method: 'POST' });
-        } catch (e) {
-          console.error("Exit failed:", e);
-        }
-        window.close();
-      }
+      await appShell.quit_app();
+      return;
     }
+
+    // Plain-browser fallback (vite dev without the Tauri shell).
+    try {
+      await fetch('http://127.0.0.1:8000/api/exit', { method: 'POST' });
+    } catch (e) {
+      console.error("Exit failed:", e);
+    }
+    window.close();
   }
 
   return (
@@ -4260,6 +4252,53 @@ function App() {
             </svg>
             <span>{t('navSearchFootage')}</span>
           </button>
+          
+          {systemEdition?.is_studio && (
+            <button 
+              id="btn-sidebar-livegrade"
+              className={`tab-button ${colorInspectorClip ? 'active' : ''}`}
+              onClick={() => {
+                const targetClip = clips && clips.length > 0 ? clips[0] : null;
+                if (targetClip) {
+                  setColorInspectorClip(targetClip);
+                } else {
+                  setColorInspectorClip({
+                    id: 'live_feed',
+                    name: 'LIVE CAMERA FEED',
+                    is_live_feed: true,
+                    camera_brand: 'LIVE',
+                    camera_model: 'SDI / USB IN',
+                    card: 'LIVE',
+                    scene: '1',
+                    shot: '1',
+                    take: '1',
+                    fps: 25.0,
+                    duration_seconds: 0
+                  });
+                }
+              }}
+              style={{
+                color: colorInspectorClip ? '#fff' : '#ef4444',
+                background: colorInspectorClip ? 'rgba(239, 68, 68, 0.2)' : 'transparent',
+                borderColor: colorInspectorClip ? '#ef4444' : 'transparent',
+                fontWeight: 700
+              }}
+              title="Open Live Camera Feed & On-Set CDL Color Grading Console (Studio Edition)"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="9" />
+                <path d="m4.93 4.93 4.24 4.24" />
+                <path d="m14.83 9.17 4.24-4.24" />
+                <path d="m14.83 14.83 4.24 4.24" />
+                <path d="m9.17 14.83-4.24 4.24" />
+                <circle cx="12" cy="12" r="3" fill="#ef4444" stroke="none" />
+              </svg>
+              <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#ef4444', boxShadow: '0 0 6px #ef4444' }}></span>
+                LIVE GRADE
+              </span>
+            </button>
+          )}
           
           <div style={{ flex: 1 }}></div>
           
@@ -6239,14 +6278,14 @@ function App() {
                               style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(0,0,0,0.7)', border: 'none', color: 'white', borderRadius: '4px', padding: '2px 8px', cursor: 'pointer', fontSize: '0.75rem', lineHeight: 1.5 }}
                             >✕ Close</button>
                           </div>
-                        ) : getClipThumbnailUrl(clip) ? (
+                        ) : getClipThumbnailUrl(clip, destDir) ? (
                           <div 
                             style={{ position: 'relative', cursor: systemEdition?.is_studio ? 'pointer' : 'default', overflow: 'hidden', borderRadius: '4px' }}
                             onClick={systemEdition?.is_studio ? () => handleLiveGradeClick(clip) : undefined}
                             title={systemEdition?.is_studio ? 'Click thumbnail to open Exposure, Scopes & CDL Inspector' : 'Live Grade Inspector — Studio Edition only'}
                           >
                             <img 
-                              src={getClipThumbnailUrl(clip)} 
+                              src={getClipThumbnailUrl(clip, destDir)} 
                               alt={clip.name} 
                               className="clip-img" 
                               style={{ transition: 'transform 0.2s ease', display: 'block' }}
@@ -6865,14 +6904,14 @@ function App() {
                   <button id="btn-ext-monitor" className="btn btn-secondary" onClick={(e) => {
                     const btn = e.currentTarget;
                     if (btn.classList.contains('active-ext')) {
-                      pywebview.close_gallery_external();
+                      appShell.close_gallery_external();
                       btn.classList.remove('active-ext');
                       btn.innerHTML = '🖥️ External Monitor';
                       btn.style.backgroundColor = '';
                       btn.style.color = '';
                     } else {
                       const url = `http://127.0.0.1:8000/api/workspace/${btoa(unescape(encodeURIComponent(destDir))).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}${galleryEpisode ? '&ep=' + galleryEpisode : ''}`;
-                      pywebview.open_gallery_external(url);
+                      appShell.open_gallery_external(url);
                       btn.classList.add('active-ext');
                       btn.innerHTML = '🖥️ External Monitor';
                       btn.style.backgroundColor = '#fba84a';
@@ -7073,14 +7112,14 @@ function App() {
                           style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(0,0,0,0.7)', border: 'none', color: 'white', borderRadius: '4px', padding: '2px 8px', cursor: 'pointer', fontSize: '0.75rem', lineHeight: 1.5 }}
                         >✕ Close</button>
                       </div>
-                    ) : getClipThumbnailUrl(clip) ? (
+                    ) : getClipThumbnailUrl(clip, destDir) ? (
                       <div 
                         style={{ position: 'relative', cursor: systemEdition?.is_studio ? 'pointer' : 'default', overflow: 'hidden', borderRadius: '4px' }}
                         onClick={systemEdition?.is_studio ? () => handleLiveGradeClick(clip) : undefined}
                         title={systemEdition?.is_studio ? 'Click thumbnail to open Exposure, Scopes & CDL Inspector' : 'Live Grade Inspector — Studio Edition only'}
                       >
                         <img 
-                          src={getClipThumbnailUrl(clip)} 
+                          src={getClipThumbnailUrl(clip, destDir)} 
                           alt={clip.name} 
                           className="clip-img" 
                           style={{ transition: 'transform 0.2s ease', display: 'block' }}
@@ -7945,12 +7984,12 @@ function App() {
       {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} lang={lang} toggleLanguage={toggleLanguage} destDir={destDir} currentTheme={currentTheme} setCurrentTheme={setCurrentTheme} themesList={themesList} isStudio={systemEdition?.is_studio} />}
 
       {/* ─── Quick CDL & Live Feed Color Inspector Modal (Studio Edition only) ─── */}
-      {colorInspectorClip && destDir && systemEdition?.is_studio && (
+      {colorInspectorClip && (systemEdition?.is_studio !== false) && (
         <ModalErrorBoundary onClose={() => setColorInspectorClip(null)}>
           <QuickCDLModal
             clip={colorInspectorClip}
             isLiveFeed={Boolean(colorInspectorClip?.is_live_feed)}
-            destDir={destDir}
+            destDir={destDir || colorInspectorClip?.dest_dir || colorInspectorClip?.project_dir || ''}
             onClose={() => setColorInspectorClip(null)}
             onLookSaved={(clipId, updatedLooks) => {
               if (updatedLooks) setSessionLooks(updatedLooks);

@@ -16,8 +16,6 @@ export default function PDFCoverModal({
   setIncludeCover,
   onCoverSaved
 }) {
-  if (!isOpen) return null;
-
   const currentSavedCover = projectMetadata?.report_covers?.[reportType] || projectMetadata?.cover_still_path || '';
   const [selectedStill, setSelectedStill] = useState(currentSavedCover);
   const [localIncludeCover, setLocalIncludeCover] = useState(includeCover);
@@ -165,6 +163,11 @@ export default function PDFCoverModal({
       setIsSaving(false);
     }
   };
+
+  // Rules of Hooks: the early return must stay BELOW every hook, otherwise the
+  // hook count changes between the closed and the open render and React throws
+  // "Rendered more hooks than during the previous render".
+  if (!isOpen) return null;
 
   return (
     <div style={{

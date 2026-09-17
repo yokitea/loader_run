@@ -1,31 +1,22 @@
 {
   "name": "loaderflow-studio",
-  "version": "1.1.0",
-  "description": "LoaderFlow Studio - High Performance NLE & DIT Suite",
-  "main": "electron/main.cjs",
+  "version": "1.2.0",
+  "description": "LoaderFlow Studio - Pure Tauri & Rust High Performance NLE & DIT Suite",
+  "private": true,
   "scripts": {
-    "electron": "electron . --studio",
+    "dev": "LOADERFLOW_EDITION=STUDIO tauri dev",
+    "dev:studio": "LOADERFLOW_EDITION=STUDIO tauri dev",
+    "dev:pro": "LOADERFLOW_EDITION=PRO tauri dev",
+    "build": "LOADERFLOW_EDITION=STUDIO tauri build",
+    "build:studio": "LOADERFLOW_EDITION=STUDIO tauri build",
+    "build:pro": "LOADERFLOW_EDITION=PRO tauri build",
     "build:ui": "npm --prefix frontend run build",
-    "dev:backend": "LOADERFLOW_EDITION=STUDIO python3 -m uvicorn api.main:app --host 127.0.0.1 --port 8000",
-    "dev:backend:studio": "LOADERFLOW_EDITION=STUDIO python3 -m uvicorn api.main:app --host 127.0.0.1 --port 8000",
-    "dev:backend:pro": "LOADERFLOW_EDITION=PRO python3 -m uvicorn api.main:app --host 127.0.0.1 --port 8000",
-    "start": "npm run build:ui && electron . --studio",
-    "start:studio": "npm run build:ui && electron . --studio",
-    "start:pro": "npm run build:ui && electron . --pro",
-    "dev:tauri": "LOADERFLOW_EDITION=STUDIO tauri dev",
-    "tauri:dev": "LOADERFLOW_EDITION=STUDIO tauri dev",
-    "tauri:studio": "LOADERFLOW_EDITION=STUDIO tauri dev",
-    "tauri:pro": "LOADERFLOW_EDITION=PRO tauri dev",
-    "build:tauri": "LOADERFLOW_EDITION=STUDIO tauri build",
-    "build:tauri:studio": "LOADERFLOW_EDITION=STUDIO tauri build",
-    "build:tauri:pro": "LOADERFLOW_EDITION=PRO tauri build"
+    "test": "cargo test --workspace"
   },
   "dependencies": {
     "jsdom": "^30.0.1"
   },
   "devDependencies": {
-    "concurrently": "^10.0.5",
-    "electron": "^44.1.1",
-    "wait-on": "^9.1.0"
+    "@tauri-apps/cli": "^2.0.0"
   }
 }

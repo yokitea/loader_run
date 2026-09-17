@@ -1,5 +1,31 @@
 import React, { useState, useEffect } from 'react';
-import { pywebview } from '../services/tauriBridge';
+import { LIVE_CONTROL_CHANNEL } from '../services/tauriBridge';
+
+/** Close the webview hosting this monitor (Tauri window first, browser fallback). */
+async function closeMonitorWindow() {
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().close();
+    return;
+  } catch (_) { /* not running inside Tauri */ }
+  try {
+    window.close();
+  } catch (_) { /* nothing else we can do */ }
+}
+
+/** Toggle fullscreen of the webview hosting this monitor. */
+async function toggleMonitorFullscreen() {
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    const win = getCurrentWindow();
+    await win.setFullscreen(!(await win.isFullscreen()));
+    return;
+  } catch (_) { /* not running inside Tauri */ }
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch (_) { /* fullscreen unavailable */ }
+}
 
 export default function LiveBroadcastMonitor() {
   const [frameSrc, setFrameSrc] = useState(null);
@@ -13,19 +39,23 @@ export default function LiveBroadcastMonitor() {
   });
   const [showOsd, setShowOsd] = useState(true);
 
+  // The monitor owns its own window lifecycle: ESC / ✕ closes THIS webview,
+  // ⛶ / F / F11 toggles THIS webview's fullscreen (Tauri window API).
   const handleClose = () => {
-    pywebview.close_live_broadcast_monitor();
+    closeMonitorWindow();
   };
 
   const handleToggleFullscreen = () => {
-    pywebview.toggle_live_broadcast_fullscreen();
+    toggleMonitorFullscreen();
   };
 
   useEffect(() => {
-    let bc = null;
+    // ── 1. Live feed + control bus (every LoaderFlow webview shares one origin) ──
+    let feedChannel = null;
+    let controlChannel = null;
     try {
-      bc = new BroadcastChannel('loaderflow_live_feed_ext');
-      bc.onmessage = (event) => {
+      feedChannel = new BroadcastChannel('loaderflow_live_feed_ext');
+      feedChannel.onmessage = (event) => {
         if (!event.data) return;
         if (event.data.type === 'LIVE_FRAME') {
           if (event.data.image) setFrameSrc(event.data.image);
@@ -38,23 +68,60 @@ export default function LiveBroadcastMonitor() {
       console.error('[LiveBroadcastMonitor] BroadcastChannel error:', e);
     }
 
+    try {
+      controlChannel = new BroadcastChannel(LIVE_CONTROL_CHANNEL);
+      controlChannel.onmessage = (event) => {
+        if (event.data?.type === 'close-live-broadcast') closeMonitorWindow();
+        if (event.data?.type === 'toggle-live-broadcast-fullscreen') toggleMonitorFullscreen();
+      };
+    } catch (e) {
+      console.error('[LiveBroadcastMonitor] Control channel error:', e);
+    }
+
+    // ── 2. Tauri event bus (main window -> this webview) ──
+    let disposed = false;
+    let unlisten = null;
+    (async () => {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        const off = await listen('loaderflow://live-control', (event) => {
+          const action = event?.payload?.action;
+          if (action === 'close-live-broadcast') closeMonitorWindow();
+          if (action === 'toggle-live-broadcast-fullscreen') toggleMonitorFullscreen();
+        });
+        if (disposed) off();
+        else unlisten = off;
+      } catch (_) { /* not running inside Tauri */ }
+    })();
+
+    // ── 3. Plain DOM events (non-Tauri hosts / tests) ──
+    const onCloseRequest = () => closeMonitorWindow();
+    const onFullscreenRequest = () => toggleMonitorFullscreen();
+
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
-        handleClose();
+        closeMonitorWindow();
       }
       if (e.key === 'f' || e.key === 'F' || e.key === 'F11') {
         e.preventDefault();
-        handleToggleFullscreen();
+        toggleMonitorFullscreen();
       }
       if (e.key === 'o' || e.key === 'O') {
         setShowOsd(prev => !prev);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('loaderflow:close-live-broadcast', onCloseRequest);
+    window.addEventListener('loaderflow:toggle-live-broadcast-fullscreen', onFullscreenRequest);
 
     return () => {
-      if (bc) bc.close();
+      disposed = true;
+      if (feedChannel) feedChannel.close();
+      if (controlChannel) controlChannel.close();
+      if (unlisten) unlisten();
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('loaderflow:close-live-broadcast', onCloseRequest);
+      window.removeEventListener('loaderflow:toggle-live-broadcast-fullscreen', onFullscreenRequest);
     };
   }, []);
 

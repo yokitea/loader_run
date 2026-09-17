@@ -167,7 +167,7 @@ body.theme-tactical {
 
 body {
   font-family: var(--font-main);
-  background-color: var(--bg-color);
+  background-color: transparent !important;
   color: var(--text-main);
   line-height: 1.5;
   min-height: 100vh;
@@ -1219,5 +1219,7 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus {
 }
 
 #root, .app-layout {
+  background-color: var(--bg-color);
+  min-height: 100vh;
   animation: studioWindowFadeIn 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }

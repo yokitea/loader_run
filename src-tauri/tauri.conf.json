@@ -10,6 +10,7 @@
     "frontendDist": "../frontend/dist"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       {
         "title": "LoaderFlow Studio",
@@ -32,7 +33,10 @@
   "bundle": {
     "externalBin": [
       "bin/decklink_output_engine"
-    ]
+    ],
+    "macOS": {
+      "infoPlist": "Info.plist"
+    }
   },
   "plugins": {
     "shell": {
