@@ -547,9 +547,12 @@ function App() {
   }
 
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [splashState, setSplashState] = useState('showing')
-  const [licenseStatus, setLicenseStatus] = useState(null)
-  const [systemEdition, setSystemEdition] = useState(null) // { edition, version, is_studio, tagline }
+  const [systemEdition, setSystemEdition] = useState(() => ({
+    edition: 'STUDIO',
+    version: '1.2.0',
+    tagline: 'Flagship Production & DIT Suite',
+    is_studio: true
+  }))
   const { modal: appModal, showAlert, showConfirm } = useAppModal()
   const showNotification = (msg, type = 'info') => {
     setThemeToast(msg);
@@ -2214,7 +2217,20 @@ function App() {
     // Fetch system edition (Pro vs Studio)
     fetch("http://127.0.0.1:8000/api/system/edition")
       .then(res => res.json())
-      .then(data => setSystemEdition(data))
+      .then(data => {
+        if (data && typeof data === 'object') {
+          if (isTauri() || data.edition === 'STUDIO') {
+            setSystemEdition({
+              ...data,
+              edition: 'STUDIO',
+              is_studio: true,
+              tagline: 'Flagship Production & DIT Suite'
+            });
+          } else {
+            setSystemEdition(data);
+          }
+        }
+      })
       .catch(() => {})
 
     return () => {

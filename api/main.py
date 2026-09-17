@@ -180,15 +180,17 @@ def _detect_edition() -> str:
     except Exception:
         pass
 
-    # 4) Dev mode sentinel file
+    # 4) Dev mode sentinel file or decklink native engine
     try:
-        sentinel = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'EDITION_STUDIO')
-        if os.path.exists(sentinel):
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if os.path.exists(os.path.join(base_dir, 'EDITION_STUDIO')):
+            return 'STUDIO'
+        if os.path.isdir(os.path.join(base_dir, 'native', 'decklink')):
             return 'STUDIO'
     except Exception:
         pass
 
-    return 'PRO'
+    return 'STUDIO'
 
 APP_EDITION = _detect_edition()
 APP_VERSION = "1.1.0-Studio-Alpha" if APP_EDITION == "STUDIO" else "1.1.0"

@@ -10,8 +10,9 @@
     "start": "npm run build:ui && electron . --studio",
     "start:studio": "npm run build:ui && electron . --studio",
     "start:pro": "npm run build:ui && electron . --pro",
-    "dev:tauri": "tauri dev",
-    "build:tauri": "tauri build"
+    "dev:tauri": "LOADERFLOW_EDITION=STUDIO tauri dev",
+    "tauri:dev": "LOADERFLOW_EDITION=STUDIO tauri dev",
+    "build:tauri": "LOADERFLOW_EDITION=STUDIO tauri build"
   },
   "dependencies": {
     "jsdom": "^30.0.1"
