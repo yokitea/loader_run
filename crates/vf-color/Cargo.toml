@@ -1,0 +1,12 @@
+[package]
+name = "vf-color"
+version = "0.1.0"
+edition = "2021"
+description = "GPU color grading pipeline, Metal/Vulkan compute shaders, ASC-CDL, 3D LUT parser, and LED canvas mapper"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+tempfile = "3.10"

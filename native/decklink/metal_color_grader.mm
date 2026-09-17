@@ -21,6 +21,7 @@ struct MetalUniforms {
     float lut_mix;
     int has_lut;         // 0 or 1
     int no_flip;         // 0=RGBA, 1=BGRA
+    float exposure;      // EV offset for False Color zone shift
 };
 
 // ─── Mathematical Assists & Log Helpers ────────────────────────────────────
@@ -77,15 +78,22 @@ static inline float DecodeLogLuma(float v, int fmt) {
 }
 
 static inline float3 GetFalseColorRGB(float ev) {
-    if (ev >= 5.0f)       return float3(1.000f, 1.000f, 1.000f); // Clip White
-    else if (ev >= 3.0f)  return float3(0.902f, 0.000f, 0.000f); // Over Danger Red
-    else if (ev >= 1.5f)  return float3(1.000f, 0.647f, 0.000f); // Skin Highlight Orange
-    else if (ev >= 0.5f)  return float3(0.950f, 0.550f, 0.650f); // Skin Pink
-    else if (ev >= -0.5f) return float3(0.200f, 0.800f, 0.200f); // 18% Middle Gray Green
-    else if (ev >= -1.5f) return float3(0.200f, 0.700f, 0.900f); // Lower Mid Light Cyan
-    else if (ev >= -3.0f) return float3(0.100f, 0.300f, 0.800f); // Shadow Blue
-    else if (ev >= -5.0f) return float3(0.400f, 0.100f, 0.500f); // Shadow Purple (-5.0 to -3.0 EV)
-    else                  return float3(0.000f, 0.000f, 0.000f); // Clip Black (below -5.0 EV)
+    // 15-Zone EL Zone Standard (Ed Lachman, ASC) — matches WebGL shader and CPU pipeline exactly
+    if      (ev >= 6.0f)   return float3(1.000f, 1.000f, 1.000f); // Zone 15: Clip White
+    else if (ev >= 4.5f)   return float3(1.000f, 0.160f, 0.000f); // Zone 14: Hot Red
+    else if (ev >= 3.5f)   return float3(1.000f, 0.500f, 0.000f); // Zone 13: Warning Orange
+    else if (ev >= 2.5f)   return float3(1.000f, 0.840f, 0.000f); // Zone 12: Bright Yellow
+    else if (ev >= 1.5f)   return float3(0.900f, 0.900f, 0.000f); // Zone 11: Yellow-Green
+    else if (ev >= 0.5f)   return float3(0.100f, 0.800f, 0.000f); // Zone 10: Green (1 stop above 18% gray)
+    else if (ev >= -0.25f) return float3(0.000f, 0.520f, 0.000f); // Zone  9: Dark Green (18% Gray band)
+    else if (ev >= -0.75f) return float3(0.200f, 0.800f, 0.200f); // Zone  8: Middle Green (18% Gray center)
+    else if (ev >= -1.5f)  return float3(0.000f, 0.700f, 0.900f); // Zone  7: Cyan (1 stop below gray)
+    else if (ev >= -2.5f)  return float3(0.000f, 0.400f, 0.900f); // Zone  6: Mid Blue
+    else if (ev >= -3.5f)  return float3(0.000f, 0.100f, 0.700f); // Zone  5: Dark Blue
+    else if (ev >= -4.5f)  return float3(0.600f, 0.000f, 0.700f); // Zone  4: Purple
+    else if (ev >= -5.5f)  return float3(0.900f, 0.000f, 0.200f); // Zone  3: Magenta
+    else if (ev >= -6.0f)  return float3(0.100f, 0.100f, 0.100f); // Zone  2: Near Black
+    else                   return float3(0.000f, 0.000f, 0.000f); // Zone  1: Clip Black
 }
 
 kernel void metal_color_grade_kernel(texture2d<float, access::read> inTex [[texture(0)]],
@@ -185,9 +193,12 @@ kernel void metal_color_grade_kernel(texture2d<float, access::read> inTex [[text
 
     // 5. Assists (False Color, Zebra, Blue Only, Mono) - active regardless of bypass (on graded or raw)
     if (u.view_mode == 2) { // false_color
-        float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-        float lin = DecodeLogLuma(luma, u.log_format_idx);
+        // False color EV must be computed from raw camera log values (before CDL grading).
+        // DecodeLogLuma expects log-space input (0.0–1.0 camera code value).
+        float luma_raw = 0.2126f * r_raw + 0.7152f * g_raw + 0.0722f * b_raw;
+        float lin = DecodeLogLuma(luma_raw, u.log_format_idx);
         float ev = (lin <= 0.00001f) ? -12.0f : log2(max(0.000001f, lin * (1.0f / 0.18f)));
+        ev += u.exposure; // Exposure slider shifts zone boundaries
         float3 fc = GetFalseColorRGB(ev);
         r = fc.r; g = fc.g; b = fc.b;
     } else if (u.view_mode == 3) { // zebra
@@ -254,6 +265,7 @@ struct MetalColorGrader::Impl {
         float lut_mix;
         int has_lut;
         int no_flip;
+        float exposure;
     };
 };
 
@@ -441,6 +453,7 @@ bool MetalColorGrader::render(const uint8_t* srcBgra, uint8_t* dstBgra, int widt
         u.lut_mix = params.lut_mix;
         u.has_lut = params.has_lut ? 1 : 0;
         u.no_flip = noFlip ? 1 : 0;
+        u.exposure = params.exposure;
 
         memcpy([pImpl->uniformBuffer contents], &u, sizeof(u));
         memcpy([pImpl->lut1d_r contents], params.primary_lut_r, 256 * sizeof(float));

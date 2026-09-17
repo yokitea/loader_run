@@ -1411,7 +1411,71 @@ def find_auto_cst_lut(camera_brand: str, log_profile: str = "") -> Optional[str]
         
     return None
 
-# Models
+class ExportReportRequest(BaseModel):
+    dest_dir: str
+    report_type: str  # "pdf", "html", "csv", "xml_fcp", "xml_premiere"
+    project_prefix: Optional[str] = None
+    project_title: Optional[str] = None
+    project_type: Optional[str] = "movie"
+    director: Optional[str] = None
+    dop: Optional[str] = None
+    ph_studio: Optional[str] = None
+    editor: Optional[str] = None
+    loader: Optional[str] = None
+    shoot_date: Optional[str] = None
+    location: Optional[str] = None
+    clips: Optional[list] = None
+
+@app.post("/api/reports/export")
+async def api_export_report(body: ExportReportRequest):
+    """Trigger report generation based on report_type."""
+    try:
+        dest_dir = body.dest_dir
+        # Load current project clips if not provided in request
+        if not body.clips:
+            meta = load_metadata_safe(dest_dir, "metadata.json")
+            clips = meta.get("clips", [])
+        else:
+            clips = body.clips
+
+        pm = {
+            "project_title": body.project_title or "",
+            "project_type": body.project_type or "movie",
+            "director": body.director or "",
+            "dop": body.dop or "",
+            "ph_studio": body.ph_studio or "",
+            "editor": body.editor or "",
+            "loader": body.loader or "",
+            "shoot_date": body.shoot_date or "",
+            "location": body.location or "",
+        }
+
+        # Map report types to exporter functions
+        reports_dir = os.path.join(dest_dir, "reports")
+        
+        if body.report_type == "pdf":
+            out_path = os.path.join(reports_dir, "PDF", "DIT_Report.pdf")
+            export_pdf_report(clips, out_path, pm)
+        elif body.report_type == "html":
+            out_path = os.path.join(reports_dir, "HTML", "shoot_list_report.html")
+            export_html_report(clips, out_path, pm)
+        elif body.report_type == "csv":
+            out_path = os.path.join(reports_dir, "CSV", "report.csv")
+            export_csv(clips, out_path, pm)
+        elif body.report_type == "xml_fcp":
+            out_path = os.path.join(reports_dir, "NLE", "timeline.fcpxml")
+            export_fcpxml(clips, out_path)
+        elif body.report_type == "xml_premiere":
+            out_path = os.path.join(reports_dir, "NLE", "timeline.xml")
+            export_premiere_xml(clips, out_path)
+        else:
+            raise HTTPException(status_code=400, detail=f"Unsupported report type: {body.report_type}")
+
+        return {"ok": True, "path": out_path}
+    except Exception as e:
+        logger.error(f"[ReportExport] Error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 class PathRequest(BaseModel):
     path: str
 

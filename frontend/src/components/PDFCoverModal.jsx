@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { FileText, Image, Check, X, Shield, Sparkles, Film, Calendar, Clapperboard, Layers } from 'lucide-react';
+import { fileUrl } from '../services/tauriBridge';
 
 export default function PDFCoverModal({
   isOpen,
@@ -62,7 +63,7 @@ export default function PDFCoverModal({
       target = `${destDir.replace(/\\/g, '/').replace(/\/$/, '')}/${rawPath.replace(/\\/g, '/').replace(/^\//, '')}`;
     }
     const destParam = destDir ? `&dest_dir=${encodeURIComponent(destDir)}` : '';
-    return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(target)}${destParam}`;
+    return fileUrl(target, destDir ? `dest_dir=${encodeURIComponent(destDir)}` : '');
   };
 
   // Extract valid stills from filtered clips

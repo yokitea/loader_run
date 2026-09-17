@@ -320,7 +320,7 @@ def export_json(clips_data, output_path, project_metadata=None, preserve_backend
             }
             
     # Sort clips alphabetically by filename to keep the JSON on disk clean and chronological
-    existing_clips.sort(key=lambda c: c.get("name", "").lower())
+    existing_clips.sort(key=lambda c: str(c.get("name", "")).lower())
     data["clips"] = existing_clips
     
     if project_metadata is not None:
@@ -535,7 +535,7 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
             if best_still and os.path.exists(best_still):
                 still_rel_path = os.path.relpath(best_still, os.path.dirname(output_path)).replace("\\", "/")
                 
-            badge_class = clip.get("rating", "").lower() or "none"
+            badge_class = str(clip.get("rating") or "").lower() or "none"
             card_class = clip.get("rating", "") or "NONE"
             
             still_html = f"<img src='{still_rel_path}' alt='Still'>" if still_rel_path else "<span class='no-image'>No Still Grab</span>"
@@ -1334,7 +1334,7 @@ def export_html_report(clips_data, output_path, project_metadata=None, report_ti
             if best_still and os.path.exists(best_still):
                 still_rel_path = os.path.relpath(best_still, os.path.dirname(output_path)).replace("\\", "/")
                 
-            badge_class = clip.get("rating", "").lower() or "none"
+            badge_class = str(clip.get("rating") or "").lower() or "none"
             card_class = clip.get("rating", "") or "NONE"
             
             still_html = f"<img src='{still_rel_path}' alt='Still'>" if still_rel_path else "<span class='no-image'>No Still Grab</span>"

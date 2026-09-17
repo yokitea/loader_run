@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import FilePicker from './FilePicker';
 import { useDeckLinkCanvasStream } from '../hooks/useDeckLinkCanvasStream';
+import { fileUrl, pywebview } from '../services/tauriBridge';
 
 const API = 'http://localhost:8000';
 
@@ -705,17 +706,11 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
 
   const toggleExternalMonitor = () => {
     if (isExtMonitorOpen) {
-      if (window.pywebview && window.pywebview.api && window.pywebview.api.close_scopes_external) {
-        window.pywebview.api.close_scopes_external();
-      }
+      pywebview.close_scopes_external();
       setIsExtMonitorOpen(false);
       isExtMonitorOpenRef.current = false;
     } else {
-      if (window.pywebview && window.pywebview.api && window.pywebview.api.open_scopes_external) {
-        window.pywebview.api.open_scopes_external();
-      } else {
-        window.open('http://localhost:8000/scopes.html', 'LoaderFlowScopes', 'width=1100,height=750,left=1920,top=0');
-      }
+      pywebview.open_scopes_external();
       setIsExtMonitorOpen(true);
       isExtMonitorOpenRef.current = true;
       setTimeout(() => { if (drawRef.current) drawRef.current(); }, 50);
@@ -2933,9 +2928,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     // 2. Close external scope monitor window (2nd monitor)
     try {
-      if (window.pywebview?.api?.close_scopes_external) {
-        window.pywebview.api.close_scopes_external();
-      }
+      pywebview.close_scopes_external();
     } catch (e) { /* silent */ }
 
     onClose();
@@ -3090,7 +3083,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       s = '/' + parts[parts.length - 1].replace(/^\/+/, '');
     }
     const absPath = s.startsWith('/') ? s : (destDir ? `${destDir}/${s}` : s);
-    setRefStillUrl(`${API}/api/file?path=${encodeURIComponent(absPath)}&dest_dir=${encodeURIComponent(destDir || '')}`);
+    setRefStillUrl(fileUrl(absPath, `dest_dir=${encodeURIComponent(destDir || '')}`));
   }, [refClip, destDir]);
 
   // ─── Absolute path resolution helper ───
@@ -3254,7 +3247,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   const videoPath = getVideoPath();
   const hasVideo = isLiveMode || Boolean(videoPath);
-  const videoUrl = (!isLiveMode && hasVideo) ? `${API}/api/file?path=${encodeURIComponent(videoPath)}` : null;
+  const videoUrl = (!isLiveMode && hasVideo) ? fileUrl(videoPath) : null;
 
   const stillPath = useMemo(() => {
     if (isLiveMode) return null;
@@ -3283,13 +3276,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   const getDisplayStillUrl = useCallback(() => {
     if (!activeStillPath) return null;
-    return `${API}/api/file?path=${encodeURIComponent(activeStillPath)}&dest_dir=${encodeURIComponent(destDir || '')}`;
+    return fileUrl(activeStillPath, `dest_dir=${encodeURIComponent(destDir || '')}`);
   }, [activeStillPath, destDir]);
 
   // Stable memoized URL used directly as useEffect dependency (Never reload image on viewMode toggle!)
   const displayStillUrl = useMemo(() => {
     if (!activeStillPath) return null;
-    return `${API}/api/file?path=${encodeURIComponent(activeStillPath)}&dest_dir=${encodeURIComponent(destDir || '')}`;
+    return fileUrl(activeStillPath, `dest_dir=${encodeURIComponent(destDir || '')}`);
   }, [activeStillPath, destDir]);
 
   const clipId = safeClip.id || safeClip.name;
@@ -8593,7 +8586,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 <div style={{ flex: 1, background: '#000', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                   {look.still_file ? (
                     <img
-                      src={`${API}/api/file?path=${encodeURIComponent((destDir || '') + '/session_looks/' + look.still_file)}`}
+                      src={fileUrl((destDir || '') + '/session_looks/' + look.still_file)}
                       alt="Still"
                       style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                       onError={e => { e.currentTarget.style.display = 'none'; }}

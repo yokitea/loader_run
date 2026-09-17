@@ -12,18 +12,17 @@ name = "loaderflow-studio"
 path = "src/main.rs"
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-shell = "2"
+tauri-plugin-process = "2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 vf-metadata = { path = "../crates/vf-metadata" }
+vf-color = { path = "../crates/vf-color" }
+vf-decklink = { path = "../crates/vf-decklink" }
+vf-io = { path = "../crates/vf-io" }
+dirs = "5"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
-[profile.release]
-panic = "abort"
-codegen-units = 1
-lto = true
-opt-level = "s"
-strip = true

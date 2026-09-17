@@ -46,6 +46,7 @@
 #include <poll.h>
 #include <filesystem>
 #include <iomanip>
+#include <unordered_map>
 
 #include <ixwebsocket/IXWebSocketServer.h>
 #include <ixwebsocket/IXNetSystem.h>
@@ -114,32 +115,41 @@ public:
         current_pts_sec = 0.0;
         fps = 25.0;
 
-        std::string probe_cmd = ffmpeg_bin + " -hide_banner -i \"" + path + "\" 2>&1";
-        FILE* fp = popen(probe_cmd.c_str(), "r");
-        if (fp) {
-            char buf[512];
-            while (fgets(buf, sizeof(buf), fp)) {
-                std::string line(buf);
-                size_t p = line.find(" fps");
-                if (p != std::string::npos) {
-                    size_t sp = line.rfind(" ", p - 1);
-                    if (sp != std::string::npos) {
-                        try {
-                            double f = std::stod(line.substr(sp + 1, p - sp - 1));
-                            if (f > 1.0 && f < 240.0) fps = f;
-                        } catch (...) {}
+        // Static metadata cache so repeated opening across timeline cuts/loops is 0.0ms
+        static std::unordered_map<std::string, std::pair<double, double>> s_metaCache;
+        auto it = s_metaCache.find(path);
+        if (it != s_metaCache.end()) {
+            fps = it->second.first;
+            duration_sec = it->second.second;
+        } else {
+            std::string probe_cmd = ffmpeg_bin + " -hide_banner -i \"" + path + "\" 2>&1";
+            FILE* fp = popen(probe_cmd.c_str(), "r");
+            if (fp) {
+                char buf[512];
+                while (fgets(buf, sizeof(buf), fp)) {
+                    std::string line(buf);
+                    size_t p = line.find(" fps");
+                    if (p != std::string::npos) {
+                        size_t sp = line.rfind(" ", p - 1);
+                        if (sp != std::string::npos) {
+                            try {
+                                double f = std::stod(line.substr(sp + 1, p - sp - 1));
+                                if (f > 1.0 && f < 240.0) fps = f;
+                            } catch (...) {}
+                        }
+                    }
+                    size_t dur_pos = line.find("Duration: ");
+                    if (dur_pos != std::string::npos) {
+                        int h = 0, m = 0;
+                        double s = 0;
+                        if (sscanf(line.c_str() + dur_pos + 10, "%d:%d:%lf", &h, &m, &s) == 3) {
+                            duration_sec = h * 3600.0 + m * 60.0 + s;
+                        }
                     }
                 }
-                size_t dur_pos = line.find("Duration: ");
-                if (dur_pos != std::string::npos) {
-                    int h = 0, m = 0;
-                    double s = 0;
-                    if (sscanf(line.c_str() + dur_pos + 10, "%d:%d:%lf", &h, &m, &s) == 3) {
-                        duration_sec = h * 3600.0 + m * 60.0 + s;
-                    }
-                }
+                pclose(fp);
             }
-            pclose(fp);
+            s_metaCache[path] = { fps, duration_sec };
         }
         std::cerr << "[VideoDecoder Linux] Opened " << path << " (FPS: " << fps << ", Dur: " << duration_sec << "s)" << std::endl;
         return true;
@@ -160,11 +170,11 @@ public:
 
         if (!ffmpeg_pipe) {
             std::ostringstream cmd;
-            cmd << ffmpeg_bin << " -hide_banner -loglevel error "
+            cmd << ffmpeg_bin << " -hide_banner -loglevel quiet "
                 << "-ss " << std::fixed << std::setprecision(3) << current_pts_sec << " -accurate_seek "
                 << "-i \"" << opened_path << "\" "
                 << "-vf \"scale=" << target_width << ":" << target_height << ":force_original_aspect_ratio=decrease,pad=" << target_width << ":" << target_height << ":(ow-iw)/2:(oh-ih)/2:color=black\" "
-                << "-f rawvideo -pix_fmt bgra -";
+                << "-f rawvideo -pix_fmt bgra - 2>/dev/null";
             ffmpeg_pipe = popen(cmd.str().c_str(), "r");
             if (!ffmpeg_pipe) return false;
         }
@@ -1544,6 +1554,19 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::thread udpThread([&]() {
         if (udpSock < 0) return;
         char rxBuf[8192];
+        auto flushHardwareQueue = [&]() {
+            std::lock_guard<std::mutex> lock(queueMutex);
+            int held = displayedIndex.load(std::memory_order_relaxed);
+            while (!readyQueue.empty()) {
+                int s = readyQueue.front();
+                readyQueue.pop();
+                if (s >= 0 && s != held && inFlight[s] == 0) {
+                    freeSlots.push(s);
+                }
+            }
+            queueCv.notify_all();
+        };
+
         while (g_running) {
             ssize_t n = recvfrom(udpSock, rxBuf, sizeof(rxBuf) - 1, 0, nullptr, nullptr);
             if (n > 0) {
@@ -1552,18 +1575,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
                 if (jsonStr.find("\"action\":\"flush_pipe\"") != std::string::npos ||
                     jsonStr.find("\"action\": \"flush_pipe\"") != std::string::npos) {
-                    {
-                        std::lock_guard<std::mutex> lock(queueMutex);
-                        int held = displayedIndex.load(std::memory_order_relaxed);
-                        while (!readyQueue.empty()) {
-                            int s = readyQueue.front();
-                            readyQueue.pop();
-                            if (s >= 0 && s != held && inFlight[s] == 0) {
-                                freeSlots.push(s);
-                            }
-                        }
-                        queueCv.notify_all();
-                    }
+                    flushHardwareQueue();
                     continue;
                 }
 
@@ -1578,6 +1590,30 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
                 }
 
+                // Dynamic Video Path switching via UDP
+                size_t pVid = jsonStr.find("\"video_path\"");
+                if (pVid != std::string::npos) {
+                    size_t colon = jsonStr.find(":", pVid);
+                    if (colon != std::string::npos) {
+                        size_t q1 = jsonStr.find("\"", colon);
+                        if (q1 != std::string::npos) {
+                            size_t q2 = jsonStr.find("\"", q1 + 1);
+                            if (q2 != std::string::npos) {
+                                std::string vPath = jsonStr.substr(q1 + 1, q2 - q1 - 1);
+                                if (!vPath.empty() && vPath != activeVideoPath) {
+                                    std::lock_guard<std::mutex> lk(decoderMutex);
+                                    if (videoDecoder.open(vPath, width, height)) {
+                                        activeVideoPath = vPath;
+                                        hasDecoderVideo.store(true, std::memory_order_release);
+                                        flushHardwareQueue();
+                                        std::cerr << "[DeckLink Engine Linux] Switched video via UDP to: " << vPath << std::endl;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (jsonStr.find("\"action\":\"seek\"") != std::string::npos || jsonStr.find("\"action\": \"seek\"") != std::string::npos) {
                     size_t pTime = jsonStr.find("\"time\"");
                     if (pTime != std::string::npos) {
@@ -1587,6 +1623,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                 double seekVal = std::stod(jsonStr.substr(colon + 1));
                                 targetSeekTime.store(seekVal, std::memory_order_release);
                                 shouldSeek.store(true, std::memory_order_release);
+                                flushHardwareQueue();
                                 playbackCv.notify_all();
                                 queueCv.notify_all();
                             } catch (...) {}
@@ -1616,9 +1653,37 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         }
                     }
 
+                    flushHardwareQueue();
                     isPlaying.store(true, std::memory_order_release);
                     playbackCv.notify_all();
                     queueCv.notify_all();
+                    continue;
+                }
+
+                // Periodic Master Clock Synchronization: Auto-align PTS if drift > 120ms (3 frames at 25fps)
+                if (jsonStr.find("\"action\":\"sync_time\"") != std::string::npos || jsonStr.find("\"action\": \"sync_time\"") != std::string::npos) {
+                    size_t pTime = jsonStr.find("\"time\"");
+                    if (pTime != std::string::npos) {
+                        size_t colon = jsonStr.find(":", pTime);
+                        if (colon != std::string::npos) {
+                            try {
+                                double syncTime = std::stod(jsonStr.substr(colon + 1));
+                                double curPts = 0.0;
+                                {
+                                    std::lock_guard<std::mutex> lk(decoderMutex);
+                                    curPts = videoDecoder.current_pts_sec;
+                                }
+                                double drift = std::abs(curPts - syncTime);
+                                if (drift > 0.12) {
+                                    targetSeekTime.store(syncTime, std::memory_order_release);
+                                    shouldSeek.store(true, std::memory_order_release);
+                                    flushHardwareQueue();
+                                    playbackCv.notify_all();
+                                    queueCv.notify_all();
+                                }
+                            } catch (...) {}
+                        }
+                    }
                     continue;
                 }
 
@@ -2067,13 +2132,14 @@ int main(int argc, char** argv) {
     } else if (arg1 == "--stream") {
         int devIdx  = (argc > 2) ? std::stoi(argv[2]) : 0;
         std::string mode = (argc > 3) ? argv[3] : "1080p25";
-        bool noFlip = false;
+        bool noFlip = true; // Default to true: right-side up & correct RGB/BGR channel mapping for broadcast video
         int udpPort = 9099;
         std::string videoPath = "";
         double initialTime = 0.0;
         for (int i = 4; i < argc; ++i) {
             std::string flag(argv[i]);
             if (flag == "--noflip") noFlip = true;
+            if (flag == "--flip") noFlip = false;
             if (flag == "--udp-port" && i + 1 < argc) {
                 udpPort = std::stoi(argv[++i]);
             }

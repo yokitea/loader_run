@@ -1089,12 +1089,6 @@ def main():
             cleanup_orphaned_decklink_engines()
         except Exception:
             pass
-        # Cleanup
-        try:
-            uvicorn_proc.kill()
-            uvicorn_proc.wait(timeout=1)
-        except Exception:
-            pass
         os._exit(0)
 
 if __name__ == "__main__":

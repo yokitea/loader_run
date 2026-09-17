@@ -10,6 +10,7 @@ import PDFCoverModal from './components/PDFCoverModal'
 import ObserverPortalModal from './components/ObserverPortalModal'
 import LiveBroadcastMonitor from './components/LiveBroadcastMonitor'
 import { loadMetadata as loadMetadataTauri } from './services/tauriMetadata'
+import { isTauri, tauriInvoke, fileUrl, pywebview } from './services/tauriBridge'
 
 // ─── Modal Error Boundary Guard (Zero Blank Screen) ───
 class ModalErrorBoundary extends React.Component {
@@ -152,7 +153,7 @@ function FloatingPreview({ clip, onClose }) {
       {!minimized && (
         <video
           key={clip.proxy_path_symlink || clip.proxy_path || clip.path}
-          src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.proxy_path_symlink || clip.proxy_path || clip.path)}`}
+          src={fileUrl(clip.proxy_path_symlink || clip.proxy_path || clip.path)}
           controls autoPlay
           onLoadedData={(e) => {
             const video = e.target;
@@ -193,8 +194,8 @@ const getClipThumbnailUrl = (clip) => {
     clip.preview_still_path ||
     clip.ingest_still_path;
   if (!p) return '';
-  const ts = clip.thumbnail_updated_at ? `&_v=${encodeURIComponent(clip.thumbnail_updated_at)}` : '';
-  return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(p)}${ts}`;
+  const ts = clip.thumbnail_updated_at ? `_v=${encodeURIComponent(clip.thumbnail_updated_at)}` : '';
+  return fileUrl(p, ts);
 };
 
 const resolveClipStills = (clip) => {
@@ -2332,9 +2333,7 @@ function App() {
     document.title = titleStr;
     
     const updateTitle = () => {
-      if (window.pywebview && window.pywebview.api && window.pywebview.api.set_title) {
-        window.pywebview.api.set_title(titleStr);
-      }
+      pywebview.set_title(titleStr);
     };
     
     updateTitle();
@@ -2465,11 +2464,17 @@ function App() {
     if (pickerTarget === 'standalone_lut') setStandaloneLut(path);
     if (pickerTarget === 'open_project') {
       try {
-        const res = await fetch("http://127.0.0.1:8000/api/project/scan_root", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target_dir: path })
-        });
-        const data = await res.json();
+        let data = null;
+        const tauriResult = await tauriInvoke('scan_root', { targetDir: path });
+        if (tauriResult) {
+          data = tauriResult;
+        } else {
+          const res = await fetch("http://127.0.0.1:8000/api/project/scan_root", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ target_dir: path })
+          });
+          data = await res.json();
+        }
         if (data.projects && data.projects.length > 0) {
           if (data.projects.length === 1) {
             const proj = data.projects[0];
@@ -3771,9 +3776,9 @@ function App() {
   const handlePreview = async (clipPath, monitor = 'primary') => {
     if (!clipPath) return;
     
-    if (monitor === 'secondary' && window.pywebview && window.pywebview.api) {
+    if (monitor === 'secondary') {
       try {
-        await window.pywebview.api.open_external_monitor(clipPath);
+        await pywebview.open_external_monitor(clipPath);
         return;
       } catch (e) {
         console.error("Failed to open on secondary monitor:", e);
@@ -3803,7 +3808,11 @@ function App() {
   }
 
   const handleQuit = async () => {
-    if (window.pywebview && window.pywebview.api && window.pywebview.api.confirm_dialog) {
+    if (isTauri()) {
+      if (await showConfirm("Are you sure you want to quit LoaderFlow?")) {
+        await pywebview.quit_app();
+      }
+    } else if (window.pywebview && window.pywebview.api && window.pywebview.api.confirm_dialog) {
       const ok = await window.pywebview.api.confirm_dialog("Quit LoaderFlow", "Are you sure you want to quit LoaderFlow?");
       if (ok) {
         window.pywebview.api.quit_app();
@@ -6185,7 +6194,7 @@ function App() {
                         {playingClip === (clip.id || clip.name) && (clip.proxy_path || clip.proxy_path_symlink) ? (
                           <div style={{ position: 'relative', background: 'var(--panel-bg)' }}>
                             <video
-                              src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.proxy_path_symlink || clip.proxy_path)}`}
+                              src={fileUrl(clip.proxy_path_symlink || clip.proxy_path)}
                               className="clip-img"
                               controls
                               autoPlay
@@ -6230,7 +6239,7 @@ function App() {
                               onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1.0)'; }}
                               onError={(e) => {
                                 if (clip.ingest_still_path && !e.target.src.includes(encodeURIComponent(clip.ingest_still_path))) {
-                                  e.target.src = `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.ingest_still_path)}`;
+                                  e.target.src = fileUrl(clip.ingest_still_path);
                                 }
                               }}
                             />
@@ -6841,18 +6850,14 @@ function App() {
                   <button id="btn-ext-monitor" className="btn btn-secondary" onClick={(e) => {
                     const btn = e.currentTarget;
                     if (btn.classList.contains('active-ext')) {
-                      if (window.pywebview && window.pywebview.api) {
-                        window.pywebview.api.close_gallery_external();
-                      }
+                      pywebview.close_gallery_external();
                       btn.classList.remove('active-ext');
                       btn.innerHTML = '🖥️ External Monitor';
                       btn.style.backgroundColor = '';
                       btn.style.color = '';
                     } else {
                       const url = `http://127.0.0.1:8000/api/workspace/${btoa(unescape(encodeURIComponent(destDir))).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}${galleryEpisode ? '&ep=' + galleryEpisode : ''}`;
-                      if (window.pywebview && window.pywebview.api) {
-                        window.pywebview.api.open_gallery_external(url);
-                      }
+                      pywebview.open_gallery_external(url);
                       btn.classList.add('active-ext');
                       btn.innerHTML = '🖥️ External Monitor';
                       btn.style.backgroundColor = '#fba84a';
@@ -7023,7 +7028,7 @@ function App() {
                     {playingClip === (clip.id || clip.name) && (clip.proxy_path || clip.proxy_path_symlink) ? (
                       <div style={{ position: 'relative', background: 'var(--panel-bg)' }}>
                         <video
-                          src={`http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.proxy_path_symlink || clip.proxy_path)}`}
+                          src={fileUrl(clip.proxy_path_symlink || clip.proxy_path)}
                           className="clip-img"
                           controls
                           autoPlay
@@ -7068,7 +7073,7 @@ function App() {
                           onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1.0)'; }}
                           onError={(e) => {
                             if (clip.ingest_still_path && !e.target.src.includes(encodeURIComponent(clip.ingest_still_path))) {
-                              e.target.src = `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clip.ingest_still_path)}`;
+                              e.target.src = fileUrl(clip.ingest_still_path);
                             }
                           }}
                         />
@@ -8700,7 +8705,7 @@ function App() {
           {(() => {
             const { lut1: lut1Src, log: logSrc, lut2: lut2Src } = resolveClipStills(previewStillModalClip);
 
-            const getImgUrl = (p) => p ? `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(p)}` : '';
+            const getImgUrl = (p) => p ? fileUrl(p) : '';
 
             const orderMap = { 'lut1': 1, 'log': 2, 'lut2': 3 };
             const validActive = previewStillActiveViews.filter(v => (v === 'lut1' && lut1Src) || (v === 'log' && logSrc) || (v === 'lut2' && lut2Src));

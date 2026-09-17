@@ -30,6 +30,8 @@
 #include <algorithm>
 #include <queue>
 #include <deque>
+#include <list>
+#include <unordered_map>
 #include <functional>
 #include <unistd.h>
 #include <thread>
@@ -44,6 +46,7 @@
 #include <poll.h>
 #include <filesystem>
 #include <CoreFoundation/CoreFoundation.h>
+#include <memory>
 
 #include <ixwebsocket/IXWebSocketServer.h>
 #include <ixwebsocket/IXNetSystem.h>
@@ -78,9 +81,269 @@ static enum AVPixelFormat get_vt_hw_format(AVCodecContext *ctx, const enum AVPix
 #include "DeckLinkAPIVideoOutput_v14_2_1.h"
 #include "DeckLinkAPIVideoInput_v14_2_1.h"
 
+// ─── macOS Zero-Copy GPU Texture Sharing via IOSurface & POSIX SHM ─────────
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_MAC
+#include <IOSurface/IOSurface.h>
+#include <sys/mman.h>
+
+struct SharedViewportHeader {
+    uint32_t magic;                          // 0x5350464C ("SPFL")
+    uint32_t width;                          // 1920
+    uint32_t height;                         // 1080
+    std::atomic<uint32_t> current_surface_id;// Atomic active IOSurfaceID
+    std::atomic<uint64_t> frame_index;       // Monotonically incrementing counter
+    int64_t  pts_microseconds;               // Presentation timestamp
+};
+
+static SharedViewportHeader* g_sharedHeader = nullptr;
+static int g_shmFd = -1;
+static const char* kSpeedFlowShmName = "/speedflow_viewport_shm";
+
+static IOSurfaceRef g_iosurfaces[3] = { nullptr, nullptr, nullptr };
+static uint32_t g_iosurface_ids[3] = { 0, 0, 0 };
+static int g_iosurface_curr_idx = 0;
+static std::mutex g_iosurface_mutex;
+
+static void InitSharedIOSurfacesAndShm(int w, int h) {
+    std::lock_guard<std::mutex> lock(g_iosurface_mutex);
+    
+    // 1. Setup POSIX Shared Memory
+    if (!g_sharedHeader) {
+        g_shmFd = shm_open(kSpeedFlowShmName, O_CREAT | O_RDWR, 0666);
+        if (g_shmFd >= 0) {
+            ftruncate(g_shmFd, sizeof(SharedViewportHeader));
+            void* ptr = mmap(nullptr, sizeof(SharedViewportHeader), PROT_READ | PROT_WRITE, MAP_SHARED, g_shmFd, 0);
+            if (ptr != MAP_FAILED) {
+                g_sharedHeader = static_cast<SharedViewportHeader*>(ptr);
+                g_sharedHeader->magic = 0x5350464C;
+                g_sharedHeader->width = w;
+                g_sharedHeader->height = h;
+                g_sharedHeader->current_surface_id.store(0, std::memory_order_relaxed);
+                g_sharedHeader->frame_index.store(0, std::memory_order_relaxed);
+                g_sharedHeader->pts_microseconds = 0;
+                std::cout << "[DeckLink Engine] Shared memory viewport initialized: " << kSpeedFlowShmName << std::endl;
+            } else {
+                std::cerr << "[DeckLink Engine] Failed to mmap shared memory: " << strerror(errno) << std::endl;
+            }
+        } else {
+            std::cerr << "[DeckLink Engine] Failed to shm_open: " << strerror(errno) << std::endl;
+        }
+    }
+
+    // 2. Setup 3 Global IOSurface Buffers
+    int bpe = 4;
+    int pixelFmt = 'BGRA'; // kCVPixelFormatType_32BGRA
+    size_t bytesPerRow = ((size_t)w * bpe + 255) & ~255;
+    size_t allocSize = bytesPerRow * (size_t)h;
+
+    for (int i = 0; i < 3; ++i) {
+        if (g_iosurfaces[i]) {
+            CFRelease(g_iosurfaces[i]);
+            g_iosurfaces[i] = nullptr;
+        }
+
+        CFMutableDictionaryRef props = CFDictionaryCreateMutable(kCFAllocatorDefault, 8, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        int wVal = w, hVal = h;
+        CFNumberRef wNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &wVal);
+        CFNumberRef hNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &hVal);
+        CFNumberRef bpeNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &bpe);
+        CFNumberRef fmtNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &pixelFmt);
+        size_t bprVal = bytesPerRow;
+        CFNumberRef bprNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberLongType, &bprVal);
+        size_t szVal = allocSize;
+        CFNumberRef szNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberLongType, &szVal);
+
+        CFDictionarySetValue(props, kIOSurfaceWidth, wNum);
+        CFDictionarySetValue(props, kIOSurfaceHeight, hNum);
+        CFDictionarySetValue(props, kIOSurfaceBytesPerElement, bpeNum);
+        CFDictionarySetValue(props, kIOSurfacePixelFormat, fmtNum);
+        CFDictionarySetValue(props, kIOSurfaceBytesPerRow, bprNum);
+        CFDictionarySetValue(props, kIOSurfaceAllocSize, szNum);
+        CFDictionarySetValue(props, kIOSurfaceIsGlobal, kCFBooleanTrue);
+
+        g_iosurfaces[i] = IOSurfaceCreate(props);
+        if (g_iosurfaces[i]) {
+            g_iosurface_ids[i] = IOSurfaceGetID(g_iosurfaces[i]);
+            std::cout << "[DeckLink Engine] IOSurface [" << i << "] allocated, ID: " << g_iosurface_ids[i] << std::endl;
+        } else {
+            std::cerr << "[DeckLink Engine] Failed to create IOSurface [" << i << "]" << std::endl;
+        }
+
+        CFRelease(wNum);
+        CFRelease(hNum);
+        CFRelease(bpeNum);
+        CFRelease(fmtNum);
+        CFRelease(bprNum);
+        CFRelease(szNum);
+        CFRelease(props);
+    }
+}
+
+static void PushFrameToSharedIOSurface(const uint8_t* bgra, int w, int h, int64_t ptsUs = 0) {
+    if (!bgra || w <= 0 || h <= 0) return;
+    std::lock_guard<std::mutex> lock(g_iosurface_mutex);
+    if (!g_iosurfaces[0] || !g_sharedHeader) {
+        InitSharedIOSurfacesAndShm(w, h);
+    }
+    if (!g_iosurfaces[0] || !g_sharedHeader) return;
+
+    int idx = g_iosurface_curr_idx;
+    g_iosurface_curr_idx = (g_iosurface_curr_idx + 1) % 3;
+    IOSurfaceRef surf = g_iosurfaces[idx];
+    if (!surf) return;
+
+    IOSurfaceLock(surf, 0, nullptr);
+    void* base = IOSurfaceGetBaseAddress(surf);
+    if (base) {
+        size_t stride = IOSurfaceGetBytesPerRow(surf);
+        size_t rowBytes = (size_t)w * 4;
+        if (stride == rowBytes) {
+            std::memcpy(base, bgra, rowBytes * h);
+        } else {
+            for (int y = 0; y < h; ++y) {
+                std::memcpy((uint8_t*)base + y * stride, bgra + y * rowBytes, rowBytes);
+            }
+        }
+    }
+    IOSurfaceUnlock(surf, 0, nullptr);
+
+    // Atomic memory barrier update for zero torn-reads
+    uint32_t activeId = g_iosurface_ids[idx];
+    g_sharedHeader->pts_microseconds = ptsUs;
+    std::atomic_thread_fence(std::memory_order_release);
+    g_sharedHeader->current_surface_id.store(activeId, std::memory_order_release);
+    g_sharedHeader->frame_index.fetch_add(1, std::memory_order_release);
+}
+#endif
+#endif
+
+// ─── Flame-Style In-Memory RAM Frame Cache ─────────────────────────────────
+// High-speed LRU Frame Store utilizing abundant system RAM (e.g. 64 GB Mac Pro)
+// for sub-millisecond instantaneous scrubbing and 60fps jitter-free reverse playback.
+struct RamCachedFrame {
+    std::string key;
+    std::vector<uint8_t> bgra;
+    double pts = 0.0;
+    int64_t frameIndex = 0;
+};
+
+class RamFrameCache {
+private:
+    std::mutex mtx;
+    size_t maxFrames;
+    size_t frameByteSize;
+    std::list<RamCachedFrame> lruList; // front = MRU, back = LRU
+    std::unordered_map<std::string, std::list<RamCachedFrame>::iterator> indexMap;
+
+public:
+    RamFrameCache(size_t maxCount = 600, size_t fSize = 1920 * 1080 * 4)
+        : maxFrames(maxCount), frameByteSize(fSize) {}
+
+    static std::string makeKey(const std::string& path, int64_t frameIdx) {
+        return path + "#" + std::to_string(frameIdx);
+    }
+
+    bool get(const std::string& path, int64_t frameIdx, uint8_t* dstBgra, double* outPts = nullptr) {
+        if (!dstBgra || path.empty() || frameIdx < 0) return false;
+        std::lock_guard<std::mutex> lock(mtx);
+        std::string k = makeKey(path, frameIdx);
+        auto it = indexMap.find(k);
+        if (it == indexMap.end()) return false;
+
+        // Move to front of LRU
+        lruList.splice(lruList.begin(), lruList, it->second);
+        std::memcpy(dstBgra, it->second->bgra.data(), frameByteSize);
+        if (outPts) {
+            *outPts = it->second->pts;
+        }
+        return true;
+    }
+
+    // Probes for closest frame within tolerance frames (e.g., +/- 1 frame)
+    bool getClosest(const std::string& path, int64_t frameIdx, int tolerance, uint8_t* dstBgra, double* outPts = nullptr, int64_t* outActualIdx = nullptr) {
+        if (!dstBgra || path.empty() || frameIdx < 0) return false;
+        std::lock_guard<std::mutex> lock(mtx);
+        for (int d = 0; d <= tolerance; ++d) {
+            int64_t candidates[2] = { frameIdx - d, frameIdx + d };
+            for (int c = 0; c < 2; ++c) {
+                if (d == 0 && c > 0) continue;
+                int64_t target = candidates[c];
+                if (target < 0) continue;
+                std::string k = makeKey(path, target);
+                auto it = indexMap.find(k);
+                if (it != indexMap.end()) {
+                    lruList.splice(lruList.begin(), lruList, it->second);
+                    std::memcpy(dstBgra, it->second->bgra.data(), frameByteSize);
+                    if (outPts) *outPts = it->second->pts;
+                    if (outActualIdx) *outActualIdx = target;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void put(const std::string& path, int64_t frameIdx, double pts, const uint8_t* srcBgra) {
+        if (!srcBgra || path.empty() || frameIdx < 0) return;
+        std::lock_guard<std::mutex> lock(mtx);
+        std::string k = makeKey(path, frameIdx);
+        auto it = indexMap.find(k);
+        if (it != indexMap.end()) {
+            std::memcpy(it->second->bgra.data(), srcBgra, frameByteSize);
+            it->second->pts = pts;
+            lruList.splice(lruList.begin(), lruList, it->second);
+            return;
+        }
+
+        // Evict LRU if at capacity: reuse buffer directly to avoid 8.3MB malloc/free thrashing!
+        if (lruList.size() >= maxFrames) {
+            auto last = std::prev(lruList.end());
+            indexMap.erase(last->key);
+            last->key = k;
+            last->frameIndex = frameIdx;
+            last->pts = pts;
+            if (last->bgra.size() != frameByteSize) last->bgra.resize(frameByteSize);
+            std::memcpy(last->bgra.data(), srcBgra, frameByteSize);
+            lruList.splice(lruList.begin(), lruList, last);
+            indexMap[k] = lruList.begin();
+            return;
+        }
+
+        // Insert new entry at front (initial growth up to maxFrames)
+        lruList.emplace_front();
+        auto& entry = lruList.front();
+        entry.key = k;
+        entry.frameIndex = frameIdx;
+        entry.pts = pts;
+        entry.bgra.resize(frameByteSize);
+        std::memcpy(entry.bgra.data(), srcBgra, frameByteSize);
+        indexMap[k] = lruList.begin();
+    }
+
+    bool has(const std::string& path, int64_t frameIdx) {
+        if (path.empty() || frameIdx < 0) return false;
+        std::lock_guard<std::mutex> lock(mtx);
+        return indexMap.find(makeKey(path, frameIdx)) != indexMap.end();
+    }
+
+    size_t size() {
+        std::lock_guard<std::mutex> lock(mtx);
+        return lruList.size();
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mtx);
+        indexMap.clear();
+        lruList.clear();
+    }
+};
+
 // ─── Direct In-Memory Video Decoder (FFmpeg C API) ──────────────────────────
 
 struct VideoDecoder {
+    mutable std::recursive_mutex opMutex;
     AVFormatContext* fmt_ctx = nullptr;
     AVCodecContext* codec_ctx = nullptr;
     AVBufferRef* hw_device_ctx = nullptr;
@@ -147,6 +410,7 @@ struct VideoDecoder {
     }
 
     bool open(const std::string& path, int outW = 1920, int outH = 1080) {
+        std::lock_guard<std::recursive_mutex> lk(opMutex);
         if (path.empty()) return false;
         if (opened_path == path && fmt_ctx != nullptr) return true;
         close();
@@ -249,6 +513,9 @@ struct VideoDecoder {
         sw_frame = av_frame_alloc();
         opened_path = path;
 
+        if (target_width <= 0 && codec_ctx) target_width = codec_ctx->width;
+        if (target_height <= 0 && codec_ctx) target_height = codec_ctx->height;
+
         if (fmt_ctx->duration > 0) {
             duration_sec = (double)fmt_ctx->duration / (double)AV_TIME_BASE;
         } else if (stream->duration > 0) {
@@ -264,6 +531,7 @@ struct VideoDecoder {
     }
 
     bool decodeNextFrame(uint8_t* dst_bgra) {
+        std::lock_guard<std::recursive_mutex> lk(opMutex);
         if (!fmt_ctx || !codec_ctx || !raw_frame || !packet || !dst_bgra) return false;
 
         if (has_cached_frame) {
@@ -314,21 +582,69 @@ struct VideoDecoder {
         }
     }
 
+    static inline double snapStandardFps(double fps) {
+        if (std::fabs(fps - 25.0) < 0.1) return 25.0;
+        if (std::fabs(fps - 24.0) < 0.1) return 24.0;
+        if (std::fabs(fps - (24000.0 / 1001.0)) < 0.05) return 24000.0 / 1001.0;
+        if (std::fabs(fps - (30000.0 / 1001.0)) < 0.05) return 30000.0 / 1001.0;
+        if (std::fabs(fps - 30.0) < 0.1) return 30.0;
+        if (std::fabs(fps - 50.0) < 0.1) return 50.0;
+        if (std::fabs(fps - (60000.0 / 1001.0)) < 0.05) return 60000.0 / 1001.0;
+        if (std::fabs(fps - 60.0) < 0.1) return 60.0;
+        return fps;
+    }
+
     double getFramerate() const {
+        std::lock_guard<std::recursive_mutex> lk(opMutex);
         if (stream) {
-            if (stream->avg_frame_rate.num > 0 && stream->avg_frame_rate.den > 0) {
-                double fps = av_q2d(stream->avg_frame_rate);
-                if (fps > 1.0 && fps < 240.0) return fps;
-            }
+            // In FFmpeg, r_frame_rate is the nominal stream rate (24, 25, 29.97, etc.).
+            // Prioritize r_frame_rate over avg_frame_rate because container calculation
+            // artifacts often make avg_frame_rate slightly non-integer (e.g. 11250/449 = 25.056 fps).
             if (stream->r_frame_rate.num > 0 && stream->r_frame_rate.den > 0) {
                 double fps = av_q2d(stream->r_frame_rate);
-                if (fps > 1.0 && fps < 240.0) return fps;
+                if (fps > 1.0 && fps < 240.0) return snapStandardFps(fps);
+            }
+            if (stream->avg_frame_rate.num > 0 && stream->avg_frame_rate.den > 0) {
+                double fps = av_q2d(stream->avg_frame_rate);
+                if (fps > 1.0 && fps < 240.0) return snapStandardFps(fps);
             }
         }
         return 25.0;
     }
 
-    void seek(double seconds) {
+    int getNativeWidth() const { return codec_ctx ? codec_ctx->width : target_width; }
+    int getNativeHeight() const { return codec_ctx ? codec_ctx->height : target_height; }
+    int getTargetWidth() const { return target_width; }
+    int getTargetHeight() const { return target_height; }
+
+    void seekKeyframeOnly(double seconds) {
+        std::lock_guard<std::recursive_mutex> lk(opMutex);
+        if (!fmt_ctx || video_stream_index < 0) return;
+        int64_t target_ts = 0;
+        double tb = (stream) ? av_q2d(stream->time_base) : (1.0 / AV_TIME_BASE);
+        if (stream) {
+            target_ts = (int64_t)(seconds / tb);
+        } else {
+            target_ts = (int64_t)(seconds * AV_TIME_BASE);
+        }
+
+        if (seconds <= 0.001) {
+            avformat_seek_file(fmt_ctx, video_stream_index, INT64_MIN, 0, 0, 0);
+        } else {
+            if (av_seek_frame(fmt_ctx, video_stream_index, target_ts, AVSEEK_FLAG_BACKWARD) < 0) {
+                avformat_seek_file(fmt_ctx, video_stream_index, INT64_MIN, target_ts, target_ts, 0);
+            }
+        }
+        if (codec_ctx) {
+            avcodec_flush_buffers(codec_ctx);
+        }
+
+        current_pts_sec = seconds;
+        has_cached_frame = false;
+    }
+
+    void seek(double seconds, const std::atomic<bool>* abortFlag = nullptr) {
+        std::lock_guard<std::recursive_mutex> lk(opMutex);
         if (!fmt_ctx || video_stream_index < 0) return;
         int64_t target_ts = 0;
         double tb = (stream) ? av_q2d(stream->time_base) : (1.0 / AV_TIME_BASE);
@@ -356,6 +672,11 @@ struct VideoDecoder {
         double target_threshold = std::max(0.0, seconds - (frame_dur * 0.5));
 
         while (true) {
+            // Seek preemption: abort immediately if a newer seek request arrived!
+            if (abortFlag && abortFlag->load(std::memory_order_relaxed)) {
+                break;
+            }
+
             int ret = avcodec_receive_frame(codec_ctx, raw_frame);
             if (ret == 0) {
                 double pts = 0.0;
@@ -385,7 +706,16 @@ struct VideoDecoder {
         }
     }
 
+    void flushBuffers() {
+        std::lock_guard<std::recursive_mutex> lk(opMutex);
+        if (codec_ctx) {
+            avcodec_flush_buffers(codec_ctx);
+        }
+        has_cached_frame = false;
+    }
+
     void close() {
+        std::lock_guard<std::recursive_mutex> lk(opMutex);
         if (sw_frame)      { av_frame_free(&sw_frame); sw_frame = nullptr; }
         if (raw_frame)     { av_frame_free(&raw_frame); raw_frame = nullptr; }
         if (packet)        { av_packet_free(&packet); packet = nullptr; }
@@ -407,6 +737,75 @@ struct VideoDecoder {
 
     ~VideoDecoder() {
         close();
+    }
+};
+
+// ─── Thread-Safe LRU Video Decoder Cache & Background Preload ───────────────
+
+class DecoderCache {
+private:
+    std::mutex cacheMutex;
+    struct Entry {
+        std::string path;
+        std::shared_ptr<VideoDecoder> decoder;
+    };
+    std::list<Entry> lruList;
+    std::unordered_map<std::string, std::list<Entry>::iterator> cacheMap;
+    size_t maxCapacity;
+
+public:
+    DecoderCache(size_t capacity = 12) : maxCapacity(capacity) {}
+
+    std::shared_ptr<VideoDecoder> getOrOpen(const std::string& path, int outW, int outH) {
+        if (path.empty()) return nullptr;
+        std::lock_guard<std::mutex> lk(cacheMutex);
+        auto it = cacheMap.find(path);
+        if (it != cacheMap.end()) {
+            lruList.splice(lruList.begin(), lruList, it->second);
+            return it->second->decoder;
+        }
+
+        auto dec = std::make_shared<VideoDecoder>();
+        if (!dec->open(path, outW, outH)) {
+            return nullptr;
+        }
+
+        if (lruList.size() >= maxCapacity) {
+            auto& old = lruList.back();
+            cacheMap.erase(old.path);
+            lruList.pop_back();
+        }
+
+        lruList.push_front({path, dec});
+        cacheMap[path] = lruList.begin();
+        return dec;
+    }
+
+    std::shared_ptr<VideoDecoder> getIfOpen(const std::string& path) {
+        if (path.empty()) return nullptr;
+        std::lock_guard<std::mutex> lk(cacheMutex);
+        auto it = cacheMap.find(path);
+        if (it != cacheMap.end()) {
+            lruList.splice(lruList.begin(), lruList, it->second);
+            return it->second->decoder;
+        }
+        return nullptr;
+    }
+
+    void preload(const std::string& path, int outW, int outH, double targetT = 0.0) {
+        if (path.empty()) return;
+        std::thread([this, path, outW, outH, targetT]() {
+            auto dec = getOrOpen(path, outW, outH);
+            if (dec && targetT >= 0.0) {
+                dec->seek(targetT);
+            }
+        }).detach();
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lk(cacheMutex);
+        lruList.clear();
+        cacheMap.clear();
     }
 };
 
@@ -746,15 +1145,22 @@ static inline float DecodeLogLuma(float v, int fmt) {
 }
 
 static inline void GetFalseColorRGB(float ev, float& r, float& g, float& b) {
-    if (ev >= 5.0f)       { r = 1.000f; g = 1.000f; b = 1.000f; } // Clip White (+5 EV and above)
-    else if (ev >= 3.0f)  { r = 0.902f; g = 0.000f; b = 0.000f; } // Over Danger Red (+3 to +5 EV)
-    else if (ev >= 1.5f)  { r = 1.000f; g = 0.647f; b = 0.000f; } // Skin Highlight Orange (+1.5 to +3 EV)
-    else if (ev >= 0.5f)  { r = 0.950f; g = 0.550f; b = 0.650f; } // Skin Pink (+0.5 to +1.5 EV)
-    else if (ev >= -0.5f) { r = 0.200f; g = 0.800f; b = 0.200f; } // 18% Middle Gray Green (-0.5 to +0.5 EV)
-    else if (ev >= -1.5f) { r = 0.200f; g = 0.700f; b = 0.900f; } // Lower Mid Light Cyan (-1.5 to -0.5 EV)
-    else if (ev >= -3.0f) { r = 0.100f; g = 0.300f; b = 0.800f; } // Shadow Blue / Aspal (-3.0 to -1.5 EV)
-    else if (ev >= -5.0f) { r = 0.400f; g = 0.100f; b = 0.500f; } // Shadow Purple (-5.0 to -3.0 EV)
-    else                  { r = 0.000f; g = 0.000f; b = 0.000f; } // Clip Black (below -5.0 EV)
+    // 15-Zone EL Zone Standard (Ed Lachman, ASC) — matches WebGL shader exactly
+    if      (ev >= 6.0f)   { r = 1.000f; g = 1.000f; b = 1.000f; } // Zone 15: Clip White
+    else if (ev >= 4.5f)   { r = 1.000f; g = 0.160f; b = 0.000f; } // Zone 14: Hot Red
+    else if (ev >= 3.5f)   { r = 1.000f; g = 0.500f; b = 0.000f; } // Zone 13: Warning Orange
+    else if (ev >= 2.5f)   { r = 1.000f; g = 0.840f; b = 0.000f; } // Zone 12: Bright Yellow
+    else if (ev >= 1.5f)   { r = 0.900f; g = 0.900f; b = 0.000f; } // Zone 11: Yellow-Green
+    else if (ev >= 0.5f)   { r = 0.100f; g = 0.800f; b = 0.000f; } // Zone 10: Green (1 stop above 18% gray)
+    else if (ev >= -0.25f) { r = 0.000f; g = 0.520f; b = 0.000f; } // Zone  9: Dark Green (18% Gray band)
+    else if (ev >= -0.75f) { r = 0.200f; g = 0.800f; b = 0.200f; } // Zone  8: Middle Green (18% Gray center)
+    else if (ev >= -1.5f)  { r = 0.000f; g = 0.700f; b = 0.900f; } // Zone  7: Cyan (1 stop below gray)
+    else if (ev >= -2.5f)  { r = 0.000f; g = 0.400f; b = 0.900f; } // Zone  6: Mid Blue
+    else if (ev >= -3.5f)  { r = 0.000f; g = 0.100f; b = 0.700f; } // Zone  5: Dark Blue
+    else if (ev >= -4.5f)  { r = 0.600f; g = 0.000f; b = 0.700f; } // Zone  4: Purple
+    else if (ev >= -5.5f)  { r = 0.900f; g = 0.000f; b = 0.200f; } // Zone  3: Magenta
+    else if (ev >= -6.0f)  { r = 0.100f; g = 0.100f; b = 0.100f; } // Zone  2: Near Black
+    else                   { r = 0.000f; g = 0.000f; b = 0.000f; } // Zone  1: Clip Black
 }
 
 static inline uint8_t ClampToByte(float v) {
@@ -1148,9 +1554,19 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
 
             // 6. Assists (False Color, Zebra, Blue Only, Mono) - active regardless of bypass (on graded or raw)
             if (is_false_color) {
-                float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                // False color EV must be computed from raw camera log values (before CDL grading).
+                // DecodeLogLuma expects log-space input (0.0–1.0 camera code value).
+                // Using CDL-graded r/g/b would give wrong zone placement because those values
+                // are no longer in log space after slope/offset/power/contrast are applied.
+                float r_fc = (float)r_raw * (1.0f / 255.0f);
+                float g_fc = (float)g_raw * (1.0f / 255.0f);
+                float b_fc = (float)b_raw * (1.0f / 255.0f);
+                float luma = 0.2126f * r_fc + 0.7152f * g_fc + 0.0722f * b_fc;
                 float lin = DecodeLogLuma(luma, params.log_format_idx);
+                // ev: scene-linear → EV stops relative to 18% gray.
+                // Exposure slider shifts zone boundaries (same as WebGL shader u_exposure offset).
                 float ev = (lin <= 0.00001f) ? -12.0f : std::log2(std::max(0.000001f, lin * (1.0f / 0.18f)));
+                ev += params.exposure;
                 GetFalseColorRGB(ev, r, g, b);
             } else if (is_zebra) {
                 float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
@@ -1381,12 +1797,25 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
         }
     };
 
-    if (json.find("\"curves\"") != std::string::npos) {
-        get_curve_pts("master", p.curve_master);
-        get_curve_pts("red", p.curve_r);
-        get_curve_pts("green", p.curve_g);
-        get_curve_pts("blue", p.curve_b);
-    }
+    get_curve_pts("curve_master", p.curve_master);
+    if (p.curve_master.empty()) get_curve_pts("curves.master", p.curve_master);
+    if (p.curve_master.empty()) get_curve_pts("master", p.curve_master);
+
+    get_curve_pts("curve_r", p.curve_r);
+    if (p.curve_r.empty()) get_curve_pts("curves.red", p.curve_r);
+    if (p.curve_r.empty()) get_curve_pts("curve_red", p.curve_r);
+    if (p.curve_r.empty()) get_curve_pts("red", p.curve_r);
+
+    get_curve_pts("curve_g", p.curve_g);
+    if (p.curve_g.empty()) get_curve_pts("curves.green", p.curve_g);
+    if (p.curve_g.empty()) get_curve_pts("curve_green", p.curve_g);
+    if (p.curve_g.empty()) get_curve_pts("green", p.curve_g);
+
+    get_curve_pts("curve_b", p.curve_b);
+    if (p.curve_b.empty()) get_curve_pts("curves.blue", p.curve_b);
+    if (p.curve_b.empty()) get_curve_pts("curve_blue", p.curve_b);
+    if (p.curve_b.empty()) get_curve_pts("blue", p.curve_b);
+
 
     if (json.find("\"lut_path\"") != std::string::npos) {
         std::string lp = get_string("lut_path");
@@ -1520,8 +1949,12 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         return 1;
     }
 
-    // ─── Pre-allocate responsive low-latency 8-buffer pool (butter-smooth broadcast playback) ───
-    constexpr int NUM_BUFFERS = 8;
+#if defined(__APPLE__) && TARGET_OS_MAC
+    InitSharedIOSurfacesAndShm(width, height);
+#endif
+
+    // ─── Pre-allocate responsive low-latency 4-buffer pool (butter-smooth broadcast playback) ───
+    constexpr int NUM_BUFFERS = 4;
     IDeckLinkMutableVideoFrame_v14_2_1* videoFrames[NUM_BUFFERS] = {nullptr};
     uint8_t* frameDataPtrs[NUM_BUFFERS] = {nullptr};
     const size_t frameSize = width * height * 4;
@@ -1544,81 +1977,61 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
     }
 
-    // ─── WebSocket Frame Streaming Buffers (GUI Viewport Triple-Buffering) ──
-    std::string wsDownscaledBuf[NUM_BUFFERS];
-    std::mutex wsMutex;
-    std::deque<std::string> wsFrameQueue;
-    std::condition_variable wsCv;
+    double slotPts[NUM_BUFFERS] = {0.0};
+    std::string slotVideoPath[NUM_BUFFERS];
     std::atomic<int> wsClientCount{0};
     std::atomic<bool> isPlaying{false};
-
-    auto PrepareWsFrame = [&](int slot, const uint8_t* frameBuf, double playbackTime) {
-        if (wsClientCount.load(std::memory_order_relaxed) <= 0) return;
-        if (slot < 0 || slot >= NUM_BUFFERS || !frameBuf) return;
-
-        double t0_engine = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::system_clock::now().time_since_epoch()
-        ).count() / 1000000.0; // epoch in ms
-
-        int outWidth = width / 2;
-        int outHeight = height / 2;
-        size_t outFrameSize = outWidth * outHeight * 4;
-
-        if (wsDownscaledBuf[slot].size() != outFrameSize + 24) {
-            wsDownscaledBuf[slot].resize(outFrameSize + 24);
-        }
-        
-        char* outPtr = wsDownscaledBuf[slot].data();
-        std::memcpy(outPtr, &t0_engine, 8);
-        std::memcpy(outPtr + 8, &outWidth, 4);
-        std::memcpy(outPtr + 12, &outHeight, 4);
-        std::memcpy(outPtr + 16, &playbackTime, 8);
-        
-        uint32_t* dst32 = reinterpret_cast<uint32_t*>(outPtr + 24);
-        const uint32_t* src32 = reinterpret_cast<const uint32_t*>(frameBuf);
-        
-        for (int y = 0; y < outHeight; ++y) {
-            int srcY = y * 2;
-            for (int x = 0; x < outWidth; ++x) {
-                int srcX = x * 2;
-                uint32_t p = src32[srcY * width + srcX];
-                // BGRA -> RGBA Swizzling C++ (Force Alpha=255/0xFF)
-                dst32[y * outWidth + x] = 0xFF000000 | (p & 0x0000FF00) | ((p & 0x00FF0000) >> 16) | ((p & 0x000000FF) << 16);
-            }
-        }
-    };
-
-    std::function<void(int)> frameScheduledHandler = [&](int slot) {
-        if (slot >= 0 && slot < NUM_BUFFERS && !wsDownscaledBuf[slot].empty()) {
-            std::lock_guard<std::mutex> lock(wsMutex);
-            if (!isPlaying.load(std::memory_order_relaxed)) {
-                // When paused or scrubbing: KEEP ONLY THE SINGLE NEWEST FRAME!
-                wsFrameQueue.clear();
-            } else {
-                while (wsFrameQueue.size() >= 4) {
-                    wsFrameQueue.pop_front();
-                }
-            }
-            wsFrameQueue.push_back(wsDownscaledBuf[slot]);
-            wsCv.notify_one();
-        }
-    };
-
-    // ─── Thread-Safe FIFO Frame Queue with Hardware Ref-Counting ──────────
-    std::mutex queueMutex;
-    std::condition_variable queueCv;
-    std::queue<int> readyQueue;       // slots containing freshly rendered frames ready to output
-    std::queue<int> freeSlots;        // slots available for writing
-    int inFlight[NUM_BUFFERS] = {0};
-
-    // Pre-roll: slot 0 is scheduled 4 times for a rock-solid 160ms runway
-    inFlight[0] = 4;
-    for (int i = 1; i < NUM_BUFFERS; ++i) {
-        freeSlots.push(i);
-    }
     std::atomic<int>     displayedIndex{0}; // currently/most recently displayed slot (for hold/pause)
     std::atomic<bool>    callbackActive{true};
     std::atomic<int64_t> nextScheduleTime{0};
+
+    // ─── Deterministic Buffer State (Zero-Leak, Zero-Duplicate Architecture) ──────────
+    std::mutex queueMutex;
+    std::condition_variable queueCv;
+    std::queue<int> readyQueue;       // slots containing freshly rendered frames ready to output
+    int inFlight[NUM_BUFFERS] = {0};
+    bool isQueued[NUM_BUFFERS] = {false};
+    bool isWriting[NUM_BUFFERS] = {false};
+
+    // Pre-roll: slot 0 is scheduled 2 times for tight responsive low latency
+    inFlight[0] = 2;
+
+    auto drainReadyQueue = [&]() {
+        while (!readyQueue.empty()) {
+            int s = readyQueue.front();
+            readyQueue.pop();
+            if (s >= 0 && s < NUM_BUFFERS) {
+                isQueued[s] = false;
+            }
+        }
+    };
+
+    auto hasFreeSlot = [&]() -> bool {
+        int held = displayedIndex.load(std::memory_order_relaxed);
+        for (int i = 0; i < NUM_BUFFERS; ++i) {
+            if (inFlight[i] == 0 && !isQueued[i] && !isWriting[i] && i != held) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto acquireFreeSlot = [&]() -> int {
+        int held = displayedIndex.load(std::memory_order_relaxed);
+        for (int i = 0; i < NUM_BUFFERS; ++i) {
+            if (inFlight[i] == 0 && !isQueued[i] && !isWriting[i] && i != held) {
+                isWriting[i] = true;
+                return i;
+            }
+        }
+        for (int i = 0; i < NUM_BUFFERS; ++i) {
+            if (inFlight[i] == 0 && !isQueued[i] && !isWriting[i]) {
+                isWriting[i] = true;
+                return i;
+            }
+        }
+        return -1;
+    };
 
     struct ScheduledCallback : IDeckLinkVideoOutputCallback_v14_2_1 {
         IDeckLinkOutput_v14_2_1*             output       = nullptr;
@@ -1626,22 +2039,24 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         std::mutex*                          qMutex       = nullptr;
         std::condition_variable*             qCv          = nullptr;
         std::queue<int>*                     readyQ       = nullptr;
-        std::queue<int>*                     freeQ        = nullptr;
+        bool*                                isQueuedArr  = nullptr;
         int*                                 inFlightArr  = nullptr;
         std::atomic<int>*                    displayedIdx = nullptr;
         std::atomic<bool>*                   active       = nullptr;
         std::atomic<int64_t>*                nextTime     = nullptr;
-        std::function<void(int)>*            onFrameScheduled = nullptr;
+        std::atomic<bool>*                   isPlayingPtr = nullptr;
         BMDTimeValue                         fd           = 0;
         BMDTimeScale                         ts           = 0;
         int                                  numBufs      = 0;
+        uint8_t**                            frameDataArr = nullptr;
+        int                                  frameW       = 0;
+        int                                  frameH       = 0;
 
         HRESULT ScheduledFrameCompleted(IDeckLinkVideoFrame_v14_2_1* completedFrame,
-                                         BMDOutputFrameCompletionResult) override {
-            if (!active->load(std::memory_order_relaxed)) return S_OK;
+                                         BMDOutputFrameCompletionResult result) override {
+            if (!active->load(std::memory_order_relaxed) || !g_running) return S_OK;
 
             int slotToDisplay = -1;
-            bool isNewSlot = false;
 
             {
                 std::lock_guard<std::mutex> lock(*qMutex);
@@ -1651,14 +2066,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     for (int i = 0; i < numBufs; ++i) {
                         if (frames[i] == completedFrame) {
                             if (inFlightArr[i] > 0) inFlightArr[i]--;
-                            int held = displayedIdx->load(std::memory_order_relaxed);
-                            if (inFlightArr[i] == 0 && i != held) {
-                                freeQ->push(i);
-                                qCv->notify_all();
-                            }
                             break;
                         }
                     }
+                }
+
+                // If frame was flushed or playback is no longer running, do NOT schedule more frames!
+                if (result == bmdOutputFrameFlushed || (isPlayingPtr && !isPlayingPtr->load(std::memory_order_relaxed))) {
+                    return S_OK;
                 }
 
                 // 2. Select next slot to display (moving video or paused/still held frame)
@@ -1666,13 +2081,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 if (!readyQ->empty()) {
                     slotToDisplay = readyQ->front();
                     readyQ->pop();
-                    displayedIdx->store(slotToDisplay, std::memory_order_release);
-                    isNewSlot = true;
-                    // If previously held frame now has 0 in-flight and is not the current slot, recycle it!
-                    if (prevHeld >= 0 && prevHeld != slotToDisplay && inFlightArr[prevHeld] == 0) {
-                        freeQ->push(prevHeld);
+                    if (slotToDisplay >= 0 && slotToDisplay < numBufs) {
+                        isQueuedArr[slotToDisplay] = false;
                     }
-                    qCv->notify_all();
+                    displayedIdx->store(slotToDisplay, std::memory_order_release);
                 } else {
                     slotToDisplay = prevHeld;
                 }
@@ -1681,44 +2093,60 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 if (slotToDisplay >= 0 && slotToDisplay < numBufs) {
                     inFlightArr[slotToDisplay]++;
                 }
+
+                // Always notify decoder thread so it can immediately produce next frame without lag
+                qCv->notify_all();
             }
 
-            // 4. Schedule next frame (Strict 1:1 pacing — 1 completed frame triggers exactly 1 scheduled frame)
+            // 4. Schedule next frame (Strict 1:1 pacing with hardware clock drift protection)
             if (slotToDisplay >= 0) {
                 BMDTimeValue streamTime = 0;
                 if (output->GetScheduledStreamTime(ts, &streamTime, nullptr) == S_OK) {
+                    int64_t sTime = (int64_t)streamTime;
                     int64_t curNext = nextTime->load(std::memory_order_relaxed);
-                    if (curNext <= (int64_t)streamTime) {
-                        // Hardware clock advanced past schedule time! Re-align to streamTime + 2 frames
-                        nextTime->store((int64_t)streamTime + 2 * (int64_t)fd, std::memory_order_relaxed);
+                    int64_t minRunway = sTime + (int64_t)fd;
+                    int64_t maxRunway = sTime + 3 * (int64_t)fd;
+                    if (curNext < minRunway || curNext > maxRunway) {
+                        // Re-anchor schedule runway to streamTime + 1 frame (tight 40ms latency at 25p)
+                        nextTime->store(sTime + (int64_t)fd, std::memory_order_relaxed);
                     }
                 }
                 int64_t t = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
                 output->ScheduleVideoFrame(frames[slotToDisplay], (BMDTimeValue)t, fd, ts);
 
-                // Hardware Clock Pacing: Dispatch frame to GUI WebSocket at exact DeckLink VSync tick!
-                if (isNewSlot && onFrameScheduled && *onFrameScheduled) {
-                    (*onFrameScheduled)(slotToDisplay);
+#if defined(__APPLE__) && TARGET_OS_MAC
+                if (frameDataArr && slotToDisplay >= 0 && slotToDisplay < numBufs && frameDataArr[slotToDisplay]) {
+                    PushFrameToSharedIOSurface(frameDataArr[slotToDisplay], frameW, frameH, t);
                 }
+#endif
             }
             return S_OK;
         }
 
         HRESULT ScheduledPlaybackHasStopped() override {
-            if (!active->load(std::memory_order_relaxed)) return S_OK;
-            std::cerr << "[DeckLink Engine] Warning: Scheduled playback stopped. Restarting scheduled playout..." << std::endl;
+            if (!active->load(std::memory_order_relaxed) || !g_running) return S_OK;
+            // Only attempt recovery if playback was supposed to be running actively!
+            if (!isPlayingPtr || !isPlayingPtr->load(std::memory_order_relaxed)) {
+                return S_OK; // Intentional stop (pause / seek / scrub)
+            }
+            std::cerr << "[DeckLink Engine] Warning: Scheduled playback stopped unexpectedly during active play. Restarting scheduled playout..." << std::endl;
             std::thread([this]() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
-                if (!active->load(std::memory_order_relaxed)) return;
+                if (!active->load(std::memory_order_relaxed) || !g_running) return;
+                if (!isPlayingPtr || !isPlayingPtr->load(std::memory_order_relaxed)) return;
                 int held = displayedIdx->load(std::memory_order_relaxed);
                 if (held < 0 || held >= numBufs) held = 0;
                 {
                     std::lock_guard<std::mutex> lock(*qMutex);
-                    for (int i = 0; i < numBufs; ++i) inFlightArr[i] = 0;
-                    inFlightArr[held] = 4;
+                    while (!readyQ->empty()) readyQ->pop();
+                    for (int i = 0; i < numBufs; ++i) {
+                        inFlightArr[i] = 0;
+                        isQueuedArr[i] = false;
+                    }
+                    inFlightArr[held] = 2;
                 }
                 int64_t t = 0;
-                for (int i = 0; i < 4; ++i, t += fd) {
+                for (int i = 0; i < 2; ++i, t += fd) {
                     output->ScheduleVideoFrame(frames[held], (BMDTimeValue)t, fd, ts);
                 }
                 nextTime->store(t, std::memory_order_relaxed);
@@ -1736,21 +2164,27 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     callback.qMutex      = &queueMutex;
     callback.qCv         = &queueCv;
     callback.readyQ      = &readyQueue;
-    callback.freeQ       = &freeSlots;
+    callback.isQueuedArr = isQueued;
     callback.inFlightArr = inFlight;
     callback.displayedIdx= &displayedIndex;
     callback.active      = &callbackActive;
+    callback.isPlayingPtr= &isPlaying;
     callback.nextTime    = &nextScheduleTime;
     callback.fd          = frameDuration;
     callback.ts          = timeScale;
     callback.numBufs     = NUM_BUFFERS;
-    callback.onFrameScheduled = &frameScheduledHandler;
+    callback.frameDataArr= frameDataPtrs;
+    callback.frameW      = width;
+    callback.frameH      = height;
 
     deckLinkOutput->SetScheduledFrameCompletionCallback(&callback);
 
-    // ─── Pre-roll (4 frames for rock-solid 160ms runway) ───────────────────
+    // ─── Pre-roll (2 frames for rock-solid ultra-low latency runway) ───────
+#if defined(__APPLE__) && TARGET_OS_MAC
+    PushFrameToSharedIOSurface(frameDataPtrs[0], width, height, 0);
+#endif
     int64_t t = 0;
-    for (int i = 0; i < 4; ++i, t += frameDuration) {
+    for (int i = 0; i < 2; ++i, t += frameDuration) {
         deckLinkOutput->ScheduleVideoFrame(videoFrames[0], (BMDTimeValue)t, frameDuration, timeScale);
     }
     nextScheduleTime.store(t, std::memory_order_relaxed);
@@ -1791,6 +2225,830 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     bool metalAvailable = false;
 #endif
 
+    // ─── In-Memory LUT Cache & High-Speed Handover ───────────────────────────
+    std::unordered_map<std::string, LUTCube> lutCache;
+
+    auto ApplyLutUpdate = [&](const std::string& newLutPath) {
+        if (!newLutPath.empty() && newLutPath != "none") {
+            bool needLoad = false;
+            {
+                std::lock_guard<std::mutex> lk(lutMutex);
+                needLoad = (currentLUT.loaded_path != newLutPath);
+            }
+            if (needLoad) {
+                std::lock_guard<std::mutex> lk(lutMutex);
+                auto it = lutCache.find(newLutPath);
+                if (it != lutCache.end()) {
+#ifdef ENABLE_METAL
+                    if (metalAvailable) {
+                        if (it->second.size > 0 && !it->second.table.empty()) {
+                            metalGrader.updateLut(it->second.table.data(), it->second.size);
+                        } else {
+                            metalGrader.updateLut(nullptr, 0);
+                        }
+                    }
+#endif
+                    currentLUT = it->second;
+                } else {
+                    LUTCube tempLut;
+                    if (tempLut.load(newLutPath)) {
+#ifdef ENABLE_METAL
+                        if (metalAvailable) {
+                            if (tempLut.size > 0 && !tempLut.table.empty()) {
+                                metalGrader.updateLut(tempLut.table.data(), tempLut.size);
+                            } else {
+                                metalGrader.updateLut(nullptr, 0);
+                            }
+                        }
+#endif
+                        currentLUT = tempLut;
+                        lutCache[newLutPath] = std::move(tempLut);
+                    }
+                }
+            }
+        } else {
+#ifdef ENABLE_METAL
+            if (metalAvailable) {
+                metalGrader.updateLut(nullptr, 0);
+            }
+#endif
+            std::lock_guard<std::mutex> lk(lutMutex);
+            if (!currentLUT.loaded_path.empty()) {
+                currentLUT.clear();
+            }
+        }
+    };
+
+    // ─── CPU Frame Transition Compositor ─────────────────────────────────────
+    // Blends outgoing frame (out) and incoming frame (in) pixel-by-pixel.
+    // All buffers are BGRA, 4 bytes/pixel, width*height*4 bytes total.
+    // progress: 0.0 = fully outgoing, 1.0 = fully incoming (mirrors WebGL applyTransition)
+    auto CompositeTransitionCPU = [&](
+        const uint8_t* inBuf,   // active clip decoded frame (BGRA)
+        const uint8_t* outBuf,  // outgoing clip held frame (BGRA, unused for single-sided)
+        uint8_t*       dst,     // destination scratch buffer
+        float          progress,
+        int            transType,
+        bool           isSingleSided = false,
+        bool           isTailFade    = false
+    ) {
+        if (!inBuf || !dst) return;
+        const int totalPixels = width * height;
+        float p  = std::max(0.0f, std::min(1.0f, progress));
+        float ip = 1.0f - p; // inverse progress
+
+        if (isSingleSided) {
+            // Single-sided edge transition (Head Fade In or Tail Fade Out)
+            // Head Fade In (!isTailFade): p 0.0 -> 1.0 (black/white -> full video)
+            // Tail Fade Out (isTailFade): p 0.0 -> 1.0 (full video -> black/white)
+            float t = isTailFade ? (1.0f - p) : p; // 1.0 = 100% video, 0.0 = 100% black/white
+
+            switch (transType) {
+                case 1: // Dip to Black / Fade Black
+                case 3: { // Cross Dissolve (for single clip, dissolves in from / out to black)
+                    for (int i = 0; i < totalPixels; ++i) {
+                        const int o = i * 4;
+                        dst[o+0] = (uint8_t)(inBuf[o+0] * t + 0.5f);
+                        dst[o+1] = (uint8_t)(inBuf[o+1] * t + 0.5f);
+                        dst[o+2] = (uint8_t)(inBuf[o+2] * t + 0.5f);
+                        dst[o+3] = 255;
+                    }
+                    break;
+                }
+                case 2: { // Dip to White / Fade White
+                    float whiteAmt = 255.0f * (1.0f - t);
+                    for (int i = 0; i < totalPixels; ++i) {
+                        const int o = i * 4;
+                        dst[o+0] = (uint8_t)(inBuf[o+0] * t + whiteAmt + 0.5f);
+                        dst[o+1] = (uint8_t)(inBuf[o+1] * t + whiteAmt + 0.5f);
+                        dst[o+2] = (uint8_t)(inBuf[o+2] * t + whiteAmt + 0.5f);
+                        dst[o+3] = 255;
+                    }
+                    break;
+                }
+                case 4: { // Wipe Left
+                    int edgeX = (int)(t * width);
+                    for (int y = 0; y < height; ++y) {
+                        for (int x = 0; x < width; ++x) {
+                            const int o = (y * width + x) * 4;
+                            if (x < edgeX) {
+                                dst[o+0] = inBuf[o+0]; dst[o+1] = inBuf[o+1]; dst[o+2] = inBuf[o+2]; dst[o+3] = 255;
+                            } else {
+                                dst[o+0] = 0; dst[o+1] = 0; dst[o+2] = 0; dst[o+3] = 255;
+                            }
+                        }
+                    }
+                    break;
+                }
+                case 5: { // Wipe Right
+                    int edgeX = (int)((1.0f - t) * width);
+                    for (int y = 0; y < height; ++y) {
+                        for (int x = 0; x < width; ++x) {
+                            const int o = (y * width + x) * 4;
+                            if (x >= edgeX) {
+                                dst[o+0] = inBuf[o+0]; dst[o+1] = inBuf[o+1]; dst[o+2] = inBuf[o+2]; dst[o+3] = 255;
+                            } else {
+                                dst[o+0] = 0; dst[o+1] = 0; dst[o+2] = 0; dst[o+3] = 255;
+                            }
+                        }
+                    }
+                    break;
+                }
+                case 6: { // Wipe Up
+                    int edgeY = (int)(t * height);
+                    for (int y = 0; y < height; ++y) {
+                        for (int x = 0; x < width; ++x) {
+                            const int o = (y * width + x) * 4;
+                            if (y < edgeY) {
+                                dst[o+0] = inBuf[o+0]; dst[o+1] = inBuf[o+1]; dst[o+2] = inBuf[o+2]; dst[o+3] = 255;
+                            } else {
+                                dst[o+0] = 0; dst[o+1] = 0; dst[o+2] = 0; dst[o+3] = 255;
+                            }
+                        }
+                    }
+                    break;
+                }
+                case 7: { // Wipe Down
+                    int edgeY = (int)((1.0f - t) * height);
+                    for (int y = 0; y < height; ++y) {
+                        for (int x = 0; x < width; ++x) {
+                            const int o = (y * width + x) * 4;
+                            if (y >= edgeY) {
+                                dst[o+0] = inBuf[o+0]; dst[o+1] = inBuf[o+1]; dst[o+2] = inBuf[o+2]; dst[o+3] = 255;
+                            } else {
+                                dst[o+0] = 0; dst[o+1] = 0; dst[o+2] = 0; dst[o+3] = 255;
+                            }
+                        }
+                    }
+                    break;
+                }
+                default:
+                    std::memcpy(dst, inBuf, (size_t)totalPixels * 4);
+                    break;
+            }
+            return;
+        }
+
+        if (!outBuf) {
+            std::memcpy(dst, inBuf, (size_t)totalPixels * 4);
+            return;
+        }
+
+        switch (transType) {
+            case 1: { // Dip to Black: Outgoing fades to black, then Incoming fades in from black
+                if (p < 0.5f) {
+                    float t = 1.0f - (p * 2.0f); // 1.0 -> 0.0
+                    for (int i = 0; i < totalPixels; ++i) {
+                        const int o = i * 4;
+                        dst[o+0] = (uint8_t)(outBuf[o+0] * t + 0.5f);
+                        dst[o+1] = (uint8_t)(outBuf[o+1] * t + 0.5f);
+                        dst[o+2] = (uint8_t)(outBuf[o+2] * t + 0.5f);
+                        dst[o+3] = 255;
+                    }
+                } else {
+                    float t = (p - 0.5f) * 2.0f; // 0.0 -> 1.0
+                    for (int i = 0; i < totalPixels; ++i) {
+                        const int o = i * 4;
+                        dst[o+0] = (uint8_t)(inBuf[o+0] * t + 0.5f);
+                        dst[o+1] = (uint8_t)(inBuf[o+1] * t + 0.5f);
+                        dst[o+2] = (uint8_t)(inBuf[o+2] * t + 0.5f);
+                        dst[o+3] = 255;
+                    }
+                }
+                break;
+            }
+            case 2: { // Dip to White / Camera Flash: Outgoing blooms to white, then Incoming decays from white
+                if (p < 0.5f) {
+                    float t = p * 2.0f; // 0.0 -> 1.0
+                    float flashBloom = std::pow(t, 1.2f);
+                    float it = 1.0f - flashBloom;
+                    for (int i = 0; i < totalPixels; ++i) {
+                        const int o = i * 4;
+                        dst[o+0] = (uint8_t)(outBuf[o+0] * it + 255.0f * flashBloom + 0.5f);
+                        dst[o+1] = (uint8_t)(outBuf[o+1] * it + 255.0f * flashBloom + 0.5f);
+                        dst[o+2] = (uint8_t)(outBuf[o+2] * it + 255.0f * flashBloom + 0.5f);
+                        dst[o+3] = 255;
+                    }
+                } else {
+                    float t = (p - 0.5f) * 2.0f; // 0.0 -> 1.0
+                    float flashDecay = std::pow(1.0f - t, 1.2f); // 1.0 -> 0.0
+                    float it = 1.0f - flashDecay;
+                    for (int i = 0; i < totalPixels; ++i) {
+                        const int o = i * 4;
+                        dst[o+0] = (uint8_t)(inBuf[o+0] * it + 255.0f * flashDecay + 0.5f);
+                        dst[o+1] = (uint8_t)(inBuf[o+1] * it + 255.0f * flashDecay + 0.5f);
+                        dst[o+2] = (uint8_t)(inBuf[o+2] * it + 255.0f * flashDecay + 0.5f);
+                        dst[o+3] = 255;
+                    }
+                }
+                break;
+            }
+            case 3: { // Cross Dissolve: lerp(outgoing, incoming, progress)
+                for (int i = 0; i < totalPixels; ++i) {
+                    const int o = i * 4;
+                    dst[o+0] = (uint8_t)(outBuf[o+0] * ip + inBuf[o+0] * p + 0.5f);
+                    dst[o+1] = (uint8_t)(outBuf[o+1] * ip + inBuf[o+1] * p + 0.5f);
+                    dst[o+2] = (uint8_t)(outBuf[o+2] * ip + inBuf[o+2] * p + 0.5f);
+                    dst[o+3] = 255;
+                }
+                break;
+            }
+            case 4: { // Wipe Left (sweep right): x < progress*width → incoming, else outgoing
+                int edgeX = (int)(p * width);
+                for (int y = 0; y < height; ++y) {
+                    for (int x = 0; x < width; ++x) {
+                        const int o = (y * width + x) * 4;
+                        if (x < edgeX) {
+                            dst[o+0] = inBuf[o+0]; dst[o+1] = inBuf[o+1];
+                            dst[o+2] = inBuf[o+2]; dst[o+3] = 255;
+                        } else {
+                            dst[o+0] = outBuf[o+0]; dst[o+1] = outBuf[o+1];
+                            dst[o+2] = outBuf[o+2]; dst[o+3] = 255;
+                        }
+                    }
+                }
+                break;
+            }
+            case 5: { // Wipe Right (sweep left): x > (1-progress)*width → incoming, else outgoing
+                int edgeX = (int)(ip * width);
+                for (int y = 0; y < height; ++y) {
+                    for (int x = 0; x < width; ++x) {
+                        const int o = (y * width + x) * 4;
+                        if (x >= edgeX) {
+                            dst[o+0] = inBuf[o+0]; dst[o+1] = inBuf[o+1];
+                            dst[o+2] = inBuf[o+2]; dst[o+3] = 255;
+                        } else {
+                            dst[o+0] = outBuf[o+0]; dst[o+1] = outBuf[o+1];
+                            dst[o+2] = outBuf[o+2]; dst[o+3] = 255;
+                        }
+                    }
+                }
+                break;
+            }
+            case 6: { // Wipe Up (sweep down): y < progress*height → incoming, else outgoing
+                int edgeY = (int)(p * height);
+                for (int y = 0; y < height; ++y) {
+                    for (int x = 0; x < width; ++x) {
+                        const int o = (y * width + x) * 4;
+                        if (y < edgeY) {
+                            dst[o+0] = inBuf[o+0]; dst[o+1] = inBuf[o+1];
+                            dst[o+2] = inBuf[o+2]; dst[o+3] = 255;
+                        } else {
+                            dst[o+0] = outBuf[o+0]; dst[o+1] = outBuf[o+1];
+                            dst[o+2] = outBuf[o+2]; dst[o+3] = 255;
+                        }
+                    }
+                }
+                break;
+            }
+            case 7: { // Wipe Down (sweep up): y > (1-progress)*height → incoming, else outgoing
+                int edgeY = (int)(ip * height);
+                for (int y = 0; y < height; ++y) {
+                    for (int x = 0; x < width; ++x) {
+                        const int o = (y * width + x) * 4;
+                        if (y >= edgeY) {
+                            dst[o+0] = inBuf[o+0]; dst[o+1] = inBuf[o+1];
+                            dst[o+2] = inBuf[o+2]; dst[o+3] = 255;
+                        } else {
+                            dst[o+0] = outBuf[o+0]; dst[o+1] = outBuf[o+1];
+                            dst[o+2] = outBuf[o+2]; dst[o+3] = 255;
+                        }
+                    }
+                }
+                break;
+            }
+            default: { // No transition / passthrough
+                std::memcpy(dst, inBuf, (size_t)totalPixels * 4);
+                break;
+            }
+        }
+    };
+
+    // ─── Multi-Track DVE (Picture-in-Picture / Transform) Compositor ──────────
+    struct DveState {
+        bool        active        = false;
+        std::string videoPath;
+        double      seekTime      = -1.0;
+        float       scaleX        = 1.0f;
+        float       scaleY        = 1.0f;
+        float       posX          = 0.0f;
+        float       posY          = 0.0f;
+        float       rotation      = 0.0f; // radians
+        bool        flipH         = false;
+        bool        flipV         = false;
+        int         blendMode     = 0;    // 0=normal, 1=screen, 2=multiply, 3=add, 4=overlay
+        float       cropL         = 0.0f;
+        float       cropR         = 0.0f;
+        float       cropT         = 0.0f;
+        float       cropB         = 0.0f;
+        float       baseOpacity   = 1.0f;
+        float       opacity       = 1.0f;
+        float       inDurSec      = 0.0f;
+        float       outDurSec     = 0.0f;
+        float       clipDurSec    = 0.0f;
+        float       elapsedSec    = 0.0f;
+    };
+
+    auto CompositeDVE_CPU = [&](
+        const uint8_t* baseBuf,
+        const uint8_t* v2Buf,
+        uint8_t*       dst,
+        const DveState& dve
+    ) {
+        if (!dve.active || !v2Buf) {
+            if (dst != baseBuf) std::memcpy(dst, baseBuf, (size_t)width * height * 4);
+            return;
+        }
+
+        if (dst != baseBuf) std::memcpy(dst, baseBuf, (size_t)width * height * 4);
+
+        float sx = std::max(0.001f, dve.scaleX);
+        float sy = std::max(0.001f, dve.scaleY);
+        float px = dve.posX;
+        float py = dve.posY;
+        float op = std::max(0.0f, std::min(1.0f, dve.opacity));
+        if (op <= 0.001f) return;
+
+        float cosR = std::cos(dve.rotation);
+        float sinR = std::sin(dve.rotation);
+
+        // Visible crop range in normalized V2 quad space
+        float cL = std::max(0.0f, std::min(1.0f, dve.cropL));
+        float cR = std::max(0.0f, std::min(1.0f, 1.0f - dve.cropR));
+        float cT = std::max(0.0f, std::min(1.0f, dve.cropT));
+        float cB = std::max(0.0f, std::min(1.0f, 1.0f - dve.cropB));
+
+        if (cL >= cR || cT >= cB) return;
+
+        float quadX[4] = { cL, cR, cL, cR };
+        float quadY[4] = { cT, cT, cB, cB };
+
+        float minU = 1e9f, maxU = -1e9f, minV = 1e9f, maxV = -1e9f;
+
+        // Forward map 4 corners to find screen bounding box
+        for (int k = 0; k < 4; ++k) {
+            float rot_x = (quadX[k] - 0.5f) * sx;
+            float rot_y = (quadY[k] - 0.5f) * sy;
+            float p_x = rot_x * cosR + rot_y * sinR;
+            float p_y = -rot_x * sinR + rot_y * cosR;
+            float u = p_x + 0.5f + px;
+            float v = p_y + 0.5f - py;
+            if (dve.flipH) u = 1.0f - u;
+            if (dve.flipV) v = 1.0f - v;
+            minU = std::min(minU, u);
+            maxU = std::max(maxU, u);
+            minV = std::min(minV, v);
+            maxV = std::max(maxV, v);
+        }
+
+        int xMin = std::max(0, (int)std::floor(minU * width));
+        int xMax = std::min(width, (int)std::ceil(maxU * width) + 1);
+        int yMin = std::max(0, (int)std::floor(minV * height));
+        int yMax = std::min(height, (int)std::ceil(maxV * height) + 1);
+
+        if (xMin >= xMax || yMin >= yMax) return;
+
+        const float invW = 1.0f / (float)width;
+        const float invH = 1.0f / (float)height;
+        const float invSx = 1.0f / sx;
+        const float invSy = 1.0f / sy;
+        const int blendMode = dve.blendMode;
+
+        const float du = dve.flipH ? -invW : invW;
+        const float d_uv2_x = (du * cosR) * invSx;
+        const float d_uv2_y = (du * sinR) * invSy;
+
+        const int intOp = (int)std::round(op * 256.0f);
+
+        const int dy = yMax - yMin;
+        const size_t totalThreads = workerPool.GetNumThreads();
+        const int sliceH = (dy + (int)totalThreads - 1) / (int)totalThreads;
+
+        auto processRows = [&](int startY, int endY) {
+            for (int y = startY; y < endY; ++y) {
+                float raw_v = (y + 0.5f) * invH;
+                float v = dve.flipV ? (1.0f - raw_v) : raw_v;
+                float py_rel = v - 0.5f + py;
+
+                float raw_u0 = (xMin + 0.5f) * invW;
+                float u0 = dve.flipH ? (1.0f - raw_u0) : raw_u0;
+                float px_rel0 = u0 - 0.5f - px;
+
+                float rot_x0 = px_rel0 * cosR - py_rel * sinR;
+                float rot_y0 = px_rel0 * sinR + py_rel * cosR;
+
+                float cur_uv2_x = rot_x0 * invSx + 0.5f;
+                float cur_uv2_y = rot_y0 * invSy + 0.5f;
+
+                int dstRowOff = y * width * 4;
+
+                for (int x = xMin; x < xMax; ++x) {
+                    float uv2_x = cur_uv2_x;
+                    float uv2_y = cur_uv2_y;
+                    cur_uv2_x += d_uv2_x;
+                    cur_uv2_y += d_uv2_y;
+
+                    if (uv2_x < cL || uv2_x > cR || uv2_y < cT || uv2_y > cB) {
+                        continue;
+                    }
+
+                    int srcX = std::max(0, std::min(width - 1, (int)(uv2_x * width)));
+                    int srcY = std::max(0, std::min(height - 1, (int)(uv2_y * height)));
+
+                    int dOff = dstRowOff + x * 4;
+                    int sOff = srcY * width * 4 + srcX * 4;
+
+                    int br = baseBuf[dOff + 0];
+                    int bg = baseBuf[dOff + 1];
+                    int bb = baseBuf[dOff + 2];
+
+                    int fr = v2Buf[sOff + 0];
+                    int fg = v2Buf[sOff + 1];
+                    int fb = v2Buf[sOff + 2];
+
+                    int res_r, res_g, res_b;
+
+                    if (blendMode == 1) { // Screen
+                        int bl_r = 255 - (((255 - br) * (255 - fr) + 127) / 255);
+                        int bl_g = 255 - (((255 - bg) * (255 - fg) + 127) / 255);
+                        int bl_b = 255 - (((255 - bb) * (255 - fb) + 127) / 255);
+                        res_r = br + (((bl_r - br) * intOp) >> 8);
+                        res_g = bg + (((bl_g - bg) * intOp) >> 8);
+                        res_b = bb + (((bl_b - bb) * intOp) >> 8);
+                    } else if (blendMode == 2) { // Multiply
+                        int bl_r = (br * fr + 127) / 255;
+                        int bl_g = (bg * fg + 127) / 255;
+                        int bl_b = (bb * fb + 127) / 255;
+                        res_r = br + (((bl_r - br) * intOp) >> 8);
+                        res_g = bg + (((bl_g - bg) * intOp) >> 8);
+                        res_b = bb + (((bl_b - bb) * intOp) >> 8);
+                    } else if (blendMode == 3) { // Add
+                        res_r = std::min(255, br + ((fr * intOp) >> 8));
+                        res_g = std::min(255, bg + ((fg * intOp) >> 8));
+                        res_b = std::min(255, bb + ((fb * intOp) >> 8));
+                    } else if (blendMode == 4) { // Overlay
+                        int bl_r = (br < 128) ? ((2 * br * fr + 127) / 255) : (255 - ((2 * (255 - br) * (255 - fr) + 127) / 255));
+                        int bl_g = (bg < 128) ? ((2 * bg * fg + 127) / 255) : (255 - ((2 * (255 - bg) * (255 - fg) + 127) / 255));
+                        int bl_b = (bb < 128) ? ((2 * bb * fb + 127) / 255) : (255 - ((2 * (255 - bb) * (255 - fb) + 127) / 255));
+                        res_r = br + (((bl_r - br) * intOp) >> 8);
+                        res_g = bg + (((bl_g - bg) * intOp) >> 8);
+                        res_b = bb + (((bl_b - bb) * intOp) >> 8);
+                    } else { // Normal (0)
+                        res_r = (br * (256 - intOp) + fr * intOp) >> 8;
+                        res_g = (bg * (256 - intOp) + fg * intOp) >> 8;
+                        res_b = (bb * (256 - intOp) + fb * intOp) >> 8;
+                    }
+
+                    dst[dOff + 0] = (uint8_t)std::max(0, std::min(255, res_r));
+                    dst[dOff + 1] = (uint8_t)std::max(0, std::min(255, res_g));
+                    dst[dOff + 2] = (uint8_t)std::max(0, std::min(255, res_b));
+                    dst[dOff + 3] = 255;
+                }
+            }
+        };
+
+        if (dy < 4 || totalThreads <= 1) {
+            processRows(yMin, yMax);
+        } else {
+            workerPool.RunParallel([&](size_t s, size_t /*count*/) {
+                int startY = yMin + (int)s * sliceH;
+                int endY = std::min(yMax, startY + sliceH);
+                if (startY < endY) {
+                    processRows(startY, endY);
+                }
+            });
+        }
+    };
+
+    // ─── Graphic / Background (G1 Layer: Image, Color, Gradient) Compositor ──────────
+    struct G1State {
+        bool        active      = false;
+        std::string imagePath;
+        std::string version;
+        float       baseOpacity = 1.0f;
+        float       opacity     = 1.0f;
+        float       scaleX      = 1.0f;
+        float       scaleY      = 1.0f;
+        float       posX        = 0.0f;
+        float       posY        = 0.0f;
+        bool        isBg        = false;
+        int         blendMode   = 0; // 0=normal, 1=screen, 2=multiply, 3=add
+    };
+
+    auto CompositeG1_CPU = [&](
+        uint8_t*       dst,
+        const uint8_t* g1Buf,
+        const G1State& g1,
+        int            g1W = 1920,
+        int            g1H = 1080
+    ) {
+        if (!g1.active || !g1Buf || !dst) return;
+        float op = std::max(0.0f, std::min(1.0f, g1.opacity));
+        if (op <= 0.001f) return;
+
+        float sx = std::max(0.001f, g1.scaleX);
+        float sy = std::max(0.001f, g1.scaleY);
+        float px = g1.posX;
+        float py = g1.posY;
+
+        // Fast path: full frame 1:1, no transform offset, and dimensions match
+        if (std::fabs(sx - 1.0f) < 0.001f && std::fabs(sy - 1.0f) < 0.001f &&
+            std::fabs(px) < 0.001f && std::fabs(py) < 0.001f &&
+            g1W == width && g1H == height) {
+            const int totalPixels = width * height;
+            for (int i = 0; i < totalPixels; ++i) {
+                int off = i * 4;
+                uint8_t a = g1Buf[off + 3];
+                if (a == 0) continue;
+                float alpha = (a / 255.0f) * op;
+                if (alpha <= 0.001f) continue;
+
+                uint8_t sB = g1Buf[off + 0];
+                uint8_t sG = g1Buf[off + 1];
+                uint8_t sR = g1Buf[off + 2];
+                uint8_t dB = dst[off + 0];
+                uint8_t dG = dst[off + 1];
+                uint8_t dR = dst[off + 2];
+
+                uint8_t blB = sB, blG = sG, blR = sR;
+                if (g1.blendMode == 1) { // Screen
+                    blB = (uint8_t)(255 - ((255 - dB) * (255 - sB)) / 255);
+                    blG = (uint8_t)(255 - ((255 - dG) * (255 - sG)) / 255);
+                    blR = (uint8_t)(255 - ((255 - dR) * (255 - sR)) / 255);
+                } else if (g1.blendMode == 2) { // Multiply
+                    blB = (uint8_t)((dB * sB) / 255);
+                    blG = (uint8_t)((dG * sG) / 255);
+                    blR = (uint8_t)((dR * sR) / 255);
+                } else if (g1.blendMode == 3) { // Add
+                    blB = (uint8_t)std::min(255, (int)dB + (int)sB);
+                    blG = (uint8_t)std::min(255, (int)dG + (int)sG);
+                    blR = (uint8_t)std::min(255, (int)dR + (int)sR);
+                }
+
+                if (alpha >= 0.999f && g1.blendMode == 0) {
+                    dst[off + 0] = sB;
+                    dst[off + 1] = sG;
+                    dst[off + 2] = sR;
+                    dst[off + 3] = 255;
+                } else {
+                    float ialpha = 1.0f - alpha;
+                    dst[off + 0] = (uint8_t)(dB * ialpha + blB * alpha + 0.5f);
+                    dst[off + 1] = (uint8_t)(dG * ialpha + blG * alpha + 0.5f);
+                    dst[off + 2] = (uint8_t)(dR * ialpha + blR * alpha + 0.5f);
+                    dst[off + 3] = 255;
+                }
+            }
+            return;
+        }
+
+        // Transformed path (scale / pos / UV stretch)
+        float minU = 0.5f + px - 0.5f * sx;
+        float maxU = 0.5f + px + 0.5f * sx;
+        float minV = 0.5f - py - 0.5f * sy;
+        float maxV = 0.5f - py + 0.5f * sy;
+
+        int xMin = std::max(0, (int)std::floor(minU * width));
+        int xMax = std::min(width, (int)std::ceil(maxU * width));
+        int yMin = std::max(0, (int)std::floor(minV * height));
+        int yMax = std::min(height, (int)std::ceil(maxV * height));
+
+        if (xMin >= xMax || yMin >= yMax || g1W <= 0 || g1H <= 0) return;
+
+        float invW = 1.0f / (float)width;
+        float invH = 1.0f / (float)height;
+        float invSx = 1.0f / sx;
+        float invSy = 1.0f / sy;
+
+        for (int y = yMin; y < yMax; ++y) {
+            float v = (y + 0.5f) * invH;
+            float uv_y = (v - 0.5f + py) * invSy + 0.5f;
+            if (uv_y < 0.0f || uv_y > 1.0f) continue;
+            int srcY = std::max(0, std::min(g1H - 1, (int)(uv_y * g1H)));
+
+            int dstRowOff = y * width * 4;
+            int srcRowOff = srcY * g1W * 4;
+
+            for (int x = xMin; x < xMax; ++x) {
+                float u = (x + 0.5f) * invW;
+                float uv_x = (u - 0.5f - px) * invSx + 0.5f;
+                if (uv_x < 0.0f || uv_x > 1.0f) continue;
+                int srcX = std::max(0, std::min(g1W - 1, (int)(uv_x * g1W)));
+
+                int dOff = dstRowOff + x * 4;
+                int sOff = srcRowOff + srcX * 4;
+
+                uint8_t a = g1Buf[sOff + 3];
+                if (a == 0) continue;
+                float alpha = (a / 255.0f) * op;
+                if (alpha <= 0.001f) continue;
+
+                uint8_t sB = g1Buf[sOff + 0];
+                uint8_t sG = g1Buf[sOff + 1];
+                uint8_t sR = g1Buf[sOff + 2];
+                uint8_t dB = dst[dOff + 0];
+                uint8_t dG = dst[dOff + 1];
+                uint8_t dR = dst[dOff + 2];
+
+                uint8_t blB = sB, blG = sG, blR = sR;
+                if (g1.blendMode == 1) { // Screen
+                    blB = (uint8_t)(255 - ((255 - dB) * (255 - sB)) / 255);
+                    blG = (uint8_t)(255 - ((255 - dG) * (255 - sG)) / 255);
+                    blR = (uint8_t)(255 - ((255 - dR) * (255 - sR)) / 255);
+                } else if (g1.blendMode == 2) { // Multiply
+                    blB = (uint8_t)((dB * sB) / 255);
+                    blG = (uint8_t)((dG * sG) / 255);
+                    blR = (uint8_t)((dR * sR) / 255);
+                } else if (g1.blendMode == 3) { // Add
+                    blB = (uint8_t)std::min(255, (int)dB + (int)sB);
+                    blG = (uint8_t)std::min(255, (int)dG + (int)sG);
+                    blR = (uint8_t)std::min(255, (int)dR + (int)sR);
+                }
+
+                if (alpha >= 0.999f && g1.blendMode == 0) {
+                    dst[dOff + 0] = sB;
+                    dst[dOff + 1] = sG;
+                    dst[dOff + 2] = sR;
+                    dst[dOff + 3] = 255;
+                } else {
+                    float ialpha = 1.0f - alpha;
+                    dst[dOff + 0] = (uint8_t)(dB * ialpha + blB * alpha + 0.5f);
+                    dst[dOff + 1] = (uint8_t)(dG * ialpha + blG * alpha + 0.5f);
+                    dst[dOff + 2] = (uint8_t)(dR * ialpha + blR * alpha + 0.5f);
+                    dst[dOff + 3] = 255;
+                }
+            }
+        }
+    };
+
+    // ─── Character Generator (G2 Overlay / Lower Thirds / Titles) Compositor ──────────
+    struct CgState {
+        bool        active      = false;
+        std::string imagePath;
+        std::string version;
+        float       baseOpacity = 1.0f;
+        float       opacity     = 1.0f;
+        float       scaleX      = 1.0f;
+        float       scaleY      = 1.0f;
+        float       posX        = 0.0f;
+        float       posY        = 0.0f;
+        float       inDurSec    = 0.0f;
+        float       outDurSec   = 0.0f;
+        float       clipDurSec  = 0.0f;
+        float       elapsedSec  = 0.0f;
+        bool        isScroll    = false;
+    };
+
+    auto CompositeCG_CPU = [&](
+        uint8_t*       dst,
+        const uint8_t* cgBuf,
+        const CgState& cg,
+        int            cgW = 1920,
+        int            cgH = 1080
+    ) {
+        if (!cg.active || !cgBuf || !dst) return;
+        float op = std::max(0.0f, std::min(1.0f, cg.opacity));
+        if (op <= 0.001f) return;
+
+        // ─── Scrolling Credits Roll Playout Mode ───
+        if (cg.isScroll && cgH > 0) {
+            float clipDur = std::max(0.1f, cg.clipDurSec);
+            float scrollProgress = std::max(0.0f, std::min(1.0f, cg.elapsedSec / clipDur));
+            float totalDist = (float)(height + cgH);
+            float startY = (float)height - scrollProgress * totalDist;
+
+            int yStart = std::max(0, (int)std::floor(startY));
+            int yEnd = std::min(height, (int)std::ceil(startY + cgH));
+            int maxW = std::min(width, cgW);
+
+            for (int y = yStart; y < yEnd; ++y) {
+                int srcY = (int)((float)y - startY);
+                if (srcY < 0 || srcY >= cgH) continue;
+
+                // Soft edge feathering at top 120px and bottom 120px
+                float edgeFade = 1.0f;
+                if (y < 120) edgeFade = (float)y / 120.0f;
+                else if (y > height - 120) edgeFade = (float)(height - y) / 120.0f;
+                float effAlpha = op * edgeFade;
+                if (effAlpha <= 0.001f) continue;
+                int alphaScale = (int)(effAlpha * 256.0f + 0.5f);
+
+                int dstRowOff = y * width * 4;
+                int srcRowOff = srcY * cgW * 4;
+
+                for (int x = 0; x < maxW; ++x) {
+                    int sOff = srcRowOff + x * 4;
+                    uint8_t a = cgBuf[sOff + 3];
+                    if (a == 0) continue;
+
+                    int effA = (a * alphaScale) >> 8;
+                    if (effA <= 0) continue;
+                    int dOff = dstRowOff + x * 4;
+
+                    if (effA >= 255) {
+                        dst[dOff + 0] = cgBuf[sOff + 0];
+                        dst[dOff + 1] = cgBuf[sOff + 1];
+                        dst[dOff + 2] = cgBuf[sOff + 2];
+                        dst[dOff + 3] = 255;
+                    } else {
+                        int invA = 255 - effA;
+                        dst[dOff + 0] = (uint8_t)((dst[dOff + 0] * invA + cgBuf[sOff + 0] * effA + 127) / 255);
+                        dst[dOff + 1] = (uint8_t)((dst[dOff + 1] * invA + cgBuf[sOff + 1] * effA + 127) / 255);
+                        dst[dOff + 2] = (uint8_t)((dst[dOff + 2] * invA + cgBuf[sOff + 2] * effA + 127) / 255);
+                        dst[dOff + 3] = 255;
+                    }
+                }
+            }
+            return;
+        }
+
+        float sx = std::max(0.001f, cg.scaleX);
+        float sy = std::max(0.001f, cg.scaleY);
+        float px = cg.posX;
+        float py = cg.posY;
+
+        // Fast path: full frame 1:1, no transform offset
+        if (std::fabs(sx - 1.0f) < 0.001f && std::fabs(sy - 1.0f) < 0.001f &&
+            std::fabs(px) < 0.001f && std::fabs(py) < 0.001f) {
+            const int totalPixels = width * height;
+            for (int i = 0; i < totalPixels; ++i) {
+                int off = i * 4;
+                uint8_t a = cgBuf[off + 3];
+                if (a == 0) continue;
+                float alpha = (a / 255.0f) * op;
+                if (alpha <= 0.001f) continue;
+                if (alpha >= 0.999f) {
+                    dst[off + 0] = cgBuf[off + 0];
+                    dst[off + 1] = cgBuf[off + 1];
+                    dst[off + 2] = cgBuf[off + 2];
+                    dst[off + 3] = 255;
+                } else {
+                    float ialpha = 1.0f - alpha;
+                    dst[off + 0] = (uint8_t)(dst[off + 0] * ialpha + cgBuf[off + 0] * alpha + 0.5f);
+                    dst[off + 1] = (uint8_t)(dst[off + 1] * ialpha + cgBuf[off + 1] * alpha + 0.5f);
+                    dst[off + 2] = (uint8_t)(dst[off + 2] * ialpha + cgBuf[off + 2] * alpha + 0.5f);
+                    dst[off + 3] = 255;
+                }
+            }
+            return;
+        }
+
+        // Transformed path (scale / pos)
+        float minU = 0.5f + px - 0.5f * sx;
+        float maxU = 0.5f + px + 0.5f * sx;
+        float minV = 0.5f - py - 0.5f * sy;
+        float maxV = 0.5f - py + 0.5f * sy;
+
+        int xMin = std::max(0, (int)std::floor(minU * width));
+        int xMax = std::min(width, (int)std::ceil(maxU * width));
+        int yMin = std::max(0, (int)std::floor(minV * height));
+        int yMax = std::min(height, (int)std::ceil(maxV * height));
+
+        if (xMin >= xMax || yMin >= yMax) return;
+
+        float invW = 1.0f / (float)width;
+        float invH = 1.0f / (float)height;
+        float invSx = 1.0f / sx;
+        float invSy = 1.0f / sy;
+
+        for (int y = yMin; y < yMax; ++y) {
+            float v = (y + 0.5f) * invH;
+            float uv_y = (v - 0.5f + py) * invSy + 0.5f;
+            if (uv_y < 0.0f || uv_y > 1.0f) continue;
+            int srcY = std::max(0, std::min(height - 1, (int)(uv_y * height)));
+
+            int dstRowOff = y * width * 4;
+            int srcRowOff = srcY * width * 4;
+
+            for (int x = xMin; x < xMax; ++x) {
+                float u = (x + 0.5f) * invW;
+                float uv_x = (u - 0.5f - px) * invSx + 0.5f;
+                if (uv_x < 0.0f || uv_x > 1.0f) continue;
+                int srcX = std::max(0, std::min(width - 1, (int)(uv_x * width)));
+
+                int dOff = dstRowOff + x * 4;
+                int sOff = srcRowOff + srcX * 4;
+
+                uint8_t a = cgBuf[sOff + 3];
+                if (a == 0) continue;
+                float alpha = (a / 255.0f) * op;
+                if (alpha <= 0.001f) continue;
+
+                if (alpha >= 0.999f) {
+                    dst[dOff + 0] = cgBuf[sOff + 0];
+                    dst[dOff + 1] = cgBuf[sOff + 1];
+                    dst[dOff + 2] = cgBuf[sOff + 2];
+                    dst[dOff + 3] = 255;
+                } else {
+                    float ialpha = 1.0f - alpha;
+                    dst[dOff + 0] = (uint8_t)(dst[dOff + 0] * ialpha + cgBuf[sOff + 0] * alpha + 0.5f);
+                    dst[dOff + 1] = (uint8_t)(dst[dOff + 1] * ialpha + cgBuf[sOff + 1] * alpha + 0.5f);
+                    dst[dOff + 2] = (uint8_t)(dst[dOff + 2] * ialpha + cgBuf[sOff + 2] * alpha + 0.5f);
+                    dst[dOff + 3] = 255;
+                }
+            }
+        }
+    };
+
     // Helper: Execute parallel grading on src -> dst (Metal GPU accelerated with CPU SIMD fallback)
     auto RenderFrameParallel = [&](const uint8_t* srcBuf, uint8_t* dstBuf, const ColorParams& params) {
         std::lock_guard<std::mutex> renderLock(renderMutex);
@@ -1817,6 +3075,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             mp.shadows = params.shadows;
             mp.saturation = params.saturation;
             mp.lut_mix = params.lut_mix;
+            mp.exposure = params.exposure;
 
             {
                 std::lock_guard<std::mutex> lock(lutMutex);
@@ -1855,29 +3114,167 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
     // ─── Video Decoder Transport State (The Bridge 2.0) ───────────────────
     std::mutex decoderMutex;
-    VideoDecoder videoDecoder;
+    DecoderCache decoderCache(12);
+    std::shared_ptr<VideoDecoder> activeDecoder = nullptr;
+    RamFrameCache ramCache(600, frameSize); // Flame-Style In-Memory LRU Frame Store (~4.9 GB in 1080p BGRA)
+
+    // Buffer for command-driven atomic decode & seek
+    std::vector<uint8_t> cmdRawBuf(frameSize, 0);
+    std::atomic<uint64_t> playoutGeneration{0};
+
     std::atomic<bool> isLooping{false};
     std::atomic<bool> shouldSeek{false};
     std::atomic<double> targetSeekTime{0.0};
-    std::atomic<double> syncOffsetFrames{0.0}; // Default 0 frame offset (perfect center alignment). Tunable via "sync_offset_frames"
+    std::atomic<double> playbackSpeed{1.0};
+    std::atomic<double> syncOffsetFrames{3.0}; // Default 3 frames playout pipeline lead compensation (~120ms at 25p). Active during playback only.
     std::atomic<double> currentAppliedOffsetFrames{0.0};
     std::atomic<double> masterSyncTime{-1.0};
     std::atomic<bool> hasMasterSync{false};
     std::atomic<bool> hasDecoderVideo{false};
     std::string activeVideoPath = initialVideoPath;
 
+    // ─── Transition Compositor State ──────────────────────────────────────────────
+    // Blends the outgoing clip's last frame (transOutFrameBuf) with the
+    // incoming clip's current frame (rawVideoBuf) to produce SDI transitions.
+    struct TransitionState {
+        int    type          = 0;    // 0=none,1=fade_black,2=fade_white,3=dissolve,
+                                     // 4=wipe_left,5=wipe_right,6=wipe_up,7=wipe_down
+        float  progress      = 1.0f; // 0.0=fully outgoing, 1.0=fully incoming
+        float  durSec        = 0.0f;
+        bool   active        = false;
+        bool   inHasHandle   = true; // false = incoming clip has no head handle, hold frame 0 until progress >= 0.5
+        bool   isSingleSided = false;// true = single-sided clip edge fade (fadeIn / fadeOut)
+        bool   isTailFade    = false;// false = Head Fade In, true = Tail Fade Out
+    };
+    std::mutex           transMutex;
+    TransitionState      currentTransition;
+    std::vector<uint8_t> blendBuf(frameSize, 0); // scratch buffer for composited frame
+
+    // AB Roll Secondary Decoder (outgoing clip) — both clips decoded live simultaneously
+    std::mutex                    transDecoderMutex;
+    std::shared_ptr<VideoDecoder> transDecoder     = nullptr;
+    std::string                   transDecoderPath;
+    std::vector<uint8_t>          transRawBuf(frameSize, 0);      // live decoded outgoing frame
+    std::vector<uint8_t>          transOutFrameBuf(frameSize, 0); // fallback: frozen heldRawFrame snapshot
+    bool                          hasTransOutFrame = false;
+    std::vector<uint8_t>          incomingHoldBuf(frameSize, 0);  // frozen frame 0 of incoming clip when no head handle
+    bool                          hasIncomingHold  = false;
+
+    // Multi-Track DVE Secondary Decoder (V2 overlay / PiP / PnP)
+    std::mutex                    dveMutex;
+    DveState                      currentDve;
+    std::shared_ptr<VideoDecoder> dveDecoder       = nullptr;
+    std::string                   dveDecoderPath;
+    std::vector<uint8_t>          dveRawBuf(frameSize, 0);
+    std::vector<uint8_t>          dveBlendBuf(frameSize, 0);
+
+    // Graphic / Background State (G1 Layer: Images, Colors, Gradients)
+    std::mutex                    g1Mutex;
+    G1State                       currentG1;
+    std::string                   g1DecoderPath;
+    std::string                   g1DecoderVersion;
+    int                           g1RawWidth       = width;
+    int                           g1RawHeight      = height;
+    std::vector<uint8_t>          g1RawBuf(frameSize, 0);
+    bool                          hasG1Frame       = false;
+
+    auto LoadG1Image = [&](const std::string& path, const std::string& ver) -> bool {
+        if (path.empty()) return false;
+        VideoDecoder dec;
+        if (dec.open(path, width, 0)) {
+            g1RawWidth = dec.getTargetWidth();
+            g1RawHeight = dec.getTargetHeight();
+            size_t reqSize = (size_t)g1RawWidth * (size_t)g1RawHeight * 4;
+            if (g1RawBuf.size() != reqSize) {
+                g1RawBuf.resize(reqSize, 0);
+            }
+            if (dec.decodeNextFrame(g1RawBuf.data())) {
+                hasG1Frame = true;
+                g1DecoderPath = path;
+                g1DecoderVersion = ver;
+                std::cout << "[DeckLink Engine] Successfully decoded G1 Graphic: " << path 
+                          << " (" << g1RawWidth << "x" << g1RawHeight << ", isBg=" << currentG1.isBg << ", ver=" << ver << ")" << std::endl;
+                return true;
+            }
+        }
+        std::cerr << "[DeckLink Engine] Failed to decode G1 Graphic: " << path << std::endl;
+        return false;
+    };
+
+    // Character Generator State (G2 overlay / Lower Thirds / Titles)
+    std::mutex                    cgMutex;
+    CgState                       currentCg;
+    std::string                   cgDecoderPath;
+    std::string                   cgDecoderVersion;
+    bool                          cgDecoderWasScroll = false;
+    int                           cgRawWidth       = width;
+    int                           cgRawHeight      = height;
+    std::vector<uint8_t>          cgRawBuf(frameSize, 0);
+    bool                          hasCgFrame       = false;
+
+    auto LoadCgImage = [&](const std::string& path, const std::string& ver) -> bool {
+        if (path.empty()) return false;
+        VideoDecoder dec;
+        int targetH = currentCg.isScroll ? 0 : height;
+        if (dec.open(path, width, targetH)) {
+            cgRawWidth = dec.getTargetWidth();
+            cgRawHeight = dec.getTargetHeight();
+            size_t reqSize = (size_t)cgRawWidth * (size_t)cgRawHeight * 4;
+            if (cgRawBuf.size() != reqSize) {
+                cgRawBuf.resize(reqSize, 0);
+            }
+            if (dec.decodeNextFrame(cgRawBuf.data())) {
+                hasCgFrame = true;
+                cgDecoderPath = path;
+                cgDecoderVersion = ver;
+                cgDecoderWasScroll = currentCg.isScroll;
+                std::cout << "[DeckLink Engine] Successfully decoded CG Overlay: " << path 
+                          << " (" << cgRawWidth << "x" << cgRawHeight << ", isScroll=" << currentCg.isScroll << ", ver=" << ver << ")" << std::endl;
+                return true;
+            }
+        }
+        std::cerr << "[DeckLink Engine] Failed to decode CG Overlay: " << path << std::endl;
+        return false;
+    };
+
+    // Map string type name to int code (mirrors WebGL getTransitionTypeCode)
+    auto transTypeCode = [](const std::string& s) -> int {
+        if (s == "fade_black")  return 1;
+        if (s == "fade_white")  return 2;
+        if (s == "dissolve")    return 3;
+        if (s == "wipe_left")   return 4;
+        if (s == "wipe_right")  return 5;
+        if (s == "wipe_up")     return 6;
+        if (s == "wipe_down")   return 7;
+        return 0; // none
+    };
+
+
+
+    // DDA Frame Rate Accumulators for exact 1.0x playout across all media/SDI frame rates
+    double mediaFrameAccumulator = 0.0;
+    double reverseFrameAccumulator = 0.0;
+    double dveForwardAccumulator = 0.0;
+    double dveReverseAccumulator = 0.0;
+
     std::condition_variable playbackCv;
     std::mutex playbackCvMutex;
 
     if (!activeVideoPath.empty()) {
         std::lock_guard<std::mutex> lk(decoderMutex);
-        if (videoDecoder.open(activeVideoPath, width, height)) {
+        activeDecoder = decoderCache.getOrOpen(activeVideoPath, width, height);
+        if (activeDecoder) {
             hasDecoderVideo.store(true, std::memory_order_release);
             if (initialTime > 0.0) {
-                videoDecoder.seek(initialTime);
+                activeDecoder->seek(initialTime);
             }
             std::vector<uint8_t> initRawBuf(frameSize, 0);
-            if (videoDecoder.decodeNextFrame(initRawBuf.data())) {
+            if (activeDecoder->decodeNextFrame(initRawBuf.data())) {
+                double fFps = activeDecoder->getFramerate();
+                if (fFps <= 1.0 || std::isnan(fFps)) fFps = 25.0;
+                int64_t initIdx = (int64_t)std::round(activeDecoder->current_pts_sec * fFps);
+                ramCache.put(activeVideoPath, initIdx, activeDecoder->current_pts_sec, initRawBuf.data());
+
                 {
                     std::lock_guard<std::mutex> hlk(heldRawMutex);
                     std::memcpy(heldRawFrame.data(), initRawBuf.data(), frameSize);
@@ -1885,25 +3282,20 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 }
                 // Pre-render actual first frame into slot 0 immediately so held pre-roll displays the real picture!
                 RenderFrameParallel(initRawBuf.data(), frameDataPtrs[0], currentParams);
-
-                // Populate ALL WebSocket downscaled slots immediately with frame 0 so request_frame is never empty!
-                for (int i = 0; i < NUM_BUFFERS; ++i) {
-                    PrepareWsFrame(i, frameDataPtrs[0], videoDecoder.current_pts_sec);
-                }
+                slotPts[0] = activeDecoder->current_pts_sec;
 
                 // Also push a pre-rendered frame into readyQueue so hardware callback immediately has it
                 int writeSlot = -1;
                 {
                     std::lock_guard<std::mutex> lock(queueMutex);
-                    if (!freeSlots.empty()) {
-                        writeSlot = freeSlots.front();
-                        freeSlots.pop();
-                    }
+                    writeSlot = acquireFreeSlot();
                 }
                 if (writeSlot >= 0) {
                     RenderFrameParallel(initRawBuf.data(), frameDataPtrs[writeSlot], currentParams);
-                    PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
+                    slotPts[writeSlot] = activeDecoder->current_pts_sec;
                     std::lock_guard<std::mutex> qlk(queueMutex);
+                    isWriting[writeSlot] = false;
+                    isQueued[writeSlot] = true;
                     readyQueue.push(writeSlot);
                     queueCv.notify_all();
                 }
@@ -1912,9 +3304,1202 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
     }
 
-    // ─── WebSocket Frame Server (GUI Integration) ──────────────────────────
+    // ─── WebSocket Server (GUI Integration) ──────────────────────────
     ix::initNetSystem();
     std::unique_ptr<ix::WebSocketServer> wsServer = std::make_unique<ix::WebSocketServer>(8765, "0.0.0.0");
+
+    std::vector<std::string> wsDownscaledBuf(NUM_BUFFERS);
+    std::deque<std::string> wsFrameQueue;
+    std::mutex wsMutex;
+    std::condition_variable wsCv;
+
+    auto PrepareWsFrame = [&](int slot, const uint8_t* frameBuf, double playbackTime) {
+        if (slot >= 0 && slot < NUM_BUFFERS) {
+            slotPts[slot] = playbackTime;
+            slotVideoPath[slot] = activeVideoPath;
+        }
+        if (wsClientCount.load(std::memory_order_relaxed) <= 0) return;
+        if (slot < 0 || slot >= NUM_BUFFERS || !frameBuf) return;
+
+        double t0_engine = (double)std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::system_clock::now().time_since_epoch()
+        ).count() / 1000000.0; // epoch in ms
+
+        int outWidth = width / 2;
+        int outHeight = height / 2;
+        size_t outFrameSize = (size_t)outWidth * (size_t)outHeight * 4;
+
+        if (wsDownscaledBuf[slot].size() != outFrameSize + 24) {
+            wsDownscaledBuf[slot].resize(outFrameSize + 24);
+        }
+
+        char* outPtr = wsDownscaledBuf[slot].data();
+        std::memcpy(outPtr, &t0_engine, 8);
+        std::memcpy(outPtr + 8, &outWidth, 4);
+        std::memcpy(outPtr + 12, &outHeight, 4);
+        std::memcpy(outPtr + 16, &playbackTime, 8);
+
+        uint32_t* dst32 = reinterpret_cast<uint32_t*>(outPtr + 24);
+        const uint32_t* src32 = reinterpret_cast<const uint32_t*>(frameBuf);
+
+        for (int y = 0; y < outHeight; ++y) {
+            int srcY = y * 2;
+            for (int x = 0; x < outWidth; ++x) {
+                int srcX = x * 2;
+                uint32_t p = src32[srcY * width + srcX];
+                // BGRA -> RGBA Swizzling C++ (Force Alpha=255/0xFF)
+                dst32[y * outWidth + x] = 0xFF000000 | (p & 0x0000FF00) | ((p & 0x00FF0000) >> 16) | ((p & 0x000000FF) << 16);
+            }
+        }
+    };
+
+    auto BroadcastWsFrameDirect = [&](int slot) {
+        if (wsClientCount.load(std::memory_order_relaxed) <= 0 || !wsServer) return;
+        if (slot < 0 || slot >= NUM_BUFFERS || wsDownscaledBuf[slot].empty()) return;
+        std::lock_guard<std::mutex> lock(wsMutex);
+        if (wsFrameQueue.size() >= 2) wsFrameQueue.pop_front();
+        wsFrameQueue.push_back(wsDownscaledBuf[slot]);
+        wsCv.notify_one();
+    };
+
+    std::atomic<bool> flushPipeRequested{false};
+    std::atomic<bool> isStreamIngesting{false};
+
+    auto handleCommandJson = [&](const std::string& jsonStr) {
+        if (jsonStr.empty()) return;
+
+        auto extract_double = [&](const std::string& key, double default_val) -> double {
+            size_t pos = jsonStr.find("\"" + key + "\"");
+            if (pos == std::string::npos) return default_val;
+            size_t colon = jsonStr.find(":", pos);
+            if (colon == std::string::npos) return default_val;
+            size_t val_start = jsonStr.find_first_not_of(" \t\r\n", colon + 1);
+            if (val_start == std::string::npos) return default_val;
+            try { return std::stod(jsonStr.substr(val_start)); } catch (...) { return default_val; }
+        };
+
+        auto extract_bool = [&](const std::string& key, bool default_val) -> bool {
+            size_t pos = jsonStr.find("\"" + key + "\"");
+            if (pos == std::string::npos) return default_val;
+            size_t colon = jsonStr.find(":", pos);
+            if (colon == std::string::npos) return default_val;
+            size_t val_start = jsonStr.find_first_not_of(" \t\r\n", colon + 1);
+            if (val_start == std::string::npos) return default_val;
+            if (jsonStr.compare(val_start, 4, "true") == 0) return true;
+            if (jsonStr.compare(val_start, 5, "false") == 0) return false;
+            return default_val;
+        };
+
+        auto extract_string = [&](const std::string& key) -> std::string {
+            size_t pos = jsonStr.find("\"" + key + "\"");
+            if (pos == std::string::npos) return "";
+            size_t colon = jsonStr.find(":", pos);
+            if (colon == std::string::npos) return "";
+            size_t nextComma = jsonStr.find_first_of(",}", colon);
+            std::string rawVal = jsonStr.substr(colon + 1, (nextComma == std::string::npos ? jsonStr.length() : nextComma) - colon - 1);
+            if (rawVal.find("null") != std::string::npos) return "";
+            size_t q1 = jsonStr.find("\"", colon);
+            if (q1 == std::string::npos || (nextComma != std::string::npos && q1 > nextComma)) return "";
+            size_t q2 = jsonStr.find("\"", q1 + 1);
+            if (q2 == std::string::npos) return "";
+            return jsonStr.substr(q1 + 1, q2 - q1 - 1);
+        };
+
+        // 0. Stop / Blackout & Exit
+        if (jsonStr.find("\"action\":\"stop\"") != std::string::npos ||
+            jsonStr.find("\"action\": \"stop\"") != std::string::npos ||
+            jsonStr.find("\"action\":\"quit\"") != std::string::npos ||
+            jsonStr.find("\"action\": \"quit\"") != std::string::npos) {
+            std::cerr << "[DeckLink Engine] Received STOP command — initiating immediate shutdown and SDI blackout" << std::endl;
+            isPlaying.store(false, std::memory_order_release);
+            playbackSpeed.store(0.0, std::memory_order_release);
+            g_running = false;
+            queueCv.notify_all();
+            playbackCv.notify_all();
+            return;
+        }
+
+        // 1. Pipeline Flush
+        if (jsonStr.find("\"action\":\"flush_pipe\"") != std::string::npos ||
+            jsonStr.find("\"action\": \"flush_pipe\"") != std::string::npos ||
+            jsonStr.find("\"cmd\":\"flush_pipe\"") != std::string::npos ||
+            jsonStr.find("\"cmd\": \"flush_pipe\"") != std::string::npos) {
+            {
+                std::lock_guard<std::mutex> lock(queueMutex);
+                drainReadyQueue();
+                for (int i = 0; i < NUM_BUFFERS; ++i) {
+                    isQueued[i] = false;
+                    isWriting[i] = false;
+                }
+                queueCv.notify_all();
+            }
+            if (activeDecoder) {
+                std::lock_guard<std::mutex> dlk(decoderMutex);
+                activeDecoder->flushBuffers();
+            }
+            BMDTimeValue streamTime = 0;
+            if (deckLinkOutput->GetScheduledStreamTime(timeScale, &streamTime, nullptr) == S_OK) {
+                nextScheduleTime.store((int64_t)streamTime + (int64_t)frameDuration, std::memory_order_release);
+            }
+            playbackCv.notify_all();
+            flushPipeRequested.store(true, std::memory_order_release);
+            return;
+        }
+
+        // 2. Blank / Gap on Timeline
+        if (jsonStr.find("\"action\":\"blank\"") != std::string::npos ||
+            jsonStr.find("\"action\": \"blank\"") != std::string::npos) {
+            isPlaying.store(false, std::memory_order_release);
+            playbackSpeed.store(0.0, std::memory_order_release);
+            {
+                std::lock_guard<std::mutex> tlk(transMutex);
+                currentTransition = { 0, 1.0f, 0.0f, false, true, false, false };
+                hasTransOutFrame = false;
+                hasIncomingHold  = false;
+            }
+            {
+                std::lock_guard<std::mutex> dvelk(dveMutex);
+                currentDve.active = false;
+                currentDve.videoPath.clear();
+            }
+
+            // Parse G1 graphic overlay on blank gap
+            if (jsonStr.find("\"g1_image_path\"") != std::string::npos || jsonStr.find("\"g1_active\"") != std::string::npos) {
+                bool g1Active = extract_bool("g1_active", false);
+                std::string g1Path = extract_string("g1_image_path");
+                std::string g1Version = extract_string("g1_version");
+                float g1Opacity = (float)extract_double("g1_opacity", 1.0);
+                std::lock_guard<std::mutex> g1lk(g1Mutex);
+                if (g1Active && !g1Path.empty() && g1Opacity > 0.001f) {
+                    currentG1.active      = true;
+                    currentG1.imagePath   = g1Path;
+                    currentG1.version     = g1Version;
+                    currentG1.baseOpacity = (float)extract_double("g1_base_opacity", 1.0);
+                    currentG1.opacity     = g1Opacity;
+                    currentG1.scaleX      = (float)extract_double("g1_scale_x", 1.0);
+                    currentG1.scaleY      = (float)extract_double("g1_scale_y", 1.0);
+                    currentG1.posX        = (float)extract_double("g1_pos_x", 0.0);
+                    currentG1.posY        = (float)extract_double("g1_pos_y", 0.0);
+                    currentG1.isBg        = (extract_string("g1_is_bg") == "true" || extract_bool("g1_is_bg", false));
+                    currentG1.blendMode   = (int)extract_double("g1_blend_mode", 0.0);
+
+                    bool needReload = (g1DecoderPath != g1Path || g1DecoderVersion != g1Version || !hasG1Frame);
+                    if (needReload) {
+                        LoadG1Image(g1Path, g1Version);
+                    }
+                } else {
+                    currentG1.active  = false;
+                    currentG1.opacity = 0.0f;
+                }
+            } else {
+                std::lock_guard<std::mutex> g1lk(g1Mutex);
+                currentG1.active = false;
+                currentG1.opacity = 0.0f;
+            }
+
+            // Parse CG overlay on blank gap
+            if (jsonStr.find("\"cg_image_path\"") != std::string::npos || jsonStr.find("\"cg_active\"") != std::string::npos) {
+                bool cgActive = extract_bool("cg_active", false);
+                std::string cgPath = extract_string("cg_image_path");
+                std::string cgVersion = extract_string("cg_version");
+                float cgOpacity = (float)extract_double("cg_opacity", 1.0);
+                std::lock_guard<std::mutex> cglk(cgMutex);
+                if (cgActive && !cgPath.empty() && cgOpacity > 0.001f) {
+                    currentCg.active      = true;
+                    currentCg.imagePath   = cgPath;
+                    currentCg.version     = cgVersion;
+                    currentCg.baseOpacity = (float)extract_double("cg_base_opacity", 1.0);
+                    currentCg.opacity     = cgOpacity;
+                    currentCg.scaleX      = (float)extract_double("cg_scale_x", 1.0);
+                    currentCg.scaleY      = (float)extract_double("cg_scale_y", 1.0);
+                    currentCg.posX        = (float)extract_double("cg_pos_x", 0.0);
+                    currentCg.posY        = (float)extract_double("cg_pos_y", 0.0);
+                    currentCg.inDurSec    = (float)extract_double("cg_in_dur_sec", 0.0);
+                    currentCg.outDurSec   = (float)extract_double("cg_out_dur_sec", 0.0);
+                    currentCg.clipDurSec  = (float)extract_double("cg_clip_dur_sec", 0.0);
+                    currentCg.elapsedSec  = (float)extract_double("cg_elapsed_sec", 0.0);
+                    currentCg.isScroll    = (extract_string("cg_is_scroll") == "true" || extract_bool("cg_is_scroll", false));
+
+                    bool needReload = (cgDecoderPath != cgPath || cgDecoderVersion != cgVersion || !hasCgFrame || cgDecoderWasScroll != currentCg.isScroll);
+                    if (needReload) {
+                        LoadCgImage(cgPath, cgVersion);
+                    }
+                } else {
+                    currentCg.active  = false;
+                    currentCg.opacity = 0.0f;
+                }
+            } else {
+                std::lock_guard<std::mutex> cglk(cgMutex);
+                currentCg.active = false;
+                currentCg.opacity = 0.0f;
+            }
+
+            {
+                std::lock_guard<std::mutex> hlk(heldRawMutex);
+                std::memset(heldRawFrame.data(), 0, frameSize);
+                hasHeldRawFrame.store(true, std::memory_order_release);
+            }
+            {
+                std::lock_guard<std::mutex> qlk(queueMutex);
+                drainReadyQueue();
+                for (int i = 0; i < NUM_BUFFERS; ++i) {
+                    if (frameDataPtrs[i]) {
+                        std::memset(frameDataPtrs[i], 0, frameSize);
+                        for (size_t px = 0; px < frameSize; px += 4) {
+                            frameDataPtrs[i][px + 3] = 255;
+                        }
+                        {
+                            std::lock_guard<std::mutex> g1lk(g1Mutex);
+                            if (currentG1.active && hasG1Frame && currentG1.opacity > 0.001f) {
+                                CompositeG1_CPU(frameDataPtrs[i], g1RawBuf.data(), currentG1, g1RawWidth, g1RawHeight);
+                            }
+                        }
+                        {
+                            std::lock_guard<std::mutex> cglk(cgMutex);
+                            if (currentCg.active && hasCgFrame && currentCg.opacity > 0.001f) {
+                                CompositeCG_CPU(frameDataPtrs[i], cgRawBuf.data(), currentCg, cgRawWidth, cgRawHeight);
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        // Preload Upcoming Clip in Background (Lookahead Handover)
+        if (jsonStr.find("\"action\":\"preload\"") != std::string::npos ||
+            jsonStr.find("\"action\": \"preload\"") != std::string::npos) {
+            std::string preloadPath = extract_string("video_path");
+            double preloadTime = extract_double("time", 0.0);
+            if (!preloadPath.empty()) {
+                decoderCache.preload(preloadPath, width, height, preloadTime);
+            }
+            return;
+        }
+
+        // 3. Transport Actions: Play, Pause, Seek, Scrub with ATOMIC File Open & Seek
+        std::string newVPath = extract_string("video_path");
+        double seekT = extract_double("time", -1.0);
+        bool isCut = extract_bool("seamless_cut", false);
+        double spd = extract_double("speed", 1.0);
+
+        if (jsonStr.find("\"loop\"") != std::string::npos) {
+            bool loopVal = extract_bool("loop", isLooping.load(std::memory_order_relaxed));
+            isLooping.store(loopVal, std::memory_order_release);
+        }
+
+        bool isPlayAction = (jsonStr.find("\"action\":\"play\"") != std::string::npos ||
+                             jsonStr.find("\"action\": \"play\"") != std::string::npos ||
+                             jsonStr.find("\"cmd\":\"play\"") != std::string::npos ||
+                             jsonStr.find("\"cmd\": \"play\"") != std::string::npos);
+
+        bool isPauseAction = (jsonStr.find("\"action\":\"pause\"") != std::string::npos ||
+                              jsonStr.find("\"action\": \"pause\"") != std::string::npos ||
+                              jsonStr.find("\"cmd\":\"pause\"") != std::string::npos ||
+                              jsonStr.find("\"cmd\": \"pause\"") != std::string::npos);
+
+        bool isSeekAction = (jsonStr.find("\"action\":\"seek\"") != std::string::npos ||
+                             jsonStr.find("\"action\": \"seek\"") != std::string::npos ||
+                             jsonStr.find("\"action\":\"scrub\"") != std::string::npos ||
+                             jsonStr.find("\"action\": \"scrub\"") != std::string::npos ||
+                             jsonStr.find("\"cmd\":\"seek\"") != std::string::npos ||
+                             jsonStr.find("\"cmd\": \"seek\"") != std::string::npos ||
+                             jsonStr.find("\"cmd\":\"scrub\"") != std::string::npos ||
+                             jsonStr.find("\"cmd\": \"scrub\"") != std::string::npos);
+
+        bool isReqFrame = (jsonStr.find("\"cmd\":\"request_frame\"") != std::string::npos ||
+                           jsonStr.find("\"cmd\": \"request_frame\"") != std::string::npos);
+
+        bool wasPlaying = isPlaying.load(std::memory_order_acquire);
+        if (isPlayAction || isPauseAction || isSeekAction || isReqFrame) {
+            if (isPlayAction) {
+                playbackSpeed.store(spd, std::memory_order_release);
+                isPlaying.store(true, std::memory_order_release);
+            } else if (isPauseAction || isSeekAction) {
+                playbackSpeed.store(0.0, std::memory_order_release);
+                isPlaying.store(false, std::memory_order_release);
+            }
+
+            // Parse & update Color Grading / LUT if bundled in transport command (Atomic Handover across cuts)
+            if (jsonStr.find("\"lut_path\"") != std::string::npos || jsonStr.find("\"view_mode\"") != std::string::npos || jsonStr.find("\"exposure\"") != std::string::npos) {
+                ColorParams newParams;
+                std::string newLutPath;
+                {
+                    std::lock_guard<std::mutex> lock(paramsMutex);
+                    newParams = currentParams;
+                    newLutPath = currentParams.lut_path;
+                    ParseColorParamsJson(jsonStr, newParams, newLutPath);
+                    currentParams = newParams;
+                }
+                if (jsonStr.find("\"lut_path\"") != std::string::npos) {
+                    ApplyLutUpdate(newLutPath);
+                }
+            }
+
+            // ─── Parse & Setup Transition (AB Roll or Single-Sided Edge Fade) ───
+            // AB Roll: open transDecoder for outgoing clip so both decode live.
+            // Single-Sided: attenuate incoming clip to/from black/white directly.
+            if (jsonStr.find("\"trans_type\"") != std::string::npos) {
+                std::string tTypeStr     = extract_string("trans_type");
+                std::string tOutPath     = extract_string("trans_out_video_path");
+                double      tDurSec      = extract_double("trans_dur_sec", 0.0);
+                double      tElapsed     = extract_double("trans_elapsed_sec", 0.0);
+                double      tOutTime     = extract_double("trans_out_time", -1.0);
+                bool        tInHandle    = extract_bool("trans_in_has_handle", true);
+                bool        tSingleSided = extract_bool("trans_single_sided", false);
+                bool        tIsTail      = extract_bool("trans_is_tail", false);
+                int         tCode        = transTypeCode(tTypeStr);
+
+                std::lock_guard<std::mutex> tlk(transMutex);
+                if (tCode > 0 && tDurSec > 0.001) {
+                    float initProgress = (float)(tElapsed / tDurSec);
+                    initProgress = std::max(0.0f, std::min(1.0f, initProgress));
+
+                    if (tSingleSided) {
+                        // Single-sided clip edge fade (Head Fade In or Tail Fade Out)
+                        currentTransition = { tCode, initProgress, (float)tDurSec, true, true, true, tIsTail };
+                        hasTransOutFrame = false;
+                        hasIncomingHold  = false;
+                        std::cerr << "[Transition] START SINGLE-SIDED type=" << tCode
+                                  << " isTail=" << (tIsTail ? "true" : "false")
+                                  << " dur=" << tDurSec << "s prog=" << initProgress << std::endl;
+                    } else {
+                        // True AB Roll between two clips
+                        bool liveDecOk = false;
+                        if (!tOutPath.empty()) {
+                            std::lock_guard<std::mutex> dlk(transDecoderMutex);
+                            if (!transDecoder || transDecoder->opened_path != tOutPath) {
+                                transDecoder = decoderCache.getOrOpen(tOutPath, width, height);
+                                transDecoderPath = tOutPath;
+                            }
+                            if (transDecoder) {
+                                double seekTarget = (tOutTime >= 0.0) ? tOutTime : tElapsed;
+                                if (seekTarget >= 0.0) transDecoder->seek(seekTarget);
+                                if (transDecoder->decodeNextFrame(transRawBuf.data())) {
+                                    liveDecOk = true;
+                                }
+                            }
+                        }
+
+                        if (!liveDecOk) {
+                            std::lock_guard<std::mutex> hlk(heldRawMutex);
+                            if (hasHeldRawFrame.load(std::memory_order_relaxed)) {
+                                std::memcpy(transOutFrameBuf.data(), heldRawFrame.data(), frameSize);
+                                hasTransOutFrame = true;
+                            } else {
+                                std::memset(transOutFrameBuf.data(), 0, frameSize);
+                                hasTransOutFrame = true;
+                            }
+                        } else {
+                            std::memcpy(transOutFrameBuf.data(), transRawBuf.data(), frameSize);
+                            hasTransOutFrame = true;
+                        }
+
+                        currentTransition = { tCode, initProgress, (float)tDurSec, true, tInHandle, false, false };
+                        std::cerr << "[Transition] START AB-ROLL type=" << tCode
+                                  << " dur=" << tDurSec << "s prog=" << initProgress
+                                  << " inHandle=" << (tInHandle ? "true" : "false") << std::endl;
+                    }
+                } else if (tCode == 0 || tTypeStr == "none") {
+                    currentTransition = { 0, 1.0f, 0.0f, false, true, false, false };
+                    hasTransOutFrame = false;
+                    hasIncomingHold  = false;
+                    {
+                        std::lock_guard<std::mutex> dlk(transDecoderMutex);
+                        transDecoder = nullptr;
+                        transDecoderPath.clear();
+                    }
+                }
+            } else if (isSeekAction || isPauseAction) {
+                // Scrub / seek / pause without transition info: clear transition
+                std::lock_guard<std::mutex> tlk(transMutex);
+                currentTransition = { 0, 1.0f, 0.0f, false, true, false, false };
+                hasTransOutFrame = false;
+                hasIncomingHold  = false;
+                {
+                    std::lock_guard<std::mutex> dlk(transDecoderMutex);
+                    transDecoder = nullptr;
+                    transDecoderPath.clear();
+                }
+            }
+
+            // ─── Parse Multi-Track DVE Parameters (V2 Picture-in-Picture / Transform) ───
+            if (jsonStr.find("\"v2_video_path\"") != std::string::npos) {
+                std::string v2Path = extract_string("v2_video_path");
+                std::lock_guard<std::mutex> dvelk(dveMutex);
+                if (!v2Path.empty()) {
+                    currentDve.active      = true;
+                    currentDve.videoPath   = v2Path;
+                    currentDve.seekTime    = extract_double("v2_time", -1.0);
+                    currentDve.scaleX      = (float)extract_double("v2_scale_x", 1.0);
+                    currentDve.scaleY      = (float)extract_double("v2_scale_y", 1.0);
+                    currentDve.posX        = (float)extract_double("v2_pos_x", 0.0);
+                    currentDve.posY        = (float)extract_double("v2_pos_y", 0.0);
+                    currentDve.rotation    = (float)extract_double("v2_rot", 0.0);
+                    currentDve.flipH       = extract_bool("v2_flip_h", false);
+                    currentDve.flipV       = extract_bool("v2_flip_v", false);
+                    currentDve.blendMode   = (int)extract_double("v2_blend_mode", 0.0);
+                    currentDve.cropL       = (float)extract_double("v2_crop_l", 0.0);
+                    currentDve.cropR       = (float)extract_double("v2_crop_r", 0.0);
+                    currentDve.cropT       = (float)extract_double("v2_crop_t", 0.0);
+                    currentDve.cropB       = (float)extract_double("v2_crop_b", 0.0);
+                    currentDve.baseOpacity = (float)extract_double("v2_base_opacity", 1.0);
+                    currentDve.opacity     = (float)extract_double("v2_opacity", 1.0);
+                    currentDve.inDurSec    = (float)extract_double("v2_in_dur_sec", 0.0);
+                    currentDve.outDurSec   = (float)extract_double("v2_out_dur_sec", 0.0);
+                    currentDve.clipDurSec  = (float)extract_double("v2_clip_dur_sec", 0.0);
+                    currentDve.elapsedSec  = (float)extract_double("v2_elapsed_sec", 0.0);
+                } else {
+                    currentDve.active    = false;
+                    currentDve.videoPath.clear();
+                    dveDecoder = nullptr;
+                    dveDecoderPath.clear();
+                }
+            } else if (isSeekAction || isPauseAction) {
+                std::lock_guard<std::mutex> dvelk(dveMutex);
+                currentDve.active    = false;
+                currentDve.videoPath.clear();
+                dveDecoder = nullptr;
+                dveDecoderPath.clear();
+            }
+
+            // ─── Parse Character Generator (G2 CG Overlay / Lower Thirds / Titles) ───
+            if (jsonStr.find("\"cg_image_path\"") != std::string::npos || jsonStr.find("\"cg_active\"") != std::string::npos) {
+                bool cgActive = extract_bool("cg_active", false);
+                std::string cgPath = extract_string("cg_image_path");
+                std::string cgVersion = extract_string("cg_version");
+                float cgOpacity = (float)extract_double("cg_opacity", 1.0);
+                std::lock_guard<std::mutex> cglk(cgMutex);
+                if (cgActive && !cgPath.empty() && cgOpacity > 0.001f) {
+                    currentCg.active      = true;
+                    currentCg.imagePath   = cgPath;
+                    currentCg.version     = cgVersion;
+                    currentCg.baseOpacity = (float)extract_double("cg_base_opacity", 1.0);
+                    currentCg.opacity     = cgOpacity;
+                    currentCg.scaleX      = (float)extract_double("cg_scale_x", 1.0);
+                    currentCg.scaleY      = (float)extract_double("cg_scale_y", 1.0);
+                    currentCg.posX        = (float)extract_double("cg_pos_x", 0.0);
+                    currentCg.posY        = (float)extract_double("cg_pos_y", 0.0);
+                    currentCg.inDurSec    = (float)extract_double("cg_in_dur_sec", 0.0);
+                    currentCg.outDurSec   = (float)extract_double("cg_out_dur_sec", 0.0);
+                    currentCg.clipDurSec  = (float)extract_double("cg_clip_dur_sec", 0.0);
+                    currentCg.elapsedSec  = (float)extract_double("cg_elapsed_sec", 0.0);
+                    currentCg.isScroll    = (extract_string("cg_is_scroll") == "true" || extract_bool("cg_is_scroll", false));
+
+                    bool needReload = (cgDecoderPath != cgPath || cgDecoderVersion != cgVersion || !hasCgFrame || cgDecoderWasScroll != currentCg.isScroll);
+                    if (needReload) {
+                        LoadCgImage(cgPath, cgVersion);
+                    }
+                } else {
+                    currentCg.active  = false;
+                    currentCg.opacity = 0.0f;
+                }
+            }
+
+            // ─── Parse G1 Graphics Overlay (Logo / Watermark / Image / Solid / Gradient) ───
+            if (jsonStr.find("\"g1_image_path\"") != std::string::npos || jsonStr.find("\"g1_active\"") != std::string::npos) {
+                bool g1Active = extract_bool("g1_active", false);
+                std::string g1Path = extract_string("g1_image_path");
+                std::string g1Version = extract_string("g1_version");
+                float g1Opacity = (float)extract_double("g1_opacity", 1.0);
+                std::lock_guard<std::mutex> g1lk(g1Mutex);
+                if (g1Active && !g1Path.empty() && g1Opacity > 0.001f) {
+                    currentG1.active      = true;
+                    currentG1.imagePath   = g1Path;
+                    currentG1.version     = g1Version;
+                    currentG1.opacity     = g1Opacity;
+                    currentG1.scaleX      = (float)extract_double("g1_scale_x", 1.0);
+                    currentG1.scaleY      = (float)extract_double("g1_scale_y", 1.0);
+                    currentG1.posX        = (float)extract_double("g1_pos_x", 0.0);
+                    currentG1.posY        = (float)extract_double("g1_pos_y", 0.0);
+                    currentG1.isBg        = (extract_string("g1_is_bg") == "true" || extract_bool("g1_is_bg", false));
+                    currentG1.blendMode   = (int)extract_double("g1_blend_mode", 0.0);
+
+                    bool needReload = (g1DecoderPath != g1Path || g1DecoderVersion != g1Version || !hasG1Frame);
+                    if (needReload) {
+                        LoadG1Image(g1Path, g1Version);
+                    }
+                } else {
+                    currentG1.active  = false;
+                    currentG1.opacity = 0.0f;
+                }
+            }
+
+            // ATOMIC CRITICAL SECTION: Fetch/Open from DecoderCache + Seek + Prime SDI frame under decoderMutex
+            {
+                std::lock_guard<std::mutex> lk(decoderMutex);
+                bool pathChanged = false;
+
+                // Resolve seekT from frame number when time not directly provided
+                if (seekT < 0.0 && isSeekAction) {
+                    double fNum = extract_double("frame", -1.0);
+                    if (fNum >= 0.0) {
+                        double fFps = 25.0;
+                        if (activeDecoder) fFps = activeDecoder->getFramerate();
+                        if (fFps <= 1.0 || std::isnan(fFps)) fFps = 25.0;
+                        seekT = fNum / fFps;
+                    } else {
+                        seekT = 0.0;
+                    }
+                }
+                if (isReqFrame && seekT < 0.0) {
+                    seekT = 0.0;
+                }
+
+                if (!newVPath.empty()) {
+                    if (!activeDecoder || activeDecoder->opened_path != newVPath) {
+                        auto dec = decoderCache.getOrOpen(newVPath, width, height);
+                        if (dec) {
+                            pathChanged = true;
+                            activeDecoder = dec;
+                            hasDecoderVideo.store(true, std::memory_order_release);
+                            activeVideoPath = newVPath;
+                        } else {
+                            std::cerr << "[DeckLink Engine] WARNING: Failed to open video path: " << newVPath << std::endl;
+                            if (!activeDecoder) {
+                                hasDecoderVideo.store(false, std::memory_order_release);
+                                activeVideoPath.clear();
+                            } else {
+                                std::cerr << "[DeckLink Engine] Preserving active decoder for: " << activeVideoPath << std::endl;
+                            }
+                        }
+                    }
+                } else if (isPlayAction && !activeDecoder) {
+                    // Solid black generator / gap playout mode (e.g. CG scrolling on black)
+                    hasDecoderVideo.store(true, std::memory_order_release);
+                    activeDecoder = nullptr;
+                    activeVideoPath.clear();
+                    playoutGeneration.fetch_add(1, std::memory_order_acq_rel);
+                    mediaFrameAccumulator = 0.0;
+                    reverseFrameAccumulator = 0.0;
+                    dveForwardAccumulator = 0.0;
+                    dveReverseAccumulator = 0.0;
+
+                    // Drain unplayed frames from previous clip to prevent any flash/pop
+                    {
+                        std::lock_guard<std::mutex> qlk(queueMutex);
+                        drainReadyQueue();
+                    }
+
+                    // Reset transition state completely
+                    {
+                        std::lock_guard<std::mutex> tlk(transMutex);
+                        currentTransition = { 0, 1.0f, 0.0f, false, true, false, false };
+                        hasTransOutFrame = false;
+                        hasIncomingHold  = false;
+                    }
+
+                    // Reset held raw frame to pure black
+                    {
+                        std::lock_guard<std::mutex> hlk(heldRawMutex);
+                        std::memset(heldRawFrame.data(), 0, frameSize);
+                        for (size_t px = 0; px < frameSize; px += 4) {
+                            heldRawFrame[px + 3] = 255;
+                        }
+                        hasHeldRawFrame.store(true, std::memory_order_release);
+                    }
+                    std::memset(transOutFrameBuf.data(), 0, frameSize);
+                    for (size_t px = 0; px < frameSize; px += 4) {
+                        transOutFrameBuf[px + 3] = 255;
+                    }
+
+                    // Reset DVE if not actively specified
+                    if (jsonStr.find("\"v2_video_path\"") == std::string::npos) {
+                        std::lock_guard<std::mutex> dvelk(dveMutex);
+                        currentDve.active = false;
+                        currentDve.videoPath.clear();
+                    }
+                } else if (isSeekAction && !activeDecoder) {
+                    // Safe guard for null/empty incoming clip
+                    hasDecoderVideo.store(false, std::memory_order_release);
+                    activeDecoder = nullptr;
+                    activeVideoPath.clear();
+                    {
+                        std::lock_guard<std::mutex> hlk(heldRawMutex);
+                        std::memset(heldRawFrame.data(), 0, frameSize);
+                        for (size_t px = 0; px < frameSize; px += 4) {
+                            heldRawFrame[px + 3] = 255;
+                        }
+                        hasHeldRawFrame.store(true, std::memory_order_release);
+                    }
+                }
+
+                if (seekT >= 0.0 && hasDecoderVideo.load(std::memory_order_acquire) && activeDecoder) {
+                    double fFps = activeDecoder->getFramerate();
+                    if (fFps <= 1.0 || std::isnan(fFps)) fFps = 25.0;
+                    bool isForwardPlay = isPlayAction && (spd > 0.0);
+                    double leadFrames = isForwardPlay ? syncOffsetFrames.load(std::memory_order_acquire) : 0.0;
+                    double offsetSec = leadFrames * (1.0 / fFps);
+                    double targetT = std::max(0.0, seekT + offsetSec);
+
+                    bool willSeek = (pathChanged || isSeekAction || isPauseAction || isReqFrame ||
+                                     (!wasPlaying && isPlayAction && seekT >= 0.0) ||
+                                     (wasPlaying && !isCut && std::fabs(activeDecoder->current_pts_sec - targetT) > 0.5));
+
+                    if (willSeek) {
+                        playoutGeneration.fetch_add(1, std::memory_order_acq_rel);
+                        mediaFrameAccumulator = 0.0;
+                        reverseFrameAccumulator = 0.0;
+                        dveForwardAccumulator = 0.0;
+                        dveReverseAccumulator = 0.0;
+
+                        // Drain unplayed frames of previous clip on scrub/seek (non-cut)
+                        if (!isCut) {
+                            std::lock_guard<std::mutex> qlk(queueMutex);
+                            drainReadyQueue();
+                        }
+
+                        int64_t targetFrameIdx = (int64_t)std::round(targetT * fFps);
+                        double cachedPts = 0.0;
+                        bool gotFrame = false;
+
+                        // Lightning-Fast Scrubbing: check in-memory RAM Frame Cache first
+                        if (!pathChanged && ramCache.getClosest(activeVideoPath, targetFrameIdx, 0, cmdRawBuf.data(), &cachedPts)) {
+                            gotFrame = true;
+                            activeDecoder->current_pts_sec = cachedPts;
+                        } else {
+                            // Direct synchronous seek directly to target in-point PTS under decoderMutex
+                            activeDecoder->seek(targetT, &shouldSeek);
+                            if (activeDecoder->decodeNextFrame(cmdRawBuf.data())) {
+                                ramCache.put(activeVideoPath, targetFrameIdx, activeDecoder->current_pts_sec, cmdRawBuf.data());
+                                gotFrame = true;
+                            }
+                        }
+
+                        // Decode the seek/cut in-point frame immediately to prime decoder and SDI
+                        if (gotFrame) {
+
+                            // Always preserve decoded frame 0 into heldRawFrame!
+                            // Single-sided edge fades attenuate to black in RenderFrameParallel / post-grading,
+                            // so heldRawFrame must contain valid frame pixels for pulldown repeats!
+                            {
+                                std::lock_guard<std::mutex> hlk(heldRawMutex);
+                                std::memcpy(heldRawFrame.data(), cmdRawBuf.data(), frameSize);
+                                hasHeldRawFrame.store(true, std::memory_order_release);
+                            }
+
+                            bool isTransActive = false;
+                            {
+                                std::lock_guard<std::mutex> tlk(transMutex);
+                                isTransActive = currentTransition.active;
+                            }
+
+                            // ─── DVE Multi-Track Composite for Seek / Still Frame ───
+                            const uint8_t* renderSeekSrc = cmdRawBuf.data();
+                            {
+                                std::lock_guard<std::mutex> dvelk(dveMutex);
+                                if (currentDve.active && !currentDve.videoPath.empty()) {
+                                    if (!dveDecoder || dveDecoder->opened_path != currentDve.videoPath || (activeDecoder && dveDecoder == activeDecoder)) {
+                                        if (activeDecoder && activeDecoder->opened_path == currentDve.videoPath) {
+                                            dveDecoder = std::make_shared<VideoDecoder>();
+                                            dveDecoder->open(currentDve.videoPath, width, height);
+                                        } else {
+                                            dveDecoder = decoderCache.getOrOpen(currentDve.videoPath, width, height);
+                                        }
+                                        dveDecoderPath = currentDve.videoPath;
+                                    }
+                                    if (dveDecoder) {
+                                        double dSeek = (currentDve.seekTime >= 0.0) ? currentDve.seekTime : targetT;
+                                        dveDecoder->seek(dSeek);
+                                        if (dveDecoder->decodeNextFrame(dveRawBuf.data())) {
+                                            CompositeDVE_CPU(cmdRawBuf.data(), dveRawBuf.data(), dveBlendBuf.data(), currentDve);
+                                            renderSeekSrc = dveBlendBuf.data();
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (isTransActive && !currentTransition.isSingleSided) {
+                                std::memcpy(incomingHoldBuf.data(), renderSeekSrc, frameSize);
+                                hasIncomingHold = true;
+                            }
+
+                            // Push directly into readyQueue so Blackmagic SDI receives the cut frame on the very next VSync tick
+                            // For active AB roll transitions during playback, playout thread composites outgoing + incoming frames.
+                            // For single-sided edge fades (including head fade-in from black), push first frame immediately to eliminate SDI starvation!
+                            bool shouldRenderSeekFrame = !isTransActive || (isTransActive && currentTransition.isSingleSided);
+                            if (shouldRenderSeekFrame) {
+                                int writeSlot = -1;
+                                {
+                                    std::lock_guard<std::mutex> qlk(queueMutex);
+                                    writeSlot = acquireFreeSlot();
+                                    if (writeSlot < 0) {
+                                        int held = displayedIndex.load(std::memory_order_relaxed);
+                                        if (held >= 0 && held < NUM_BUFFERS) writeSlot = held;
+                                    }
+                                }
+                                if (writeSlot >= 0) {
+                                    ColorParams activeParams;
+                                    {
+                                        std::lock_guard<std::mutex> plk(paramsMutex);
+                                        activeParams = currentParams;
+                                    }
+                                    RenderFrameParallel(renderSeekSrc, frameDataPtrs[writeSlot], activeParams);
+
+                                    // Single-sided edge fade attenuation (post-grading for pure total black / white)
+                                    if (isTransActive && currentTransition.isSingleSided) {
+                                        float p = std::max(0.0f, std::min(1.0f, currentTransition.progress));
+                                        float t = currentTransition.isTailFade ? (1.0f - p) : p;
+                                        uint8_t* dst = frameDataPtrs[writeSlot];
+                                        const int totalPixels = width * height;
+
+                                        if (currentTransition.type == 2) {
+                                            // Dip / Fade to White
+                                            float whiteAmt = 255.0f * (1.0f - t);
+                                            for (int i = 0; i < totalPixels; ++i) {
+                                                const int o = i * 4;
+                                                dst[o+0] = (uint8_t)(dst[o+0] * t + whiteAmt + 0.5f);
+                                                dst[o+1] = (uint8_t)(dst[o+1] * t + whiteAmt + 0.5f);
+                                                dst[o+2] = (uint8_t)(dst[o+2] * t + whiteAmt + 0.5f);
+                                                dst[o+3] = 255;
+                                            }
+                                        } else {
+                                            // Dip / Fade to Black
+                                            if (currentTransition.isTailFade && p >= 1.0f) {
+                                                std::memset(dst, 0, frameSize);
+                                                for (int i = 0; i < totalPixels; ++i) {
+                                                    dst[i * 4 + 3] = 255;
+                                                }
+                                            } else {
+                                                for (int i = 0; i < totalPixels; ++i) {
+                                                    const int o = i * 4;
+                                                    dst[o+0] = (uint8_t)(dst[o+0] * t + 0.5f);
+                                                    dst[o+1] = (uint8_t)(dst[o+1] * t + 0.5f);
+                                                    dst[o+2] = (uint8_t)(dst[o+2] * t + 0.5f);
+                                                    dst[o+3] = 255;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    {
+                                        std::lock_guard<std::mutex> hlk(heldRawMutex);
+                                        std::memcpy(heldRawFrame.data(), renderSeekSrc, frameSize);
+                                        hasHeldRawFrame.store(true, std::memory_order_release);
+                                    }
+
+                                    // ─── G1 Graphics Overlay Composite for Seek / Still Frame ───
+                                    {
+                                        std::lock_guard<std::mutex> g1lk(g1Mutex);
+                                        if (currentG1.active && hasG1Frame && currentG1.opacity > 0.001f) {
+                                            CompositeG1_CPU(frameDataPtrs[writeSlot], g1RawBuf.data(), currentG1, g1RawWidth, g1RawHeight);
+                                        }
+                                    }
+
+                                    // ─── Character Generator (G2 Overlay) Composite for Seek / Still Frame ───
+                                    {
+                                        std::lock_guard<std::mutex> cglk(cgMutex);
+                                        if (currentCg.active && hasCgFrame && currentCg.opacity > 0.001f) {
+                                            CompositeCG_CPU(frameDataPtrs[writeSlot], cgRawBuf.data(), currentCg, cgRawWidth, cgRawHeight);
+                                        }
+                                    }
+
+                                    slotPts[writeSlot] = activeDecoder->current_pts_sec;
+                                    PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], activeDecoder->current_pts_sec);
+                                    BroadcastWsFrameDirect(writeSlot);
+
+                                    {
+                                        std::lock_guard<std::mutex> qlk(queueMutex);
+                                        isWriting[writeSlot] = false;
+                                        isQueued[writeSlot] = true;
+                                        readyQueue.push(writeSlot);
+                                        queueCv.notify_all();
+                                    }
+                                }
+                            } else {
+                                std::lock_guard<std::mutex> hlk(heldRawMutex);
+                                std::memcpy(heldRawFrame.data(), renderSeekSrc, frameSize);
+                                hasHeldRawFrame.store(true, std::memory_order_release);
+                            }
+                        }
+
+                        if (isSeekAction && wsServer) {
+                            std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(activeDecoder->current_pts_sec) + "}";
+                            for (auto client : wsServer->getClients()) {
+                                if (client->getReadyState() == ix::ReadyState::Open) {
+                                    client->sendUtf8Text(ackMsg);
+                                }
+                            }
+                        }
+                    }
+                    currentAppliedOffsetFrames.store(syncOffsetFrames.load(std::memory_order_acquire), std::memory_order_release);
+                }
+            }
+
+            if (isPauseAction || isReqFrame) {
+                int held = displayedIndex.load(std::memory_order_relaxed);
+                if (held < 0 || held >= NUM_BUFFERS) held = 0;
+                if (frameDataPtrs[held]) {
+                    PrepareWsFrame(held, frameDataPtrs[held], slotPts[held]);
+                    BroadcastWsFrameDirect(held);
+                }
+            }
+
+            playbackCv.notify_all();
+            queueCv.notify_all();
+            return;
+        }
+        // 9. Sync & Calibration Actions
+        else if (jsonStr.find("\"action\":\"sync\"") != std::string::npos ||
+                 jsonStr.find("\"action\": \"sync\"") != std::string::npos) {
+            double syncT = extract_double("time", -1.0);
+            std::string syncPath = extract_string("video_path");
+            if (syncT >= 0.0) {
+                masterSyncTime.store(syncT, std::memory_order_release);
+                hasMasterSync.store(true, std::memory_order_release);
+                if (!syncPath.empty() && isPlaying.load(std::memory_order_relaxed)) {
+                    bool transActive = false;
+                    {
+                        std::lock_guard<std::mutex> tlk(transMutex);
+                        transActive = currentTransition.active;
+                    }
+                    if (!transActive) {
+                        std::lock_guard<std::mutex> lk(decoderMutex);
+                        if (activeDecoder && activeDecoder->opened_path == syncPath) {
+                            double fFps = activeDecoder->getFramerate();
+                            if (fFps <= 1.0) fFps = 25.0;
+                            double leadFrames = (isPlaying.load(std::memory_order_relaxed) && playbackSpeed.load(std::memory_order_relaxed) > 0.0)
+                                ? syncOffsetFrames.load(std::memory_order_acquire)
+                                : 0.0;
+                            double leadOffsetSec = leadFrames * (1.0 / fFps);
+                            double effectiveSyncT = syncT + leadOffsetSec;
+                            double driftSec = activeDecoder->current_pts_sec - effectiveSyncT;
+                            double driftFrames = driftSec * fFps;
+                            if (std::fabs(driftFrames) > 2.0) {
+                                if (std::fabs(driftFrames) > 40.0) {
+                                    // Catastrophic macro drift (> 1.6s): soft-seek to resync immediately
+                                    activeDecoder->seek(effectiveSyncT, &shouldSeek);
+                                    mediaFrameAccumulator = 0.0;
+                                } else {
+                                    // Smooth drift: proportional accumulator nudge to gently pull into exact sync without decoder interruption
+                                    double nudge = std::max(-0.8, std::min(0.8, driftFrames * 0.15));
+                                    mediaFrameAccumulator -= nudge;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ─── Update Transition Progress from JS Heartbeat ─────────────────
+            // JS sends trans_type + trans_elapsed_sec every 250ms during an active transition.
+            // We update progress so the compositor stays frame-accurate even if UDP is bursty.
+            if (jsonStr.find("\"trans_type\"") != std::string::npos) {
+                std::string tTypeStr     = extract_string("trans_type");
+                int         tCode        = transTypeCode(tTypeStr);
+                bool        tSingleSided = extract_bool("trans_single_sided", false);
+                bool        tIsTail      = extract_bool("trans_is_tail", false);
+                double      tDurSec      = extract_double("trans_dur_sec", 0.0);
+                double      tElapsed     = extract_double("trans_elapsed_sec", -1.0);
+
+                std::lock_guard<std::mutex> tlk(transMutex);
+                if (tCode > 0 && tDurSec > 0.001) {
+                    if (!currentTransition.active) {
+                        // Mid-playback activation (e.g. playhead entering Tail Fade Out)
+                        float initProgress = (tElapsed >= 0.0) ? (float)(tElapsed / tDurSec) : 0.0f;
+                        initProgress = std::max(0.0f, std::min(1.0f, initProgress));
+                        currentTransition = { tCode, initProgress, (float)tDurSec, true, true, tSingleSided, tIsTail };
+                        hasTransOutFrame = false;
+                        hasIncomingHold  = false;
+                    } else {
+                        if (tElapsed >= 0.0 && currentTransition.durSec > 0.001f) {
+                            float newProg = (float)(tElapsed / (double)currentTransition.durSec);
+                            // Prevent 250ms progress micro-jitter: only adjust if drift is substantial (> 0.08)
+                            if (std::fabs(currentTransition.progress - newProg) > 0.08f) {
+                                currentTransition.progress = std::max(0.0f, std::min(1.0f, newProg));
+                            }
+                        }
+                    }
+                } else if (tCode == 0 || tTypeStr == "none") {
+                    // trans_type=none: transition completed or cancelled
+                    // If currently holding a completed tail fade (progress >= 1.0f), do NOT revert to raw un-faded video!
+                    if (!currentTransition.active || !currentTransition.isTailFade || currentTransition.progress < 1.0f) {
+                        currentTransition = { 0, 1.0f, 0.0f, false, true, false, false };
+                        hasTransOutFrame = false;
+                        hasIncomingHold  = false;
+                        {
+                            std::lock_guard<std::mutex> dlk(transDecoderMutex);
+                            transDecoder = nullptr;
+                            transDecoderPath.clear();
+                        }
+                    }
+                }
+            }
+
+            // ─── Update DVE State & Sync from JS Heartbeat ─────────────────
+            if (jsonStr.find("\"v2_video_path\"") != std::string::npos) {
+                std::string v2Path = extract_string("v2_video_path");
+                std::lock_guard<std::mutex> dvelk(dveMutex);
+                if (!v2Path.empty()) {
+                    currentDve.active      = true;
+                    currentDve.videoPath   = v2Path;
+                    currentDve.seekTime    = extract_double("v2_time", -1.0);
+                    currentDve.scaleX      = (float)extract_double("v2_scale_x", 1.0);
+                    currentDve.scaleY      = (float)extract_double("v2_scale_y", 1.0);
+                    currentDve.posX        = (float)extract_double("v2_pos_x", 0.0);
+                    currentDve.posY        = (float)extract_double("v2_pos_y", 0.0);
+                    currentDve.rotation    = (float)extract_double("v2_rot", (double)currentDve.rotation);
+                    currentDve.flipH       = extract_bool("v2_flip_h", currentDve.flipH);
+                    currentDve.flipV       = extract_bool("v2_flip_v", currentDve.flipV);
+                    currentDve.blendMode   = (int)extract_double("v2_blend_mode", (double)currentDve.blendMode);
+                    currentDve.cropL       = (float)extract_double("v2_crop_l", 0.0);
+                    currentDve.cropR       = (float)extract_double("v2_crop_r", 0.0);
+                    currentDve.cropT       = (float)extract_double("v2_crop_t", 0.0);
+                    currentDve.cropB       = (float)extract_double("v2_crop_b", 0.0);
+                    currentDve.baseOpacity = (float)extract_double("v2_base_opacity", currentDve.baseOpacity);
+                    currentDve.opacity     = (float)extract_double("v2_opacity", currentDve.opacity);
+                    currentDve.inDurSec    = (float)extract_double("v2_in_dur_sec", currentDve.inDurSec);
+                    currentDve.outDurSec   = (float)extract_double("v2_out_dur_sec", currentDve.outDurSec);
+                    currentDve.clipDurSec  = (float)extract_double("v2_clip_dur_sec", currentDve.clipDurSec);
+                    currentDve.elapsedSec  = (float)extract_double("v2_elapsed_sec", currentDve.elapsedSec);
+
+                    // Soft resync DVE secondary decoder only on catastrophic macro drift (> 1.5s)
+                    if (dveDecoder && dveDecoder->opened_path == v2Path && currentDve.seekTime >= 0.0) {
+                        if (std::fabs(dveDecoder->current_pts_sec - currentDve.seekTime) > 1.5) {
+                            dveDecoder->seek(currentDve.seekTime);
+                            dveForwardAccumulator = 0.0;
+                            dveReverseAccumulator = 0.0;
+                        }
+                    }
+                } else {
+                    currentDve.active    = false;
+                    currentDve.videoPath.clear();
+                    dveDecoder = nullptr;
+                    dveDecoderPath.clear();
+                }
+            }
+
+            // ─── Update CG State & Sync from JS Heartbeat ─────────────────
+            if (jsonStr.find("\"cg_image_path\"") != std::string::npos || jsonStr.find("\"cg_active\"") != std::string::npos) {
+                bool cgActive = extract_bool("cg_active", false);
+                std::string cgPath = extract_string("cg_image_path");
+                std::string cgVersion = extract_string("cg_version");
+                float cgOpacity = (float)extract_double("cg_opacity", 1.0);
+                std::lock_guard<std::mutex> cglk(cgMutex);
+                if (cgActive && !cgPath.empty() && cgOpacity > 0.001f) {
+                    currentCg.active      = true;
+                    currentCg.imagePath   = cgPath;
+                    currentCg.version     = cgVersion;
+                    currentCg.baseOpacity = (float)extract_double("cg_base_opacity", 1.0);
+                    currentCg.opacity     = cgOpacity;
+                    currentCg.scaleX      = (float)extract_double("cg_scale_x", 1.0);
+                    currentCg.scaleY      = (float)extract_double("cg_scale_y", 1.0);
+                    currentCg.posX        = (float)extract_double("cg_pos_x", 0.0);
+                    currentCg.posY        = (float)extract_double("cg_pos_y", 0.0);
+                    currentCg.inDurSec    = (float)extract_double("cg_in_dur_sec", 0.0);
+                    currentCg.outDurSec   = (float)extract_double("cg_out_dur_sec", 0.0);
+                    currentCg.clipDurSec  = (float)extract_double("cg_clip_dur_sec", 0.0);
+                    currentCg.elapsedSec  = (float)extract_double("cg_elapsed_sec", 0.0);
+                    currentCg.isScroll    = (extract_string("cg_is_scroll") == "true" || extract_bool("cg_is_scroll", false));
+
+                    bool needReload = (cgDecoderPath != cgPath || cgDecoderVersion != cgVersion || !hasCgFrame || cgDecoderWasScroll != currentCg.isScroll);
+                    if (needReload) {
+                        LoadCgImage(cgPath, cgVersion);
+                    }
+                } else {
+                    currentCg.active  = false;
+                    currentCg.opacity = 0.0f;
+                }
+            }
+
+            // ─── Update G1 State & Sync from JS Heartbeat ─────────────────
+            if (jsonStr.find("\"g1_image_path\"") != std::string::npos || jsonStr.find("\"g1_active\"") != std::string::npos) {
+                bool g1Active = extract_bool("g1_active", false);
+                std::string g1Path = extract_string("g1_image_path");
+                std::string g1Version = extract_string("g1_version");
+                float g1Opacity = (float)extract_double("g1_opacity", 1.0);
+                std::lock_guard<std::mutex> g1lk(g1Mutex);
+                if (g1Active && !g1Path.empty() && g1Opacity > 0.001f) {
+                    currentG1.active      = true;
+                    currentG1.imagePath   = g1Path;
+                    currentG1.version     = g1Version;
+                    currentG1.opacity     = g1Opacity;
+                    currentG1.scaleX      = (float)extract_double("g1_scale_x", 1.0);
+                    currentG1.scaleY      = (float)extract_double("g1_scale_y", 1.0);
+                    currentG1.posX        = (float)extract_double("g1_pos_x", 0.0);
+                    currentG1.posY        = (float)extract_double("g1_pos_y", 0.0);
+                    currentG1.isBg        = (extract_string("g1_is_bg") == "true" || extract_bool("g1_is_bg", false));
+                    currentG1.blendMode   = (int)extract_double("g1_blend_mode", 0.0);
+
+                    bool needReload = (g1DecoderPath != g1Path || g1DecoderVersion != g1Version || !hasG1Frame);
+                    if (needReload) {
+                        LoadG1Image(g1Path, g1Version);
+                    }
+                } else {
+                    currentG1.active  = false;
+                    currentG1.opacity = 0.0f;
+                }
+            }
+            return;
+        }
+
+
+        // Live Calibration Offset: "sync_offset_frames"
+        if (jsonStr.find("\"sync_offset_frames\"") != std::string::npos) {
+            double newOffset = extract_double("sync_offset_frames", 0.0);
+            if (newOffset < -30.0) newOffset = -30.0;
+            if (newOffset > 30.0) newOffset = 30.0;
+            syncOffsetFrames.store(newOffset, std::memory_order_release);
+        }
+
+        // 10. Live Color Grading Updates
+        ColorParams newParams;
+        std::string newLutPath;
+        bool hasLutField = (jsonStr.find("\"lut_path\"") != std::string::npos);
+        {
+            std::lock_guard<std::mutex> lock(paramsMutex);
+            newParams = currentParams;
+            newLutPath = currentParams.lut_path;
+            ParseColorParamsJson(jsonStr, newParams, newLutPath);
+            currentParams = newParams;
+        }
+
+        if (hasLutField) {
+            ApplyLutUpdate(newLutPath);
+        }
+
+        // Re-render instant frame if stream is PAUSED / IDLE
+        if (!isPlaying.load(std::memory_order_acquire) && hasHeldRawFrame.load(std::memory_order_acquire)) {
+            int writeSlot = -1;
+            {
+                std::unique_lock<std::mutex> lock(queueMutex);
+                drainReadyQueue();
+                writeSlot = acquireFreeSlot();
+                if (writeSlot < 0) {
+                    int held = displayedIndex.load(std::memory_order_relaxed);
+                    if (held >= 0 && held < NUM_BUFFERS) writeSlot = held;
+                }
+            }
+            if (writeSlot >= 0) {
+                {
+                    std::lock_guard<std::mutex> lk(heldRawMutex);
+                    RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[writeSlot], newParams);
+                }
+                {
+                    std::lock_guard<std::mutex> g1lk(g1Mutex);
+                    if (currentG1.active && hasG1Frame && currentG1.opacity > 0.001f) {
+                        CompositeG1_CPU(frameDataPtrs[writeSlot], g1RawBuf.data(), currentG1, g1RawWidth, g1RawHeight);
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> cglk(cgMutex);
+                    if (currentCg.active && hasCgFrame && currentCg.opacity > 0.001f) {
+                        CompositeCG_CPU(frameDataPtrs[writeSlot], cgRawBuf.data(), currentCg, cgRawWidth, cgRawHeight);
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> qlk(queueMutex);
+                    isWriting[writeSlot] = false;
+                    isQueued[writeSlot] = true;
+                    readyQueue.push(writeSlot);
+                    queueCv.notify_all();
+                }
+                PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], activeDecoder ? activeDecoder->current_pts_sec : 0.0);
+                BroadcastWsFrameDirect(writeSlot);
+            }
+        }
+    };
+
+    wsServer->setOnClientMessageCallback([&](std::shared_ptr<ix::ConnectionState>, ix::WebSocket& clientWs, const ix::WebSocketMessagePtr& msg) {
+        if (msg->type == ix::WebSocketMessageType::Open) {
+            wsClientCount.fetch_add(1, std::memory_order_relaxed);
+            std::cout << "[DeckLink Engine] WebSocket GUI Client connected on 8765." << std::endl;
+            int held = displayedIndex.load(std::memory_order_relaxed);
+            if (held < 0 || held >= NUM_BUFFERS) held = 0;
+            double curTime = slotPts[held];
+            if (curTime <= 0.0 && activeDecoder) curTime = activeDecoder->current_pts_sec;
+            std::string curPath = slotVideoPath[held];
+            if (curPath.empty()) curPath = activeVideoPath;
+            std::ostringstream initStream;
+            initStream << "{\"event\":\"timeupdate\",\"type\":\"timeupdate\",\"hardwareTime\":"
+                       << std::fixed << std::setprecision(4) << curTime
+                       << ",\"time\":" << std::fixed << std::setprecision(4) << curTime
+                       << ",\"video_path\":\"" << curPath << "\"}";
+            std::string initMsg = initStream.str();
+            clientWs.sendUtf8Text(initMsg);
+            if (frameDataPtrs[held]) {
+                PrepareWsFrame(held, frameDataPtrs[held], curTime);
+                BroadcastWsFrameDirect(held);
+            }
+        } else if (msg->type == ix::WebSocketMessageType::Close) {
+            int prev = wsClientCount.fetch_sub(1, std::memory_order_relaxed);
+            if (prev < 1) wsClientCount.store(0, std::memory_order_relaxed);
+        } else if (msg->type == ix::WebSocketMessageType::Message) {
+            if (msg->binary || msg->str.size() == frameSize) {
+                // Raw WebGL canvas RGBA frame pushed directly from GUI
+                const uint8_t* rawPixels = reinterpret_cast<const uint8_t*>(msg->str.data());
+
+                // 1. Preserve held frame for paused display
+                {
+                    std::lock_guard<std::mutex> hlk(heldRawMutex);
+                    std::memcpy(heldRawFrame.data(), rawPixels, frameSize);
+                    hasHeldRawFrame.store(true, std::memory_order_release);
+                }
+
+                // 2. Acquire buffer slot with real-time zero-latency backpressure
+                int writeSlot = -1;
+                {
+                    std::lock_guard<std::mutex> lock(queueMutex);
+                    while (readyQueue.size() >= 2) {
+                        int staleSlot = readyQueue.front();
+                        readyQueue.pop();
+                        if (staleSlot >= 0 && staleSlot < NUM_BUFFERS) {
+                            isQueued[staleSlot] = false;
+                        }
+                    }
+                    writeSlot = acquireFreeSlot();
+                    if (writeSlot < 0) {
+                        int held = displayedIndex.load(std::memory_order_relaxed);
+                        if (held >= 0 && held < NUM_BUFFERS) writeSlot = held;
+                    }
+                }
+
+                // 3. Render / Passthrough flip + RGBA->BGRA swap
+                if (writeSlot >= 0) {
+                    ColorParams activeParams;
+                    {
+                        std::lock_guard<std::mutex> plk(paramsMutex);
+                        activeParams = currentParams;
+                    }
+                    RenderFrameParallel(rawPixels, frameDataPtrs[writeSlot], activeParams);
+
+                    {
+                        std::lock_guard<std::mutex> g1lk(g1Mutex);
+                        if (currentG1.active && hasG1Frame && currentG1.opacity > 0.001f) {
+                            CompositeG1_CPU(frameDataPtrs[writeSlot], g1RawBuf.data(), currentG1, g1RawWidth, g1RawHeight);
+                        }
+                    }
+                    {
+                        std::lock_guard<std::mutex> cglk(cgMutex);
+                        if (currentCg.active && hasCgFrame && currentCg.opacity > 0.001f) {
+                            CompositeCG_CPU(frameDataPtrs[writeSlot], cgRawBuf.data(), currentCg, cgRawWidth, cgRawHeight);
+                        }
+                    }
+
+                    {
+                        std::lock_guard<std::mutex> lock(queueMutex);
+                        isWriting[writeSlot] = false;
+                        isQueued[writeSlot] = true;
+                        readyQueue.push(writeSlot);
+                        queueCv.notify_all();
+                    }
+                }
+
+                // 4. Send ACK for rate pacing backpressure
+                clientWs.sendText("ACK");
+            } else {
+                handleCommandJson(msg->str);
+            }
+        }
+    });
+
+    auto wsRes = wsServer->listen();
+    if (!wsRes.first) {
+        std::cerr << "[DeckLink Engine] Error: Failed to start WebSocket server on 8765: " << wsRes.second << std::endl;
+    } else {
+        wsServer->start();
+        std::cout << "[DeckLink Engine] WebSocket Frame Server started on ws://0.0.0.0:8765" << std::endl;
+    }
 
     std::thread wsBroadcastThread([&]() {
         while (g_running) {
@@ -1930,133 +4515,16 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 bool playing = isPlaying.load(std::memory_order_relaxed);
                 for (auto client : wsServer->getClients()) {
                     if (client->getReadyState() != ix::ReadyState::Open) continue;
-                    if (playing) {
-                        // During active playback: drop if more than ~4 frames buffered (>10 MB)
-                        // This prevents network buildup while giving localhost TCP plenty of cushion!
-                        if (client->bufferedAmount() > 10000000) {
-                            continue;
-                        }
-                    } else {
-                        // Paused / manual scrub: Drop frame if TCP buffer already has >1.5MB to eliminate gliding lag
-                        if (client->bufferedAmount() > 1500000) {
-                            continue;
-                        }
-                    }
-
+                    if (playing && client->bufferedAmount() > 5000000) continue;
                     client->sendBinary(frameToSend);
                 }
             }
         }
     });
 
-    auto BroadcastFrameToWS = [&](const uint8_t* frameBuf, double playbackTime, int slot = 0) {
-        if (slot >= 0 && slot < NUM_BUFFERS) {
-            PrepareWsFrame(slot, frameBuf, playbackTime);
-            frameScheduledHandler(slot);
-        } else {
-            PrepareWsFrame(0, frameBuf, playbackTime);
-            frameScheduledHandler(0);
-        }
-    };
-
-    wsServer->setOnClientMessageCallback([&](std::shared_ptr<ix::ConnectionState>, ix::WebSocket&, const ix::WebSocketMessagePtr& msg) {
-        if (msg->type == ix::WebSocketMessageType::Open) {
-            wsClientCount.fetch_add(1, std::memory_order_relaxed);
-            std::cout << "[DeckLink Engine] WebSocket GUI Client connected." << std::endl;
-        } else if (msg->type == ix::WebSocketMessageType::Close) {
-            int prev = wsClientCount.fetch_sub(1, std::memory_order_relaxed);
-            if (prev < 1) wsClientCount.store(0, std::memory_order_relaxed);
-        } else if (msg->type == ix::WebSocketMessageType::Message) {
-            std::string text = msg->str;
-            if (text.find("\"cmd\":\"play\"") != std::string::npos || text.find("\"cmd\": \"play\"") != std::string::npos) {
-                bool loopVal = true;
-                if (text.find("\"loop\":false") != std::string::npos || text.find("\"loop\": false") != std::string::npos) {
-                    loopVal = false;
-                }
-                isLooping.store(loopVal, std::memory_order_release);
-                isPlaying.store(true, std::memory_order_release);
-                playbackCv.notify_all();
-                queueCv.notify_all();
-            } else if (text.find("\"cmd\":\"pause\"") != std::string::npos || text.find("\"cmd\": \"pause\"") != std::string::npos) {
-                isPlaying.store(false, std::memory_order_release);
-                playbackCv.notify_all();
-                queueCv.notify_all();
-            } else if (text.find("\"cmd\":\"request_frame\"") != std::string::npos || text.find("\"cmd\": \"request_frame\"") != std::string::npos) {
-                // Instantly re-render the held frame to push to the newly connected GUI
-                int held = displayedIndex.load(std::memory_order_relaxed);
-                if (held >= 0 && held < NUM_BUFFERS && frameDataPtrs[held] && !wsDownscaledBuf[held].empty()) {
-                    std::lock_guard<std::mutex> lock(wsMutex);
-                    wsFrameQueue.push_back(wsDownscaledBuf[held]);
-                    wsCv.notify_one();
-                } else {
-                    targetSeekTime.store(0.0, std::memory_order_release);
-                    shouldSeek.store(true, std::memory_order_release);
-                    playbackCv.notify_all();
-                    queueCv.notify_all();
-                }
-            } else if (text.find("\"cmd\":\"scrub\"") != std::string::npos || text.find("\"cmd\": \"scrub\"") != std::string::npos ||
-                       text.find("\"cmd\":\"seek\"") != std::string::npos || text.find("\"cmd\": \"seek\"") != std::string::npos) {
-                double targetTime = -1.0;
-                size_t pFrame = text.find("\"frame\"");
-                if (pFrame != std::string::npos) {
-                    size_t colon = text.find(":", pFrame);
-                    if (colon != std::string::npos) {
-                        try {
-                            int scrubFrame = std::stoi(text.substr(colon + 1));
-                            double fFps = 25.0;
-                            {
-                                std::lock_guard<std::mutex> lk(decoderMutex);
-                                fFps = videoDecoder.getFramerate();
-                            }
-                            if (fFps <= 1.0 || std::isnan(fFps)) fFps = 25.0;
-                            targetTime = (scrubFrame <= 0) ? 0.0 : (scrubFrame / fFps);
-                        } catch (...) {}
-                    }
-                }
-                if (targetTime < 0.0) {
-                    size_t pTime = text.find("\"time\"");
-                    if (pTime != std::string::npos) {
-                        size_t colon = text.find(":", pTime);
-                        if (colon != std::string::npos) {
-                            try {
-                                targetTime = std::stod(text.substr(colon + 1));
-                            } catch (...) {}
-                        }
-                    }
-                }
-
-                if (targetTime >= 0.0) {
-                    // Discrete scrubs / seeks always pause playback
-                    isPlaying.store(false, std::memory_order_release);
-                    // CONFLATE: Always overwrite targetSeekTime with the newest requested time!
-                    targetSeekTime.store(targetTime, std::memory_order_release);
-                    shouldSeek.store(true, std::memory_order_release);
-
-                    // Flush any pending WS frames queued for transmission so stale frames are NEVER sent!
-                    {
-                        std::lock_guard<std::mutex> lock(wsMutex);
-                        wsFrameQueue.clear();
-                    }
-
-                    playbackCv.notify_all();
-                    queueCv.notify_all();
-                }
-            }
-        }
-    });
-
-    auto wsRes = wsServer->listen();
-    if (!wsRes.first) {
-        std::cerr << "[DeckLink Engine] Error: Failed to start WebSocket server on 8765: " << wsRes.second << std::endl;
-    } else {
-        wsServer->start();
-        std::cout << "[DeckLink Engine] WebSocket Frame Server started on ws://0.0.0.0:8765" << std::endl;
-    }
-
     // ─── UDP IPC Listener Thread ───────────────────────────────────────────
     int udpSock = socket(AF_INET, SOCK_DGRAM, 0);
     if (udpSock >= 0) {
-        // Enable SO_REUSEADDR
         int opt = 1;
         setsockopt(udpSock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
@@ -2071,16 +4539,12 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             close(udpSock);
             udpSock = -1;
         } else {
-            // Set non-blocking with 50ms timeout
             struct timeval tv;
             tv.tv_sec = 0;
             tv.tv_usec = 50000; // 50ms
             setsockopt(udpSock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         }
     }
-
-    std::atomic<bool> flushPipeRequested{false};
-    std::atomic<bool> isStreamIngesting{false};
 
     std::thread udpThread([&]() {
         if (udpSock < 0) return;
@@ -2091,238 +4555,28 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 rxBuf[n] = '\0';
                 std::string jsonStr(rxBuf);
 
-                // 1. Check for Pipeline Flush Action
-                if (jsonStr.find("\"action\":\"flush_pipe\"") != std::string::npos ||
-                    jsonStr.find("\"action\": \"flush_pipe\"") != std::string::npos) {
-                    {
-                        std::lock_guard<std::mutex> lock(queueMutex);
-                        int held = displayedIndex.load(std::memory_order_relaxed);
-                        while (!readyQueue.empty()) {
-                            int s = readyQueue.front();
-                            readyQueue.pop();
-                            if (s >= 0 && s != held && inFlight[s] == 0) {
-                                freeSlots.push(s);
-                            }
-                        }
-                        queueCv.notify_all();
-                    }
-                    playbackCv.notify_all();
-                    flushPipeRequested.store(true, std::memory_order_release);
-                    continue;
-                }
-
-                // 2. Check for Video Playback Transport Controls (The Bridge 2.0)
-                auto extract_double = [&](const std::string& key, double default_val) -> double {
-                    size_t pos = jsonStr.find("\"" + key + "\"");
-                    if (pos == std::string::npos) return default_val;
-                    size_t colon = jsonStr.find(":", pos);
-                    if (colon == std::string::npos) return default_val;
-                    size_t val_start = jsonStr.find_first_not_of(" \t\r\n", colon + 1);
-                    if (val_start == std::string::npos) return default_val;
-                    try { return std::stod(jsonStr.substr(val_start)); } catch (...) { return default_val; }
-                };
-
-                auto extract_bool = [&](const std::string& key, bool default_val) -> bool {
-                    size_t pos = jsonStr.find("\"" + key + "\"");
-                    if (pos == std::string::npos) return default_val;
-                    size_t colon = jsonStr.find(":", pos);
-                    if (colon == std::string::npos) return default_val;
-                    size_t val_start = jsonStr.find_first_not_of(" \t\r\n", colon + 1);
-                    if (val_start == std::string::npos) return default_val;
-                    if (jsonStr.compare(val_start, 4, "true") == 0) return true;
-                    if (jsonStr.compare(val_start, 5, "false") == 0) return false;
-                    return default_val;
-                };
-
-                auto extract_string = [&](const std::string& key) -> std::string {
-                    size_t pos = jsonStr.find("\"" + key + "\"");
-                    if (pos == std::string::npos) return "";
-                    size_t colon = jsonStr.find(":", pos);
-                    if (colon == std::string::npos) return "";
-                    size_t q1 = jsonStr.find("\"", colon);
-                    if (q1 == std::string::npos) return "";
-                    size_t q2 = jsonStr.find("\"", q1 + 1);
-                    if (q2 == std::string::npos) return "";
-                    return jsonStr.substr(q1 + 1, q2 - q1 - 1);
-                };
-
-                std::string newVPath = extract_string("video_path");
-                if (!newVPath.empty()) {
-                    std::lock_guard<std::mutex> lk(decoderMutex);
-                    bool isSame = (videoDecoder.opened_path == newVPath);
-                    if (!isSame && !videoDecoder.opened_path.empty()) {
-                        try {
-                            if (std::filesystem::exists(videoDecoder.opened_path) && std::filesystem::exists(newVPath)) {
-                                isSame = std::filesystem::equivalent(videoDecoder.opened_path, newVPath);
-                            }
-                        } catch (...) {}
-                    }
-                    if (!isSame) {
-                        if (videoDecoder.open(newVPath, width, height)) {
-                            hasDecoderVideo.store(true, std::memory_order_release);
-                            activeVideoPath = newVPath;
+                // UDP Draining & Coalescing: Discard stale seek packets when scrubbing!
+                if (jsonStr.find("\"action\":\"seek\"") != std::string::npos ||
+                    jsonStr.find("\"action\": \"seek\"") != std::string::npos) {
+                    char peekBuf[8192];
+                    while (true) {
+                        ssize_t m = recvfrom(udpSock, peekBuf, sizeof(peekBuf) - 1, MSG_PEEK | MSG_DONTWAIT, nullptr, nullptr);
+                        if (m <= 0) break;
+                        peekBuf[m] = '\0';
+                        std::string peekStr(peekBuf);
+                        if (peekStr.find("\"action\":\"seek\"") != std::string::npos ||
+                            peekStr.find("\"action\": \"seek\"") != std::string::npos) {
+                            // Actually consume the peeked seek packet from socket
+                            recvfrom(udpSock, peekBuf, sizeof(peekBuf) - 1, MSG_DONTWAIT, nullptr, nullptr);
+                            jsonStr = std::move(peekStr);
+                        } else {
+                            // Non-seek packet (e.g. "play", "pause", "speed") -> leave in socket for next iteration
+                            break;
                         }
                     }
                 }
 
-                if (jsonStr.find("\"loop\"") != std::string::npos) {
-                    bool loopVal = extract_bool("loop", isLooping.load(std::memory_order_relaxed));
-                    isLooping.store(loopVal, std::memory_order_release);
-                }
-
-                if (jsonStr.find("\"action\":\"play\"") != std::string::npos ||
-                    jsonStr.find("\"action\": \"play\"") != std::string::npos) {
-                    bool loopVal = extract_bool("loop", isLooping.load(std::memory_order_relaxed));
-                    isLooping.store(loopVal, std::memory_order_release);
-                    double seekT = extract_double("time", -1.0);
-                    if (seekT >= 0.0) {
-                        double fFps = 25.0;
-                        {
-                            std::lock_guard<std::mutex> lk(decoderMutex);
-                            fFps = videoDecoder.getFramerate();
-                        }
-                        if (fFps <= 1.0 || std::isnan(fFps)) fFps = 60.0;
-                        double offsetSec = syncOffsetFrames.load(std::memory_order_acquire) * (1.0 / fFps);
-                        targetSeekTime.store(std::max(0.0, seekT + offsetSec), std::memory_order_release);
-                        shouldSeek.store(true, std::memory_order_release);
-                        currentAppliedOffsetFrames.store(syncOffsetFrames.load(std::memory_order_acquire), std::memory_order_release);
-                    }
-                    isPlaying.store(true, std::memory_order_release);
-                    playbackCv.notify_all();
-                    queueCv.notify_all();
-                } else if (jsonStr.find("\"action\":\"pause\"") != std::string::npos ||
-                           jsonStr.find("\"action\": \"pause\"") != std::string::npos) {
-                    double seekT = extract_double("time", -1.0);
-                    if (seekT >= 0.0) {
-                        targetSeekTime.store(seekT, std::memory_order_release);
-                        shouldSeek.store(true, std::memory_order_release);
-                    }
-                    isPlaying.store(false, std::memory_order_release);
-                    playbackCv.notify_all();
-                    queueCv.notify_all();
-                } else if (jsonStr.find("\"action\":\"seek\"") != std::string::npos ||
-                           jsonStr.find("\"action\": \"seek\"") != std::string::npos) {
-                    double seekT = extract_double("time", 0.0);
-                    double fFps = 25.0;
-                    {
-                        std::lock_guard<std::mutex> lk(decoderMutex);
-                        fFps = videoDecoder.getFramerate();
-                    }
-                    if (fFps <= 1.0 || std::isnan(fFps)) fFps = 60.0;
-                    isPlaying.store(false, std::memory_order_release);
-                    if (seekT <= 0.001) {
-                        targetSeekTime.store(0.0, std::memory_order_release);
-                    } else {
-                        double offsetSec = syncOffsetFrames.load(std::memory_order_acquire) * (1.0 / fFps);
-                        targetSeekTime.store(std::max(0.0, seekT + offsetSec), std::memory_order_release);
-                    }
-                    shouldSeek.store(true, std::memory_order_release);
-                    currentAppliedOffsetFrames.store(syncOffsetFrames.load(std::memory_order_acquire), std::memory_order_release);
-                    playbackCv.notify_all();
-                    queueCv.notify_all();
-                } else if (jsonStr.find("\"action\":\"sync\"") != std::string::npos ||
-                           jsonStr.find("\"action\": \"sync\"") != std::string::npos) {
-                    double syncT = extract_double("time", -1.0);
-                    if (syncT >= 0.0) {
-                        masterSyncTime.store(syncT, std::memory_order_release);
-                        hasMasterSync.store(true, std::memory_order_release);
-                    }
-                }
-
-                // 2b. Hot-Reload sync offset — always, regardless of action (enables live slider control)
-                if (jsonStr.find("\"sync_offset_frames\"") != std::string::npos) {
-                    double newOffset = extract_double("sync_offset_frames", 1.0);
-                    // Allow bidirectional calibration: negative pulls SDI forward to match GUI, positive delays SDI
-                    if (newOffset < -30.0) newOffset = -30.0;
-                    if (newOffset > 30.0) newOffset = 30.0;
-                    syncOffsetFrames.store(newOffset, std::memory_order_release);
-                }
-
-                // 3. Color Grading & Look Updates
-                ColorParams newParams;
-                std::string newLutPath;
-                bool hasLutField = (jsonStr.find("\"lut_path\"") != std::string::npos);
-                {
-                    std::lock_guard<std::mutex> lock(paramsMutex);
-                    newParams = currentParams;
-                    newLutPath = currentParams.lut_path;
-                    ParseColorParamsJson(jsonStr, newParams, newLutPath);
-                    currentParams = newParams;
-                }
-
-                // Load 3D LUT only if a new non-empty path is provided.
-                // Do NOT unload/clear cached LUT from GPU memory during view assists (log/false_color/zebra),
-                // because the Metal shader already bypasses the LUT via u.view_mode!
-                if (hasLutField) {
-                    bool needLoad = false;
-                    {
-                        std::lock_guard<std::mutex> lk(lutMutex);
-                        needLoad = (!newLutPath.empty() && currentLUT.loaded_path != newLutPath);
-                    }
-                    if (needLoad) {
-                        // ZERO-LOCK DISK I/O: Load and parse the 3D LUT in a local object without holding ANY mutex!
-                        // Continuous playback (24/25/60 fps) continues rendering with the previous LUT uninterrupted.
-                        LUTCube tempLut;
-                        if (tempLut.load(newLutPath)) {
-#ifdef ENABLE_METAL
-                            if (metalAvailable) {
-                                if (tempLut.size > 0 && !tempLut.table.empty()) {
-                                    metalGrader.updateLut(tempLut.table.data(), tempLut.size);
-                                } else {
-                                    metalGrader.updateLut(nullptr, 0);
-                                }
-                            }
-#endif
-                            // Atomically swap the LUT tables under lut lock (< 1 microsecond, no renderMutex contention)
-                            std::lock_guard<std::mutex> lk(lutMutex);
-                            currentLUT = std::move(tempLut);
-                        }
-                    } else if (newLutPath.empty() && newParams.view_mode == "lut1") {
-#ifdef ENABLE_METAL
-                        if (metalAvailable) {
-                            metalGrader.updateLut(nullptr, 0);
-                        }
-#endif
-                        std::lock_guard<std::mutex> lk(lutMutex);
-                        if (!currentLUT.loaded_path.empty()) {
-                            currentLUT.clear();
-                        }
-                    }
-                }
-
-                // Re-render instant frame if stream is PAUSED / IDLE (guaranteed thread-safe via heldRawMutex & renderMutex)
-                if (!isPlaying.load(std::memory_order_acquire) && hasHeldRawFrame.load(std::memory_order_acquire)) {
-                    int writeSlot = -1;
-                    {
-                        std::unique_lock<std::mutex> lock(queueMutex);
-                        int held = displayedIndex.load(std::memory_order_relaxed);
-                        while (!readyQueue.empty()) {
-                            int s = readyQueue.front();
-                            readyQueue.pop();
-                            if (s >= 0 && s != held && inFlight[s] == 0) {
-                                freeSlots.push(s);
-                            }
-                        }
-                        if (!freeSlots.empty()) {
-                            writeSlot = freeSlots.front();
-                            freeSlots.pop();
-                        } else if (held >= 0 && held < NUM_BUFFERS) {
-                            writeSlot = held;
-                        }
-                    }
-                    if (writeSlot >= 0) {
-                        {
-                            std::lock_guard<std::mutex> lk(heldRawMutex);
-                            RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[writeSlot], newParams);
-                        }
-                        BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec, writeSlot);
-                        {
-                            std::lock_guard<std::mutex> qlk(queueMutex);
-                            readyQueue.push(writeSlot);
-                            queueCv.notify_all();
-                        }
-                    }
-                }
+                handleCommandJson(jsonStr);
             }
         }
         close(udpSock);
@@ -2362,25 +4616,38 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     // Buffer for reading raw frames
     std::vector<uint8_t> rawVideoBuf(frameSize, 0);
 
-    // Dedicated Thread for Direct C++ Video Playback (Paced at Real-Time Framerate with 0ms Stall)
+    // Dedicated Thread for Direct C++ Video Playback (Hardware-Queue Backpressure Paced)
     std::thread videoPlaybackThread([&]() {
-        using clock = std::chrono::steady_clock;
-        clock::time_point playStartTime = clock::now();
-        double playStartPts = 0.0;
-        int64_t framesPlayed = 0;
-        bool needClockReset = true;
 
         while (g_running) {
             // 1. Check if seeking requested
             if (shouldSeek.exchange(false, std::memory_order_acq_rel)) {
                 double sTime = targetSeekTime.load(std::memory_order_acquire);
+                std::cerr << "[THREAD SEEK] Starting seek to sTime=" << sTime << " activePath=" << activeVideoPath << std::endl;
                 std::lock_guard<std::mutex> lk(decoderMutex);
-                if (hasDecoderVideo.load(std::memory_order_acquire)) {
-                    videoDecoder.seek(sTime);
+                if (hasDecoderVideo.load(std::memory_order_acquire) && activeDecoder) {
+                    double fileFps = activeDecoder->getFramerate();
+                    if (fileFps <= 1.0 || std::isnan(fileFps) || fileFps > 240.0) {
+                        fileFps = (double)timeScale / (double)frameDuration;
+                    }
+                    int64_t targetFrameIdx = (int64_t)std::round(sTime * fileFps);
+
+                    bool gotSeekFrame = false;
+                    double actualPts = sTime;
+
+                    activeDecoder->seek(sTime, &shouldSeek);
                     if (shouldSeek.load(std::memory_order_relaxed)) {
+                        std::cerr << "[THREAD SEEK] Preempted by newer seek!" << std::endl;
                         continue;
                     }
-                    if (videoDecoder.decodeNextFrame(rawVideoBuf.data())) {
+                    if (activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                        gotSeekFrame = true;
+                        actualPts = activeDecoder->current_pts_sec;
+                        ramCache.put(activeVideoPath, targetFrameIdx, actualPts, rawVideoBuf.data());
+                    }
+                    std::cerr << "[THREAD SEEK] Finished seek to sTime=" << sTime << " -> actualPts=" << actualPts << " current_pts=" << activeDecoder->current_pts_sec << " gotFrame=" << gotSeekFrame << std::endl;
+
+                    if (gotSeekFrame) {
                         if (shouldSeek.load(std::memory_order_relaxed)) {
                             continue;
                         }
@@ -2394,19 +4661,12 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         int writeSlot = -1;
                         {
                             std::unique_lock<std::mutex> lock(queueMutex);
-                            int held = displayedIndex.load(std::memory_order_relaxed);
-                            while (!readyQueue.empty()) {
-                                int s = readyQueue.front();
-                                readyQueue.pop();
-                                if (s >= 0 && s != held && inFlight[s] == 0) {
-                                    freeSlots.push(s);
-                                }
-                            }
-                            if (!freeSlots.empty()) {
-                                writeSlot = freeSlots.front();
-                                freeSlots.pop();
-                            } else if (held >= 0 && held < NUM_BUFFERS) {
-                                writeSlot = held;
+                            // Always flush unplayed stale frames from readyQueue on seek / scrub
+                            drainReadyQueue();
+                            writeSlot = acquireFreeSlot();
+                            if (writeSlot < 0) {
+                                int held = displayedIndex.load(std::memory_order_relaxed);
+                                if (held >= 0 && held < NUM_BUFFERS) writeSlot = held;
                             }
                         }
                         if (writeSlot >= 0) {
@@ -2416,61 +4676,36 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                 activeParams = currentParams;
                             }
                             RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+                            slotPts[writeSlot] = activeDecoder->current_pts_sec;
 
-                            // Flush any stale frames in the WebSocket queue from before the seek
                             {
-                                std::lock_guard<std::mutex> lock(wsMutex);
-                                wsFrameQueue.clear();
+                                std::lock_guard<std::mutex> qlk(queueMutex);
+                                isWriting[writeSlot] = false;
+                                isQueued[writeSlot] = true;
+                                readyQueue.push(writeSlot);
+                                queueCv.notify_all();
                             }
-
-                            // Synchronize ALL triple-buffering downscaled slots to this seek frame and PTS
-                            // so that no stale slot can ever leak an old playback timestamp to the GUI!
-                            for (int i = 0; i < NUM_BUFFERS; ++i) {
-                                PrepareWsFrame(i, frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
-                            }
-                            displayedIndex.store(writeSlot, std::memory_order_release);
-                            frameScheduledHandler(writeSlot);
 
                             if (wsServer) {
-                                std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(videoDecoder.current_pts_sec) + "}";
+                                std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(actualPts) + "}";
                                 for (auto client : wsServer->getClients()) {
                                     if (client->getReadyState() == ix::ReadyState::Open) {
                                         client->sendUtf8Text(ackMsg);
                                     }
                                 }
                             }
-
-                            {
-                                std::lock_guard<std::mutex> qlk(queueMutex);
-                                readyQueue.push(writeSlot);
-                                queueCv.notify_all();
-                            }
                         }
-
-                        // Reset wall clock baseline for smooth continuous playback after seek
-                        playStartTime = clock::now();
-                        playStartPts = videoDecoder.current_pts_sec;
-                        framesPlayed = 0;
-                        needClockReset = false;
                     }
                 }
             }
 
-            // 2. Wait when paused or idle
+            // 2. When paused or idle: cleanly wait for next play/seek event
             if (!isPlaying.load(std::memory_order_acquire) || !hasDecoderVideo.load(std::memory_order_acquire)) {
-                needClockReset = true;
                 std::unique_lock<std::mutex> lk(playbackCvMutex);
-                playbackCv.wait_for(lk, std::chrono::milliseconds(20), [&]() {
+                playbackCv.wait_for(lk, std::chrono::milliseconds(25), [&]() {
                     return !g_running || isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
                 });
                 continue;
-            }
-
-            if (needClockReset) {
-                playStartTime = clock::now();
-                playStartPts = videoDecoder.current_pts_sec;
-                framesPlayed = 0;
-                needClockReset = false;
             }
 
             // 2b. Live Dynamic Frame Nudge when SYNC slider is adjusted during active playback
@@ -2481,60 +4716,182 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 if (delta >= 1.0) {
                     int advanceCount = std::min(4, (int)delta);
                     std::lock_guard<std::mutex> lk(decoderMutex);
-                    for (int i = 0; i < advanceCount; ++i) {
-                        videoDecoder.decodeNextFrame(rawVideoBuf.data());
+                    if (activeDecoder) {
+                        for (int i = 0; i < advanceCount; ++i) {
+                            activeDecoder->decodeNextFrame(rawVideoBuf.data());
+                        }
                     }
                     currentAppliedOffsetFrames.store(currentAppliedOffsetFrames.load() + (double)advanceCount);
                 } else if (delta <= -1.0) {
+                    // Negative delta: hardware is behind GUI — skip waiting, hardware will catch up
+                    // by consuming backpressure frames immediately.
                     int delayCount = std::min(4, (int)(-delta));
-                    double fFps = videoDecoder.getFramerate();
-                    if (fFps <= 1.0 || std::isnan(fFps)) fFps = 60.0;
-                    std::this_thread::sleep_for(std::chrono::milliseconds((int)(delayCount * (1000.0 / fFps))));
                     currentAppliedOffsetFrames.store(currentAppliedOffsetFrames.load() - (double)delayCount);
                 }
             }
 
             // 3. Decode Next Video Frame
+            uint64_t myGen = playoutGeneration.load(std::memory_order_acquire);
             bool gotFrame = false;
-            double framePts = 0.0;
             double fileFps = 25.0;
+            double curSpd = playbackSpeed.load(std::memory_order_relaxed);
+            double framePts = 0.0;
+            std::string framePath = "";
+
             {
                 std::lock_guard<std::mutex> lk(decoderMutex);
-                fileFps = videoDecoder.getFramerate();
-                if (fileFps <= 1.0 || std::isnan(fileFps) || fileFps > 240.0) {
-                    fileFps = (double)timeScale / (double)frameDuration;
+                if (myGen != playoutGeneration.load(std::memory_order_acquire)) {
+                    continue;
                 }
-                gotFrame = videoDecoder.decodeNextFrame(rawVideoBuf.data());
-                framePts = videoDecoder.current_pts_sec;
+
+                double outputFps = (double)timeScale / (double)frameDuration;
+                if (outputFps <= 1.0 || std::isnan(outputFps)) outputFps = 25.0;
+
+                if (!activeDecoder) {
+                    // Solid black generator / gap playout mode (e.g. CG scrolling on black)
+                    std::memset(rawVideoBuf.data(), 0, frameSize);
+                    for (size_t px = 0; px < frameSize; px += 4) {
+                        rawVideoBuf[px + 3] = 255;
+                    }
+                    gotFrame = true;
+                    framePts += (curSpd / outputFps);
+                } else {
+                    fileFps = activeDecoder->getFramerate();
+                    if (fileFps <= 1.0 || std::isnan(fileFps) || fileFps > 240.0) {
+                        fileFps = outputFps;
+                    }
+
+                if (curSpd < 0.0) {
+                    // Check if incoming clip in active transition has no head handle and is before cut point
+                    bool holdIncomingFrame = false;
+                    {
+                        std::lock_guard<std::mutex> tlk(transMutex);
+                        if (currentTransition.active && !currentTransition.inHasHandle && currentTransition.progress < 0.5f) {
+                            holdIncomingFrame = true;
+                        }
+                    }
+
+                    if (holdIncomingFrame && hasIncomingHold) {
+                        std::memcpy(rawVideoBuf.data(), incomingHoldBuf.data(), frameSize);
+                        gotFrame = true;
+                    } else {
+                        // ─── Flame-Style RAM Cache Reverse Playout (J key) ───
+                        reverseFrameAccumulator += (fileFps / outputFps) * (-curSpd);
+                        if (reverseFrameAccumulator >= 1.0) {
+                            int steps = (int)reverseFrameAccumulator;
+                            reverseFrameAccumulator -= (double)steps;
+
+                            double targetT = activeDecoder->current_pts_sec - (steps / fileFps);
+                            if (targetT < 0.0) targetT = 0.0;
+                            int64_t targetFrameIdx = (int64_t)std::round(targetT * fileFps);
+
+                            double cachedPts = targetT;
+                            if (ramCache.getClosest(activeVideoPath, targetFrameIdx, 1, rawVideoBuf.data(), &cachedPts)) {
+                                activeDecoder->current_pts_sec = cachedPts;
+                                gotFrame = true;
+                            } else {
+                                double chunkStartSec = std::max(0.0, targetT - 1.0);
+                                activeDecoder->seekKeyframeOnly(chunkStartSec);
+                                while (!shouldSeek.load(std::memory_order_relaxed) && myGen == playoutGeneration.load(std::memory_order_relaxed)) {
+                                    if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) break;
+                                    int64_t idx = (int64_t)std::round(activeDecoder->current_pts_sec * fileFps);
+                                    ramCache.put(activeVideoPath, idx, activeDecoder->current_pts_sec, rawVideoBuf.data());
+                                    if (activeDecoder->current_pts_sec >= targetT) {
+                                        gotFrame = true;
+                                        break;
+                                    }
+                                }
+                                if (ramCache.getClosest(activeVideoPath, targetFrameIdx, 1, rawVideoBuf.data(), &cachedPts)) {
+                                    activeDecoder->current_pts_sec = cachedPts;
+                                    gotFrame = true;
+                                }
+                            }
+                            // In reverse playback, clamp cleanly to frame 0 instead of setting gotFrame = false
+                            // so playback stays continuous and does not stall/freeze active transitions!
+                            if (targetT <= 0.0001 || !gotFrame) {
+                                if (!gotFrame && hasHeldRawFrame.load(std::memory_order_acquire)) {
+                                    std::lock_guard<std::mutex> hlk(heldRawMutex);
+                                    std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
+                                }
+                                gotFrame = true;
+                            }
+                        } else {
+                            // Repeat held frame for fractional reverse speed
+                            std::lock_guard<std::mutex> hlk(heldRawMutex);
+                            std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
+                            gotFrame = true;
+                        }
+                    }
+                } else {
+                    // Check if incoming clip in active transition has no head handle and is before cut point
+                    bool holdIncomingFrame = false;
+                    {
+                        std::lock_guard<std::mutex> tlk(transMutex);
+                        if (currentTransition.active && !currentTransition.inHasHandle && currentTransition.progress < 0.5f) {
+                            holdIncomingFrame = true;
+                        }
+                    }
+
+                    if (holdIncomingFrame && hasIncomingHold) {
+                        // Hold incoming clip on its own frame 0 until cut point (progress >= 0.5)
+                        std::memcpy(rawVideoBuf.data(), incomingHoldBuf.data(), frameSize);
+                        gotFrame = true;
+                    } else {
+                        // ─── Real-Time Timeline-Conformed Forward Decoding (24, 25, 30, 50, 60 fps) ───
+                        // DDA Accumulator: Eliminates the 25fps freeze bug on 50p/60p SDI outputs!
+                        mediaFrameAccumulator += (fileFps / outputFps) * curSpd;
+                        if (mediaFrameAccumulator >= 1.0) {
+                            int toDecode = (int)mediaFrameAccumulator;
+                            mediaFrameAccumulator -= (double)toDecode;
+
+                            for (int k = 0; k < toDecode; ++k) {
+                                if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                                    gotFrame = false;
+                                    break;
+                                }
+                                gotFrame = true;
+                            }
+                            if (!gotFrame && hasHeldRawFrame.load(std::memory_order_acquire)) {
+                                // Transient decode under-run across cut / GOP boundary: smoothly fallback to held frame
+                                std::lock_guard<std::mutex> hlk(heldRawMutex);
+                                std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
+                                gotFrame = true;
+                            }
+                            if (gotFrame) {
+                                int64_t cIdx = (int64_t)std::round(activeDecoder->current_pts_sec * fileFps);
+                                ramCache.put(activeVideoPath, cIdx, activeDecoder->current_pts_sec, rawVideoBuf.data());
+                            }
+                        } else {
+                            // Pulldown repeat of held frame (e.g. 25fps displayed on 50p/60p monitor)
+                            std::lock_guard<std::mutex> hlk(heldRawMutex);
+                            std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
+                            gotFrame = true;
+                        }
+                    }
+                }
+                }
+
+                if (gotFrame && activeDecoder) {
+                    framePts = activeDecoder->current_pts_sec;
+                    framePath = activeVideoPath;
+                }
             }
 
             if (gotFrame) {
-                framesPlayed++;
+                if (myGen != playoutGeneration.load(std::memory_order_acquire)) {
+                    continue;
+                }
+
                 {
-                    std::lock_guard<std::mutex> hlk(heldRawMutex);
-                    std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
-                    hasHeldRawFrame.store(true, std::memory_order_release);
+                    std::lock_guard<std::mutex> tlk(transMutex);
+                    if (!currentTransition.active) {
+                        std::lock_guard<std::mutex> hlk(heldRawMutex);
+                        std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
+                        hasHeldRawFrame.store(true, std::memory_order_release);
+                    }
                 }
 
-                // 4. Precise Framerate Clock Pacing (Wall-Clock Synchronization)
-                double frameDur = 1.0 / fileFps;
-                double ptsElapsed = framePts - playStartPts;
-                if (ptsElapsed < 0.0 || ptsElapsed > 3600.0 || std::abs(ptsElapsed - ((double)framesPlayed * frameDur)) > 2.0) {
-                    ptsElapsed = (double)framesPlayed * frameDur;
-                }
-
-                double syncOffsetSec = syncOffsetFrames.load(std::memory_order_relaxed) * frameDur;
-                auto targetWallClock = playStartTime + std::chrono::duration<double>(ptsElapsed + syncOffsetSec);
-                auto now = clock::now();
-
-                if (targetWallClock > now) {
-                    std::unique_lock<std::mutex> plk(playbackCvMutex);
-                    playbackCv.wait_until(plk, targetWallClock, [&]() {
-                        return !g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
-                    });
-                }
-
-                if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) {
+                if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed) || myGen != playoutGeneration.load(std::memory_order_acquire)) {
                     continue;
                 }
 
@@ -2543,45 +4900,441 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 {
                     std::unique_lock<std::mutex> lock(queueMutex);
                     queueCv.wait(lock, [&]() {
-                        return !g_running || (!freeSlots.empty() && readyQueue.size() < 3) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                        return !g_running || (hasFreeSlot() && readyQueue.size() < 11) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed) || myGen != playoutGeneration.load(std::memory_order_acquire);
                     });
-                    if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) continue;
-                    if (!freeSlots.empty()) {
-                        writeSlot = freeSlots.front();
-                        freeSlots.pop();
-                    }
+                    if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed) || myGen != playoutGeneration.load(std::memory_order_acquire)) continue;
+                    writeSlot = acquireFreeSlot();
                 }
 
                 if (writeSlot >= 0) {
+                    if (myGen != playoutGeneration.load(std::memory_order_acquire)) {
+                        continue;
+                    }
                     ColorParams activeParams;
                     {
                         std::lock_guard<std::mutex> plk(paramsMutex);
                         activeParams = currentParams;
                     }
 
-                    // Render ahead of presentation deadline so frame is 100% ready in memory!
-                    RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
-                    PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
+                    // ─── Transition Compositor ──────────────────────────────────────────
+                    // For single-sided edge fades: decoded video is graded, then attenuated post-grading for pure total black.
+                    // For AB Roll: outgoing live/frozen frame is blended with incoming frame before grading.
+                    const uint8_t* renderSrc = rawVideoBuf.data();
+                    bool isSingleSidedFade = false;
+                    int singleSidedType = 0;
+                    float singleSidedProgress = 1.0f;
+                    bool singleSidedIsTail = false;
+
+                    {
+                        std::lock_guard<std::mutex> tlk(transMutex);
+                        if (currentTransition.active) {
+                            double outputFps2 = (double)timeScale / (double)frameDuration;
+                            if (outputFps2 <= 0.0 || std::isnan(outputFps2)) outputFps2 = 25.0;
+
+                            if (currentTransition.isSingleSided) {
+                                isSingleSidedFade = true;
+                                singleSidedType = currentTransition.type;
+                                singleSidedIsTail = currentTransition.isTailFade;
+
+                                if (curSpd < 0.0) {
+                                    if (currentTransition.progress > 0.0f) {
+                                        currentTransition.progress -= (float)((-curSpd) / outputFps2 / currentTransition.durSec);
+                                        currentTransition.progress = std::max(currentTransition.progress, 0.0f);
+                                    }
+                                    singleSidedProgress = currentTransition.progress;
+
+                                    if (currentTransition.isTailFade && currentTransition.progress <= 0.0f) {
+                                        // Reverse tail fade complete: back into 100% video clip
+                                        currentTransition = { 0, 1.0f, 0.0f, false, true, false, false };
+                                        hasTransOutFrame = false;
+                                        hasIncomingHold  = false;
+                                        isSingleSidedFade = false;
+                                    }
+                                } else {
+                                    if (currentTransition.progress < 1.0f) {
+                                        currentTransition.progress += (float)((curSpd > 0.0 ? curSpd : 1.0) / outputFps2 / currentTransition.durSec);
+                                        currentTransition.progress = std::min(currentTransition.progress, 1.0f);
+                                    }
+                                    singleSidedProgress = currentTransition.progress;
+
+                                    if (!currentTransition.isTailFade && currentTransition.progress >= 1.0f) {
+                                        // Head fade in complete -> incoming clip is at 100% video brightness
+                                        currentTransition = { 0, 1.0f, 0.0f, false, true, false, false };
+                                        hasTransOutFrame = false;
+                                        hasIncomingHold  = false;
+                                        isSingleSidedFade = false;
+                                    }
+                                }
+                                // For Tail Fade Out forward: keep currentTransition.active = true!
+                                // Once progress reaches 1.0f, it will hold total black!
+                            } else if (hasTransOutFrame) {
+                                // True AB-Roll between two clips
+                                if (curSpd < 0.0) {
+                                    // ─── Reverse AB Roll Playout ───
+                                    if (currentTransition.progress > 0.0f) {
+                                        currentTransition.progress -= (float)((-curSpd) / outputFps2 / currentTransition.durSec);
+                                        currentTransition.progress = std::max(currentTransition.progress, 0.0f);
+
+                                        // Step transDecoder backwards to match reverse timecode
+                                        const uint8_t* outgoingSrc = transOutFrameBuf.data(); // default: frozen
+                                        {
+                                            std::lock_guard<std::mutex> dlk(transDecoderMutex);
+                                            if (transDecoder) {
+                                                double targetPts = transDecoder->current_pts_sec - ((-curSpd) / outputFps2);
+                                                if (targetPts >= 0.0) {
+                                                    transDecoder->seek(targetPts);
+                                                    if (transDecoder->decodeNextFrame(transRawBuf.data())) {
+                                                        outgoingSrc = transRawBuf.data();
+                                                        std::memcpy(transOutFrameBuf.data(), transRawBuf.data(), frameSize);
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Composite: incoming clip (rawVideoBuf) + outgoing/attenuation → blendBuf
+                                        CompositeTransitionCPU(
+                                            rawVideoBuf.data(),
+                                            outgoingSrc,
+                                            blendBuf.data(),
+                                            currentTransition.progress,
+                                            currentTransition.type,
+                                            false,
+                                            false
+                                        );
+                                        renderSrc = blendBuf.data();
+                                    } else {
+                                        // Reverse AB Roll complete: playhead reached Clip A (outgoing)
+                                        // CRITICAL FIX: DO NOT revert to rawVideoBuf (Clip B) or clear transition!
+                                        // Continue stepping transDecoder backwards so Clip A plays seamlessly until
+                                        // the cutover command to Clip A arrives!
+                                        const uint8_t* outgoingSrc = transOutFrameBuf.data();
+                                        {
+                                            std::lock_guard<std::mutex> dlk(transDecoderMutex);
+                                            if (transDecoder) {
+                                                double targetPts = transDecoder->current_pts_sec - ((-curSpd) / outputFps2);
+                                                if (targetPts >= 0.0) {
+                                                    transDecoder->seek(targetPts);
+                                                    if (transDecoder->decodeNextFrame(transRawBuf.data())) {
+                                                        outgoingSrc = transRawBuf.data();
+                                                        std::memcpy(transOutFrameBuf.data(), transRawBuf.data(), frameSize);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        renderSrc = outgoingSrc;
+                                    }
+                                } else {
+                                    // ─── Forward AB Roll Playout ───
+                                    if (currentTransition.progress < 1.0f) {
+                                        currentTransition.progress += (float)((curSpd > 0.0 ? curSpd : 1.0) / outputFps2 / currentTransition.durSec);
+                                        currentTransition.progress = std::min(currentTransition.progress, 1.0f);
+
+                                        // Decode live outgoing frame from transDecoder (AB Roll only)
+                                        const uint8_t* outgoingSrc = transOutFrameBuf.data(); // default: frozen
+                                        {
+                                            std::lock_guard<std::mutex> dlk(transDecoderMutex);
+                                            if (transDecoder && transDecoder->decodeNextFrame(transRawBuf.data())) {
+                                                outgoingSrc = transRawBuf.data(); // live frame
+                                                std::memcpy(transOutFrameBuf.data(), transRawBuf.data(), frameSize);
+                                            }
+                                        }
+
+                                        // Composite: active clip (rawVideoBuf) + outgoing/attenuation → blendBuf
+                                        CompositeTransitionCPU(
+                                            rawVideoBuf.data(),
+                                            outgoingSrc,
+                                            blendBuf.data(),
+                                            currentTransition.progress,
+                                            currentTransition.type,
+                                            false,
+                                            false
+                                        );
+                                        renderSrc = blendBuf.data();
+                                    } else {
+                                        // Forward AB Roll transition complete: release transDecoder and clear state
+                                        { std::lock_guard<std::mutex> dlk(transDecoderMutex); transDecoder = nullptr; transDecoderPath.clear(); }
+                                        currentTransition = { 0, 1.0f, 0.0f, false, true, false, false };
+                                        hasTransOutFrame = false;
+                                        hasIncomingHold  = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ─── Multi-Track DVE Compositor (V2 PiP / PnP / Transform) ──────────
+                    {
+                        std::lock_guard<std::mutex> dvelk(dveMutex);
+                        if (currentDve.active && !currentDve.videoPath.empty()) {
+                            if (!dveDecoder || dveDecoder->opened_path != currentDve.videoPath || (activeDecoder && dveDecoder == activeDecoder)) {
+                                if (activeDecoder && activeDecoder->opened_path == currentDve.videoPath) {
+                                    dveDecoder = std::make_shared<VideoDecoder>();
+                                    dveDecoder->open(currentDve.videoPath, width, height);
+                                } else {
+                                    dveDecoder = decoderCache.getOrOpen(currentDve.videoPath, width, height);
+                                }
+                                dveDecoderPath = currentDve.videoPath;
+                                if (dveDecoder && currentDve.seekTime >= 0.0) {
+                                    dveDecoder->seek(currentDve.seekTime);
+                                    dveDecoder->decodeNextFrame(dveRawBuf.data());
+                                }
+                            }
+                            if (dveDecoder) {
+                                double outFps = (double)timeScale / (double)frameDuration;
+                                if (outFps <= 0.0 || std::isnan(outFps)) outFps = 25.0;
+                                double pSpd = playbackSpeed.load(std::memory_order_relaxed);
+                                double v2Fps = dveDecoder->getFramerate();
+                                if (v2Fps <= 1.0 || std::isnan(v2Fps) || v2Fps > 240.0) v2Fps = outFps;
+
+                                bool gotDveFrame = false;
+
+                                if (pSpd < 0.0) {
+                                    // ─── Flame-Style RAM Cache Reverse Playout for V2 DVE ───
+                                    dveReverseAccumulator += (v2Fps / outFps) * (-pSpd);
+                                    if (dveReverseAccumulator >= 1.0) {
+                                        int steps = (int)dveReverseAccumulator;
+                                        dveReverseAccumulator -= (double)steps;
+
+                                        double targetT = dveDecoder->current_pts_sec - (steps / v2Fps);
+                                        if (targetT < 0.0) targetT = 0.0;
+                                        int64_t targetFrameIdx = (int64_t)std::round(targetT * v2Fps);
+
+                                        double cachedPts = targetT;
+                                        if (ramCache.getClosest(currentDve.videoPath, targetFrameIdx, 1, dveRawBuf.data(), &cachedPts)) {
+                                            dveDecoder->current_pts_sec = cachedPts;
+                                            gotDveFrame = true;
+                                        } else {
+                                            double chunkStartSec = std::max(0.0, targetT - 1.0);
+                                            dveDecoder->seekKeyframeOnly(chunkStartSec);
+                                            while (!shouldSeek.load(std::memory_order_relaxed) && myGen == playoutGeneration.load(std::memory_order_relaxed)) {
+                                                if (!dveDecoder->decodeNextFrame(dveRawBuf.data())) break;
+                                                int64_t idx = (int64_t)std::round(dveDecoder->current_pts_sec * v2Fps);
+                                                ramCache.put(currentDve.videoPath, idx, dveDecoder->current_pts_sec, dveRawBuf.data());
+                                                if (dveDecoder->current_pts_sec >= targetT) {
+                                                    gotDveFrame = true;
+                                                    break;
+                                                }
+                                            }
+                                            if (ramCache.getClosest(currentDve.videoPath, targetFrameIdx, 1, dveRawBuf.data(), &cachedPts)) {
+                                                dveDecoder->current_pts_sec = cachedPts;
+                                                gotDveFrame = true;
+                                            }
+                                        }
+                                        if (targetT <= 0.0001 || !gotDveFrame) {
+                                            gotDveFrame = true;
+                                        }
+                                    } else {
+                                        // Repeat held frame for fractional reverse speed / pulldown
+                                        gotDveFrame = true;
+                                    }
+                                } else if (pSpd > 0.0) {
+                                    // ─── Forward Playout for V2 DVE ───
+                                    dveForwardAccumulator += (v2Fps / outFps) * pSpd;
+                                    if (dveForwardAccumulator >= 1.0) {
+                                        int toDecode = (int)dveForwardAccumulator;
+                                        dveForwardAccumulator -= (double)toDecode;
+                                        for (int k = 0; k < toDecode; ++k) {
+                                            if (!dveDecoder->decodeNextFrame(dveRawBuf.data())) break;
+                                            int64_t idx = (int64_t)std::round(dveDecoder->current_pts_sec * v2Fps);
+                                            ramCache.put(currentDve.videoPath, idx, dveDecoder->current_pts_sec, dveRawBuf.data());
+                                            gotDveFrame = true;
+                                        }
+                                    } else {
+                                        gotDveFrame = true; // Repeat held frame for pulldown
+                                    }
+                                } else {
+                                    // Still frame / Paused
+                                    gotDveFrame = true;
+                                }
+
+                                if (gotDveFrame) {
+                                    if (pSpd != 0.0) {
+                                        currentDve.elapsedSec = std::max(0.0f, currentDve.elapsedSec + (float)(pSpd / outFps));
+                                    }
+                                    float op = currentDve.baseOpacity;
+                                    if (currentDve.inDurSec > 0.001f && currentDve.elapsedSec < currentDve.inDurSec) {
+                                        op *= std::max(0.0f, std::min(1.0f, currentDve.elapsedSec / currentDve.inDurSec));
+                                    }
+                                    if (currentDve.outDurSec > 0.001f && currentDve.clipDurSec > 0.001f) {
+                                        float rem = currentDve.clipDurSec - currentDve.elapsedSec;
+                                        if (rem < currentDve.outDurSec) {
+                                            op *= std::max(0.0f, std::min(1.0f, rem / currentDve.outDurSec));
+                                        }
+                                    }
+                                    currentDve.opacity = op;
+
+                                    CompositeDVE_CPU(renderSrc, dveRawBuf.data(), dveBlendBuf.data(), currentDve);
+                                    renderSrc = dveBlendBuf.data();
+                                }
+                            }
+                        }
+                    }
+
+                    RenderFrameParallel(renderSrc, frameDataPtrs[writeSlot], activeParams);
+
+                    // ─── Single-Sided Edge Fade Attenuation (Post-Grading for Pure Total Black / White) ───
+                    if (isSingleSidedFade) {
+                        float p = std::max(0.0f, std::min(1.0f, singleSidedProgress));
+                        float t = singleSidedIsTail ? (1.0f - p) : p;
+                        uint8_t* dst = frameDataPtrs[writeSlot];
+                        const int totalPixels = width * height;
+
+                        if (singleSidedType == 2) {
+                            // Dip / Fade to White
+                            float whiteAmt = 255.0f * (1.0f - t);
+                            for (int i = 0; i < totalPixels; ++i) {
+                                const int o = i * 4;
+                                dst[o+0] = (uint8_t)(dst[o+0] * t + whiteAmt + 0.5f);
+                                dst[o+1] = (uint8_t)(dst[o+1] * t + whiteAmt + 0.5f);
+                                dst[o+2] = (uint8_t)(dst[o+2] * t + whiteAmt + 0.5f);
+                                dst[o+3] = 255;
+                            }
+                        } else {
+                            // Dip / Fade to Black (type 1, 3, etc.)
+                            if (singleSidedIsTail && p >= 1.0f) {
+                                // 100% PURE TOTAL SDI BLACK - No LUT lift, no color contamination!
+                                std::memset(dst, 0, frameSize);
+                                for (int i = 0; i < totalPixels; ++i) {
+                                    dst[i * 4 + 3] = 255;
+                                }
+                            } else {
+                                for (int i = 0; i < totalPixels; ++i) {
+                                    const int o = i * 4;
+                                    dst[o+0] = (uint8_t)(dst[o+0] * t + 0.5f);
+                                    dst[o+1] = (uint8_t)(dst[o+1] * t + 0.5f);
+                                    dst[o+2] = (uint8_t)(dst[o+2] * t + 0.5f);
+                                    dst[o+3] = 255;
+                                }
+                            }
+                        }
+                    }
+
+                    // Update heldRawFrame with latest un-graded composited raw frame
+                    {
+                        std::lock_guard<std::mutex> hlk(heldRawMutex);
+                        std::memcpy(heldRawFrame.data(), renderSrc, frameSize);
+                        hasHeldRawFrame.store(true, std::memory_order_release);
+                    }
+
+                    // ─── G1 Graphics Overlay Playout Composite ───
+                    {
+                        std::lock_guard<std::mutex> g1lk(g1Mutex);
+                        if (currentG1.active) {
+                            bool needReload = (g1DecoderPath != currentG1.imagePath || g1DecoderVersion != currentG1.version || !hasG1Frame);
+                            if (needReload && !currentG1.imagePath.empty()) {
+                                LoadG1Image(currentG1.imagePath, currentG1.version);
+                            }
+                            if (hasG1Frame && currentG1.opacity > 0.001f) {
+                                CompositeG1_CPU(frameDataPtrs[writeSlot], g1RawBuf.data(), currentG1, g1RawWidth, g1RawHeight);
+                            }
+                        }
+                    }
+
+                    // ─── Character Generator (G2 Overlay) Playout Composite ───
+                    {
+                        std::lock_guard<std::mutex> cglk(cgMutex);
+                        if (currentCg.active) {
+                            bool needReload = (cgDecoderPath != currentCg.imagePath || cgDecoderVersion != currentCg.version || !hasCgFrame || cgDecoderWasScroll != currentCg.isScroll);
+                            if (needReload && !currentCg.imagePath.empty()) {
+                                LoadCgImage(currentCg.imagePath, currentCg.version);
+                            }
+                            if (hasCgFrame) {
+                                double outFps = (double)timeScale / (double)frameDuration;
+                                if (outFps <= 0.0 || std::isnan(outFps)) outFps = 25.0;
+                                double pSpd = playbackSpeed.load(std::memory_order_relaxed);
+                                if (pSpd != 0.0) {
+                                    currentCg.elapsedSec = std::max(0.0f, currentCg.elapsedSec + (float)(pSpd / outFps));
+                                }
+
+                                float op = currentCg.baseOpacity;
+                                if (currentCg.inDurSec > 0.001f && currentCg.elapsedSec < currentCg.inDurSec) {
+                                    op *= std::max(0.0f, std::min(1.0f, currentCg.elapsedSec / currentCg.inDurSec));
+                                }
+                                if (currentCg.outDurSec > 0.001f && currentCg.clipDurSec > 0.001f) {
+                                    float rem = currentCg.clipDurSec - currentCg.elapsedSec;
+                                    if (rem < currentCg.outDurSec) {
+                                        op *= std::max(0.0f, std::min(1.0f, rem / currentCg.outDurSec));
+                                    }
+                                }
+                                if (currentCg.clipDurSec > 0.001f && currentCg.elapsedSec > currentCg.clipDurSec) {
+                                    op = 0.0f;
+                                }
+                                currentCg.opacity = op;
+
+                                if (currentCg.opacity > 0.001f) {
+                                    CompositeCG_CPU(frameDataPtrs[writeSlot], cgRawBuf.data(), currentCg, cgRawWidth, cgRawHeight);
+                                }
+                            }
+                        }
+                    }
+
+                    slotPts[writeSlot] = framePts;
 
                     // Push directly into readyQueue so Blackmagic hardware VSYNC is NEVER starved!
                     {
                         std::lock_guard<std::mutex> lock(queueMutex);
+                        isWriting[writeSlot] = false;
+                        isQueued[writeSlot] = true;
                         readyQueue.push(writeSlot);
                         queueCv.notify_all();
                     }
+
+                    // ─── GUI Timeline Sync: Broadcast timeupdate & frame to WebSocket clients ───
+                    // Throttle to ~25fps to avoid flooding the WS connection while keeping GUI silky smooth.
+                    {
+                        static std::chrono::steady_clock::time_point lastTimeupdateSent{};
+                        auto now = std::chrono::steady_clock::now();
+                        auto msSinceLast = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTimeupdateSent).count();
+                        if (msSinceLast >= 35 && wsServer) {
+                            lastTimeupdateSent = now;
+                            if (wsClientCount.load(std::memory_order_relaxed) > 0) {
+                                PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], framePts);
+                                BroadcastWsFrameDirect(writeSlot);
+                            }
+                            std::string tuMsg = "{\"event\":\"timeupdate\",\"time\":" + std::to_string(framePts) + "}";
+                            for (auto client : wsServer->getClients()) {
+                                if (client->getReadyState() == ix::ReadyState::Open) {
+                                    client->sendUtf8Text(tuMsg);
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
-                // EOF reached
+                // Check if this iteration was superseded by a seek / cut command
+                if (myGen != playoutGeneration.load(std::memory_order_acquire)) {
+                    continue;
+                }
+
+                // EOF reached (or start of clip in reverse)
                 if (isPlaying.load(std::memory_order_acquire) && isLooping.load(std::memory_order_acquire)) {
                     std::lock_guard<std::mutex> lk(decoderMutex);
-                    videoDecoder.seek(0.0);
-                    needClockReset = true;
+                    if (activeDecoder) {
+                        if (curSpd < 0.0) {
+                            activeDecoder->seek(activeDecoder->duration_sec > 0 ? activeDecoder->duration_sec : 1000.0);
+                        } else {
+                            activeDecoder->seek(0.0);
+                        }
+                    }
                 } else {
-                    isPlaying.store(false, std::memory_order_release);
-                    needClockReset = true;
-                    if (wsServer) {
-                        for (auto client : wsServer->getClients()) {
-                            client->sendUtf8Text("{\"event\":\"ended\"}");
+                    bool isRealEof = false;
+                    {
+                        std::lock_guard<std::mutex> lk(decoderMutex);
+                        if (activeDecoder && activeDecoder->duration_sec > 0.0) {
+                            if (curSpd < 0.0) {
+                                isRealEof = (activeDecoder->current_pts_sec <= 0.05);
+                            } else {
+                                isRealEof = (activeDecoder->current_pts_sec >= (activeDecoder->duration_sec - 0.15));
+                            }
+                        }
+                    }
+
+                    if (isRealEof) {
+                        isPlaying.store(false, std::memory_order_release);
+                        if (wsServer) {
+                            for (auto client : wsServer->getClients()) {
+                                client->sendUtf8Text("{\"event\":\"ended\"}");
+                            }
                         }
                     }
                 }
@@ -2615,9 +5368,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
 
         isStreamIngesting.store(true, std::memory_order_release);
+        bool streamEnded = false;
         while (g_running) {
             size_t bytesRead = 0;
-            bool streamEnded = false;
+            streamEnded = false;
             while (bytesRead < frameSize && g_running) {
                 if (clientFd != STDIN_FILENO) {
                     struct pollfd pfdClient;
@@ -2655,39 +5409,44 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             int writeSlot = -1;
             {
                 std::unique_lock<std::mutex> lock(queueMutex);
-                queueCv.wait(lock, [&]() { return !g_running || !freeSlots.empty(); });
-                if (!g_running || freeSlots.empty()) break;
-                writeSlot = freeSlots.front();
-                freeSlots.pop();
+                queueCv.wait(lock, [&]() { return !g_running || hasFreeSlot(); });
+                if (!g_running) break;
+                writeSlot = acquireFreeSlot();
             }
 
-            ColorParams activeParams;
-            {
-                std::lock_guard<std::mutex> lock(paramsMutex);
-                activeParams = currentParams;
-            }
-
-            RenderFrameParallel(rawReadBuf.data(), frameDataPtrs[writeSlot], activeParams);
-            BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec, writeSlot);
-
-            {
-                std::lock_guard<std::mutex> lock(queueMutex);
-                int held = displayedIndex.load(std::memory_order_relaxed);
-                while (readyQueue.size() >= 2) {
-                    int staleSlot = readyQueue.front();
-                    readyQueue.pop();
-                    if (staleSlot >= 0 && staleSlot != held && inFlight[staleSlot] == 0) {
-                        freeSlots.push(staleSlot);
-                    }
+            if (writeSlot >= 0) {
+                ColorParams activeParams;
+                {
+                    std::lock_guard<std::mutex> lock(paramsMutex);
+                    activeParams = currentParams;
                 }
-                readyQueue.push(writeSlot);
-                queueCv.notify_all();
+
+                RenderFrameParallel(rawReadBuf.data(), frameDataPtrs[writeSlot], activeParams);
+
+                {
+                    std::lock_guard<std::mutex> lock(queueMutex);
+                    while (readyQueue.size() >= 2) {
+                        int staleSlot = readyQueue.front();
+                        readyQueue.pop();
+                        if (staleSlot >= 0 && staleSlot < NUM_BUFFERS) {
+                            isQueued[staleSlot] = false;
+                        }
+                    }
+                    isWriting[writeSlot] = false;
+                    isQueued[writeSlot] = true;
+                    readyQueue.push(writeSlot);
+                    queueCv.notify_all();
+                }
             }
         }
         isStreamIngesting.store(false, std::memory_order_release);
 
         if (clientFd >= 0 && clientFd != STDIN_FILENO) {
             close(clientFd);
+        } else if (clientFd == STDIN_FILENO && streamEnded) {
+            // STDIN reached EOF (SpeedFlow closed/exited) -> shut down immediately
+            g_running = false;
+            break;
         }
     }
 
@@ -2700,18 +5459,25 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     g_running = false;
     queueCv.notify_all();
     wsCv.notify_all();
-    if (wsBroadcastThread.joinable()) wsBroadcastThread.join();
     if (wsServer) wsServer->stop();
+    if (wsBroadcastThread.joinable()) wsBroadcastThread.join();
     if (videoPlaybackThread.joinable()) videoPlaybackThread.join();
     if (udpThread.joinable()) udpThread.join();
 
     callbackActive.store(false, std::memory_order_release);
     deckLinkOutput->StopScheduledPlayback(0, nullptr, timeScale);
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-    std::cerr << "[DeckLink Engine] Stopping Scheduled SDI Output..." << std::endl;
+    std::cerr << "[DeckLink Engine] Stopping Scheduled SDI Output and Blacking Out..." << std::endl;
     for (int i = 0; i < NUM_BUFFERS; ++i) {
-        if (videoFrames[i]) videoFrames[i]->Release();
+        if (videoFrames[i]) {
+            void* bytes = nullptr;
+            if (videoFrames[i]->GetBytes(&bytes) == S_OK && bytes) {
+                std::memset(bytes, 0, frameSize);
+            }
+            videoFrames[i]->Release();
+            videoFrames[i] = nullptr;
+        }
     }
     deckLinkOutput->DisableVideoOutput();
     deckLinkOutput->Release();

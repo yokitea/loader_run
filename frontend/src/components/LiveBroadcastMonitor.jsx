@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { pywebview } from '../services/tauriBridge';
 
 export default function LiveBroadcastMonitor() {
   const [frameSrc, setFrameSrc] = useState(null);
@@ -13,23 +14,11 @@ export default function LiveBroadcastMonitor() {
   const [showOsd, setShowOsd] = useState(true);
 
   const handleClose = () => {
-    if (window.pywebview && window.pywebview.api && window.pywebview.api.close_live_broadcast_monitor) {
-      window.pywebview.api.close_live_broadcast_monitor();
-    } else {
-      window.close();
-    }
+    pywebview.close_live_broadcast_monitor();
   };
 
   const handleToggleFullscreen = () => {
-    if (window.pywebview && window.pywebview.api && window.pywebview.api.toggle_live_broadcast_fullscreen) {
-      window.pywebview.api.toggle_live_broadcast_fullscreen();
-    } else {
-      if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen().catch(() => {});
-      } else {
-        document.exitFullscreen().catch(() => {});
-      }
-    }
+    pywebview.toggle_live_broadcast_fullscreen();
   };
 
   useEffect(() => {

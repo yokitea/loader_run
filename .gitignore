@@ -33,3 +33,5 @@ oc_temp/
 ._*
 **/._*
 native/decklink/decklink_output_engine
+target/
+src-tauri/target/

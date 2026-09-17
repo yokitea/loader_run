@@ -1,5 +1,18 @@
 import React, { useState, useEffect } from 'react';
 
+let invoke = null;
+async function getInvoke() {
+  if (invoke) return invoke;
+  try {
+    const mod = await import('@tauri-apps/api/core');
+    invoke = mod.invoke;
+    return invoke;
+  } catch { return null; }
+}
+function isTauri() {
+  return window.__TAURI_INTERNALS__ !== undefined;
+}
+
 export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false, targetType = '' }) {
   const [currentPath, setCurrentPath] = useState('');
   const [parentPath, setParentPath] = useState('');
@@ -10,13 +23,22 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
   const loadPath = async (path) => {
     setLoading(true);
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/fs/list?path=${encodeURIComponent(path)}`);
-      if (res.ok) {
-        const data = await res.json();
+      const tauriInvoke = await getInvoke();
+      if (tauriInvoke && isTauri()) {
+        const data = await tauriInvoke('list_directory', { path: path || '' });
         setCurrentPath(data.current_path);
         setParentPath(data.parent_path);
         setItems(data.items || []);
         setCurrentProject(data.current_project || null);
+      } else {
+        const res = await fetch(`http://127.0.0.1:8000/api/fs/list?path=${encodeURIComponent(path)}`);
+        if (res.ok) {
+          const data = await res.json();
+          setCurrentPath(data.current_path);
+          setParentPath(data.parent_path);
+          setItems(data.items || []);
+          setCurrentProject(data.current_project || null);
+        }
       }
     } catch (err) {
       console.error("Error loading path:", err);
@@ -38,27 +60,26 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
         <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#f3f4f6', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span>{pickFile ? '📄 Select File' : '📁 Open Project / Folder'}</span>
+            {isTauri() && <span style={{ fontSize: '0.6rem', background: '#22c55e', color: '#fff', padding: '1px 5px', borderRadius: '3px' }}>TAURI</span>}
           </h3>
           <button className="btn btn-secondary" onClick={onClose} style={{ padding: '0.25rem 0.65rem', lineHeight: 1 }}>✕</button>
         </div>
 
         <div className="modal-body" style={{ minHeight: '340px', maxHeight: '55vh', overflowY: 'auto' }}>
-          {/* Navigation Bar */}
           <div style={{ marginBottom: '0.75rem', display: 'flex', gap: '0.5rem' }}>
             <button className="btn btn-secondary" onClick={() => loadPath(parentPath)} disabled={!parentPath} style={{ padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
               ⬆️ Up
             </button>
-            <input 
-              autoComplete="off" 
-              spellCheck="false" 
-              type="text" 
-              value={currentPath || "Root"} 
-              readOnly 
-              style={{ flexGrow: 1, padding: '0.4rem 0.75rem', fontSize: '0.82rem', background: '#18181b', color: '#d1d5db', border: '1px solid #3f3f46', borderRadius: '4px' }} 
+            <input
+              autoComplete="off"
+              spellCheck="false"
+              type="text"
+              value={currentPath || "Root"}
+              readOnly
+              style={{ flexGrow: 1, padding: '0.4rem 0.75rem', fontSize: '0.82rem', background: '#18181b', color: '#d1d5db', border: '1px solid #3f3f46', borderRadius: '4px' }}
             />
           </div>
 
-          {/* PROJECT DETECTED BANNER: When inside a project folder */}
           {currentProject && !pickFile && (
             <div style={{
               background: 'linear-gradient(135deg, rgba(232, 106, 37, 0.18) 0%, rgba(20, 20, 24, 0.95) 100%)',
@@ -90,7 +111,7 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
                   </div>
                 )}
               </div>
-              <button 
+              <button
                 className="btn btn-primary"
                 onClick={() => onSelect(currentPath)}
                 style={{
@@ -128,8 +149,8 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
                 const pInfo = item.project_info || {};
 
                 return (
-                  <li 
-                    key={idx} 
+                  <li
+                    key={idx}
                     className="fs-item"
                     onClick={() => {
                       if (item.is_dir) {
@@ -214,9 +235,9 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             <button className="btn btn-secondary" onClick={onClose} style={{ padding: '0.45rem 0.9rem', fontSize: '0.85rem' }}>Cancel</button>
             {!pickFile && (
-              <button 
-                className="btn btn-primary" 
-                onClick={() => onSelect(currentPath)} 
+              <button
+                className="btn btn-primary"
+                onClick={() => onSelect(currentPath)}
                 disabled={!currentPath}
                 style={{ padding: '0.45rem 1rem', fontSize: '0.85rem', fontWeight: 600 }}
               >

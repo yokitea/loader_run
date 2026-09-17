@@ -9,7 +9,9 @@
     "dev:backend": "LOADERFLOW_EDITION=STUDIO python3 -m uvicorn api.main:app --host 127.0.0.1 --port 8000",
     "start": "npm run build:ui && electron . --studio",
     "start:studio": "npm run build:ui && electron . --studio",
-    "start:pro": "npm run build:ui && electron . --pro"
+    "start:pro": "npm run build:ui && electron . --pro",
+    "dev:tauri": "tauri dev",
+    "build:tauri": "tauri build"
   },
   "dependencies": {
     "jsdom": "^30.0.1"
