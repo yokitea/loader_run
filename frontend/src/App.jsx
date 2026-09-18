@@ -501,6 +501,7 @@ function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [splashState, setSplashState] = useState('showing')
+  const [openingLiveGradeClipId, setOpeningLiveGradeClipId] = useState(null)
   const [licenseStatus, setLicenseStatus] = useState(null)
   const [systemEdition, setSystemEdition] = useState(() => ({
     edition: 'STUDIO',
@@ -1439,14 +1440,27 @@ function App() {
   const [stillsStructure, setStillsStructure] = useState(localStorage.getItem("stillsStructure") || "by_card")
   const [ingestType, setIngestType] = useState('camera') // 'camera' or 'sound'
 
-  // Ensure 2nd monitor scopes window is closed when exiting Live Grade modality
+  // Ensure 2nd monitor scopes window is closed when exiting Live Grade modality,
+  // and clear thumbnail opening loading state once modal is active
   useEffect(() => {
     if (!colorInspectorClip) {
       try {
         appShell.close_scopes_external();
       } catch (_) {}
+    } else {
+      setOpeningLiveGradeClipId(null);
     }
   }, [colorInspectorClip]);
+
+  // Safety auto-clear for thumbnail opening state
+  useEffect(() => {
+    if (openingLiveGradeClipId) {
+      const timer = setTimeout(() => {
+        setOpeningLiveGradeClipId(null);
+      }, 6000);
+      return () => clearTimeout(timer);
+    }
+  }, [openingLiveGradeClipId]);
 
   const isClipGraded = useCallback((clip, looks) => {
     if (!clip || !looks) return false;
@@ -2110,14 +2124,14 @@ function App() {
 
   useEffect(() => {
     const sequence = [
-      { t: 400, msg: 'Loading UI components...' },
-      { t: 1200, msg: 'Scanning FFmpeg engine...' },
-      { t: 2000, msg: 'Verifying DaVinci Resolve APIs...' },
-      { t: 2800, msg: 'Ready.' }
+      { t: 500, msg: 'Loading UI components...' },
+      { t: 1500, msg: 'Scanning FFmpeg engine...' },
+      { t: 2500, msg: 'Verifying DaVinci Resolve APIs...' },
+      { t: 3500, msg: 'Ready.' }
     ]
     const timeouts = sequence.map(({ t, msg }) => setTimeout(() => setSplashText(msg), t))
-    const flyTimer = setTimeout(() => setSplashState('flying'), 3200)
-    const goneTimer = setTimeout(() => setSplashState('gone'), 4050)
+    const flyTimer = setTimeout(() => setSplashState('flying'), 4000)
+    const goneTimer = setTimeout(() => setSplashState('gone'), 4850)
     
     return () => {
       timeouts.forEach(clearTimeout)
@@ -3010,19 +3024,23 @@ function App() {
   const handleLiveGradeClick = async (clip) => {
     if (!systemEdition?.is_studio) return;
     
+    const clipKey = clip.id || clip.name;
     const hasProxy = Boolean(clip.proxy_path || clip.proxy_path_symlink);
     const isNativeVideo = clip.ingested_path && ['.mp4', '.mov', '.m4v'].some(ext => clip.ingested_path.toLowerCase().endsWith(ext));
     
     if (!hasProxy && !isNativeVideo) {
+      setOpeningLiveGradeClipId(null);
       const confirm = await showConfirm(
         "Proxy Required",
         "Live Grade requires a video proxy. Do you want to generate a flat proxy (without embedded LUT) for this clip now to continue?",
         "Generate Proxy"
       );
       if (confirm) {
+        setOpeningLiveGradeClipId(clipKey);
         // Trigger transcode
         const srcFile = clip.ingested_path || clip.path;
         if (!srcFile) {
+          setOpeningLiveGradeClipId(null);
           await showAlert("Cannot find source file for this clip.");
           return;
         }
@@ -3075,6 +3093,7 @@ function App() {
                     return;
                   } else if (state.overall_status === 'error' || state.status === 'error' || state.overall_status === 'cancelled' || state.status === 'cancelled') {
                     clearTrackedTimeout(pollKey);
+                    setOpeningLiveGradeClipId(null);
                     await showAlert("Transcode failed or was cancelled.");
                     return;
                   }
@@ -3086,14 +3105,21 @@ function App() {
             };
             setTrackedTimeout(pollKey, pollStatus, 500);
           } else {
+            setOpeningLiveGradeClipId(null);
             await showAlert("Transcode Error: " + (data.detail || "Unknown error"));
           }
         } catch (e) {
+          setOpeningLiveGradeClipId(null);
           await showAlert("Transcode Request Failed! Backend error (500).");
         }
       }
     } else {
-      setColorInspectorClip(clip);
+      // Immediate visual feedback on clicked thumbnail
+      setOpeningLiveGradeClipId(clipKey);
+      // Yield to browser rendering loop so thumbnail spinner paints before heavy modal mount
+      setTimeout(() => {
+        setColorInspectorClip(clip);
+      }, 40);
     }
   };
 
@@ -6299,18 +6325,34 @@ function App() {
                               style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(0,0,0,0.7)', border: 'none', color: 'white', borderRadius: '4px', padding: '2px 8px', cursor: 'pointer', fontSize: '0.75rem', lineHeight: 1.5 }}
                             >✕ Close</button>
                           </div>
-                        ) : getClipThumbnailUrl(clip, destDir) ? (
+                        ) : getClipThumbnailUrl(clip, destDir) ? (() => {
+                          const isOpeningThisClip = openingLiveGradeClipId === (clip.id || clip.name);
+                          return (
                           <div 
-                            style={{ position: 'relative', cursor: systemEdition?.is_studio ? 'pointer' : 'default', overflow: 'hidden', borderRadius: '4px' }}
-                            onClick={systemEdition?.is_studio ? () => handleLiveGradeClick(clip) : undefined}
-                            title={systemEdition?.is_studio ? 'Click thumbnail to open Exposure, Scopes & CDL Inspector' : 'Live Grade Inspector — Studio Edition only'}
+                            style={{ 
+                              position: 'relative', 
+                              cursor: systemEdition?.is_studio ? (isOpeningThisClip ? 'wait' : 'pointer') : 'default', 
+                              overflow: 'hidden', 
+                              borderRadius: '4px',
+                              transition: 'box-shadow 0.2s ease, outline 0.2s ease',
+                              ...(isOpeningThisClip ? {
+                                outline: '2px solid #38bdf8',
+                                boxShadow: '0 0 16px rgba(56, 189, 248, 0.6)'
+                              } : {})
+                            }}
+                            onClick={systemEdition?.is_studio && !isOpeningThisClip ? () => handleLiveGradeClick(clip) : undefined}
+                            title={systemEdition?.is_studio ? (isOpeningThisClip ? 'Opening Live Grade Inspector...' : 'Click thumbnail to open Exposure, Scopes & CDL Inspector') : 'Live Grade Inspector — Studio Edition only'}
                           >
                             <img 
                               src={getClipThumbnailUrl(clip, destDir)} 
                               alt={clip.name} 
                               className="clip-img" 
-                              style={{ transition: 'transform 0.2s ease', display: 'block' }}
-                              onMouseEnter={e => { e.currentTarget.style.transform = 'scale(1.03)'; }}
+                              style={{ 
+                                transition: 'transform 0.2s ease, filter 0.2s ease', 
+                                display: 'block',
+                                filter: isOpeningThisClip ? 'brightness(0.55) blur(1px)' : 'none'
+                              }}
+                              onMouseEnter={e => { if (!isOpeningThisClip) e.currentTarget.style.transform = 'scale(1.03)'; }}
                               onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1.0)'; }}
                               onError={(e) => {
                                 if (clip.ingest_still_path && !e.target.src.includes(encodeURIComponent(clip.ingest_still_path))) {
@@ -6318,25 +6360,62 @@ function App() {
                                 }
                               }}
                             />
-                            <div style={{
-                              position: 'absolute',
-                              bottom: '6px',
-                              left: '6px',
-                              background: 'rgba(8, 10, 14, 0.85)',
-                              backdropFilter: 'blur(4px)',
-                              border: '1px solid rgba(255,255,255,0.15)',
-                              color: '#38bdf8',
-                              fontSize: '0.68rem',
-                              fontWeight: 700,
-                              padding: '2px 6px',
-                              borderRadius: '4px',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              pointerEvents: 'none'
-                            }}>
-                              <span>🎨 Live Grade</span>
-                            </div>
+                            {isOpeningThisClip ? (
+                              <div style={{
+                                position: 'absolute',
+                                inset: 0,
+                                background: 'rgba(8, 10, 16, 0.82)',
+                                backdropFilter: 'blur(3px)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '6px',
+                                zIndex: 10,
+                                pointerEvents: 'none'
+                              }}>
+                                <span 
+                                  className="spinner" 
+                                  style={{ 
+                                    width: '22px', 
+                                    height: '22px', 
+                                    borderWidth: '2.5px', 
+                                    borderTopColor: '#38bdf8',
+                                    boxShadow: '0 0 10px rgba(56, 189, 248, 0.5)'
+                                  }}
+                                />
+                                <span style={{
+                                  color: '#38bdf8',
+                                  fontSize: '0.66rem',
+                                  fontWeight: 700,
+                                  letterSpacing: '0.04em',
+                                  textTransform: 'uppercase',
+                                  textShadow: '0 0 8px rgba(56, 189, 248, 0.7)'
+                                }}>
+                                  Opening...
+                                </span>
+                              </div>
+                            ) : (
+                              <div style={{
+                                position: 'absolute',
+                                bottom: '6px',
+                                left: '6px',
+                                background: 'rgba(8, 10, 14, 0.85)',
+                                backdropFilter: 'blur(4px)',
+                                border: '1px solid rgba(255,255,255,0.15)',
+                                color: '#38bdf8',
+                                fontSize: '0.68rem',
+                                fontWeight: 700,
+                                padding: '2px 6px',
+                                borderRadius: '4px',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                pointerEvents: 'none'
+                              }}>
+                                <span>🎨 Live Grade</span>
+                              </div>
+                            )}
                             {(clip.mark_in !== undefined && clip.mark_in !== null || clip.mark_out !== undefined && clip.mark_out !== null) && (
                               <div style={{
                                 position: 'absolute',
@@ -6374,7 +6453,8 @@ function App() {
                               </div>
                             )}
                           </div>
-                        ) : clip.moved_to ? (
+                          );
+                        })() : clip.moved_to ? (
                           <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', color: '#64748b', background: '#0f172a', border: '1px dashed #334155' }}>
                             <span style={{ fontSize: '2rem', marginBottom: '0.5rem' }}>📦</span>
                             <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>MOVED TO:</span>
@@ -7175,18 +7255,34 @@ function App() {
                           style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(0,0,0,0.7)', border: 'none', color: 'white', borderRadius: '4px', padding: '2px 8px', cursor: 'pointer', fontSize: '0.75rem', lineHeight: 1.5 }}
                         >✕ Close</button>
                       </div>
-                    ) : getClipThumbnailUrl(clip, destDir) ? (
+                    ) : getClipThumbnailUrl(clip, destDir) ? (() => {
+                      const isOpeningThisClip = openingLiveGradeClipId === (clip.id || clip.name);
+                      return (
                       <div 
-                        style={{ position: 'relative', cursor: systemEdition?.is_studio ? 'pointer' : 'default', overflow: 'hidden', borderRadius: '4px' }}
-                        onClick={systemEdition?.is_studio ? () => handleLiveGradeClick(clip) : undefined}
-                        title={systemEdition?.is_studio ? 'Click thumbnail to open Exposure, Scopes & CDL Inspector' : 'Live Grade Inspector — Studio Edition only'}
+                        style={{ 
+                          position: 'relative', 
+                          cursor: systemEdition?.is_studio ? (isOpeningThisClip ? 'wait' : 'pointer') : 'default', 
+                          overflow: 'hidden', 
+                          borderRadius: '4px',
+                          transition: 'box-shadow 0.2s ease, outline 0.2s ease',
+                          ...(isOpeningThisClip ? {
+                            outline: '2px solid #38bdf8',
+                            boxShadow: '0 0 16px rgba(56, 189, 248, 0.6)'
+                          } : {})
+                        }}
+                        onClick={systemEdition?.is_studio && !isOpeningThisClip ? () => handleLiveGradeClick(clip) : undefined}
+                        title={systemEdition?.is_studio ? (isOpeningThisClip ? 'Opening Live Grade Inspector...' : 'Click thumbnail to open Exposure, Scopes & CDL Inspector') : 'Live Grade Inspector — Studio Edition only'}
                       >
                         <img 
                           src={getClipThumbnailUrl(clip, destDir)} 
                           alt={clip.name} 
                           className="clip-img" 
-                          style={{ transition: 'transform 0.2s ease', display: 'block' }}
-                          onMouseEnter={e => { e.currentTarget.style.transform = 'scale(1.03)'; }}
+                          style={{ 
+                            transition: 'transform 0.2s ease, filter 0.2s ease', 
+                            display: 'block',
+                            filter: isOpeningThisClip ? 'brightness(0.55) blur(1px)' : 'none'
+                          }}
+                          onMouseEnter={e => { if (!isOpeningThisClip) e.currentTarget.style.transform = 'scale(1.03)'; }}
                           onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1.0)'; }}
                           onError={(e) => {
                             if (clip.ingest_still_path && !e.target.src.includes(encodeURIComponent(clip.ingest_still_path))) {
@@ -7194,25 +7290,62 @@ function App() {
                             }
                           }}
                         />
-                        <div style={{
-                          position: 'absolute',
-                          bottom: '6px',
-                          left: '6px',
-                          background: 'rgba(8, 10, 14, 0.85)',
-                          backdropFilter: 'blur(4px)',
-                          border: '1px solid rgba(255,255,255,0.15)',
-                          color: '#38bdf8',
-                          fontSize: '0.65rem',
-                          fontWeight: 700,
-                          padding: '2px 5px',
-                          borderRadius: '4px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '3px',
-                          pointerEvents: 'none'
-                        }}>
-                          <span>🎨 Live Grade</span>
-                        </div>
+                        {isOpeningThisClip ? (
+                          <div style={{
+                            position: 'absolute',
+                            inset: 0,
+                            background: 'rgba(8, 10, 16, 0.82)',
+                            backdropFilter: 'blur(3px)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '6px',
+                            zIndex: 10,
+                            pointerEvents: 'none'
+                          }}>
+                            <span 
+                              className="spinner" 
+                              style={{ 
+                                width: '22px', 
+                                height: '22px', 
+                                borderWidth: '2.5px', 
+                                borderTopColor: '#38bdf8',
+                                boxShadow: '0 0 10px rgba(56, 189, 248, 0.5)'
+                              }}
+                            />
+                            <span style={{
+                              color: '#38bdf8',
+                              fontSize: '0.66rem',
+                              fontWeight: 700,
+                              letterSpacing: '0.04em',
+                              textTransform: 'uppercase',
+                              textShadow: '0 0 8px rgba(56, 189, 248, 0.7)'
+                            }}>
+                              Opening...
+                            </span>
+                          </div>
+                        ) : (
+                          <div style={{
+                            position: 'absolute',
+                            bottom: '6px',
+                            left: '6px',
+                            background: 'rgba(8, 10, 14, 0.85)',
+                            backdropFilter: 'blur(4px)',
+                            border: '1px solid rgba(255,255,255,0.15)',
+                            color: '#38bdf8',
+                            fontSize: '0.65rem',
+                            fontWeight: 700,
+                            padding: '2px 5px',
+                            borderRadius: '4px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '3px',
+                            pointerEvents: 'none'
+                          }}>
+                            <span>🎨 Live Grade</span>
+                          </div>
+                        )}
                         {(clip.mark_in !== undefined && clip.mark_in !== null || clip.mark_out !== undefined && clip.mark_out !== null) && (
                           <div style={{
                             position: 'absolute',
@@ -7250,7 +7383,8 @@ function App() {
                           </div>
                         )}
                       </div>
-                    ) : (
+                      );
+                    })() : (
                       <div className="clip-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#333' }}>No Still</div>
                     )}
                     <div className="clip-info">

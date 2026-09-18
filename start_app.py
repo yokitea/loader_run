@@ -24,16 +24,17 @@ except ImportError:
 # ─────────────────────────────────────────────
 _splash_window = None
 _splash_done = threading.Event()
-SPLASH_MIN_SECONDS = 3.2   # minimum time (seconds) the splash is visible (cinema splash showcase)
+SPLASH_HOLD_SECONDS = 4.0   # hold time (seconds) at full opacity between fade-in and fade-out
 _splash_start_time = 0.0   # recorded when splash starts showing
+_splash_hold_start_time = 0.0 # recorded once fade-in completes at full opacity
 
 
 def show_splash():
-    """Display a borderless splash screen image with a cinematic fade-in, showcase, and fade-out.
+    """Display a borderless splash screen image with a cinematic fade-in, 4-second hold, and fade-out.
     Supports tkinter (macOS / Windows) and PyQt6 QPainter (Linux / cross-platform fallback).
     Blocks until the splash fully fades out.
     """
-    global _splash_window, _splash_start_time
+    global _splash_window, _splash_start_time, _splash_hold_start_time
     base = get_base_path()
     img_path = os.path.join(base, "Splash_Screen.png")
     if not os.path.exists(img_path):
@@ -69,26 +70,29 @@ def show_splash():
         label.pack()
 
         _splash_window = root
-        _alpha = [0.0] # start invisible for fade-in
+        _alpha = [0.0] # start invisible for smooth cinematic fade-in
         _splash_start_time = time.time()
+        _splash_hold_start_time = 0.0
 
         try: root.attributes("-alpha", 0.0)
         except Exception: pass
 
         def _fade_in_step():
-            _alpha[0] += 1.0 / 20 # ~600ms fade-in
+            _alpha[0] += 1.0 / 20 # ~500ms fade-in
             if _alpha[0] >= 1.0:
                 _alpha[0] = 1.0
                 try: root.attributes("-alpha", 1.0)
                 except Exception: pass
-                root.after(100, _poll_done)
+                global _splash_hold_start_time
+                _splash_hold_start_time = time.time()
+                root.after(50, _poll_done)
                 return
             try: root.attributes("-alpha", _alpha[0])
             except Exception: pass
-            root.after(30, _fade_in_step)
+            root.after(25, _fade_in_step)
 
         def _fade_out_step():
-            _alpha[0] -= 1.0 / 25 # ~750ms fade-out
+            _alpha[0] -= 1.0 / 25 # ~750ms smooth fade-out
             if _alpha[0] <= 0:
                 root.destroy()
                 return
@@ -102,7 +106,7 @@ def show_splash():
             if _splash_done.is_set():
                 _fade_out_step()
             else:
-                root.after(100, _poll_done)
+                root.after(50, _poll_done)
 
         root.after(20, _fade_in_step)
         root.mainloop()
@@ -174,6 +178,8 @@ def show_splash():
                 Gtk.main_iteration_do(False)
             time.sleep(0.02)
         win.set_opacity(1.0)
+        global _splash_hold_start_time
+        _splash_hold_start_time = time.time()
 
         while not _splash_done.is_set():
             while Gtk.events_pending():
@@ -245,6 +251,8 @@ def show_splash():
             app.processEvents()
             time.sleep(0.024)
         splash.set_opacity(1.0)
+        global _splash_hold_start_time
+        _splash_hold_start_time = time.time()
 
         while not _splash_done.is_set():
             app.processEvents()
@@ -550,16 +558,16 @@ def main():
                 break
             except Exception:
                 time.sleep(0.2)
-        # Enforce minimum splash display time before signalling fade-out
-        # Wait until splash screen has actually started rendering on the main thread
-        while _splash_start_time <= 0.0:
+        # Enforce exact 4.0s hold time after fade-in completes before signalling fade-out
+        while _splash_hold_start_time <= 0.0 and not _splash_done.is_set():
             time.sleep(0.05)
 
-        elapsed = time.time() - _splash_start_time
-        remaining = SPLASH_MIN_SECONDS - elapsed
-        if remaining > 0:
-            time.sleep(remaining)
-        # Server is ready & minimum time met — signal the splash to begin fading out
+        if _splash_hold_start_time > 0.0:
+            elapsed = time.time() - _splash_hold_start_time
+            remaining = SPLASH_HOLD_SECONDS - elapsed
+            if remaining > 0:
+                time.sleep(remaining)
+        # Server is ready & 4-second hold completed — signal the splash to begin fading out
         _splash_done.set()
 
     server_wait_thread = threading.Thread(target=_wait_for_server, daemon=True)
