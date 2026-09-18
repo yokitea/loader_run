@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 
-export default function ObserverPortalModal({ isOpen, onClose, API = 'http://127.0.0.1:8000' }) {
+import { apiFetch } from '../services/tauriBridge';
+
+export default function ObserverPortalModal({ isOpen, onClose }) {
   const [statusData, setStatusData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState(false);
@@ -10,7 +12,7 @@ export default function ObserverPortalModal({ isOpen, onClose, API = 'http://127
 
   const fetchStatus = useCallback(async () => {
     try {
-      const res = await fetch(`${API}/api/observer/status`);
+      const res = await apiFetch('/api/observer/status');
       if (res.ok) {
         const data = await res.json();
         setStatusData(data);
@@ -20,7 +22,7 @@ export default function ObserverPortalModal({ isOpen, onClose, API = 'http://127
     } catch (e) {
       console.warn('[ObserverModal] Failed to fetch status:', e);
     }
-  }, [API]);
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -36,9 +38,9 @@ export default function ObserverPortalModal({ isOpen, onClose, API = 'http://127
     setLoading(true);
     try {
       if (statusData?.is_active) {
-        await fetch(`${API}/api/observer/stop`, { method: 'POST' });
+        await apiFetch('/api/observer/stop', { method: 'POST' });
       } else {
-        await fetch(`${API}/api/observer/start`, {
+        await apiFetch('/api/observer/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -58,7 +60,7 @@ export default function ObserverPortalModal({ isOpen, onClose, API = 'http://127
 
   const handleSavePinConfig = async () => {
     try {
-      await fetch(`${API}/api/observer/config`, {
+      await apiFetch('/api/observer/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

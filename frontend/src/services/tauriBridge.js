@@ -46,26 +46,132 @@ export const API_BASE = 'http://127.0.0.1:8000';
  * Central API transport for the FastAPI sidecar.
  *
  * Native Tauri route: a single `invoke_backend` Rust command performs the
- * loopback HTTP call, so the webview needs NO `network` host permission and the
- * base URL lives in exactly one place. If the native invoke is unavailable or
- * throws, it transparently falls back to a direct fetch() to the loopback
- * sidecar, preserving the previous browser/Electron-fallback behaviour.
+ * loopback HTTP call, so the base URL lives in exactly one place. Fully ported
+ * endpoints bypass the proxy via dedicated native commands and never retry
+ * over HTTP. For proxied calls, a *failed* native attempt is only retried over
+ * HTTP for idempotent methods (GET/HEAD) — retrying a mutating request could
+ * execute it twice. Bodies the JSON IPC bridge cannot represent (FormData,
+ * Blob, streams) and requests with an AbortSignal keep exact fetch semantics
+ * via direct HTTP without attempting the proxy.
  *
  * Returns a Response-like object ({ ok, status, json(), text() }) so existing
  * `await res.json()` / `res.ok` call-sites stay unchanged.
  */
+const IDEMPOTENT_PROXY_METHODS = new Set(['GET', 'HEAD']);
+
+/** Convert Headers/array/object init.headers into a plain IPC-safe record. */
+function normalizeProxyHeaders(headers) {
+  if (!headers) return null;
+  if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+    const out = {};
+    headers.forEach((value, key) => { out[key] = value; });
+    return out;
+  }
+  if (Array.isArray(headers)) {
+    const out = {};
+    for (const [key, value] of headers) out[key] = String(value);
+    return out;
+  }
+  if (typeof headers === 'object') return { ...headers };
+  return null;
+}
+
+/** Only string (JSON/text) bodies can cross the JSON IPC proxy. */
+function canProxyBody(body) {
+  return body === null || body === undefined || typeof body === 'string';
+}
+
 export async function apiFetch(input, init = {}) {
   const path = typeof input === 'string' ? input : '';
   const method = (init && init.method) || 'GET';
+  const methodUpper = String(method || 'GET').toUpperCase();
   const body = init && init.body !== undefined ? init.body : null;
   const headers = init && init.headers ? init.headers : null;
 
+  // Fully ported GET endpoints: bypass the proxy, surface native errors
+  // directly, and never retry over HTTP.
+  if (isTauri() && methodUpper === 'GET') {
+    const routePath = path.split('?')[0];
+    if (routePath === '/api/color/formats') {
+      const data = await tauriInvoke('color_get_formats');
+      if (!data || !Array.isArray(data.formats)) throw new Error('Invalid native color formats response');
+      return new Response(JSON.stringify(data), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (routePath === '/api/fs/list_videos') {
+      const query = new URLSearchParams(path.includes('?') ? path.slice(path.indexOf('?') + 1) : '');
+      // FastAPI uses the last value when a scalar query parameter is repeated.
+      const paths = query.getAll('path');
+      const reply = await tauriInvoke('fs_list_videos', { path: paths.at(-1) ?? null });
+      if (!reply || !Number.isInteger(reply.status) || reply.body === undefined) {
+        throw new Error('Invalid native video list response');
+      }
+      return new Response(JSON.stringify(reply.body), {
+        status: reply.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (routePath === '/api/fs/list') {
+      const query = new URLSearchParams(path.includes('?') ? path.slice(path.indexOf('?') + 1) : '');
+      // FastAPI declares `path: str = ""`, so a missing key means "" and the
+      // last repeated value wins.
+      const paths = query.getAll('path');
+      try {
+        const data = await tauriInvoke('list_directory', { path: paths.at(-1) ?? '' });
+        if (!data || typeof data.current_path !== 'string' || !Array.isArray(data.items)) {
+          throw new Error('Invalid native directory listing response');
+        }
+        return new Response(JSON.stringify(data), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      } catch (e) {
+        // Rust mirrors the FastAPI 404/403 contract in the error string.
+        const message = String((e && e.message) || e || '');
+        const status = message === 'Path not found' ? 404 : 403;
+        return new Response(JSON.stringify({ detail: message }), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+    }
+  }
+
+  // Fully ported POST endpoints: same no-retry rule as the native GETs above.
+  if (isTauri() && path.split('?')[0] === '/api/project/scan_root' && methodUpper === 'POST') {
+    let targetDir = null;
+    try {
+      const parsed = body ? JSON.parse(String(body)) : {};
+      targetDir = parsed.target_dir ?? parsed.targetDir ?? null;
+    } catch (_) {
+      throw new Error('Invalid native scan_root request body');
+    }
+    const data = await tauriInvoke('scan_root', { targetDir });
+    if (!data || !Array.isArray(data.projects)) throw new Error('Invalid native scan response');
+    return new Response(JSON.stringify(data), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  // Non-string bodies (FormData / Blob / streams) cannot cross the JSON IPC
+  // bridge, and proxying an aborted request would bypass AbortSignal semantics.
+  // Route both cases straight at the sidecar, exactly like plain fetch().
+  if (!isTauri() || !canProxyBody(body) || (init && init.signal)) {
+    const url = `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`;
+    return fetch(url, init);
+  }
+
   try {
     const inv = await tauriInvoke('invoke_backend', {
-      path,
-      method,
-      body: body ? String(body) : null,
-      headers,
+      req: {
+        path,
+        method,
+        body: body ? String(body) : null,
+        headers: normalizeProxyHeaders(headers),
+      },
     });
     if (inv && typeof inv.status === 'number') {
       const ok = inv.status >= 200 && inv.status < 300;
@@ -77,6 +183,9 @@ export async function apiFetch(input, init = {}) {
       };
     }
   } catch (e) {
+    // A failed native proxy attempt must NOT be retried over HTTP for mutating
+    // methods: the sidecar may already have executed the request.
+    if (!IDEMPOTENT_PROXY_METHODS.has(methodUpper)) throw e;
     console.warn('[Tauri] invoke_backend unavailable, falling back to fetch:', e);
   }
 
@@ -333,8 +442,23 @@ export function fileUrl(filePath, extraParams, destDir) {
     }
   }
 
-  const params = extraParams ? `&${extraParams}` : '';
+    const params = extraParams ? `&${extraParams}` : '';
   return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(cleanPath)}${params}`;
+}
+
+/**
+ * Build the loopback URL for a workspace report asset (reports / gallery HTML).
+ * Iframes and external-monitor windows cannot use invoke()/invoke_backend (they
+ * need a URL, not JSON), so they load the sidecar over loopback HTTP directly.
+ * The base URL still lives only in API_BASE, and the base64url directory
+ * encoding matches the backend /api/workspace/{dir_b64}/ route.
+ */
+export function workspaceApiUrl(destDir, relPath, query = '') {
+  const b64 = btoa(unescape(encodeURIComponent(String(destDir || ''))))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+  const q = query ? (query.startsWith('?') ? query : `?${query}`) : '';
+  return `${API_BASE}/api/workspace/${b64}/${relPath}${q}`;
 }
 
 export async function loadMetadata(dir) {
@@ -504,10 +628,9 @@ export async function listLuts(customDir) {
   }
 
   try {
-    const url = customDir 
-      ? `http://127.0.0.1:8000/api/luts?dir=${encodeURIComponent(customDir)}`
-      : 'http://127.0.0.1:8000/api/luts';
-    const res = await fetch(url);
+    const res = await apiFetch(
+      customDir ? `/api/luts?dir=${encodeURIComponent(customDir)}` : '/api/luts'
+    );
     if (res.ok) return await res.json();
   } catch (e) {
     console.warn('[HTTP] listLuts failed:', e);

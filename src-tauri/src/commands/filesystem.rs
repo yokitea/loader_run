@@ -110,7 +110,7 @@ pub fn list_directory(path: String) -> Result<ListResult, String> {
         }
         if Path::new("/").exists() {
             items.push(FsItem {
-                name: "Root (/)".to_string(),
+                name: "Root (/) ".to_string(),
                 path: "/".to_string(),
                 is_dir: true,
                 project_info: None,
@@ -135,18 +135,22 @@ pub fn list_directory(path: String) -> Result<ListResult, String> {
 
     let dir = Path::new(&path);
     if !dir.exists() {
-        return Err(format!("Path not found: {}", path));
+        return Err("Path not found".to_string());
     }
 
     let current_project = detect_project(dir);
 
     let mut items: Vec<FsItem> = Vec::new();
-    let entries = fs::read_dir(dir).map_err(|e| format!("Cannot read directory: {}", e))?;
+    let entries = fs::read_dir(dir).map_err(|e| e.to_string())?;
 
     for entry in entries.flatten() {
-        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        // Python os.scandir().is_dir() follows symlinks; a dangling link
+        // reports is_dir() == False but must still be listed.
+        let is_dir = entry.path().is_dir();
+        // Detect through the joined dir path so symlinked project dirs read
+        // their real metadata.json, like Python load_metadata_safe().
+        let project_info = if is_dir { detect_project(&dir.join(entry.file_name())) } else { None };
         let entry_path = entry.path().to_string_lossy().replace('\\', "/");
-        let project_info = if is_dir { detect_project(&entry.path()) } else { None };
 
         items.push(FsItem {
             name: entry.file_name().to_string_lossy().to_string(),
@@ -175,6 +179,12 @@ pub fn list_directory(path: String) -> Result<ListResult, String> {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct ScanRootParams {
+    #[serde(alias = "targetDir", alias = "target_dir")]
+    pub target_dir: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ScannedProject {
     pub title: String,
     pub path: String,
@@ -188,7 +198,12 @@ pub struct ScanResult {
 }
 
 #[tauri::command]
-pub fn scan_root(target_dir: String) -> Result<ScanResult, String> {
+pub fn scan_root(params: ScanRootParams) -> Result<ScanResult, String> {
+    // Python takes {"target_dir"}; App.jsx sends {targetDir}. Accept either,
+    // and match Python by returning zero projects when the dir is unusable.
+    let Some(target_dir) = params.target_dir else {
+        return Ok(ScanResult { projects: Vec::new() });
+    };
     let dir = Path::new(&target_dir);
     if !dir.is_dir() {
         return Ok(ScanResult { projects: Vec::new() });
@@ -197,32 +212,42 @@ pub fn scan_root(target_dir: String) -> Result<ScanResult, String> {
     let mut projects = Vec::new();
 
     // 1. Check if root itself is a project
-    let root_meta = dir.join("metadata.json");
-    if root_meta.is_file() {
+    if dir.join("metadata.json").is_file() {
         if let Some(info) = detect_project(dir) {
             projects.push(ScannedProject {
                 title: info.title,
-                path: dir.to_string_lossy().replace('\\', "/"),
+                // Python echoes the request path verbatim, un-normalized.
+                path: target_dir.clone(),
                 r#type: info.r#type,
             });
             return Ok(ScanResult { projects });
         }
     }
 
-    // 2. Scan immediate subdirectories
+    // 2. Scan immediate subdirectories. Python os.path.isdir follows
+    // symlinks; os.listdir iteration errors are swallowed -> [] behavior.
     if let Ok(entries) = fs::read_dir(dir) {
         let mut subdirs: Vec<_> = entries
             .flatten()
-            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .filter(|e| dir.join(e.file_name()).is_dir())
             .collect();
         subdirs.sort_by_key(|e| e.file_name());
 
         for entry in subdirs {
-            if let Some(info) = detect_project(&entry.path()) {
+            // Python load_metadata_safe(d, ...) resolves symlinked dirs.
+            if let Some(info) = detect_project(&dir.join(entry.file_name())) {
                 projects.push(ScannedProject {
                     title: info.title,
                     path: entry.path().to_string_lossy().replace('\\', "/"),
-                    r#type: info.r#type,
+                    // Python defaults subdir projects to "series", root to "movie".
+                    // Only apply the default when metadata.json omits project_type.
+                    r#type: {
+                        let raw = fs::read_to_string(dir.join(entry.file_name()).join("metadata.json"))
+                            .ok()
+                            .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
+                            .and_then(|d| d.get("project_metadata")?.get("project_type")?.as_str().map(str::to_string));
+                        raw.unwrap_or_else(|| "series".to_string())
+                    },
                 });
             }
         }
@@ -236,9 +261,13 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
     fn temp_test_dir() -> std::path::PathBuf {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("loaderflow_fs_test_{}", ts));
+        let counter = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!("loaderflow_fs_test_{}_{}_{}", std::process::id(), ts, counter));
         fs::create_dir_all(&path).unwrap();
         path
     }
@@ -251,31 +280,91 @@ mod tests {
     }
 
     #[test]
-    fn test_list_directory_and_scan_root() {
+    fn test_list_directory_errors_sort_and_symlinks_match_python() {
         let base = temp_test_dir();
-        let proj_dir = base.join("MyProject");
-        fs::create_dir_all(&proj_dir).unwrap();
+        fs::create_dir_all(base.join("beta")).unwrap();
+        fs::create_dir_all(base.join(" 日本 Project")).unwrap();
+        fs::write(
+            base.join(" 日本 Project").join("metadata.json"),
+            r#"{"project_metadata": {"project_title": "JP", "project_type": "movie"}, "clips": []}"#,
+        )
+        .unwrap();
+        fs::write(base.join("a.mov"), b"").unwrap();
+        fs::write(base.join("Zeta.txt"), b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(base.join(" 日本 Project"), base.join("alias_proj")).unwrap();
+            symlink(base.join("missing_target"), base.join("dangling.mov")).unwrap();
+        }
 
-        let meta_content = r#"{
-            "project_metadata": {
-                "project_title": "Cool Film",
-                "project_type": "commercial"
-            },
-            "clips": [{"id": "1"}, {"id": "2"}]
-        }"#;
-        fs::write(proj_dir.join("metadata.json"), meta_content).unwrap();
+        let res = list_directory(base.to_str().unwrap().to_string()).unwrap();
+        assert_eq!(res.items[0].name, " 日本 Project");
+        assert!(res.items[0].project_info.is_some());
+        #[cfg(unix)]
+        {
+            let alias = res.items.iter().find(|i| i.name == "alias_proj").unwrap();
+            assert!(alias.is_dir);
+            assert_eq!(alias.project_info.as_ref().unwrap().title, "JP");
+            let dangling = res.items.iter().find(|i| i.name == "dangling.mov").unwrap();
+            assert!(!dangling.is_dir);
+            assert!(dangling.project_info.is_none());
+        }
 
-        // 1. Test list_directory inside MyProject
-        let list_res = list_directory(proj_dir.to_str().unwrap().to_string()).unwrap();
-        assert!(list_res.current_project.is_some());
-        let info = list_res.current_project.unwrap();
-        assert_eq!(info.title, "Cool Film");
-        assert_eq!(info.clips_count, 2);
+        // Error strings match the FastAPI HTTPException detail exactly.
+        assert_eq!(list_directory(base.join("nope").to_str().unwrap().to_string()).unwrap_err(), "Path not found");
+        assert_eq!(list_directory(String::new()).unwrap().current_path, "");
+        if cfg!(target_os = "macos") || cfg!(target_os = "linux") {
+            let root = list_directory(String::new()).unwrap();
+            assert!(root.items.iter().any(|i| i.name == "Root (/) "));
+        }
 
-        // 2. Test scan_root from base directory
-        let scan_res = scan_root(base.to_str().unwrap().to_string()).unwrap();
-        assert_eq!(scan_res.projects.len(), 1);
-        assert_eq!(scan_res.projects[0].title, "Cool Film");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_scan_root_parity_with_python() {
+        let base = temp_test_dir();
+        // Root-with-metadata short-circuits, echoing the path verbatim.
+        fs::write(
+            base.join("metadata.json"),
+            r#"{"project_metadata": {"project_title": "Root Movie"}, "clips": []}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(base.join("Ep01")).unwrap();
+        fs::write(
+            base.join("Ep01").join("metadata.json"),
+            r#"{"project_metadata": {"project_title": "Ep One"}, "clips": []}"#,
+        )
+        .unwrap();
+        let root_only = scan_root(ScanRootParams {
+            target_dir: Some(base.to_str().unwrap().to_string()),
+        })
+        .unwrap();
+        assert_eq!(root_only.projects.len(), 1);
+        assert_eq!(root_only.projects[0].title, "Root Movie");
+        assert_eq!(root_only.projects[0].r#type, "movie");
+        assert_eq!(root_only.projects[0].path, base.to_str().unwrap().to_string());
+
+        fs::remove_file(base.join("metadata.json")).unwrap();
+        let sub = scan_root(ScanRootParams {
+            target_dir: Some(base.to_str().unwrap().to_string()),
+        })
+        .unwrap();
+        assert_eq!(sub.projects.len(), 1);
+        assert_eq!(sub.projects[0].title, "Ep One");
+        assert_eq!(sub.projects[0].r#type, "series");
+
+        // Unusable dirs return zero projects, exactly like Python.
+        assert!(scan_root(ScanRootParams { target_dir: None }).unwrap().projects.is_empty());
+        let gone = base.join("gone").to_str().unwrap().to_string();
+        assert!(scan_root(ScanRootParams { target_dir: Some(gone) }).unwrap().projects.is_empty());
+        // serde alias accepts the Python-side {"target_dir"} key.
+        let aliased: ScanRootParams = serde_json::from_str(
+            &format!(r#"{{"target_dir": "{}"}}"#, base.to_str().unwrap().replace('\\', "/")),
+        )
+        .unwrap();
+        assert_eq!(aliased.target_dir, Some(base.to_str().unwrap().to_string()));
 
         let _ = fs::remove_dir_all(&base);
     }

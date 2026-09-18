@@ -9,7 +9,7 @@ import ProjectMergeModal from './components/ProjectMergeModal'
 import PDFCoverModal from './components/PDFCoverModal'
 import ObserverPortalModal from './components/ObserverPortalModal'
 import { loadMetadata as loadMetadataTauri } from './services/tauriMetadata'
-import { isTauri, tauriInvoke, fileUrl, appShell, apiFetch } from './services/tauriBridge'
+import { isTauri, tauriInvoke, fileUrl, appShell, apiFetch, workspaceApiUrl } from './services/tauriBridge'
 
 // ─── Modal Error Boundary Guard (Zero Blank Screen) ───
 class ModalErrorBoundary extends React.Component {
@@ -6849,7 +6849,7 @@ function App() {
                   </div>
                 )}
                 <iframe
-                  src={'http://127.0.0.1:8000/api/workspace/' + btoa(unescape(encodeURIComponent(destDir))).replace(/\+/g, '-').replace(/\//g, '_') + '/' + (currentPreviewFile.includes('/') ? currentPreviewFile : (currentPreviewFile.endsWith('.html') ? 'reports/HTML/' + currentPreviewFile : 'reports/' + currentPreviewFile)) + '?t=' + reportCacheBuster}
+                  src={workspaceApiUrl(destDir, currentPreviewFile.includes('/') ? currentPreviewFile : (currentPreviewFile.endsWith('.html') ? 'reports/HTML/' + currentPreviewFile : 'reports/' + currentPreviewFile), `t=${reportCacheBuster}`)}
                   className="iframe-container"
                   allowTransparency="true"
                   onLoad={() => setReportIframeLoaded(true)}
@@ -6910,7 +6910,7 @@ function App() {
                       btn.style.backgroundColor = '';
                       btn.style.color = '';
                     } else {
-                      const url = `http://127.0.0.1:8000/api/workspace/${btoa(unescape(encodeURIComponent(destDir))).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}${galleryEpisode ? '&ep=' + galleryEpisode : ''}`;
+                      const url = workspaceApiUrl(destDir, galleryRelPath, `t=${reportCacheBuster}${galleryEpisode ? '&ep=' + galleryEpisode : ''}`);
                       appShell.open_gallery_external(url);
                       btn.classList.add('active-ext');
                       btn.innerHTML = '🖥️ External Monitor';
@@ -6930,7 +6930,7 @@ function App() {
                     </div>
                   )}
                   <iframe 
-                    src={`http://127.0.0.1:8000/api/workspace/${btoa(unescape(encodeURIComponent(destDir))).replace(/\+/g, '-').replace(/\//g, '_')}/${galleryRelPath}?t=${reportCacheBuster}${galleryEpisode ? '&ep=' + galleryEpisode : ''}`} 
+                    src={workspaceApiUrl(destDir, galleryRelPath, `t=${reportCacheBuster}${galleryEpisode ? '&ep=' + galleryEpisode : ''}`)}
                     className="iframe-container"
                     allowTransparency="true"
                     onLoad={() => setGalleryIframeLoaded(true)}
@@ -8023,7 +8023,6 @@ function App() {
       <ObserverPortalModal
         isOpen={showObserverModal}
         onClose={() => setShowObserverModal(false)}
-        API="http://127.0.0.1:8000"
       />
 
       {/* ─── Executive PDF Cover Settings Modal ─── */}

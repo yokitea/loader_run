@@ -490,6 +490,9 @@ pub fn run() {
             get_backend_status,
             // Native HTTP proxy: routes all webview -> sidecar calls through Rust
             invoke_backend,
+            // Fully native ports of FastAPI endpoints (A.2 slice 1)
+            commands::backend::color_get_formats,
+            commands::videos::fs_list_videos,
         ])
         .on_window_event(|window, event| {
             // Only the MAIN window may tear the app down. Closing the scopes /

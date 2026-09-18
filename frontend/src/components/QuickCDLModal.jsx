@@ -1,10 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import FilePicker from './FilePicker';
 import { useDeckLinkCanvasStream } from '../hooks/useDeckLinkCanvasStream';
-import { fileUrl, videoFileUrl, appShell, isTauri, syncNativeViewportRect, hideNativeViewport, decklinkListDevices } from '../services/tauriBridge';
-
-const API = 'http://127.0.0.1:8000';
-
+import { fileUrl, videoFileUrl, appShell, isTauri, syncNativeViewportRect, hideNativeViewport, decklinkListDevices, apiFetch } from '../services/tauriBridge';
 // ─── Supported log formats (fetched from /api/color/formats) ───
 const FALLBACK_FORMATS = [
   { id: 'arri_logc3',  label: 'ARRI LogC3 (AWG3 / Alexa Mini, LF, SXT)' },
@@ -2994,9 +2991,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     // 1. Stop DeckLink engine agar broadcast monitor tidak freeze/linger
     try {
-      const status = await fetch(`${API}/api/decklink/status`).then(r => r.json()).catch(() => null);
+      const status = await apiFetch('/api/decklink/status').then(r => r.json()).catch(() => null);
       if (status?.is_streaming) {
-        await fetch(`${API}/api/decklink/stop`, { method: 'POST' }).catch(() => {});
+        await apiFetch('/api/decklink/stop', { method: 'POST' }).catch(() => {});
       }
     } catch (e) { /* silent */ }
 
@@ -3096,7 +3093,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
 
       // 2. Query FastAPI for active session telemetry
-      const r = await fetch(`${API}/api/decklink/devices`);
+      const r = await apiFetch('/api/decklink/devices');
       const d = await r.json();
       if (d.ok && Array.isArray(d.devices)) {
         setDeckLinkDevices(d.devices);
@@ -3287,7 +3284,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
     userExplicitlyUnloadedLutRef.current = false;
     try {
-      const res = await fetch(`${API}/api/file?path=${encodeURIComponent(lutPath)}`);
+      const res = await apiFetch(`/api/file?path=${encodeURIComponent(lutPath)}`);
       if (!res.ok) throw new Error(`Could not read LUT file: ${res.statusText}`);
       const text = await res.text();
       const parsed = parseCubeFile(text, lutPath);
@@ -3412,7 +3409,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       if (dlDevices.length === 0) {
         try {
-          const res = await fetch(`${API}/api/decklink/devices`);
+          const res = await apiFetch('/api/decklink/devices');
           const data = await res.json();
           if (data.ok && Array.isArray(data.devices)) dlDevices = data.devices;
         } catch (e) {}
@@ -3694,7 +3691,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const fetchSessionBank = useCallback(async () => {
     if (!destDir) return;
     try {
-      const res = await fetch(`${API}/api/decklink/live/session_bank?project_path=${encodeURIComponent(destDir)}`);
+      const res = await apiFetch(`/api/decklink/live/session_bank?project_path=${encodeURIComponent(destDir)}`);
       const data = await res.json();
       if (data.ok && Array.isArray(data.looks)) {
         setSessionLooks(data.looks);
@@ -3753,7 +3750,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const handleDeleteLook = useCallback(async (lookId) => {
     if (!destDir || !lookId) return;
     try {
-      await fetch(`${API}/api/decklink/live/session_bank/${encodeURIComponent(lookId)}?project_path=${encodeURIComponent(destDir)}`, {
+      await apiFetch(`/api/decklink/live/session_bank/${encodeURIComponent(lookId)}?project_path=${encodeURIComponent(destDir)}`, {
         method: 'DELETE'
       });
       fetchSessionBank();
@@ -3767,7 +3764,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (!canvas) throw new Error('Canvas not ready');
       const imageBase64 = canvas.toDataURL('image/jpeg', 0.95);
 
-      const res = await fetch(`${API}/api/decklink/live/grab_still`, {
+      const res = await apiFetch('/api/decklink/live/grab_still', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -3876,7 +3873,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setMatchResult(null);
     setPlaybackToast('🎯 Analyzing shots and computing Color Match...');
     try {
-      const res = await fetch(`${API}/api/color/match_shot`, {
+      const res = await apiFetch('/api/color/match_shot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -3922,7 +3919,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setPlaybackToast(null);
 
     try {
-      const res = await fetch(`${API}/api/transcode_single`, {
+      const res = await apiFetch('/api/transcode_single', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -3940,14 +3937,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (proxyPollIntervalRef.current) clearInterval(proxyPollIntervalRef.current);
       proxyPollIntervalRef.current = setInterval(async () => {
         try {
-          const progRes = await fetch(`${API}/api/progress/${jobId}`);
+          const progRes = await apiFetch(`/api/progress/${jobId}`);
           const prog = await progRes.json();
 
           if (prog.status === 'completed' || prog.progress >= 100) {
             stopProxyPoll();
             setTranscodeProgress({ pct: 100, desc: 'Complete! Linking 60fps live player...' });
 
-            const metaRes = await fetch(`${API}/api/project/metadata?dest_dir=${encodeURIComponent(destDir)}`);
+            const metaRes = await apiFetch(`/api/project/metadata?dest_dir=${encodeURIComponent(destDir)}`);
             const metaData = await metaRes.json();
             const updated = metaData.clips?.find(c => c.name === clip.name || c.id === clip.id);
             if (updated?.proxy_path) {
@@ -3984,7 +3981,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const fetchLuts = async (showSpin = false) => {
     if (showSpin) setIsLutRefreshing(true);
     try {
-      const r = await fetch(`${API}/api/luts`);
+      const r = await apiFetch('/api/luts');
       if (r.ok) {
         const d = await r.json();
         if (d.luts) {
@@ -4013,7 +4010,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   const handleOpenLutFolder = async () => {
     try {
-      await fetch(`${API}/api/luts/open_folder`, { method: "POST" });
+      await apiFetch('/api/luts/open_folder', { method: "POST" });
       setTimeout(() => fetchLuts(true), 1500);
     } catch (err) {
       console.error("Failed to open LUT folder", err);
@@ -4022,7 +4019,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   // ─── Initial Load & Auto-Detect ───
   useEffect(() => {
-    fetch(`${API}/api/color/formats`)
+    apiFetch('/api/color/formats')
       .then(r => r.json())
       .then(d => { if (d.formats) setFormats(d.formats); })
       .catch(() => {});
@@ -4045,7 +4042,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // ─── Modal Lifecycle: Cleanly release SDI port & background streams ONLY when modal unmounts ───
   useEffect(() => {
     return () => {
-      fetch(`${API}/api/decklink/stop`, { method: 'POST' }).catch(() => {});
+      apiFetch('/api/decklink/stop', { method: 'POST' }).catch(() => {});
     };
   }, []);
 
@@ -4120,7 +4117,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     // 3. Restore session looks from destDir (if user has active session grades)
     if (destDir) {
-      fetch(`${API}/api/color/looks?dest_dir=${encodeURIComponent(destDir)}`)
+      apiFetch(`/api/color/looks?dest_dir=${encodeURIComponent(destDir)}`)
         .then(r => r.json())
         .then(d => {
           const look = d.looks?.[clipId] || d.looks?.[clip?.name] || d.looks?.[clip?.name?.replace(/\.[^/.]+$/, '')];
@@ -4624,7 +4621,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     if (deckLinkActive) {
       try {
-        await fetch(`${API}/api/decklink/stop`, { method: 'POST' });
+        await apiFetch('/api/decklink/stop', { method: 'POST' });
         setDeckLinkActive(false);
         setDeckLinkMode(null);
         setPlaybackToast('📺 DeckLink SDI Output: STOPPED');
@@ -4674,7 +4671,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           sync_offset_frames: sdiSyncOffset,
         };
 
-        const res = await fetch(`${API}/api/decklink/start`, {
+        const res = await apiFetch('/api/decklink/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
@@ -4859,7 +4856,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
               vid.currentTime = targetIn;
               if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                fetch(`${API}/api/decklink/play`, {
+                apiFetch('/api/decklink/play', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ time: targetIn, video_path: videoPath, loop: true })
@@ -4876,7 +4873,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             const prevTime = lastReportedTimeRef.current;
             if (prevTime > 2.0 && mediaTime < 0.5) {
               if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                fetch(`${API}/api/decklink/play`, {
+                apiFetch('/api/decklink/play', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ time: 0.0, video_path: videoPath, loop: true })
@@ -5046,7 +5043,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         clearTimeout(deckLinkSyncPendingTimerRef.current);
         deckLinkSyncPendingTimerRef.current = null;
       }
-      fetch(`${API}/api/decklink/update_grade`, {
+      apiFetch('/api/decklink/update_grade', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -5102,7 +5099,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         sync_offset_frames: sdiSyncOffset,
         loop: isLooping,
       };
-      fetch(`${API}/api/decklink/update_grade`, {
+      apiFetch('/api/decklink/update_grade', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -5143,7 +5140,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     if (!isDragging && deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      fetch(`${API}/api/decklink/seek`, {
+      apiFetch('/api/decklink/seek', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ time: safeTime })
@@ -5226,7 +5223,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         try { videoRef.current?.pause(); } catch (_) {}
       }
       if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-        fetch(`${API}/api/decklink/pause`, {
+        apiFetch('/api/decklink/pause', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ time: currentTime, video_path: videoPath, still_path: null })
@@ -5295,7 +5292,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setCurrentTime(newTime);
 
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      fetch(`${API}/api/decklink/pause`, {
+      apiFetch('/api/decklink/pause', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ time: newTime, video_path: videoPath, still_path: null })
@@ -5328,7 +5325,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
         const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
-        fetch(`${API}/api/decklink/play`, {
+        apiFetch('/api/decklink/play', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -5388,7 +5385,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const startDeckLinkPlayback = (exactPos) => {
       if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-        fetch(`${API}/api/decklink/play`, {
+        apiFetch('/api/decklink/play', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -5465,7 +5462,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setCurrentTime(nativeCurrentTimeRef.current);
         setScopeTrigger(prev => prev + 1);
         if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-          fetch(`${API}/api/decklink/pause`, {
+          apiFetch('/api/decklink/pause', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ time: nativeCurrentTimeRef.current, video_path: videoPath, still_path: null })
@@ -5488,7 +5485,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setIsPlaying(false);
       setScopeTrigger(prev => prev + 1);
       if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-        fetch(`${API}/api/decklink/pause`, {
+        apiFetch('/api/decklink/pause', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ time: video.currentTime, video_path: videoPath, still_path: null })
@@ -5510,7 +5507,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setIsUpdatingMarks(true);
       const inTc = (newIn !== null && newIn !== undefined) ? formatTimecode(newIn, clip?.start_tc, clipFps) : null;
       const outTc = (newOut !== null && newOut !== undefined) ? formatTimecode(newOut, clip?.start_tc, clipFps) : null;
-      await fetch(`${API}/api/clip/update_marks`, {
+      await apiFetch('/api/clip/update_marks', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -5668,7 +5665,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setNativePendingSeek(0);
       nativeStreamRef.current?.sendScrub(0, true);
     } else if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      fetch(`${API}/api/decklink/seek`, {
+      apiFetch('/api/decklink/seek', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ time: 0 })
@@ -5719,7 +5716,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const frameIndex = lastFrameTime * (clipFps || 24);
       nativeStreamRef.current?.sendScrub(frameIndex, true);
     } else if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      fetch(`${API}/api/decklink/seek`, {
+      apiFetch('/api/decklink/seek', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ time: lastFrameTime })
@@ -5761,7 +5758,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     try {
-      const res = await fetch(`${API}/api/clip/set_thumbnail_frame`, {
+      const res = await apiFetch('/api/clip/set_thumbnail_frame', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -5795,7 +5792,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setIsExtractingSf(true);
     setPlaybackToast('⚡ Extracting SpeedFlow 3-Frame grab (Clapper, In, Out)...');
     try {
-      const res = await fetch(`${API}/api/speedflow/export`, {
+      const res = await apiFetch('/api/speedflow/export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ dest_dir: destDir, extract_stills: true })
@@ -5947,7 +5944,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setAnalyzing(true);
     setAnalyzeError(null);
     try {
-      const res = await fetch(`${API}/api/color/analyze_still`, {
+      const res = await apiFetch('/api/color/analyze_still', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ still_path: srcStill, log_format: targetFormat, sample_step: 4 })
@@ -5993,7 +5990,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // Instant zero-delay sync to DeckLink SDI output
     if (deckLinkActive) {
       const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
-      fetch(`${API}/api/decklink/update_grade`, {
+      apiFetch('/api/decklink/update_grade', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -6051,7 +6048,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setSaving(true);
     setSaveResult(null);
     try {
-      const res = await fetch(`${API}/api/color/cdl/save`, {
+      const res = await apiFetch('/api/color/cdl/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildCDLPayload())
@@ -6076,7 +6073,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         ...buildCDLPayload(),
         custom_export_name: (typeof customName === 'string' && customName.trim()) ? customName.trim() : undefined
       };
-      const res = await fetch(`${API}/api/color/cdl/export`, {
+      const res = await apiFetch('/api/color/cdl/export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -6108,7 +6105,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         lut_size: size,
         custom_export_name: (typeof customName === 'string' && customName.trim()) ? customName.trim() : undefined
       };
-      const res = await fetch(`${API}/api/color/lut/export_cube`, {
+      const res = await apiFetch('/api/color/lut/export_cube', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -6122,7 +6119,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setLastExported(`cube${size}`);
       setTimeout(() => setLastExported(null), 3000);
       try {
-        const lutsRes = await fetch(`${API}/api/luts`);
+        const lutsRes = await apiFetch('/api/luts');
         const lutsData = await lutsRes.json();
         if (lutsData.luts) setAvailableLuts(lutsData.luts);
       } catch (e) {}
@@ -6147,7 +6144,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setExporting('sidecar');
     setExportResult(null);
     try {
-      const res = await fetch(`${API}/api/color/braw/export_sidecar`, {
+      const res = await apiFetch('/api/color/braw/export_sidecar', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -6239,7 +6236,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         scene: clip.scene || '',
         card: clip.card || '',
       };
-      const res = await fetch(`${API}/api/color/batch_apply`, {
+      const res = await apiFetch('/api/color/batch_apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -6445,7 +6442,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               isPlayingRef.current = false;
               setIsPlaying(false);
               if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                fetch(`${API}/api/decklink/pause`, {
+                apiFetch('/api/decklink/pause', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ time: duration || 0 })
@@ -6765,7 +6762,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     setSdiSyncOffset(val);
                     try { localStorage.setItem('loaderflow_sdi_sync_offset', String(val)); } catch (_) {}
                     if (deckLinkActive) {
-                      fetch(`${API}/api/decklink/update_grade`, {
+                      apiFetch('/api/decklink/update_grade', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ sync_offset_frames: val })
