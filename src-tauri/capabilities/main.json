@@ -17,6 +17,12 @@
     "core:window:allow-minimize",
     "core:window:allow-maximize",
     "core:window:allow-unminimize",
+    "core:window:allow-available-monitors",
+    "core:window:allow-current-monitor",
+    "core:window:allow-primary-monitor",
+    "core:window:allow-set-position",
+    "core:window:allow-set-size",
+    "core:window:allow-center",
     "core:webview:default",
     "core:webview:allow-create-webview-window",
     "process:allow-exit"

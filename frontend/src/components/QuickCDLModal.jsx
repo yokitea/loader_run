@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import FilePicker from './FilePicker';
 import { useDeckLinkCanvasStream } from '../hooks/useDeckLinkCanvasStream';
-import { fileUrl, videoFileUrl, appShell, isTauri, syncNativeViewportRect, hideNativeViewport, decklinkListDevices, apiFetch } from '../services/tauriBridge';
+import { fileUrl, videoFileUrl, appShell, isTauri, syncNativeViewportRect, hideNativeViewport, getActiveTelemetryFrame, decklinkListDevices, apiFetch } from '../services/tauriBridge';
 // ─── Supported log formats (fetched from /api/color/formats) ───
 const FALLBACK_FORMATS = [
   { id: 'arri_logc3',  label: 'ARRI LogC3 (AWG3 / Alexa Mini, LF, SXT)' },
@@ -621,7 +621,7 @@ const isValidScopeSource = (src) => {
 };
 
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade / Histogram) ───
-function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement, useNativeEngine, updateScopesRef, isScrubbingRef }) {
+function VideoScopes({ renderSource, fallbackSource, canvasElement, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement, useNativeEngine, updateScopesRef, isScrubbingRef }) {
   const [scopeMode, setScopeMode] = useState('waveform');
   const [scopeZoom, setScopeZoom] = useState(1); // 1 | 2 | 4 (for Vectorscope)
   const [isExpanded, setIsExpanded] = useState(false); // false (140px) | true (260px)
@@ -647,6 +647,16 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     isExtMonitorOpenRef.current = isExtMonitorOpen;
   }, [isExtMonitorOpen]);
 
+  // Sync external window closed event (e.g. from Mac traffic light close button)
+  useEffect(() => {
+    const handleExtClosed = () => {
+      setIsExtMonitorOpen(false);
+      isExtMonitorOpenRef.current = false;
+    };
+    window.addEventListener('scopes_external_closed', handleExtClosed);
+    return () => window.removeEventListener('scopes_external_closed', handleExtClosed);
+  }, []);
+
   // Initialize WebSocket & BroadcastChannel for 2nd monitor window
   useEffect(() => {
     try {
@@ -662,8 +672,8 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     const connectWs = () => {
       if (isUnmounted) return;
       try {
-        const wsHost = (window.location.hostname === 'localhost' || !window.location.hostname) ? '127.0.0.1' : window.location.hostname;
-        const port = (window.location.port && window.location.port !== '5173') ? window.location.port : '8000';
+        const wsHost = (window.location.hostname === 'localhost' || window.location.hostname.includes('localhost') || !window.location.hostname) ? '127.0.0.1' : window.location.hostname;
+        const port = '8000';
         ws = new WebSocket(`ws://${wsHost}:${port}/ws/scopes`);
         scopesSocketRef.current = ws;
         ws.onopen = () => {
@@ -775,227 +785,264 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
     let isDisposed = false;
 
     let lastDrawTime = 0;
-    const renderLoop = () => {
+    let isDrawing = false;
+    const renderLoop = async () => {
       if (isDisposed) return;
 
       const now = performance.now();
-      // When user is actively dragging the playhead, freeze scopes to dedicate 100% CPU/GPU to smooth 60fps scrub
+      // When user is actively dragging the playhead, throttle scopes to ~100ms instead of full freeze
       if (isScrubbingRef && isScrubbingRef.current) {
-        animId = requestAnimationFrame(renderLoop);
-        return;
+        if (now - lastDrawTime < 100) {
+          animId = requestAnimationFrame(renderLoop);
+          return;
+        }
       }
       // Decoupled presentation:
-      // Saat playback aktif: update santai ~4 FPS (250ms) untuk visualscopes tetap hidup tanpa stall CPU
-      // Saat paused / grading: responsif 30 FPS (33ms)
-      const scopeInterval = isPlaying ? 250 : 33;
-      if (now - lastDrawTime >= scopeInterval) {
+      // Active playback: ~80ms (12 FPS) for smooth visual response with <0.1ms overhead
+      // Paused / grading / scrubbing: 33ms (30 FPS) for crisp, instantaneous response
+      const isActivelyPlaying = Boolean(
+        isPlaying ||
+        isLiveMode ||
+        (videoElement && !videoElement.paused && !videoElement.ended) ||
+        (useNativeEngine && isPlaying)
+      );
+      const scopeInterval = isActivelyPlaying ? 80 : 33;
+      if (now - lastDrawTime >= scopeInterval && !isDrawing) {
         lastDrawTime = now;
-        draw();
+        isDrawing = true;
+        try {
+          await draw();
+        } catch (_) {
+        } finally {
+          isDrawing = false;
+        }
       }
 
       animId = requestAnimationFrame(renderLoop);
     };
 
-    const draw = () => {
-      let source = null;
-      if (videoElement && isValidScopeSource(videoElement)) {
-        source = videoElement;
-      } else if (renderSource && isValidScopeSource(renderSource)) {
-        source = renderSource;
-      } else if (fallbackSource && isValidScopeSource(fallbackSource)) {
-        source = fallbackSource;
-      }
-      if (!source) return;
-
+    const draw = async () => {
       const isActivelyPlaying = Boolean(
         isPlaying ||
         isLiveMode ||
         (videoElement && !videoElement.paused && !videoElement.ended) ||
-        (source && source.tagName === 'VIDEO' && !source.paused && !source.ended) ||
         (useNativeEngine && isPlaying)
       );
-    const isPlayingVideo = isActivelyPlaying;
-    // Ultra-lightweight during active Playback (48x27 = 1296 px, <0.2ms), Full-Resolution during Still / Pause / Scrubbing (240x135)
-    const sW = isActivelyPlaying ? 48 : 240;
-    const sH = isActivelyPlaying ? 27 : 135;
+      const isPlayingVideo = isActivelyPlaying;
+      // Lightweight during active Playback (48x27), Full-Resolution during Still / Pause / Scrubbing (240x135)
+      const sW = isActivelyPlaying ? 48 : 240;
+      const sH = isActivelyPlaying ? 27 : 135;
+      const w = sW;
+      const h = sH;
+      const len = w * h;
 
-    let sampleCanvas = sampleCanvasRef.current;
-    if (!sampleCanvas) {
-      sampleCanvas = document.createElement('canvas');
-      sampleCanvas.width = sW;
-      sampleCanvas.height = sH;
-      sampleCanvasRef.current = sampleCanvas;
-    } else if (sampleCanvas.width !== sW || sampleCanvas.height !== sH) {
-      sampleCanvas.width = sW;
-      sampleCanvas.height = sH;
-    }
+      if (!gradedRRef.current || gradedRRef.current.length !== len) {
+        gradedRRef.current = new Float32Array(len);
+        gradedGRef.current = new Float32Array(len);
+        gradedBRef.current = new Float32Array(len);
+      }
+      const gradedR = gradedRRef.current;
+      const gradedG = gradedGRef.current;
+      const gradedB = gradedBRef.current;
 
-    const sCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
-    if (!sCtx) return;
-    let imgData = null;
-    try {
-      sCtx.drawImage(source, 0, 0, sW, sH);
-      imgData = sCtx.getImageData(0, 0, sW, sH);
-    } catch (e) {
-      if (fallbackSource && fallbackSource !== source && isValidScopeSource(fallbackSource)) {
+      let hasFrameData = false;
+
+      // 1. Hardware Native Viewport Pipeline (Pull decoded Metal frame from IOSurface shared memory)
+      if (useNativeEngine && isTauri()) {
         try {
-          sCtx.drawImage(fallbackSource, 0, 0, sW, sH);
-          imgData = sCtx.getImageData(0, 0, sW, sH);
-        } catch (err2) {}
-      }
-    }
-    if (!imgData) return;
-    const data = imgData.data;
-
-    const w = sW;
-    const h = sH;
-    const len = w * h;
-    if (!gradedRRef.current || gradedRRef.current.length !== len) {
-      gradedRRef.current = new Float32Array(len);
-      gradedGRef.current = new Float32Array(len);
-      gradedBRef.current = new Float32Array(len);
-    }
-    const gradedR = gradedRRef.current;
-    const gradedG = gradedGRef.current;
-    const gradedB = gradedBRef.current;
-
-    const isPostGradedCanvas = (source && source.tagName === 'CANVAS');
-
-    for (let i = 0; i < len; i++) {
-      let r = data[i * 4] / 255.0;
-      let g = data[i * 4 + 1] / 255.0;
-      let b = data[i * 4 + 2] / 255.0;
-
-      // Only perform CPU math approximation if source was NOT the WebGL post-grade canvas
-      if (!isPostGradedCanvas && !bypass) {
-        if (temperature !== 0 || tint !== 0) {
-          r *= (1.0 + temperature * 0.4 + tint * 0.2);
-          g *= (1.0 - tint * 0.4);
-          b *= (1.0 - temperature * 0.4 + tint * 0.2);
-          r = Math.max(0, Math.min(1, r));
-          g = Math.max(0, Math.min(1, g));
-          b = Math.max(0, Math.min(1, b));
-        }
-
-        if (exposure !== 0) {
-          const expMult = Math.pow(2.0, exposure);
-          r *= expMult;
-          g *= expMult;
-          b *= expMult;
-        }
-
-        r = Math.max(0, r * slope[0] + offset[0]);
-        g = Math.max(0, g * slope[1] + offset[1]);
-        b = Math.max(0, b * slope[2] + offset[2]);
-
-        if (contrast !== 1.0) {
-          r = Math.max(0, (r - pivot) * contrast + pivot);
-          g = Math.max(0, (g - pivot) * contrast + pivot);
-          b = Math.max(0, (g - pivot) * contrast + pivot);
-        }
-
-        if (power[0] !== 1.0 && r > 0) r = Math.pow(r, power[0]);
-        if (power[1] !== 1.0 && g > 0) g = Math.pow(g, power[1]);
-        if (power[2] !== 1.0 && b > 0) b = Math.pow(b, power[2]);
-
-        const avgLuma = (r + g + b) / 3.0;
-        if (shadows !== 0) {
-          const sToe = Math.max(0, Math.min(1, 1.0 - avgLuma * 1.6));
-          const sCurve = sToe * sToe * (3.0 - 2.0 * sToe);
-          const sAdj = shadows * 0.45 * sCurve;
-          r += sAdj * (1.0 - r * 0.4);
-          g += sAdj * (1.0 - g * 0.4);
-          b += sAdj * (1.0 - b * 0.4);
-        }
-        if (highlights !== 0) {
-          const hShoulder = Math.max(0, Math.min(1, (avgLuma - 0.35) * 1.54));
-          const hCurve = hShoulder * hShoulder * (3.0 - 2.0 * hShoulder);
-          const hAdj = highlights * 0.45 * hCurve;
-          r -= hAdj * r;
-          g -= hAdj * g;
-          b -= hAdj * b;
-        }
-
-        r = Math.max(0, Math.min(1, r));
-        g = Math.max(0, Math.min(1, g));
-        b = Math.max(0, Math.min(1, b));
-
-        if (saturation !== 1.0) {
-          const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-          r = Math.max(0, Math.min(1, luma + saturation * (r - luma)));
-          g = Math.max(0, Math.min(1, luma + saturation * (g - luma)));
-          b = Math.max(0, Math.min(1, luma + saturation * (b - luma)));
-        }
-      }
-
-      gradedR[i] = r;
-      gradedG[i] = g;
-      gradedB[i] = b;
-    }
-
-    // Broadcast frame data to external monitor scopes window via BroadcastChannel & WebSocket
-    const shouldBroadcast = Boolean(isExtMonitorOpenRef.current);
-    if (shouldBroadcast) {
-      const now = performance.now();
-      if (now - lastScopeBroadcastRef.current >= 40) {
-        lastScopeBroadcastRef.current = now;
-
-        const isHalf = isActivelyPlaying;
-        const sourceLabel = useNativeEngine ? 'SDI_HARDWARE' : 'GPU_WEBGL';
-
-        // 1. BroadcastChannel (Ultra-fast structured clone with TypedArray, < 0.05ms overhead)
-        if (scopesChannelRef.current) {
-          try {
-            scopesChannelRef.current.postMessage({
-              type: 'FRAME_DATA',
-              source: sourceLabel,
-              isDeckLink: Boolean(useNativeEngine),
-              isHalfRes: isHalf,
-              clipName: clip?.name || '',
-              timecode: clip?.start_tc || '',
-              resolution: clip?.resolution || '',
-              width: w,
-              height: h,
-              r: gradedR,
-              g: gradedG,
-              b: gradedB
-            });
-          } catch (err) {}
-        }
-
-        // 2. WebSocket (Compact binary RGB stream via Base64 for 2nd monitor window)
-        if (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN) {
-          try {
-            const rgbBytes = new Uint8Array(len * 3);
+          const nativeData = await getActiveTelemetryFrame(sW, sH);
+          if (nativeData && nativeData.rgb && Array.isArray(nativeData.rgb) && nativeData.rgb.length === len * 3) {
+            const rgb = nativeData.rgb;
             for (let i = 0; i < len; i++) {
-              rgbBytes[i * 3]     = Math.min(255, Math.max(0, (gradedR[i] * 255) | 0));
-              rgbBytes[i * 3 + 1] = Math.min(255, Math.max(0, (gradedG[i] * 255) | 0));
-              rgbBytes[i * 3 + 2] = Math.min(255, Math.max(0, (gradedB[i] * 255) | 0));
+              gradedR[i] = rgb[i * 3] / 255.0;
+              gradedG[i] = rgb[i * 3 + 1] / 255.0;
+              gradedB[i] = rgb[i * 3 + 2] / 255.0;
             }
-            let binStr = '';
-            const chunk = 8192;
-            for (let i = 0; i < rgbBytes.length; i += chunk) {
-              binStr += String.fromCharCode.apply(null, rgbBytes.subarray(i, i + chunk));
+            hasFrameData = true;
+          }
+        } catch (_) {}
+      }
+
+      // 2. WebGL / Canvas / Video / Image Fallback Pipeline
+      if (!hasFrameData) {
+        let source = null;
+        if (canvasElement && isValidScopeSource(canvasElement)) {
+          source = canvasElement;
+        } else if (videoElement && isValidScopeSource(videoElement)) {
+          source = videoElement;
+        } else if (renderSource && isValidScopeSource(renderSource)) {
+          source = renderSource;
+        } else if (fallbackSource && isValidScopeSource(fallbackSource)) {
+          source = fallbackSource;
+        }
+        if (!source) return;
+
+        let sampleCanvas = sampleCanvasRef.current;
+        if (!sampleCanvas) {
+          sampleCanvas = document.createElement('canvas');
+          sampleCanvas.width = sW;
+          sampleCanvas.height = sH;
+          sampleCanvasRef.current = sampleCanvas;
+        } else if (sampleCanvas.width !== sW || sampleCanvas.height !== sH) {
+          sampleCanvas.width = sW;
+          sampleCanvas.height = sH;
+        }
+
+        const sCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+        if (!sCtx) return;
+        let imgData = null;
+        try {
+          sCtx.drawImage(source, 0, 0, sW, sH);
+          imgData = sCtx.getImageData(0, 0, sW, sH);
+        } catch (e) {
+          if (fallbackSource && fallbackSource !== source && isValidScopeSource(fallbackSource)) {
+            try {
+              sCtx.drawImage(fallbackSource, 0, 0, sW, sH);
+              imgData = sCtx.getImageData(0, 0, sW, sH);
+            } catch (err2) {}
+          }
+        }
+        if (!imgData) return;
+        const data = imgData.data;
+
+        const isPostGradedCanvas = (source && source.tagName === 'CANVAS');
+
+        for (let i = 0; i < len; i++) {
+          let r = data[i * 4] / 255.0;
+          let g = data[i * 4 + 1] / 255.0;
+          let b = data[i * 4 + 2] / 255.0;
+
+          // Only perform CPU math approximation if source was NOT the WebGL post-grade canvas
+          if (!isPostGradedCanvas && !bypass) {
+            if (temperature !== 0 || tint !== 0) {
+              r *= (1.0 + temperature * 0.4 + tint * 0.2);
+              g *= (1.0 - tint * 0.4);
+              b *= (1.0 - temperature * 0.4 + tint * 0.2);
+              r = Math.max(0, Math.min(1, r));
+              g = Math.max(0, Math.min(1, g));
+              b = Math.max(0, Math.min(1, b));
             }
-            scopesSocketRef.current.send(JSON.stringify({
-              type: 'FRAME_DATA_COMPACT',
-              source: sourceLabel,
-              isDeckLink: Boolean(useNativeEngine),
-              isHalfRes: isHalf,
-              clipName: clip?.name || '',
-              timecode: clip?.start_tc || '',
-              resolution: clip?.resolution || '',
-              width: w,
-              height: h,
-              raw: btoa(binStr)
-            }));
-          } catch (err) {}
+
+            if (exposure !== 0) {
+              const expMult = Math.pow(2.0, exposure);
+              r *= expMult;
+              g *= expMult;
+              b *= expMult;
+            }
+
+            r = Math.max(0, r * slope[0] + offset[0]);
+            g = Math.max(0, g * slope[1] + offset[1]);
+            b = Math.max(0, b * slope[2] + offset[2]);
+
+            if (contrast !== 1.0) {
+              r = Math.max(0, (r - pivot) * contrast + pivot);
+              g = Math.max(0, (g - pivot) * contrast + pivot);
+              b = Math.max(0, (g - pivot) * contrast + pivot);
+            }
+
+            if (power[0] !== 1.0 && r > 0) r = Math.pow(r, power[0]);
+            if (power[1] !== 1.0 && g > 0) g = Math.pow(g, power[1]);
+            if (power[2] !== 1.0 && b > 0) b = Math.pow(b, power[2]);
+
+            const avgLuma = (r + g + b) / 3.0;
+            if (shadows !== 0) {
+              const sToe = Math.max(0, Math.min(1, 1.0 - avgLuma * 1.6));
+              const sCurve = sToe * sToe * (3.0 - 2.0 * sToe);
+              const sAdj = shadows * 0.45 * sCurve;
+              r += sAdj * (1.0 - r * 0.4);
+              g += sAdj * (1.0 - g * 0.4);
+              b += sAdj * (1.0 - b * 0.4);
+            }
+            if (highlights !== 0) {
+              const hShoulder = Math.max(0, Math.min(1, (avgLuma - 0.35) * 1.54));
+              const hCurve = hShoulder * hShoulder * (3.0 - 2.0 * hShoulder);
+              const hAdj = highlights * 0.45 * hCurve;
+              r -= hAdj * r;
+              g -= hAdj * g;
+              b -= hAdj * b;
+            }
+
+            r = Math.max(0, Math.min(1, r));
+            g = Math.max(0, Math.min(1, g));
+            b = Math.max(0, Math.min(1, b));
+
+            if (saturation !== 1.0) {
+              const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+              r = Math.max(0, Math.min(1, luma + saturation * (r - luma)));
+              g = Math.max(0, Math.min(1, luma + saturation * (g - luma)));
+              b = Math.max(0, Math.min(1, luma + saturation * (b - luma)));
+            }
+          }
+
+          gradedR[i] = r;
+          gradedG[i] = g;
+          gradedB[i] = b;
         }
       }
-    }
 
-    const canvas = scopeCanvasRef.current;
-    if (!canvas || isExtMonitorOpenRef.current) return;
+      // Broadcast frame data to external monitor scopes window via BroadcastChannel & WebSocket
+      const shouldBroadcast = Boolean(isExtMonitorOpenRef.current || (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN));
+      if (shouldBroadcast) {
+        const now = performance.now();
+        if (now - lastScopeBroadcastRef.current >= 40) {
+          lastScopeBroadcastRef.current = now;
+
+          const isHalf = isActivelyPlaying;
+          const sourceLabel = useNativeEngine ? 'SDI_HARDWARE' : 'GPU_WEBGL';
+
+          // 1. BroadcastChannel (Ultra-fast structured clone with TypedArray, < 0.05ms overhead)
+          if (scopesChannelRef.current) {
+            try {
+              scopesChannelRef.current.postMessage({
+                type: 'FRAME_DATA',
+                source: sourceLabel,
+                isDeckLink: Boolean(useNativeEngine),
+                isHalfRes: isHalf,
+                clipName: clip?.name || '',
+                timecode: clip?.start_tc || '',
+                resolution: clip?.resolution || '',
+                width: w,
+                height: h,
+                r: gradedR,
+                g: gradedG,
+                b: gradedB
+              });
+            } catch (err) {}
+          }
+
+          // 2. WebSocket (Compact binary RGB stream via Base64 for 2nd monitor window)
+          if (scopesSocketRef.current && scopesSocketRef.current.readyState === WebSocket.OPEN) {
+            try {
+              const rgbBytes = new Uint8Array(len * 3);
+              for (let i = 0; i < len; i++) {
+                rgbBytes[i * 3]     = Math.min(255, Math.max(0, (gradedR[i] * 255) | 0));
+                rgbBytes[i * 3 + 1] = Math.min(255, Math.max(0, (gradedG[i] * 255) | 0));
+                rgbBytes[i * 3 + 2] = Math.min(255, Math.max(0, (gradedB[i] * 255) | 0));
+              }
+              let binStr = '';
+              const chunk = 8192;
+              for (let i = 0; i < rgbBytes.length; i += chunk) {
+                binStr += String.fromCharCode.apply(null, rgbBytes.subarray(i, i + chunk));
+              }
+              scopesSocketRef.current.send(JSON.stringify({
+                type: 'FRAME_DATA_COMPACT',
+                source: sourceLabel,
+                isDeckLink: Boolean(useNativeEngine),
+                isHalfRes: isHalf,
+                clipName: clip?.name || '',
+                timecode: clip?.start_tc || '',
+                resolution: clip?.resolution || '',
+                width: w,
+                height: h,
+                raw: btoa(binStr)
+              }));
+            } catch (err) {}
+          }
+        }
+      }
+
+      const canvas = scopeCanvasRef.current;
+      if (!canvas) return;
     const ctx = canvas.getContext('2d', { desynchronized: true }) || canvas.getContext('2d');
     const cW = canvas.width;
     const cH = canvas.height;
@@ -1231,7 +1278,7 @@ function VideoScopes({ renderSource, fallbackSource, isLiveMode, exposure, contr
       isDisposed = true;
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [renderSource, fallbackSource, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip, useNativeEngine, updateScopesRef]);
+  }, [renderSource, fallbackSource, canvasElement, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip, useNativeEngine, updateScopesRef]);
 
   // ─── Canvas height: float uses floatSize, else compact/expanded ───
   const effectiveH = isFloating ? floatSize.h : (isExpanded ? 260 : 140);
@@ -9059,11 +9106,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             renderSource={
               (String(selectedInputDeviceId).startsWith('ip_camera_dahua')
                   ? (ipCamImgRef.current && ipCamImgRef.current.naturalWidth > 0 ? ipCamImgRef.current : (testChartCanvasRef.current || getTestChartCanvas()))
-                  : (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement)))
+                  : (canvasRef.current || (hasVideo && videoRef.current && videoRef.current.readyState >= 2 ? videoRef.current : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement))))
             }
             fallbackSource={
-              String(selectedInputDeviceId).startsWith('ip_camera_dahua') ? (testChartCanvasRef.current || getTestChartCanvas()) : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement)
+              canvasRef.current || (String(selectedInputDeviceId).startsWith('ip_camera_dahua') ? (testChartCanvasRef.current || getTestChartCanvas()) : (isLiveMode ? (testChartCanvasRef.current || getTestChartCanvas()) : loadedImageElement))
             }
+            canvasElement={canvasRef.current}
             videoElement={String(selectedInputDeviceId).startsWith('ip_camera_dahua') ? null : videoRef.current}
             useNativeEngine={isNativeActive}
             isLiveMode={isLiveMode}

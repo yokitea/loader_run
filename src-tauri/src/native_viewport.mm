@@ -570,28 +570,20 @@ static CVReturn DisplayLinkCallback(CVDisplayLinkRef displayLink,
     }
 }
 
-- (BOOL)copyActiveFrameRGB:(uint8_t*)outRGB width:(int)outW height:(int)outH frameIndex:(uint64_t*)outFrameIdx {
-    if (!outRGB || outW <= 0 || outH <= 0) return NO;
+static SharedViewportHeader* g_standaloneShmHeader = nullptr;
+static int g_standaloneShmFd = -1;
 
-    if (!_shmHeader) {
-        _shmFd = shm_open(kSpeedFlowShmName, O_RDONLY, 0666);
-        if (_shmFd >= 0) {
-            void* ptr = mmap(nullptr, sizeof(SharedViewportHeader), PROT_READ, MAP_SHARED, _shmFd, 0);
-            if (ptr != MAP_FAILED) {
-                _shmHeader = static_cast<SharedViewportHeader*>(ptr);
-            }
-        }
-        if (!_shmHeader) return NO;
-    }
+static bool copy_shm_surface_rgb(SharedViewportHeader* header, uint8_t* outRGB, int outW, int outH, uint64_t* outFrameIdx) {
+    if (!header || !outRGB || outW <= 0 || outH <= 0) return false;
 
-    uint32_t surfaceId = _shmHeader->current_surface_id.load(std::memory_order_acquire);
-    if (surfaceId == 0) return NO;
+    uint32_t surfaceId = header->current_surface_id.load(std::memory_order_acquire);
+    if (surfaceId == 0) return false;
 
     IOSurfaceRef surface = IOSurfaceLookup(surfaceId);
-    if (!surface) return NO;
+    if (!surface) return false;
 
     if (outFrameIdx) {
-        *outFrameIdx = _shmHeader->frame_index.load(std::memory_order_acquire);
+        *outFrameIdx = header->frame_index.load(std::memory_order_acquire);
     }
 
     IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL);
@@ -617,7 +609,24 @@ static CVReturn DisplayLinkCallback(CVDisplayLinkRef displayLink,
 
     IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
     CFRelease(surface);
-    return YES;
+    return true;
+}
+
+- (BOOL)copyActiveFrameRGB:(uint8_t*)outRGB width:(int)outW height:(int)outH frameIndex:(uint64_t*)outFrameIdx {
+    if (!outRGB || outW <= 0 || outH <= 0) return NO;
+
+    if (!_shmHeader) {
+        _shmFd = shm_open(kSpeedFlowShmName, O_RDONLY, 0666);
+        if (_shmFd >= 0) {
+            void* ptr = mmap(nullptr, sizeof(SharedViewportHeader), PROT_READ, MAP_SHARED, _shmFd, 0);
+            if (ptr != MAP_FAILED) {
+                _shmHeader = static_cast<SharedViewportHeader*>(ptr);
+            }
+        }
+        if (!_shmHeader) return NO;
+    }
+
+    return copy_shm_surface_rgb(_shmHeader, outRGB, outW, outH, outFrameIdx) ? YES : NO;
 }
 
 @end
@@ -645,6 +654,21 @@ void update_native_viewport_rect(double x, double y, double width, double height
 bool get_native_viewport_frame(uint8_t* out_rgb, int out_w, int out_h, uint64_t* out_frame_idx) {
     if (g_viewportInstance) {
         return [g_viewportInstance copyActiveFrameRGB:out_rgb width:out_w height:out_h frameIndex:out_frame_idx];
+    }
+
+    // Standalone fallback: read directly from /speedflow_viewport_shm if g_viewportInstance is not yet created
+    if (!out_rgb || out_w <= 0 || out_h <= 0) return false;
+    if (!g_standaloneShmHeader) {
+        g_standaloneShmFd = shm_open(kSpeedFlowShmName, O_RDONLY, 0666);
+        if (g_standaloneShmFd >= 0) {
+            void* ptr = mmap(nullptr, sizeof(SharedViewportHeader), PROT_READ, MAP_SHARED, g_standaloneShmFd, 0);
+            if (ptr != MAP_FAILED) {
+                g_standaloneShmHeader = static_cast<SharedViewportHeader*>(ptr);
+            }
+        }
+    }
+    if (g_standaloneShmHeader) {
+        return copy_shm_surface_rgb(g_standaloneShmHeader, out_rgb, out_w, out_h, out_frame_idx);
     }
     return false;
 }

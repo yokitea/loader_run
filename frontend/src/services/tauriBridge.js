@@ -448,16 +448,81 @@ export const appShell = {
   open_scopes_external: async (url) => {
     try {
       const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-      new WebviewWindow('scopes', {
-        // App-relative: shipped in frontend/public, so it is served from the
-        // bundled dist instead of relying on the Python static mount.
+      const { availableMonitors, currentMonitor } = await import('@tauri-apps/api/window');
+      const { LogicalPosition } = await import('@tauri-apps/api/dpi');
+
+      let targetX = undefined;
+      let targetY = undefined;
+      let targetW = 1280;
+      let targetH = 720;
+
+      try {
+        const monitors = await availableMonitors();
+        const current = await currentMonitor();
+        if (monitors && monitors.length > 1) {
+          // Select secondary / external monitor (one that is NOT the current window's monitor)
+          let targetMonitor = monitors.find(m => m.name && current?.name && m.name !== current.name);
+          if (!targetMonitor) {
+            targetMonitor = monitors.find(m => m.position?.x !== current?.position?.x || m.position?.y !== current?.position?.y) || monitors[1];
+          }
+
+          if (targetMonitor && targetMonitor.position && targetMonitor.size) {
+            const scale = targetMonitor.scaleFactor || 1;
+            const areaX = Math.round((targetMonitor.workArea?.position?.x ?? targetMonitor.position.x) / scale);
+            const areaY = Math.round((targetMonitor.workArea?.position?.y ?? targetMonitor.position.y) / scale);
+            const areaW = Math.round((targetMonitor.workArea?.size?.width ?? targetMonitor.size.width) / scale);
+            const areaH = Math.round((targetMonitor.workArea?.size?.height ?? targetMonitor.size.height) / scale);
+
+            targetW = Math.min(1280, Math.max(800, areaW - 40));
+            targetH = Math.min(750, Math.max(600, areaH - 60));
+            targetX = areaX + Math.max(0, Math.round((areaW - targetW) / 2));
+            targetY = areaY + Math.max(0, Math.round((areaH - targetH) / 2));
+          }
+        }
+      } catch (err) {
+        console.warn('[Tauri] Multi-monitor detection error, falling back to primary:', err);
+      }
+
+      const existing = await WebviewWindow.getByLabel('scopes');
+      if (existing) {
+        if (targetX !== undefined && targetY !== undefined) {
+          try {
+            await existing.setPosition(new LogicalPosition(targetX, targetY));
+          } catch {}
+        }
+        await existing.show();
+        await existing.setFocus();
+        return existing;
+      }
+
+      const winOpts = {
+        // App-relative: shipped in frontend/public, served from dist in prod or Vite dev
         url: url || 'scopes.html',
-        title: 'Scopes',
-        width: 1280,
-        height: 720,
+        title: 'LoaderFlow Studio — Broadcast Scopes Suite',
+        width: targetW,
+        height: targetH,
+        minWidth: 640,
+        minHeight: 480,
+        backgroundColor: '#07090e',
+      };
+      if (targetX !== undefined && targetY !== undefined) {
+        winOpts.x = targetX;
+        winOpts.y = targetY;
+      }
+
+      const win = new WebviewWindow('scopes', winOpts);
+
+      win.once('tauri://destroyed', () => {
+        window.dispatchEvent(new CustomEvent('scopes_external_closed'));
       });
+      win.once('tauri://close-requested', () => {
+        window.dispatchEvent(new CustomEvent('scopes_external_closed'));
+      });
+
+      return win;
     } catch (e) {
       console.error('[Tauri] open_scopes_external failed:', e);
+      return null;
     }
   },
 
