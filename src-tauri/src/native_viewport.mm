@@ -163,6 +163,9 @@ extern "C" int __isPlatformVersionAtLeast(uint32_t platform, uint32_t major, uin
     if ([wv respondsToSelector:@selector(setUnderPageBackgroundColor:)]) {
         wv.underPageBackgroundColor = [NSColor clearColor];
     }
+    if ([wv respondsToSelector:@selector(setInspectable:)]) {
+        [wv performSelector:@selector(setInspectable:) withObject:@(YES)];
+    }
     wv.wantsLayer = YES;
     wv.layer.zPosition = 0.0;
     wv.layer.backgroundColor = [NSColor clearColor].CGColor;
