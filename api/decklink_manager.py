@@ -179,6 +179,7 @@ class DeckLinkState:
         self._first_frame_event: threading.Event = threading.Event()
         # SDI Sync Offset — number of frames DeckLink output leads/lags preview (default 1 = tight)
         self.sync_offset_frames: float = 1.0
+        self.speed: float = 1.0
 
 state = DeckLinkState()
 
@@ -208,6 +209,7 @@ def _sync_decklink_grade(action: str = None, extra: dict = None):
         "video_path": (state.video_path.replace("\\", "/") if state.video_path else ""),
         "sync_offset_frames": state.sync_offset_frames,
         "loop": state.loop,
+        "speed": getattr(state, "speed", 1.0),
     }
     if action:
         grade_payload["action"] = action
@@ -1292,9 +1294,10 @@ def decklink_pause(body: dict):
 
         state.last_known_time = current_time
         state.is_paused = True
+        state.speed = 0.0
         _stop_ffmpeg_only()
         clean_vp = state.video_path.replace("\\", "/") if state.video_path else ""
-        _sync_decklink_grade(action="pause", extra={"time": current_time, "video_path": clean_vp})
+        _sync_decklink_grade(action="pause", extra={"time": current_time, "speed": 0.0, "video_path": clean_vp})
         logger.info(f"[DeckLink] Paused at t={current_time:.3f}s — holding frame on hardware VSYNC")
         return {"ok": True, "paused": True, "time": current_time}
 
@@ -1303,10 +1306,12 @@ def decklink_pause(body: dict):
 def decklink_play(body: dict):
     """
     Play: mulai continuous playback via direct in-memory C++ decoding (The Bridge 2.0).
+    Mendukung speed maju (1x, 2x, 4x, 8x) maupun reverse shuttle (-1x, -2x, -4x, -8x).
     """
     with state.lock:
         start_time = float(body.get("time", state.last_known_time))
         video_path = body.get("video_path")
+        speed = float(body.get("speed", 1.0))
 
         if not state.is_streaming or not state.engine_proc:
             return {"ok": False, "error": "Not streaming"}
@@ -1315,6 +1320,7 @@ def decklink_play(body: dict):
             state.video_path = video_path
 
         state.loop = bool(body.get("loop", False))
+        state.speed = speed
 
         if "view_mode" in body and body["view_mode"] is not None: state.view_mode = body["view_mode"]
         if "bypass" in body and body["bypass"] is not None:       state.bypass = bool(body["bypass"])
@@ -1343,9 +1349,45 @@ def decklink_play(body: dict):
 
         _stop_ffmpeg_only()
         clean_vp = state.video_path.replace("\\", "/") if state.video_path else ""
-        _sync_decklink_grade(action="play", extra={"time": start_time, "video_path": clean_vp, "loop": state.loop})
-        logger.info(f"[DeckLink] Playing from t={start_time:.3f}s (mode={state.view_mode}): {state.video_path}")
-        return {"ok": True, "playing": True, "time": start_time, "fps": state.fps}
+        _sync_decklink_grade(action="play", extra={"time": start_time, "speed": speed, "video_path": clean_vp, "loop": state.loop})
+        logger.info(f"[DeckLink] Playing from t={start_time:.3f}s, speed={speed}x (mode={state.view_mode}): {state.video_path}")
+        return {"ok": True, "playing": True, "time": start_time, "speed": speed, "fps": state.fps}
+
+
+@router.post("/speed")
+def decklink_speed(body: dict):
+    """
+    Update playback shuttle speed on-the-fly via direct UDP IPC to C++ engine.
+    """
+    with state.lock:
+        if not state.is_streaming or not state.engine_proc:
+            return {"ok": False, "error": "Not streaming"}
+        speed = float(body.get("speed", 1.0))
+        state.speed = speed
+        _send_udp_grade({"action": "speed", "speed": speed})
+        logger.info(f"[DeckLink] Transport speed set to {speed}x")
+        return {"ok": True, "speed": speed}
+
+
+@router.post("/transport")
+def decklink_transport(body: dict):
+    """
+    Unified transport command dispatch for play, pause, seek, scrub, speed.
+    """
+    with state.lock:
+        if not state.is_streaming or not state.engine_proc:
+            return {"ok": False, "error": "Not streaming"}
+        action = body.get("action")
+        if action == "pause":
+            state.is_paused = True
+            state.speed = 0.0
+        elif action == "play":
+            state.is_paused = False
+            state.speed = float(body.get("speed", 1.0))
+        elif action == "speed":
+            state.speed = float(body.get("speed", 1.0))
+        _send_udp_grade(body)
+        return {"ok": True}
 
 
 
