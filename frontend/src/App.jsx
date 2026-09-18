@@ -1420,6 +1420,15 @@ function App() {
   const [stillsStructure, setStillsStructure] = useState(localStorage.getItem("stillsStructure") || "by_card")
   const [ingestType, setIngestType] = useState('camera') // 'camera' or 'sound'
 
+  // Ensure 2nd monitor scopes window is closed when exiting Live Grade modality
+  useEffect(() => {
+    if (!colorInspectorClip) {
+      try {
+        appShell.close_scopes_external();
+      } catch (_) {}
+    }
+  }, [colorInspectorClip]);
+
   const isClipGraded = useCallback((clip, looks) => {
     if (!clip || !looks) return false;
     const look = looks[clip.id || clip.name] || looks[clip.id] || looks[clip.name] || (clip.name ? looks[clip.name.replace(/\.[^/.]+$/, '')] : null);

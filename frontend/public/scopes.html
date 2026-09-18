@@ -460,7 +460,23 @@
     // 1. BroadcastChannel Listener (Same-process fast path)
     try {
       const channel = new BroadcastChannel('loaderflow_scopes_channel');
-      channel.onmessage = (event) => handleIncomingFrame(event.data);
+      channel.onmessage = (event) => {
+        if (event.data?.type === 'close' || event.data?.cmd === 'close') {
+          try {
+            if (window.__TAURI_INTERNALS__) {
+              import('@tauri-apps/api/webviewWindow').then(({ getCurrentWebviewWindow }) => {
+                getCurrentWebviewWindow().close();
+              }).catch(() => window.close());
+            } else {
+              window.close();
+            }
+          } catch (_) {
+            window.close();
+          }
+          return;
+        }
+        handleIncomingFrame(event.data);
+      };
     } catch (e) {}
 
     // 2. WebSocket Listener (Inter-process WKWebView / Dual-Monitor reliable path)
@@ -474,6 +490,10 @@
         ws.onmessage = (event) => {
           try {
             const data = JSON.parse(event.data);
+            if (data?.type === 'close' || data?.cmd === 'close') {
+              try { window.close(); } catch (_) {}
+              return;
+            }
             handleIncomingFrame(data);
           } catch (err) {}
         };

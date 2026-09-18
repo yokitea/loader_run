@@ -708,6 +708,9 @@ function VideoScopes({ renderSource, fallbackSource, canvasElement, isLiveMode, 
         try { scopesSocketRef.current.close(); } catch (e) {}
         scopesSocketRef.current = null;
       }
+      try {
+        appShell.close_scopes_external();
+      } catch (e) {}
     };
   }, []);
 
@@ -903,9 +906,39 @@ function VideoScopes({ renderSource, fallbackSource, canvasElement, isLiveMode, 
           }
         }
         if (!imgData) return;
-        const data = imgData.data;
+        let data = imgData.data;
 
-        const isPostGradedCanvas = (source && source.tagName === 'CANVAS');
+        // Resilience check: if WebGL canvas is sampled before initial frame is rendered, fall back to video/image
+        let hasNonZero = false;
+        if (data[0] !== 0 || data[1] !== 0 || data[2] !== 0 || data[len * 2] !== 0) {
+          hasNonZero = true;
+        } else {
+          for (let k = 0; k < Math.min(len * 4, 160); k += 4) {
+            if (data[k] !== 0 || data[k + 1] !== 0 || data[k + 2] !== 0) {
+              hasNonZero = true;
+              break;
+            }
+          }
+        }
+
+        let isPostGradedCanvas = (source && source.tagName === 'CANVAS');
+
+        if (!hasNonZero && (videoElement || renderSource || fallbackSource)) {
+          const altSource = (videoElement && isValidScopeSource(videoElement)) ? videoElement
+            : (renderSource && isValidScopeSource(renderSource)) ? renderSource
+            : (fallbackSource && isValidScopeSource(fallbackSource)) ? fallbackSource : null;
+          if (altSource && altSource !== source) {
+            try {
+              sCtx.drawImage(altSource, 0, 0, sW, sH);
+              const altData = sCtx.getImageData(0, 0, sW, sH);
+              if (altData) {
+                imgData = altData;
+                data = altData.data;
+                isPostGradedCanvas = (altSource.tagName === 'CANVAS');
+              }
+            } catch (_) {}
+          }
+        }
 
         for (let i = 0; i < len; i++) {
           let r = data[i * 4] / 255.0;
@@ -2673,6 +2706,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [viewMode, setViewMode] = useState('lut1');
   const [bypass, setBypass] = useState(false);
 
+  // Guaranteed cleanup when QuickCDLModal unmounts (closing via Esc, button, hotkey, or clip change)
+  useEffect(() => {
+    return () => {
+      try { appShell.close_scopes_external(); } catch (_) {}
+      try { hideNativeViewport(); } catch (_) {}
+      apiFetch('/api/decklink/stop', { method: 'POST' }).catch(() => {});
+    };
+  }, []);
+
   // ─── Zebra Mode: 'highlights' (>=95%) | 'skin' (68-76%) | 'gray' (38-44%) ───
   const [zebraMode, setZebraMode] = useState('highlights');
 
@@ -4312,9 +4354,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     canvas.width = 1920;
     canvas.height = 1080;
 
-    // WebGL2 Context with zero-copy hardware swapchain (eliminates framebuffer copy stalls)
+    // WebGL2 Context with high-performance buffer preservation for real-time scopes & poster grab
     const glAttribs = {
-      preserveDrawingBuffer: false,
+      preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
       desynchronized: true,
       alpha: false,
@@ -5154,6 +5196,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   useEffect(() => {
     uniformsDirtyRef.current = true;
     renderWebGL();
+    setScopeTrigger(prev => prev + 1);
+    if (updateScopesRef.current) {
+      try { updateScopesRef.current(); } catch (e) {}
+    }
     if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
       pushFrameToDeckLink(true);
     }
@@ -7232,10 +7278,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 transition: 'all 0.15s',
                 boxSizing: 'border-box'
               }}
-              title="Click to scan for connected Blackmagic DeckLink cards"
+              title="Running in GPU WebGL Mode • Click to scan for connected Blackmagic DeckLink cards"
             >
-              <span style={{ fontSize: '6px', color: '#475569' }}>●</span>
-              <span>NO SDI ↻</span>
+              <span style={{ fontSize: '6px', color: '#38bdf8' }}>●</span>
+              <span>GPU MODE (NO SDI ↻)</span>
             </div>
           )}
 
