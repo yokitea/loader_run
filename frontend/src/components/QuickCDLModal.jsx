@@ -2985,6 +2985,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const refUniformLocsRef = useRef(null);
   const refImageElementRef = useRef(null);
   const refTimecodeDisplayRef = useRef(null);
+  const lastRefHardSeekTimeRef = useRef(0);
+  const lastUploadedRefTimeRef = useRef(-1);
   const [isRefSyncLocked, setIsRefSyncLocked] = useState(true);
   const isRefSyncLockedRef = useRef(true);
   useEffect(() => { isRefSyncLockedRef.current = isRefSyncLocked; }, [isRefSyncLocked]);
@@ -3239,7 +3241,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [isNativeActive]);
 
   // ─── Close handler: stop Camera Stream + DeckLink + close scope monitor ───
-  const handleClose = useCallback(async () => {
+  const handleClose = useCallback(() => {
     // 0. Stop live webcam / capture card tracks & IP camera
     if (ipCamImgRef.current) {
       try { ipCamImgRef.current.src = ''; } catch (e) {}
@@ -3250,20 +3252,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       } catch (e) {}
       liveStreamRef.current = null;
     }
-    if (videoRef.current && videoRef.current.srcObject) {
+    if (videoRef.current) {
       try {
-        videoRef.current.srcObject.getTracks().forEach(t => t.stop());
+        if (videoRef.current.srcObject) {
+          videoRef.current.srcObject.getTracks().forEach(t => t.stop());
+          videoRef.current.srcObject = null;
+        }
+        videoRef.current.pause();
       } catch (e) {}
-      videoRef.current.srcObject = null;
+    }
+    if (refVideoRef.current) {
+      try {
+        refVideoRef.current.pause();
+        refVideoRef.current.src = '';
+      } catch (e) {}
     }
 
-    // 1. Stop DeckLink engine agar broadcast monitor tidak freeze/linger
-    try {
-      const status = await apiFetch('/api/decklink/status').then(r => r.json()).catch(() => null);
-      if (status?.is_streaming) {
-        await apiFetch('/api/decklink/stop', { method: 'POST' }).catch(() => {});
-      }
-    } catch (e) { /* silent */ }
+    // 1. Stop DeckLink engine in background (non-blocking, fire-and-forget)
+    apiFetch('/api/decklink/stop', { method: 'POST' }).catch(() => {});
 
     // 2. Close external scope monitor window (2nd monitor)
     try {
@@ -3271,8 +3277,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     } catch (e) { /* silent */ }
 
     // 3. Hide Native Metal Viewport
-    hideNativeViewport();
+    try {
+      hideNativeViewport();
+    } catch (e) { /* silent */ }
 
+    // 4. Close modal immediately
     onClose();
   }, [onClose]);
 
@@ -4952,8 +4961,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // Multi-tier source upload: Priority 1 is video (if ready and has decoded frames), Priority 2 is still image fallback
     let uploaded = false;
     if (refVid && refVid.readyState >= 2 && refVid.videoWidth > 0 && refVid.videoHeight > 0) {
-      uploaded = uploadSourceTexture(gl, refVid, false, refGlTextureRef.current);
-      if (uploaded) refHasTextureRef.current = true;
+      const curT = refVid.currentTime;
+      if (Math.abs(curT - lastUploadedRefTimeRef.current) > 0.005 || !refHasTextureRef.current) {
+        lastUploadedRefTimeRef.current = curT;
+        uploaded = uploadSourceTexture(gl, refVid, false, refGlTextureRef.current);
+        if (uploaded) refHasTextureRef.current = true;
+      } else {
+        uploaded = true; // Texture already current for this frame
+      }
     }
     if (!uploaded && refImg && (refImg.naturalWidth > 0 || refImg.width > 0)) {
       uploaded = uploadSourceTexture(gl, refImg, false, refGlTextureRef.current);
@@ -5148,23 +5163,36 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         refVid.play().catch(() => {});
       }
       const drift = refVid.currentTime - refTarget;
-      if (Math.abs(drift) > 0.08) {
-        refVid.currentTime = refTarget;
-      } else if (Math.abs(drift) > 0.02) {
-        refVid.playbackRate = (drift < 0) ? 1.05 : 0.95;
+      const absDrift = Math.abs(drift);
+
+      if (absDrift < 0.12) {
+        // Within ~3 frames: tight sync, maintain normal speed without touching seek head
+        if (refVid.playbackRate !== 1.0) {
+          refVid.playbackRate = 1.0;
+        }
+      } else if (absDrift <= 0.6) {
+        // Moderate drift (120ms - 600ms): gentle rate nudge so ref smoothly catches up without hard seeks
+        // drift < 0 means refVid is lagging -> nudge to 1.06
+        // drift > 0 means refVid is ahead -> slow slightly to 0.94
+        refVid.playbackRate = (drift < 0) ? 1.06 : 0.94;
       } else {
-        refVid.playbackRate = 1.0;
+        // Severe drift (> 600ms): throttled hard seek (at most once every 1200ms)
+        const now = performance.now();
+        if (now - lastRefHardSeekTimeRef.current > 1200) {
+          lastRefHardSeekTimeRef.current = now;
+          refVid.currentTime = refTarget;
+          refVid.playbackRate = 1.0;
+        }
       }
     } else {
       if (!refVid.paused) {
         refVid.pause();
       }
-      if (Math.abs(refVid.currentTime - refTarget) > 0.02) {
+      if (Math.abs(refVid.currentTime - refTarget) > 0.03) {
         refVid.currentTime = refTarget;
       }
     }
 
-    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
     if (refTimecodeDisplayRef.current) {
       refTimecodeDisplayRef.current.textContent = formatTimecode(refVid.currentTime, refClip?.start_tc, fps);
     }
@@ -5186,23 +5214,26 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     refVid.playsInline = true;
 
     if (isPlaying && isRefSyncLocked) {
-      const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
-      const fps = refClipFps || 24;
-      const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
-      const safeRefMax = Math.max(0, refMax - (1.5 / fps));
-      const rawTarget = currentPlayhead + (refTimeOffsetRef.current || 0);
-      const refTarget = Math.max(0, Math.min(safeRefMax, rawTarget));
-      if (Math.abs(refVid.currentTime - refTarget) > 0.05) {
-        refVid.currentTime = refTarget;
+      if (refVid.paused && !refVid.ended) {
+        const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
+        const fps = refClipFps || 24;
+        const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
+        const safeRefMax = Math.max(0, refMax - (1.5 / fps));
+        const rawTarget = currentPlayhead + (refTimeOffsetRef.current || 0);
+        const refTarget = Math.max(0, Math.min(safeRefMax, rawTarget));
+        if (Math.abs(refVid.currentTime - refTarget) > 0.1) {
+          refVid.currentTime = refTarget;
+        }
+        refVid.playbackRate = 1.0;
+        refVid.play().catch(e => {
+          if (e.name !== 'AbortError') console.warn('[RefVideo] Play error:', e);
+        });
       }
-      refVid.playbackRate = 1.0;
-      refVid.play().catch(e => {
-        if (e.name !== 'AbortError') console.warn('[RefVideo] Play error:', e);
-      });
     } else {
       if (!refVid.paused) {
         refVid.pause();
       }
+      refVid.playbackRate = 1.0;
       if (renderRefWebGLRef.current) renderRefWebGLRef.current();
     }
   }, [isPlaying, splitScreenMode, isRefSyncLocked, refHasVideo, refDuration, refClipFps]);
@@ -5255,9 +5286,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (!active) return;
       const v = refVideoRef.current;
       if (v) {
-        const isVidPlaying = !v.paused && !v.ended;
+        const hasRVFC = Boolean('requestVideoFrameCallback' in v);
         const cur = v.currentTime;
-        if (isVidPlaying || Math.abs(cur - lastRenderedTime) > 0.005) {
+        const timeChanged = Math.abs(cur - lastRenderedTime) > 0.005;
+        if (timeChanged || (!hasRVFC && !v.paused && !v.ended)) {
           lastRenderedTime = cur;
           if (renderRefWebGLRef.current) {
             renderRefWebGLRef.current();
