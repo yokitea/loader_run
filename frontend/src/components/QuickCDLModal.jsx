@@ -2977,6 +2977,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const refGlProgramRef = useRef(null);
   const refGlTextureRef = useRef(null);
   const refGlLutTextureRef = useRef(null);
+  const refGlCurveTextureRef = useRef(null);
+  const refHasTextureRef = useRef(false);
+  const ref2DCanvasRef = useRef(null);
   const refUniformLocsRef = useRef(null);
   const refImageElementRef = useRef(null);
   const refTimecodeDisplayRef = useRef(null);
@@ -3420,6 +3423,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   // Resolve ref still URL whenever refClip changes
   useEffect(() => {
+    refHasTextureRef.current = false;
     if (!refClip) { setRefStillUrl(null); return; }
     const rawCandidate =
       refClip.preview_still_paths?.lut1 ||
@@ -3553,11 +3557,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, []);
 
   // ─── Upload 1D Color Curves Texture Buffer into WebGL Pipeline (Zero-alloc, sub-millisecond) ───
-  const uploadCurveTexture = useCallback((gl, c) => {
+  const uploadCurveTexture = useCallback((gl, c = null, targetCurveTex = null) => {
     if (!gl) return;
     try {
-      if (!glCurveTextureRef.current) {
-        glCurveTextureRef.current = gl.createTexture();
+      let tex = targetCurveTex || glCurveTextureRef.current;
+      if (!tex) {
+        tex = gl.createTexture();
+        if (!targetCurveTex) glCurveTextureRef.current = tex;
       }
       const targetCurves = c || curvesRef.current || DEFAULT_CURVES;
       const lutR = buildSplineLUT(targetCurves.red);
@@ -3575,7 +3581,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         texData[i * 4 + 3] = Math.round(lutM[i] * 255.0);
       }
       gl.activeTexture(gl.TEXTURE2);
-      gl.bindTexture(gl.TEXTURE_2D, glCurveTextureRef.current);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -3588,21 +3594,45 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, []);
 
-  // ─── Dimension-Aware Direct WebGL Texture Uploader ───
+  // ─── Dimension-Aware Direct WebGL Texture Uploader (with WebKit 2D Canvas Bridge Fallback) ───
   const uploadSourceTexture = useCallback((gl, source, isPlayback = false, targetTex = null) => {
     const tex = targetTex || glTextureRef.current;
-    if (!gl || !source || !tex) return;
+    if (!gl || !source || !tex) return false;
     try {
-      if (source.tagName === 'VIDEO' && source.readyState < 2) return;
-      if (source.tagName === 'IMG' && source.naturalWidth === 0 && source.width === 0) return;
+      if (source.tagName === 'VIDEO' && source.readyState < 2) return false;
+      if (source.tagName === 'IMG' && source.naturalWidth === 0 && source.width === 0) return false;
       const w = source.videoWidth || source.naturalWidth || source.width || 0;
       const h = source.videoHeight || source.naturalHeight || source.height || 0;
-      if (w <= 0 || h <= 0) return;
+      if (w <= 0 || h <= 0) return false;
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
       if (source.tagName === 'VIDEO') {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        let uploadedDirect = false;
+        try {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+          uploadedDirect = true;
+        } catch (directErr) {
+          // WebKit fallback: Draw video to intermediate 2D canvas buffer if direct texImage2D encounters CORS or AVPlayerLayer anomaly
+          try {
+            if (!ref2DCanvasRef.current) {
+              ref2DCanvasRef.current = document.createElement('canvas');
+            }
+            const offCanvas = ref2DCanvasRef.current;
+            if (offCanvas.width !== w || offCanvas.height !== h) {
+              offCanvas.width = w;
+              offCanvas.height = h;
+            }
+            const offCtx = offCanvas.getContext('2d');
+            offCtx.drawImage(source, 0, 0, w, h);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, offCanvas);
+            uploadedDirect = true;
+          } catch (bridgeErr) {
+            console.warn('[uploadSourceTexture] 2D bridge fallback error:', bridgeErr);
+            return false;
+          }
+        }
+        if (!uploadedDirect) return false;
         if (!targetTex) {
           glTextureWidthRef.current = w;
           glTextureHeightRef.current = h;
@@ -3618,8 +3648,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }
         }
       }
+      return true;
     } catch (err) {
       console.warn('uploadSourceTexture error:', err);
+      return false;
     }
   }, []);
 
@@ -4832,6 +4864,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0,0,0,255]));
     refGlLutTextureRef.current = lutTexture;
 
+    const curveTexture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, curveTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    uploadCurveTexture(gl, DEFAULT_CURVES, curveTexture);
+    gl.activeTexture(gl.TEXTURE0);
+    refGlCurveTextureRef.current = curveTexture;
+
     refUniformLocsRef.current = {
       image: gl.getUniformLocation(program, 'u_image'),
       lut3D: gl.getUniformLocation(program, 'u_lut3D'),
@@ -4858,7 +4901,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     };
 
     return true;
-  }, []);
+  }, [uploadCurveTexture]);
 
   const renderRefWebGL = useCallback(() => {
     if (!splitScreenMode || !refClip) return;
@@ -4873,10 +4916,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const refVid = refVideoRef.current;
     const refImg = refImageElementRef.current;
-    const source = (refVid && refVid.readyState >= 2) ? refVid : (refImg || null);
 
-    if (source && refGlTextureRef.current) {
-      uploadSourceTexture(gl, source, false, refGlTextureRef.current);
+    // Multi-tier source upload: Priority 1 is video (if ready and has decoded frames), Priority 2 is still image fallback
+    let uploaded = false;
+    if (refVid && refVid.readyState >= 2 && refVid.videoWidth > 0 && refVid.videoHeight > 0) {
+      uploaded = uploadSourceTexture(gl, refVid, false, refGlTextureRef.current);
+      if (uploaded) refHasTextureRef.current = true;
+    }
+    if (!uploaded && refImg && (refImg.naturalWidth > 0 || refImg.width > 0)) {
+      uploaded = uploadSourceTexture(gl, refImg, false, refGlTextureRef.current);
+      if (uploaded) refHasTextureRef.current = true;
+    }
+
+    // Absolute Safety: If no valid texture has ever been uploaded yet, DO NOT clear or draw an empty/black rectangle!
+    if (!uploaded && !refHasTextureRef.current) {
+      return;
     }
 
     gl.useProgram(prog);
@@ -4897,6 +4951,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     if (locs.image) gl.uniform1i(locs.image, 0);
     if (locs.lut3D) gl.uniform1i(locs.lut3D, 1);
+    if (locs.curveTexture) gl.uniform1i(locs.curveTexture, 2);
     if (locs.lutEnabled) gl.uniform1i(locs.lutEnabled, refHasCustomLut ? 1 : 0);
     if (locs.lutMix) gl.uniform1f(locs.lutMix, look.custom_lut_mix !== undefined ? look.custom_lut_mix : 1.0);
     if (locs.curveEnabled) gl.uniform1i(locs.curveEnabled, 0);
@@ -4926,6 +4981,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_3D, refGlLutTextureRef.current);
     }
+    if (refGlCurveTextureRef.current) {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, refGlCurveTextureRef.current);
+    }
     gl.activeTexture(gl.TEXTURE0);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }, [splitScreenMode, refClip, refSessionLook, initRefWebGL, uploadSourceTexture, refHasCustomLut]);
@@ -4945,6 +5004,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     img.onload = () => {
       refImageElementRef.current = img;
       if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+    };
+    img.onerror = (e) => {
+      console.warn('[RefImg] Error loading still image:', e, refStillUrl);
     };
     img.src = refStillUrl;
   }, [splitScreenMode, refStillUrl]);
@@ -8556,21 +8618,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 position: 'relative',
                 flexShrink: 0
               }}>
-                {/* WebGL Canvas for Reference Clip with applied Session Look & 3D LUT */}
-                <canvas
-                  ref={refCanvasRef}
-                  width={1920}
-                  height={1080}
-                  style={{
-                    width: '100%',
-                    height: '100%',
-                    objectFit: 'contain',
-                    display: refClip ? 'block' : 'none',
-                    background: '#000000'
-                  }}
-                />
-
-                {/* Reference HTML5 Video element for WebGL Realtime Texture Pipeline */}
+                {/* Reference HTML5 Video element for WebGL Realtime Texture Pipeline (Full size in layout for AVPlayerLayer GPU frame decode) */}
                 <video
                   ref={refVideoRef}
                   src={refVideoUrl || undefined}
@@ -8579,14 +8627,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   muted
                   preload="auto"
                   style={{
-                    position: 'fixed',
+                    position: 'absolute',
                     top: 0,
                     left: 0,
-                    width: 1,
-                    height: 1,
-                    opacity: 0.001,
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'contain',
                     pointerEvents: 'none',
-                    zIndex: -1000
+                    zIndex: 0,
+                    opacity: 0.01
                   }}
                   onLoadedData={() => {
                     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
@@ -8605,6 +8654,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   onSeeked={() => {
                     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
                   }}
+                  onError={(e) => {
+                    console.warn('[RefVideo] Error loading reference video:', e.target.error, refVideoUrl);
+                    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+                  }}
                   onEnded={() => {
                     if (isLoopingRef.current && refVideoRef.current) {
                       refVideoRef.current.currentTime = 0;
@@ -8612,6 +8665,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                         refVideoRef.current.play().catch(() => {});
                       }
                     }
+                  }}
+                />
+
+                {/* WebGL Canvas for Reference Clip with applied Session Look & 3D LUT */}
+                <canvas
+                  ref={refCanvasRef}
+                  width={1920}
+                  height={1080}
+                  style={{
+                    position: 'relative',
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'contain',
+                    display: refClip ? 'block' : 'none',
+                    background: 'transparent',
+                    zIndex: 1
                   }}
                 />
 
