@@ -2882,6 +2882,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [deckLinkActive, setDeckLinkActive] = useState(false);
   const deckLinkWsRef = useRef(null);
   const deckLinkInFlightRef = useRef(0);
+  const lastDeckLinkPushTimeRef = useRef(0);
   const [selectedDeckLinkIndex, setSelectedDeckLinkIndex] = useState(() => {
     try {
       const saved = localStorage.getItem('loaderflow_selected_decklink_index');
@@ -2892,6 +2893,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     } catch (_) {}
     return 0;
   });
+  const [selectedDeckLinkMode, setSelectedDeckLinkMode] = useState('1080p25');
   const [deckLinkLoading, setDeckLinkLoading] = useState(false);
   const [sdiSyncOffset, setSdiSyncOffset] = useState(() => {
     try {
