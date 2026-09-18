@@ -235,8 +235,8 @@ static CVReturn DisplayLinkCallback(CVDisplayLinkRef displayLink,
     sampDesc.tAddressMode = MTLSamplerAddressModeClampToEdge;
     _samplerState = [_device newSamplerStateWithDescriptor:sampDesc];
 
-    // Configure window and contentView with SpeedFlow dark theme background (#0e0e10)
-    NSColor* darkThemeColor = [NSColor colorWithRed:14.0/255.0 green:14.0/255.0 blue:16.0/255.0 alpha:1.0];
+    // Configure window and contentView with solid cinema black background (#000000)
+    NSColor* darkThemeColor = [NSColor colorWithRed:0.0 green:0.0 blue:0.0 alpha:1.0];
     [_parentWindow setBackgroundColor:darkThemeColor];
     [_parentWindow setOpaque:YES];
 
@@ -250,7 +250,7 @@ static CVReturn DisplayLinkCallback(CVDisplayLinkRef displayLink,
         [self configureWebViewTransparency:_webView];
     }
 
-    // Create a full-window dark theme background view strictly behind everything (#0e0e10)
+    // Create a full-window dark theme background view strictly behind everything (#000000)
     _backgroundView = [[NSView alloc] initWithFrame:contentView.bounds];
     _backgroundView.wantsLayer = YES;
     _backgroundView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -270,6 +270,7 @@ static CVReturn DisplayLinkCallback(CVDisplayLinkRef displayLink,
     _metalLayer.contentsScale = _parentWindow.backingScaleFactor > 0 ? _parentWindow.backingScaleFactor : 1.0;
     _metalLayer.zPosition = 100.0;
     _metalLayer.contentsGravity = kCAGravityResize;
+    _metalLayer.opaque = YES;
     _metalLayer.backgroundColor = darkThemeColor.CGColor;
 
     _metalContainerView.layer = _metalLayer;
@@ -346,7 +347,7 @@ static CVReturn DisplayLinkCallback(CVDisplayLinkRef displayLink,
                 MTLRenderPassDescriptor* passDesc = [MTLRenderPassDescriptor renderPassDescriptor];
                 passDesc.colorAttachments[0].texture = drawable.texture;
                 passDesc.colorAttachments[0].loadAction = MTLLoadActionClear;
-                passDesc.colorAttachments[0].clearColor = MTLClearColorMake(14.0/255.0, 14.0/255.0, 16.0/255.0, 1.0);
+                passDesc.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
                 passDesc.colorAttachments[0].storeAction = MTLStoreActionStore;
                 id<MTLCommandBuffer> cmdBuf = [_commandQueue commandBuffer];
                 id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:passDesc];
@@ -385,7 +386,7 @@ static CVReturn DisplayLinkCallback(CVDisplayLinkRef displayLink,
     MTLRenderPassDescriptor* passDesc = [MTLRenderPassDescriptor renderPassDescriptor];
     passDesc.colorAttachments[0].texture = drawable.texture;
     passDesc.colorAttachments[0].loadAction = MTLLoadActionClear;
-    passDesc.colorAttachments[0].clearColor = MTLClearColorMake(14.0/255.0, 14.0/255.0, 16.0/255.0, 1.0); // SpeedFlow Cinema Pro dark theme letterbox (#0e0e10)
+    passDesc.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0); // Pure cinema black letterbox (#000000)
     passDesc.colorAttachments[0].storeAction = MTLStoreActionStore;
 
     id<MTLCommandBuffer> cmdBuf = [_commandQueue commandBuffer];

@@ -3647,7 +3647,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         liveStreamRef.current = null;
         if (videoRef.current) videoRef.current.srcObject = null;
         if (ipCamImgRef.current) {
-          ipCamImgRef.current.src = `${API}/api/decklink/live/ip_camera_mjpeg?t=${Date.now()}${rtspParam}`;
+          ipCamImgRef.current.src = `/api/decklink/live/ip_camera_mjpeg?t=${Date.now()}${rtspParam}`;
         }
         setIsPlaying(true);
         setDuration(0);
@@ -6794,15 +6794,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             }
           }}
           style={{
-            position: 'absolute',
+            position: 'fixed',
             top: 0,
             left: 0,
-            width: '100%',
-            height: '100%',
-            objectFit: 'contain',
+            width: 1,
+            height: 1,
+            opacity: 0.001,
             pointerEvents: 'none',
-            zIndex: -1,
-            opacity: 1
+            zIndex: -1000
           }}
         />
       )}
@@ -7415,14 +7414,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       </div>
 
       {/* ─── Main Content Split (Full Height) ─── */}
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden', minHeight: 0 }}>
+      <div style={{ display: 'flex', flex: 1, overflow: 'hidden', minHeight: 0, background: '#000000' }}>
 
         {/* ─── Left Canvas Area (~64% Width) ─── */}
         <div style={{
           flex: '1 1 64%',
           display: 'flex',
           flexDirection: 'column',
-          background: '#040507',
+          background: '#000000',
           borderRight: '1px solid var(--border-color)',
           overflow: 'hidden',
           position: 'relative'
@@ -7435,10 +7434,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              padding: '0.75rem',
+              padding: 0,
               overflow: 'hidden',
               position: 'relative',
-              background: 'transparent'
+              background: '#000000'
             }}
           >
             <canvas
@@ -7452,8 +7451,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 maxHeight: '100%',
                 objectFit: 'contain',
                 display: 'block',
-                boxShadow: '0 16px 48px rgba(0,0,0,0.95)',
-                borderRadius: '4px',
+                background: '#000000',
+                boxShadow: 'none',
+                borderRadius: 0,
                 willChange: 'transform',
                 transform: 'translateZ(0)',
                 transition: 'max-width 0.2s ease'
