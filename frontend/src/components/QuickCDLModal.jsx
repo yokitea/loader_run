@@ -2866,6 +2866,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [isUpdatingMarks, setIsUpdatingMarks] = useState(false);
   const [isSettingThumb, setIsSettingThumb] = useState(false);
   const [isExtractingSf, setIsExtractingSf] = useState(false);
+  // ─── Momentary Visual Feedback for Button Clicks & Keyboard Shortcuts ───
+  const [activeFeedbackBtn, setActiveFeedbackBtn] = useState(null); // 'in' | 'out' | 'thumb' | 'sf' | 'loop' | 'play'
+  const feedbackTimerRef = useRef(null);
+
+  const triggerFeedback = useCallback((key) => {
+    setActiveFeedbackBtn(key);
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = setTimeout(() => {
+      setActiveFeedbackBtn(null);
+    }, 450);
+  }, []);
+
   const markInRef = useRef(markIn);
   markInRef.current = markIn;
   const markOutRef = useRef(markOut);
@@ -6041,6 +6053,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [hasVideo, clipFps, stopReverseShuttle, handleShuttlePause, deckLinkActive, videoPath, duration, clipDuration, seekTo, updateProgressBar, safeClip?.start_tc, uploadSourceTexture, customLutEnabled, customLutPath, resolveAbsPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves]);
 
   const togglePlayPause = useCallback(async () => {
+    triggerFeedback('play');
     stopReverseShuttle();
     shuttleSpeedRef.current = 0;
     const video = videoRef.current;
@@ -6117,6 +6130,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [currentTime]);
 
   const handleSetMarkIn = useCallback(() => {
+    triggerFeedback('in');
     const time = getPlaybackTime();
     const snappedTime = Math.round(time * clipFps) / clipFps;
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
@@ -6142,6 +6156,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [getPlaybackTime, clipFps, duration, clipDuration, clip?.start_tc, persistMarks, updateProgressBar, currentTime]);
 
   const handleSetMarkOut = useCallback(() => {
+    triggerFeedback('out');
     const time = getPlaybackTime();
     const snappedTime = Math.round(time * clipFps) / clipFps;
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
@@ -6298,6 +6313,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [duration, clipDuration, clipFps, safeClip?.start_tc, deckLinkActive, renderWebGL, uploadSourceTexture, setNativePendingSeek]);
 
   const handleSetThumbnailPoster = useCallback(async () => {
+    triggerFeedback('thumb');
     if (isSettingThumb) return;
     setIsSettingThumb(true);
     const time = getPlaybackTime();
@@ -6357,6 +6373,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [isSettingThumb, clipId, destDir, currentTime, clipFps, clip?.start_tc, renderWebGL, onLookSaved, getPlaybackTime]);
 
   const handleExtractSpeedFlowStills = useCallback(async () => {
+    triggerFeedback('sf');
     if (isExtractingSf || !destDir) return;
     setIsExtractingSf(true);
     setPlaybackToast('⚡ Extracting SpeedFlow 3-Frame grab (Clapper, In, Out)...');
@@ -6517,6 +6534,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       } else if (!e.shiftKey && !e.altKey && (((e.metaKey || e.ctrlKey) && (e.key === 'l' || e.key === 'L')) || e.key === '/')) {
         e.preventDefault();
+        triggerFeedback('loop');
         setIsLooping(prev => {
           const next = !prev;
           setPlaybackToast(next ? '🔁 Loop: ON' : '➡️ Loop: OFF');
@@ -8150,17 +8168,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     ◀
                   </button>
                   <button
-                    onClick={(e) => { e.currentTarget?.blur(); togglePlayPause(); }}
+                    onClick={(e) => { e.currentTarget?.blur(); triggerFeedback('play'); togglePlayPause(); }}
                     style={{
-                      background: isPlaying ? '#3b82f6' : 'var(--accent)',
-                      border: 'none',
+                      background: isPlaying ? '#2563eb' : (activeFeedbackBtn === 'play' ? '#0284c7' : '#222b38'),
+                      border: activeFeedbackBtn === 'play' ? '1px solid #38bdf8' : (isPlaying ? '1px solid #3b82f6' : '1px solid #334155'),
                       color: '#ffffff',
                       borderRadius: '4px',
                       padding: '4px 14px',
                       cursor: 'pointer',
                       fontSize: '12px',
-                      fontWeight: 800,
-                      boxShadow: '0 0 10px rgba(56, 189, 248, 0.4)'
+                      fontWeight: 700,
+                      boxShadow: (isPlaying || activeFeedbackBtn === 'play') ? '0 0 10px rgba(37, 99, 235, 0.4)' : 'none',
+                      transition: 'all 0.15s ease'
                     }}
                     title="Play / Pause [Spacebar] · Shuttle Playback [J - K - L]"
                   >
@@ -8181,18 +8200,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     ⏭
                   </button>
                   <button
-                    onClick={(e) => { e.currentTarget?.blur(); setIsLooping(prev => !prev); }}
+                    onClick={(e) => { e.currentTarget?.blur(); triggerFeedback('loop'); setIsLooping(prev => !prev); }}
                     style={{
-                      background: isLooping ? 'rgba(52, 211, 153, 0.2)' : '#181d26',
-                      border: isLooping ? '1px solid #34d399' : '1px solid #334155',
-                      color: isLooping ? '#34d399' : '#64748b',
+                      background: activeFeedbackBtn === 'loop' ? 'rgba(52, 211, 153, 0.25)' : (isLooping ? '#222b38' : '#181d26'),
+                      border: activeFeedbackBtn === 'loop' ? '1px solid #34d399' : (isLooping ? '1px solid #475569' : '1px solid #334155'),
+                      color: activeFeedbackBtn === 'loop' ? '#34d399' : (isLooping ? '#f8fafc' : '#94a3b8'),
+                      boxShadow: activeFeedbackBtn === 'loop' ? '0 0 10px rgba(52, 211, 153, 0.5)' : 'none',
                       borderRadius: '4px',
                       padding: '4px 8px',
                       cursor: 'pointer',
                       fontSize: '11px',
-                      fontWeight: 700
+                      fontWeight: 700,
+                      transition: 'all 0.15s ease'
                     }}
-                    title="Toggle Playback Loop"
+                    title="Toggle Playback Loop [Ctrl+L / /]"
                   >
                     🔁 LOOP
                   </button>
@@ -8203,15 +8224,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   <button
                     onClick={(e) => { e.currentTarget?.blur(); handleSetMarkIn(); }}
                     style={{
-                      background: markIn !== null ? 'rgba(56, 189, 248, 0.25)' : '#181d26',
-                      border: markIn !== null ? '1px solid #38bdf8' : '1px solid #334155',
-                      color: markIn !== null ? '#38bdf8' : '#cbd5e1',
+                      background: activeFeedbackBtn === 'in' ? 'rgba(56, 189, 248, 0.25)' : (markIn !== null ? '#222b38' : '#181d26'),
+                      border: activeFeedbackBtn === 'in' ? '1px solid #38bdf8' : (markIn !== null ? '1px solid #475569' : '1px solid #334155'),
+                      color: activeFeedbackBtn === 'in' ? '#38bdf8' : (markIn !== null ? '#f8fafc' : '#cbd5e1'),
+                      boxShadow: activeFeedbackBtn === 'in' ? '0 0 10px rgba(56, 189, 248, 0.5)' : 'none',
                       borderRadius: '4px',
                       padding: '4px 8px',
                       cursor: 'pointer',
                       fontSize: '11px',
                       fontWeight: 700,
-                      transition: 'all 0.15s'
+                      transition: 'all 0.15s ease'
                     }}
                     title="Mark In-point at Current Frame [I] · Alt+I to Clear · Q to Jump"
                   >
@@ -8222,15 +8244,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   <button
                     onClick={(e) => { e.currentTarget?.blur(); handleSetMarkOut(); }}
                     style={{
-                      background: markOut !== null ? 'rgba(56, 189, 248, 0.25)' : '#181d26',
-                      border: markOut !== null ? '1px solid #38bdf8' : '1px solid #334155',
-                      color: markOut !== null ? '#38bdf8' : '#cbd5e1',
+                      background: activeFeedbackBtn === 'out' ? 'rgba(56, 189, 248, 0.25)' : (markOut !== null ? '#222b38' : '#181d26'),
+                      border: activeFeedbackBtn === 'out' ? '1px solid #38bdf8' : (markOut !== null ? '1px solid #475569' : '1px solid #334155'),
+                      color: activeFeedbackBtn === 'out' ? '#38bdf8' : (markOut !== null ? '#f8fafc' : '#cbd5e1'),
+                      boxShadow: activeFeedbackBtn === 'out' ? '0 0 10px rgba(56, 189, 248, 0.5)' : 'none',
                       borderRadius: '4px',
                       padding: '4px 8px',
                       cursor: 'pointer',
                       fontSize: '11px',
                       fontWeight: 700,
-                      transition: 'all 0.15s'
+                      transition: 'all 0.15s ease'
                     }}
                     title="Mark Out-point at Current Frame [O] · Alt+O to Clear · W to Jump"
                   >
@@ -8243,13 +8266,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       onClick={(e) => { e.currentTarget?.blur(); handleClearMarks(); }}
                       style={{
                         background: '#181d26',
-                        border: '1px solid #475569',
+                        border: '1px solid #334155',
                         color: '#94a3b8',
                         borderRadius: '4px',
                         padding: '4px 6px',
                         cursor: 'pointer',
                         fontSize: '11px',
-                        fontWeight: 700
+                        fontWeight: 700,
+                        transition: 'all 0.15s ease'
                       }}
                       title="Clear Both In & Out Points [Alt+X]"
                     >
@@ -8264,9 +8288,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     onClick={(e) => { e.currentTarget?.blur(); handleSetThumbnailPoster(); }}
                     disabled={isSettingThumb}
                     style={{
-                      background: isSettingThumb ? 'rgba(234, 179, 8, 0.3)' : '#181d26',
-                      border: '1px solid #eab308',
-                      color: '#facc15',
+                      background: (activeFeedbackBtn === 'thumb' || isSettingThumb) ? 'rgba(234, 179, 8, 0.25)' : '#181d26',
+                      border: (activeFeedbackBtn === 'thumb' || isSettingThumb) ? '1px solid #eab308' : '1px solid #334155',
+                      color: (activeFeedbackBtn === 'thumb' || isSettingThumb) ? '#facc15' : '#e2e8f0',
                       borderRadius: '4px',
                       padding: '4px 9px',
                       cursor: isSettingThumb ? 'not-allowed' : 'pointer',
@@ -8275,8 +8299,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       display: 'flex',
                       alignItems: 'center',
                       gap: '4px',
-                      boxShadow: '0 0 8px rgba(234, 179, 8, 0.25)',
-                      transition: 'all 0.15s'
+                      boxShadow: (activeFeedbackBtn === 'thumb' || isSettingThumb) ? '0 0 10px rgba(234, 179, 8, 0.4)' : 'none',
+                      transition: 'all 0.15s ease'
                     }}
                     title="Set Current Frame as Clip Poster / Thumbnail for Shoot List, Gallery & Reports [P / Shift+T]"
                   >
@@ -8289,9 +8313,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     onClick={handleExtractSpeedFlowStills}
                     disabled={isExtractingSf}
                     style={{
-                      background: isExtractingSf ? 'rgba(168, 85, 247, 0.3)' : '#181d26',
-                      border: '1px solid #a855f7',
-                      color: '#c084fc',
+                      background: (activeFeedbackBtn === 'sf' || isExtractingSf) ? 'rgba(168, 85, 247, 0.25)' : '#181d26',
+                      border: (activeFeedbackBtn === 'sf' || isExtractingSf) ? '1px solid #a855f7' : '1px solid #334155',
+                      color: (activeFeedbackBtn === 'sf' || isExtractingSf) ? '#c084fc' : '#e2e8f0',
                       borderRadius: '4px',
                       padding: '4px 9px',
                       cursor: isExtractingSf ? 'not-allowed' : 'pointer',
@@ -8300,8 +8324,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       display: 'flex',
                       alignItems: 'center',
                       gap: '4px',
-                      boxShadow: '0 0 8px rgba(168, 85, 247, 0.25)',
-                      transition: 'all 0.15s'
+                      boxShadow: (activeFeedbackBtn === 'sf' || isExtractingSf) ? '0 0 10px rgba(168, 85, 247, 0.4)' : 'none',
+                      transition: 'all 0.15s ease'
                     }}
                     title="Extract SpeedFlow 3-Point Rough Cut Reference Stills (Clapper, In, Out) [Shift+S]"
                   >
@@ -8350,10 +8374,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                           left: `${(markIn / duration) * 100}%`,
                           width: `${Math.max(0, ((markOut - markIn) / duration) * 100)}%`,
                           height: '100%',
-                          background: 'rgba(56, 189, 248, 0.25)',
-                          borderLeft: '2px solid #38bdf8',
-                          borderRight: '2px solid #38bdf8',
-                          boxShadow: '0 0 8px rgba(56, 189, 248, 0.35)',
+                          background: 'rgba(148, 163, 184, 0.22)',
+                          borderLeft: '2px solid #94a3b8',
+                          borderRight: '2px solid #94a3b8',
                           pointerEvents: 'none'
                         }} />
                       )}
@@ -8382,8 +8405,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       }}
                       title={`[ IN Point at ${formatTimecode(markIn, clip?.start_tc, clipFps)} (Click to jump)`}
                     >
-                      <span style={{ fontSize: '11px', fontWeight: 900, color: '#38bdf8', filter: 'drop-shadow(0 0 4px #38bdf8)' }}>[</span>
-                      <div style={{ width: '2px', height: '14px', background: '#38bdf8', borderRadius: '1px' }} />
+                      <span style={{ fontSize: '11px', fontWeight: 800, color: '#e2e8f0' }}>[</span>
+                      <div style={{ width: '2px', height: '14px', background: '#94a3b8', borderRadius: '1px' }} />
                     </div>
                   )}
 
@@ -8409,8 +8432,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       }}
                       title={`OUT ] Point at ${formatTimecode(markOut, clip?.start_tc, clipFps)} (Click to jump)`}
                     >
-                      <span style={{ fontSize: '11px', fontWeight: 900, color: '#38bdf8', filter: 'drop-shadow(0 0 4px #38bdf8)' }}>]</span>
-                      <div style={{ width: '2px', height: '14px', background: '#38bdf8', borderRadius: '1px' }} />
+                      <span style={{ fontSize: '11px', fontWeight: 800, color: '#e2e8f0' }}>]</span>
+                      <div style={{ width: '2px', height: '14px', background: '#94a3b8', borderRadius: '1px' }} />
                     </div>
                   )}
 
@@ -8510,7 +8533,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
                 {/* Timecode & In/Out Readout */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontFamily: 'monospace', fontSize: '11px' }}>
-                  <span ref={timecodeDisplayRef} style={{ color: '#38bdf8', fontWeight: 800, background: '#12151b', padding: '3px 8px', borderRadius: '4px', border: '1px solid #334155' }}>
+                  <span ref={timecodeDisplayRef} style={{ color: '#f8fafc', fontWeight: 700, background: '#12151b', padding: '3px 8px', borderRadius: '4px', border: '1px solid #334155' }}>
                     {formatTimecode(currentTime, clip?.start_tc, clipFps)}
                   </span>
                   <span style={{ color: '#64748b' }}>/</span>
@@ -8521,10 +8544,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   {/* In-to-Out Duration Badge */}
                   {(markIn !== null || markOut !== null) && (
                     <span style={{
-                      color: '#34d399',
-                      fontWeight: 700,
-                      background: 'rgba(52, 211, 153, 0.15)',
-                      border: '1px solid rgba(52, 211, 153, 0.4)',
+                      color: '#e2e8f0',
+                      fontWeight: 600,
+                      background: '#181d26',
+                      border: '1px solid #334155',
                       padding: '2px 6px',
                       borderRadius: '4px',
                       fontSize: '10px',
@@ -8605,7 +8628,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   ))}
                 </select>
                 {logFormatDetected && (
-                  <span style={{ fontSize: '0.68rem', color: '#34d399', fontWeight: 700, background: 'rgba(52, 211, 153, 0.15)', padding: '2px 6px', borderRadius: '4px' }}>
+                  <span style={{ fontSize: '0.68rem', color: '#94a3b8', fontWeight: 600, background: '#161b22', border: '1px solid #334155', padding: '2px 6px', borderRadius: '4px' }}>
                     ✓ Auto-Detected
                   </span>
                 )}
@@ -8615,13 +8638,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   style={{
                     padding: '3px 10px',
                     fontSize: '0.72rem',
-                    fontWeight: 700,
+                    fontWeight: 600,
                     borderRadius: '4px',
-                    border: '1px solid #38bdf8',
-                    background: 'rgba(56, 189, 248, 0.15)',
-                    color: '#38bdf8',
+                    border: analyzing ? '1px solid #38bdf8' : '1px solid #334155',
+                    background: analyzing ? 'rgba(56, 189, 248, 0.2)' : '#161b22',
+                    color: analyzing ? '#38bdf8' : '#e2e8f0',
                     cursor: (!logFormat || analyzing) ? 'not-allowed' : 'pointer',
-                    opacity: (!logFormat || analyzing) ? 0.5 : 1
+                    opacity: (!logFormat || analyzing) ? 0.5 : 1,
+                    transition: 'all 0.15s ease'
                   }}
                 >
                   {analyzing ? '⏳ Analyzing...' : '▶ Re-Analyze'}
@@ -9524,15 +9548,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               style={{
                 padding: '0.5rem 1rem',
                 fontSize: '0.8rem',
-                fontWeight: 800,
+                fontWeight: 700,
                 borderRadius: '6px',
-                border: lastExported === 'sidecar' ? '1px solid #34d399' : '1px solid #f97316',
-                background: lastExported === 'sidecar' ? 'rgba(52, 211, 153, 0.25)' : 'rgba(249, 115, 22, 0.2)',
-                color: lastExported === 'sidecar' ? '#34d399' : '#fb923c',
+                border: lastExported === 'sidecar' ? '1px solid #34d399' : (exporting === 'sidecar' ? '1px solid #f97316' : '1px solid #334155'),
+                background: lastExported === 'sidecar' ? 'rgba(52, 211, 153, 0.25)' : (exporting === 'sidecar' ? 'rgba(249, 115, 22, 0.25)' : '#1e2430'),
+                color: lastExported === 'sidecar' ? '#34d399' : (exporting === 'sidecar' ? '#fb923c' : '#f8fafc'),
                 cursor: exporting ? 'not-allowed' : 'pointer',
                 opacity: exporting === 'sidecar' ? 0.6 : 1,
-                transition: 'all 0.15s',
-                boxShadow: lastExported === 'sidecar' ? '0 0 16px rgba(52, 211, 153, 0.5)' : '0 0 12px rgba(249, 115, 22, 0.3)'
+                transition: 'all 0.15s ease',
+                boxShadow: lastExported === 'sidecar' ? '0 0 14px rgba(52, 211, 153, 0.4)' : 'none'
               }}
               title="Generate Blackmagic RAW .sidecar metadata file beside RAW master for DaVinci Resolve auto-conforming"
             >
@@ -9553,8 +9577,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               color: lastExported === 'cdl' ? '#34d399' : '#f8fafc',
               cursor: exporting ? 'not-allowed' : 'pointer',
               opacity: exporting === 'cdl' ? 0.6 : 1,
-              boxShadow: lastExported === 'cdl' ? '0 0 16px rgba(52, 211, 153, 0.5)' : 'none',
-              transition: 'all 0.15s'
+              boxShadow: lastExported === 'cdl' ? '0 0 14px rgba(52, 211, 153, 0.4)' : 'none',
+              transition: 'all 0.15s ease'
             }}
           >
             {exporting === 'cdl' ? '⏳ Exporting...' : (lastExported === 'cdl' ? '✅ Exported .cdl!' : '📄 Export .cdl')}
@@ -9573,8 +9597,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               color: lastExported === 'cube33' ? '#34d399' : '#f8fafc',
               cursor: exporting ? 'not-allowed' : 'pointer',
               opacity: exporting === 'cube33' ? 0.6 : 1,
-              boxShadow: lastExported === 'cube33' ? '0 0 16px rgba(52, 211, 153, 0.5)' : 'none',
-              transition: 'all 0.15s'
+              boxShadow: lastExported === 'cube33' ? '0 0 14px rgba(52, 211, 153, 0.4)' : 'none',
+              transition: 'all 0.15s ease'
             }}
           >
             {exporting === 'cube33' ? '⏳ Exporting...' : (lastExported === 'cube33' ? '✅ Exported 33x33!' : '🎞️ Export .cube 33x33')}
@@ -9593,8 +9617,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               color: lastExported === 'cube65' ? '#34d399' : '#f8fafc',
               cursor: exporting ? 'not-allowed' : 'pointer',
               opacity: exporting === 'cube65' ? 0.6 : 1,
-              boxShadow: lastExported === 'cube65' ? '0 0 16px rgba(52, 211, 153, 0.5)' : 'none',
-              transition: 'all 0.15s'
+              boxShadow: lastExported === 'cube65' ? '0 0 14px rgba(52, 211, 153, 0.4)' : 'none',
+              transition: 'all 0.15s ease'
             }}
           >
             {exporting === 'cube65' ? '⏳ Exporting...' : (lastExported === 'cube65' ? '✅ Exported 65x65!' : '🎞️ .cube 65x65')}

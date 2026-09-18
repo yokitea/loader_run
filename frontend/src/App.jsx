@@ -3969,10 +3969,20 @@ function App() {
 
       {splashState !== 'gone' && (
         <div className={`splash-screen ${splashState === 'flying' ? 'hide' : ''}`}>
-          <img src="/logo.png" alt="LoaderFlow Logo" className="splash-logo" />
-          <div className="splash-status">
-            <span className="spinner"></span>
-            {splashText}
+          <div className="splash-artwork-wrapper">
+            <img 
+              src="/Splash_Screen.png" 
+              alt="LoaderFlow Cinema Splash" 
+              className="splash-cinema-img"
+              onError={(e) => {
+                e.target.src = '/logo.png';
+                e.target.className = 'splash-logo';
+              }}
+            />
+            <div className="splash-status">
+              <span className="spinner"></span>
+              <span>{splashText}</span>
+            </div>
           </div>
         </div>
       )}

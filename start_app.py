@@ -178,7 +178,6 @@ def show_splash():
                 Gtk.main_iteration_do(False)
             time.sleep(0.02)
         win.set_opacity(1.0)
-        global _splash_hold_start_time
         _splash_hold_start_time = time.time()
 
         while not _splash_done.is_set():
@@ -251,7 +250,6 @@ def show_splash():
             app.processEvents()
             time.sleep(0.024)
         splash.set_opacity(1.0)
-        global _splash_hold_start_time
         _splash_hold_start_time = time.time()
 
         while not _splash_done.is_set():
