@@ -469,14 +469,39 @@ static CVReturn DisplayLinkCallback(CVDisplayLinkRef displayLink,
 
         NSView* targetParent = (self.webView && self.webView.superview) ? self.webView.superview : contentView;
 
+        // In macOS titled windows with FullSizeContentView (transparent window mode),
+        // the top ~28px is occupied by the window titlebar and traffic lights.
+        // WebKit DOM getBoundingClientRect() measures coordinates relative to the HTML document area.
+        // We must add topInset so the native Metal viewport aligns pixel-perfectly with DOM elements.
+        CGFloat topInset = 0.0;
+        if (self.parentWindow) {
+            CGFloat winH = self.parentWindow.frame.size.height;
+            CGFloat contentH = self.parentWindow.contentLayoutRect.size.height;
+            CGFloat titleBarH = winH - contentH;
+            if (titleBarH > 0.0) {
+                topInset = titleBarH;
+            } else if (@available(macOS 11.0, *)) {
+                if (self.webView && self.webView.safeAreaInsets.top > 0.0) {
+                    topInset = self.webView.safeAreaInsets.top;
+                } else if (contentView && contentView.safeAreaInsets.top > 0.0) {
+                    topInset = contentView.safeAreaInsets.top;
+                }
+            }
+            if (topInset <= 0.0 && (self.parentWindow.styleMask & NSWindowStyleMaskTitled)) {
+                topInset = 28.0;
+            }
+        }
+
+        double realY = y + topInset;
+
         // Convert top-left DOM coordinates in webView to exact Cocoa coordinates in targetParent
-        NSRect domRectInWv = NSMakeRect(x, y, w, h);
+        NSRect domRectInWv = NSMakeRect(x, realY, w, h);
         NSRect convertedRect;
         if (self.webView) {
             convertedRect = [targetParent convertRect:domRectInWv fromView:self.webView];
         } else {
             CGFloat winH = targetParent.bounds.size.height;
-            CGFloat cocoaY = winH - y - h;
+            CGFloat cocoaY = winH - realY - h;
             convertedRect = NSMakeRect(x, cocoaY, w, h);
         }
 
