@@ -69,6 +69,7 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
     // disabling the stream (or unmounting) left a socket reconnecting forever.
     let cancelled = false;
     let reconnectTimer = null;
+    let retryCount = 0;
 
     const connect = () => {
       if (cancelled) return;
@@ -77,6 +78,7 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
       ws.onopen = () => {
         if (cancelled) return;
         wsRef.current = ws;
+        retryCount = 0;
       };
 
       ws.onmessage = (event) => {
@@ -105,7 +107,9 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
       ws.onclose = () => {
         if (wsRef.current === ws) wsRef.current = null;
         if (!cancelled) {
-          reconnectTimer = setTimeout(connect, 2000);
+          const delay = retryCount < 6 ? 200 : 1500;
+          retryCount++;
+          reconnectTimer = setTimeout(connect, delay);
         }
       };
     };

@@ -180,6 +180,7 @@ class DeckLinkState:
         # SDI Sync Offset — number of frames DeckLink output leads/lags preview (default 1 = tight)
         self.sync_offset_frames: float = 1.0
         self.speed: float = 1.0
+        self.mode: str = "idle"
 
 state = DeckLinkState()
 
@@ -924,6 +925,7 @@ def _stop_all_procs():
             pass
     state.is_streaming = False
     state.is_paused = False
+    state.mode = "idle"
     state.video_path = None
     state.still_path = None
     state.split_mode = False
@@ -1038,6 +1040,7 @@ def start_decklink_output(req: StartDeckLinkRequest):
             state.split_pos = req.split_pos if req.split_pos is not None else 50.0
             state.loop = req.loop
             state.bgra_native = req.bgra_native
+            state.mode = "ffmpeg_native" if is_ffmpeg_native else "websocket_push"
             state.view_mode = req.view_mode or "lut1"
             state.bypass = bool(req.bypass)
             state.zebra_mode = req.zebra_mode or "highlights"
@@ -1153,6 +1156,7 @@ def start_decklink_output(req: StartDeckLinkRequest):
             state.active_mode = req.display_mode
             state.is_streaming = True
             state.bgra_native = req.bgra_native
+            state.mode = "ffmpeg_native" if is_ffmpeg_native else "websocket_push"
             state.fps = _display_mode_to_fps_float(req.display_mode)
 
             logger.info(f"[DeckLink] Hardware Output running on device {req.device_index} ({req.display_mode})")
@@ -1702,7 +1706,7 @@ def get_decklink_status():
             "device_index": state.active_device_index,
             "display_mode": state.active_mode,
             "video_path": state.video_path,
-            "mode": "ffmpeg_native" if state.ffmpeg_proc else ("websocket_push" if state.is_streaming else "idle"),
+            "mode": state.mode if state.is_streaming else "idle",
             "playback_time": decklink_time,
             "frames_written": state.frames_written,
             "fps": state.fps,

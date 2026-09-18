@@ -621,7 +621,7 @@ const isValidScopeSource = (src) => {
 };
 
 // ─── Real-Time Video Scopes Component (Vectorscope / Waveform / RGB Parade / Histogram) ───
-function VideoScopes({ renderSource, fallbackSource, canvasElement, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement, useNativeEngine, updateScopesRef, isScrubbingRef }) {
+function VideoScopes({ renderSource, fallbackSource, canvasElement, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, triggerKey, clip, isPlaying, videoElement, useNativeEngine, updateScopesRef, isScrubbingRef, isDeckLinkActive = false }) {
   const [scopeMode, setScopeMode] = useState('waveform');
   const [scopeZoom, setScopeZoom] = useState(1); // 1 | 2 | 4 (for Vectorscope)
   const [isExpanded, setIsExpanded] = useState(false); // false (140px) | true (260px)
@@ -1021,7 +1021,7 @@ function VideoScopes({ renderSource, fallbackSource, canvasElement, isLiveMode, 
           lastScopeBroadcastRef.current = now;
 
           const isHalf = isActivelyPlaying;
-          const sourceLabel = useNativeEngine ? 'SDI_HARDWARE' : 'GPU_WEBGL';
+          const sourceLabel = isDeckLinkActive ? 'SDI_HARDWARE' : (useNativeEngine ? 'GPU_METAL' : 'GPU_WEBGL');
 
           // 1. BroadcastChannel (Ultra-fast structured clone with TypedArray, < 0.05ms overhead)
           if (scopesChannelRef.current) {
@@ -1029,7 +1029,7 @@ function VideoScopes({ renderSource, fallbackSource, canvasElement, isLiveMode, 
               scopesChannelRef.current.postMessage({
                 type: 'FRAME_DATA',
                 source: sourceLabel,
-                isDeckLink: Boolean(useNativeEngine),
+                isDeckLink: Boolean(isDeckLinkActive),
                 isHalfRes: isHalf,
                 clipName: clip?.name || '',
                 timecode: clip?.start_tc || '',
@@ -1060,7 +1060,7 @@ function VideoScopes({ renderSource, fallbackSource, canvasElement, isLiveMode, 
               scopesSocketRef.current.send(JSON.stringify({
                 type: 'FRAME_DATA_COMPACT',
                 source: sourceLabel,
-                isDeckLink: Boolean(useNativeEngine),
+                isDeckLink: Boolean(isDeckLinkActive),
                 isHalfRes: isHalf,
                 clipName: clip?.name || '',
                 timecode: clip?.start_tc || '',
@@ -1311,7 +1311,7 @@ function VideoScopes({ renderSource, fallbackSource, canvasElement, isLiveMode, 
       isDisposed = true;
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [renderSource, fallbackSource, canvasElement, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip, useNativeEngine, updateScopesRef]);
+  }, [renderSource, fallbackSource, canvasElement, isLiveMode, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, bypass, scopeMode, scopeZoom, isExpanded, isFloating, floatSize, triggerKey, isPlaying, isExtMonitorOpen, clip, useNativeEngine, updateScopesRef, isDeckLinkActive]);
 
   // ─── Canvas height: float uses floatSize, else compact/expanded ───
   const effectiveH = isFloating ? floatSize.h : (isExpanded ? 260 : 140);
@@ -2946,7 +2946,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const isImageLoadedRef = useRef(false);
 
   // ─── Automatic Native C++ Engine Hardware Integration (SpeedFlow CAMetalLayer) ───
-  const isNativeActive = Boolean(deckLinkActive && deckLinkMode === 'ffmpeg_native');
+  const [nativeEngineRunning, setNativeEngineRunning] = useState(false);
+  const isNativeActive = Boolean(isTauri() && (nativeEngineRunning || (deckLinkActive && deckLinkMode === 'ffmpeg_native')));
   const nativeStream = useDeckLinkCanvasStream(null, isNativeActive);
   const nativeCurrentTimeRef = useRef(0);
   const isNativeActiveRef = useRef(isNativeActive);
@@ -3560,6 +3561,73 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [activeStillPath, destDir]);
 
   const clipId = safeClip.id || safeClip.name;
+
+  // ─── Auto-Start Native Viewport Engine in Tauri (Virtual Viewport / DeckLink SDI) ───
+  useEffect(() => {
+    if (!isTauri() || !hasVideo || !videoPath) return;
+
+    let cancelled = false;
+
+    const startNative = async () => {
+      try {
+        const resolvedVideo = resolveAbsPath(videoPath) || videoPath;
+        const activeStill = activeStillPath ? (resolveAbsPath(activeStillPath) || activeStillPath) : null;
+        const targetDevIndex = deckLinkActive ? selectedDeckLinkIndex : -1;
+
+        const payload = {
+          device_index: targetDevIndex,
+          display_mode: selectedDeckLinkMode || '1080p25',
+          video_path: resolvedVideo,
+          still_path: activeStill,
+          loop: isLooping,
+          start_time: 0.0,
+          is_paused: true,
+          view_mode: viewMode,
+          bypass: bypass,
+          zebra_mode: zebraMode,
+          log_format: logFormat,
+          exposure: exposure,
+          contrast: contrast,
+          pivot: pivot,
+          temperature: temperature,
+          tint: tint,
+          highlights: highlights,
+          shadows: shadows,
+          cdl_slope: slope,
+          cdl_offset: offset,
+          cdl_power: power,
+          cdl_saturation: saturation,
+          lut_path: (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null,
+          lut_mix: customLutMix,
+          curves: curves,
+          bgra_native: true,
+          sync_offset_frames: sdiSyncOffset,
+        };
+
+        const res = await apiFetch('/api/decklink/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (cancelled) return;
+
+        if (data.ok) {
+          setNativeEngineRunning(true);
+          setDeckLinkMode(data.mode || 'ffmpeg_native');
+          console.log('[Native Viewport] C++ engine active (device_index:', targetDevIndex, ')');
+        }
+      } catch (err) {
+        console.warn('[Native Viewport] Engine auto-start error:', err);
+      }
+    };
+
+    startNative();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [videoPath, hasVideo]);
 
   // ─── Enumerate Live Video Inputs (Webcams, Capture Cards & SDI In) ───
   useEffect(() => {
@@ -4817,12 +4885,66 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (deckLinkLoading) return;
     setDeckLinkLoading(true);
 
+    const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
+    const resolvedVideo = hasVideo && videoPath ? (resolveAbsPath(videoPath) || videoPath) : null;
+    const isCurrentlyPlaying = isPlayingRef.current || (videoRef.current && !videoRef.current.paused);
+    const currentPos = isNativeActiveRef.current
+      ? (nativeCurrentTimeRef.current ?? 0)
+      : (videoRef.current ? videoRef.current.currentTime : 0);
+
     if (deckLinkActive) {
       try {
-        await apiFetch('/api/decklink/stop', { method: 'POST' });
-        setDeckLinkActive(false);
-        setDeckLinkMode(null);
-        setPlaybackToast('📺 DeckLink SDI Output: STOPPED');
+        if (isTauri() && hasVideo && resolvedVideo) {
+          const payload = {
+            device_index: -1,
+            display_mode: selectedDeckLinkMode,
+            video_path: resolvedVideo,
+            still_path: (activeStill ? (resolveAbsPath(activeStill) || activeStill) : null),
+            loop: isLooping,
+            start_time: currentPos,
+            is_paused: !isCurrentlyPlaying,
+            view_mode: viewMode,
+            bypass: bypass,
+            zebra_mode: zebraMode,
+            log_format: logFormat,
+            exposure: exposure,
+            contrast: contrast,
+            pivot: pivot,
+            temperature: temperature,
+            tint: tint,
+            highlights: highlights,
+            shadows: shadows,
+            cdl_slope: slope,
+            cdl_offset: offset,
+            cdl_power: power,
+            cdl_saturation: saturation,
+            lut_path: (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null,
+            lut_mix: customLutMix,
+            curves: curves,
+            bgra_native: true,
+            sync_offset_frames: sdiSyncOffset,
+          };
+          const res = await apiFetch('/api/decklink/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          const data = await res.json();
+          if (data.ok) {
+            setDeckLinkActive(false);
+            setNativeEngineRunning(true);
+            setDeckLinkMode(data.mode || 'ffmpeg_native');
+            setPlaybackToast('📺 DeckLink SDI Output: OFF (Virtual Viewport Active)');
+          } else {
+            throw new Error(data.detail || data.error);
+          }
+        } else {
+          await apiFetch('/api/decklink/stop', { method: 'POST' });
+          setDeckLinkActive(false);
+          setNativeEngineRunning(false);
+          setDeckLinkMode(null);
+          setPlaybackToast('📺 DeckLink SDI Output: STOPPED');
+        }
         setTimeout(() => {
           renderWebGL();
         }, 80);
@@ -4834,11 +4956,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
     } else {
       try {
-        const isCurrentlyPlaying = videoRef.current && !videoRef.current.paused;
-        const currentPos = videoRef.current ? videoRef.current.currentTime : 0;
+        if (deckLinkDevices.length === 0) {
+          setPlaybackToast('ℹ️ No Blackmagic DeckLink hardware detected. Running in Apple Metal GPU Virtual Viewport mode.');
+          setDeckLinkLoading(false);
+          setTimeout(() => setPlaybackToast(null), 3500);
+          return;
+        }
 
-        const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
-        const resolvedVideo = hasVideo && videoPath ? (resolveAbsPath(videoPath) || videoPath) : null;
         const payload = {
           device_index: selectedDeckLinkIndex,
           display_mode: selectedDeckLinkMode,
@@ -4877,6 +5001,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         const data = await res.json();
         if (data.ok) {
           setDeckLinkActive(true);
+          setNativeEngineRunning(true);
           const mode = data.mode || 'websocket_push';
           setDeckLinkMode(mode);
           const dev = deckLinkDevices.find(d => d.index === selectedDeckLinkIndex);
@@ -5207,7 +5332,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   // ── Instant WebSocket DeckLink Grade Sync (Throttled to 30fps to avoid UI/network stalls during drag) ──
   useEffect(() => {
-    if (!deckLinkActive) return;
+    if (!deckLinkActive && !isNativeActiveRef.current) return;
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
     const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
     const video = videoRef.current;
@@ -5263,7 +5388,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (deckLinkSyncPendingTimerRef.current) clearTimeout(deckLinkSyncPendingTimerRef.current);
       deckLinkSyncPendingTimerRef.current = setTimeout(doSync, 33 - elapsed);
     }
-  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath, clipFps, sdiSyncOffset, isLooping]);
+  }, [viewMode, zebraMode, logFormat, bypass, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, customLutEnabled, customLutPath, customLutMix, deckLinkActive, isNativeActive, videoPath, hasVideo, stillPath, logStillPath, isRawOrLog, resolveAbsPath, clipFps, sdiSyncOffset, isLooping]);
 
   // ─── Instant, Zero-Jitter ViewMode Switcher (DeckLink + WebGL) ───
   const handleSwitchViewMode = useCallback((newMode) => {
@@ -5272,7 +5397,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       clearTimeout(deckLinkSyncPendingTimerRef.current);
       deckLinkSyncPendingTimerRef.current = null;
     }
-    if (deckLinkActive) {
+    if (deckLinkActive || isNativeActiveRef.current) {
       lastDeckLinkSyncTimeRef.current = performance.now();
       const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
       const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
@@ -5336,7 +5461,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       nativeStreamRef.current?.sendScrub(frameIndex, safeTime, !isDragging);
     }
 
-    if (!isDragging && deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+    if (!isDragging && isNativeActiveRef.current) {
       apiFetch('/api/decklink/seek', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -5488,7 +5613,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     seekTo(newTime, false);
 
-    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+    if (isNativeActiveRef.current) {
       apiFetch('/api/decklink/seek', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -5550,7 +5675,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     const startDeckLinkPlayback = (exactPos) => {
-      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+      if (isNativeActiveRef.current) {
         apiFetch('/api/decklink/play', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -5636,7 +5761,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     isPlayingRef.current = false;
     setIsPlaying(false);
     setScopeTrigger(prev => prev + 1);
-    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+    if (isNativeActiveRef.current) {
       apiFetch('/api/decklink/pause', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -5679,7 +5804,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (nativeStreamRef.current) {
         nativeStreamRef.current.sendSpeed(newSpeed);
       }
-      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+      if (isNativeActiveRef.current) {
         apiFetch('/api/decklink/speed', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -5698,7 +5823,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         if (nativeStreamRef.current) {
           nativeStreamRef.current.sendSpeed(newSpeed);
         }
-        if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+        if (isNativeActiveRef.current) {
           apiFetch('/api/decklink/speed', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -5740,7 +5865,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (nativeStreamRef.current) {
         nativeStreamRef.current.sendSpeed(newSpeed);
       }
-      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+      if (isNativeActiveRef.current) {
         apiFetch('/api/decklink/speed', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -5791,7 +5916,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         nativeStreamRef.current.sendPlay(isLoopingRef.current, startPos, newSpeed);
       }
 
-      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+      if (isNativeActiveRef.current) {
         const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
         apiFetch('/api/decklink/play', {
           method: 'POST',
@@ -9160,6 +9285,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             canvasElement={canvasRef.current}
             videoElement={String(selectedInputDeviceId).startsWith('ip_camera_dahua') ? null : videoRef.current}
             useNativeEngine={isNativeActive}
+            isDeckLinkActive={deckLinkActive}
             isLiveMode={isLiveMode}
             exposure={exposure}
             contrast={contrast}
