@@ -2882,9 +2882,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [deckLinkActive, setDeckLinkActive] = useState(false);
   const deckLinkWsRef = useRef(null);
   const deckLinkInFlightRef = useRef(0);
-  const lastDeckLinkPushTimeRef = useRef(0);
-  const [selectedDeckLinkIndex, setSelectedDeckLinkIndex] = useState(0);
-  const [selectedDeckLinkMode, setSelectedDeckLinkMode] = useState('1080p25');
+  const [selectedDeckLinkIndex, setSelectedDeckLinkIndex] = useState(() => {
+    try {
+      const saved = localStorage.getItem('loaderflow_selected_decklink_index');
+      if (saved !== null) {
+        const parsed = parseInt(saved, 10);
+        if (!isNaN(parsed) && parsed >= 0) return parsed;
+      }
+    } catch (_) {}
+    return 0;
+  });
   const [deckLinkLoading, setDeckLinkLoading] = useState(false);
   const [sdiSyncOffset, setSdiSyncOffset] = useState(() => {
     try {
@@ -3296,14 +3303,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const d = await r.json();
       if (d.ok && Array.isArray(d.devices)) {
         setDeckLinkDevices(d.devices);
-        if (d.active_session && d.active_session.is_streaming) {
+        if (d.active_session && d.active_session.is_streaming && typeof d.active_session.device_index === 'number' && d.active_session.device_index >= 0) {
           setDeckLinkActive(true);
           const mode = d.active_session.mode || (d.active_session.video_path ? 'ffmpeg_native' : 'websocket_push');
           setDeckLinkMode(mode);
-          setSelectedDeckLinkIndex(d.active_session.device_index ?? 0);
+          setSelectedDeckLinkIndex(d.active_session.device_index);
+          try { localStorage.setItem('loaderflow_selected_decklink_index', String(d.active_session.device_index)); } catch (_) {}
           if (d.active_session.display_mode) {
             setSelectedDeckLinkMode(d.active_session.display_mode);
           }
+        } else {
+          setDeckLinkActive(false);
         }
       }
     } catch (e) {
@@ -4963,8 +4973,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           return;
         }
 
+        const targetDev = (typeof selectedDeckLinkIndex === 'number' && selectedDeckLinkIndex >= 0)
+          ? selectedDeckLinkIndex
+          : (deckLinkDevices[0]?.index ?? 0);
+
+        setSelectedDeckLinkIndex(targetDev);
+        try { localStorage.setItem('loaderflow_selected_decklink_index', String(targetDev)); } catch (_) {}
+
         const payload = {
-          device_index: selectedDeckLinkIndex,
+          device_index: targetDev,
           display_mode: selectedDeckLinkMode,
           video_path: resolvedVideo,
           still_path: (activeStill ? (resolveAbsPath(activeStill) || activeStill) : null),
@@ -5002,11 +5019,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         if (data.ok) {
           setDeckLinkActive(true);
           setNativeEngineRunning(true);
-          const mode = data.mode || 'websocket_push';
+          const mode = data.mode || 'ffmpeg_native';
           setDeckLinkMode(mode);
-          const dev = deckLinkDevices.find(d => d.index === selectedDeckLinkIndex);
+          const dev = deckLinkDevices.find(d => d.index === targetDev);
           const modeLabel = mode === 'ffmpeg_native' ? '🎬 FFmpeg Native' : '🌐 WebSocket Live';
-          setPlaybackToast(`📺 DeckLink SDI LIVE: ${dev?.name || 'Port ' + selectedDeckLinkIndex} • ${selectedDeckLinkMode} • ${modeLabel}`);
+          setPlaybackToast(`📺 DeckLink SDI LIVE: ${dev?.name || 'Port ' + targetDev} • ${selectedDeckLinkMode} • ${modeLabel}`);
           if (mode === 'ffmpeg_native') {
             setTimeout(() => {
               renderWebGL();
@@ -7240,8 +7257,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               boxSizing: 'border-box'
             }}>
               <select
-                value={selectedDeckLinkIndex}
-                onChange={e => setSelectedDeckLinkIndex(parseInt(e.target.value))}
+                value={typeof selectedDeckLinkIndex === 'number' && selectedDeckLinkIndex >= 0 ? selectedDeckLinkIndex : (deckLinkDevices[0]?.index ?? 0)}
+                onChange={e => {
+                  const val = parseInt(e.target.value, 10);
+                  if (!isNaN(val) && val >= 0) {
+                    setSelectedDeckLinkIndex(val);
+                    try { localStorage.setItem('loaderflow_selected_decklink_index', String(val)); } catch (_) {}
+                  }
+                }}
                 disabled={deckLinkActive}
                 style={{
                   height: '22px',

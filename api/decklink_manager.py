@@ -985,7 +985,7 @@ async def get_decklink_devices():
 
         devices = json.loads(res.stdout)
         active_session = None
-        if state.is_streaming and state.active_device_index is not None:
+        if state.is_streaming and state.active_device_index is not None and state.active_device_index >= 0:
             active_session = {
                 "is_streaming": state.is_streaming,
                 "device_index": state.active_device_index,
@@ -998,7 +998,8 @@ async def get_decklink_devices():
         return {
             "ok": True,
             "devices": devices,
-            "active_session": active_session
+            "active_session": active_session,
+            "is_virtual": bool(state.is_streaming and state.active_device_index is not None and state.active_device_index < 0)
         }
     except Exception as e:
         logger.exception("Error listing DeckLink devices")
@@ -1093,7 +1094,8 @@ def start_decklink_output(req: StartDeckLinkRequest):
                 "device_index": req.device_index,
                 "display_mode": req.display_mode,
                 "video_path": req.video_path,
-                "fps": _display_mode_to_fps(req.display_mode)
+                "fps": _display_mode_to_fps(req.display_mode),
+                "sdi_enabled": req.device_index >= 0
             }
 
         if state.is_streaming:
@@ -1127,8 +1129,12 @@ def start_decklink_output(req: StartDeckLinkRequest):
 
             # Tunggu READY signal
             ready = False
+            sdi_hardware_confirmed = False
             for _ in range(30):
                 line = engine_proc.stdout.readline().decode('utf-8', errors='ignore').strip()
+                if "SDI Hardware Output ENABLED" in line:
+                    sdi_hardware_confirmed = True
+                    logger.info(f"[DeckLink] {line}")
                 if "READY" in line:
                     ready = True
                     break
@@ -1228,7 +1234,8 @@ def start_decklink_output(req: StartDeckLinkRequest):
                     "device_index": req.device_index,
                     "display_mode": req.display_mode,
                     "video_path": req.video_path,
-                    "fps": _display_mode_to_fps(req.display_mode)
+                    "fps": _display_mode_to_fps(req.display_mode),
+                    "sdi_enabled": sdi_hardware_confirmed if req.device_index >= 0 else False
                 }
             else:
                 # Mode WebSocket Push — engine siap, browser kirim frame via /ws
@@ -1239,7 +1246,8 @@ def start_decklink_output(req: StartDeckLinkRequest):
                     "status": "active",
                     "mode": "websocket_push",
                     "device_index": req.device_index,
-                    "display_mode": req.display_mode
+                    "display_mode": req.display_mode,
+                    "sdi_enabled": sdi_hardware_confirmed if req.device_index >= 0 else False
                 }
 
         except Exception as e:
@@ -1710,7 +1718,9 @@ def get_decklink_status():
             "playback_time": decklink_time,
             "frames_written": state.frames_written,
             "fps": state.fps,
-            "is_paused": state.is_paused
+            "is_paused": state.is_paused,
+            "is_sdi_active": bool(state.is_streaming and state.active_device_index is not None and state.active_device_index >= 0),
+            "is_virtual": bool(state.is_streaming and state.active_device_index is not None and state.active_device_index < 0)
         }
 
 
