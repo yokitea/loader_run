@@ -6047,18 +6047,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const snappedTime = Math.round(time * clipFps) / clipFps;
     const timeTc = formatTimecode(snappedTime, clip?.start_tc, clipFps);
     
-    // Ensure WebGL rendered current graded frame
-    if (renderWebGL) {
-      renderWebGL();
-    }
-
+    // Only capture from canvas if NOT in native playback mode (in native mode, canvas is idle/bypassed)
     let imageBase64 = null;
-    const canvas = canvasRef.current;
-    if (canvas) {
-      try {
-        imageBase64 = canvas.toDataURL('image/jpeg', 0.95);
-      } catch (err) {
-        console.warn('[QuickCDL] Failed capturing canvas image:', err);
+    if (!isNativeActiveRef.current) {
+      if (renderWebGL) {
+        renderWebGL();
+      }
+      const canvas = canvasRef.current;
+      if (canvas) {
+        try {
+          imageBase64 = canvas.toDataURL('image/jpeg', 0.95);
+        } catch (err) {
+          console.warn('[QuickCDL] Failed capturing canvas image:', err);
+        }
       }
     }
 
@@ -6070,6 +6071,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           dest_dir: destDir,
           clip_id: clipId,
           time: snappedTime,
+          time_pos: snappedTime,
           timecode: timeTc,
           image_base64: imageBase64
         })
@@ -6079,7 +6081,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setThumbnailTime(snappedTime);
         setPlaybackToast(`📌 Cover Thumbnail set to ${timeTc}!`);
         if (onLookSaved) {
-          onLookSaved({ thumbnail_time: snappedTime, thumbnail_timecode: timeTc, thumbnail_poster_path: data.thumbnail_path });
+          onLookSaved(clipId, {
+            thumbnail_time: snappedTime,
+            thumbnail_timecode: timeTc,
+            thumbnail_poster_path: data.thumbnail_path || (data.updated_paths && data.updated_paths[0]),
+            thumbnail_updated_at: data.thumbnail_updated_at
+          });
         }
       } else {
         setPlaybackToast(`❌ Failed setting thumbnail: ${data.detail || 'Error'}`);
@@ -6090,7 +6097,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setIsSettingThumb(false);
       setTimeout(() => setPlaybackToast(null), 2500);
     }
-  }, [isSettingThumb, clipId, destDir, currentTime, clipFps, clip?.start_tc, renderWebGL, onLookSaved]);
+  }, [isSettingThumb, clipId, destDir, currentTime, clipFps, clip?.start_tc, renderWebGL, onLookSaved, getPlaybackTime]);
 
   const handleExtractSpeedFlowStills = useCallback(async () => {
     if (isExtractingSf || !destDir) return;

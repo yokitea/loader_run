@@ -363,7 +363,9 @@ async def color_refresh_still(body: RefreshStillRequest):
 class SetThumbnailFrameRequest(BaseModel):
     dest_dir: str
     clip_id: str
-    time_pos: float = 0.0
+    time_pos: Optional[float] = None
+    time: Optional[float] = None
+    timecode: Optional[str] = None
     image_base64: Optional[str] = None
 
 def resolve_dest_path(p: str, dest_dir: str) -> str:
@@ -400,16 +402,23 @@ def resolve_dest_path(p: str, dest_dir: str) -> str:
 @app.post("/api/clip/set_thumbnail_frame")
 async def clip_set_thumbnail_frame(body: SetThumbnailFrameRequest):
     """
-    Overwrites the thumbnail still frame for a clip with the exact frame at time_pos
-    either using the supplied base64 image (from WebGL canvas) or extracted via FFmpeg.
+    Overwrites the thumbnail still frame for a clip with the exact frame at target_time
+    either extracted via FFmpeg (preferred for pristine resolution & accurate frame)
+    or using the supplied base64 image (from WebGL canvas fallback).
     """
     dest_dir = body.dest_dir
     meta = load_metadata_safe(dest_dir, "metadata.json")
     clips = meta.get("clips", [])
     
+    target_time = body.time_pos if body.time_pos is not None else (body.time if body.time is not None else 0.0)
+    
     target_clip = None
+    target_stem = os.path.splitext(body.clip_id)[0]
     for c in clips:
-        if (c.get("id") and c["id"] == body.clip_id) or c.get("name") == body.clip_id or c.get("ingested_path") == body.clip_id:
+        cid = c.get("id") or ""
+        cname = c.get("name") or ""
+        cstem = os.path.splitext(cname)[0]
+        if cid == body.clip_id or cname == body.clip_id or cstem == target_stem or c.get("ingested_path") == body.clip_id:
             target_clip = c
             break
             
@@ -437,18 +446,84 @@ async def clip_set_thumbnail_frame(body: SetThumbnailFrameRequest):
             abs_p = resolve_dest_path(p, dest_dir)
             target_still_paths.add(abs_p)
             
+    # Strictly protect RAW/Log stills from ever being overwritten
+    protected_paths = set()
+    for prot_key in ["ingest_still_path", "log_still"]:
+        prot_val = target_clip.get(prot_key)
+        if prot_val:
+            protected_paths.add(resolve_dest_path(prot_val, dest_dir))
+    if isinstance(target_clip.get("still_paths"), dict) and target_clip["still_paths"].get("log"):
+        protected_paths.add(resolve_dest_path(target_clip["still_paths"]["log"], dest_dir))
+
+    target_still_paths = {
+        p for p in target_still_paths
+        if p not in protected_paths
+        and not any(x in os.path.basename(p) for x in ["_RawThumb.", "_Log.", "_Still_Log."])
+    }
+        
     # Also add default canonical still path if none exists
     if not target_still_paths:
         card = target_clip.get("card") or "Card_01"
         cname = os.path.splitext(target_clip.get("name", "clip"))[0]
-        default_still = os.path.join(dest_dir, "stills", card, f"{cname}_Thumb.jpg")
+        default_still = os.path.join(dest_dir, "stills", card, f"{cname}_Proxy_Thumb.jpg")
         target_still_paths.add(default_still)
         target_clip["still_path"] = default_still
         target_clip["proxy_still_path"] = default_still
         
     # Save image data
     image_written = False
-    if body.image_base64:
+    video_src = target_clip.get("proxy_path") or target_clip.get("proxy_path_symlink") or target_clip.get("ingested_path") or target_clip.get("path")
+    abs_v = resolve_dest_path(video_src, dest_dir) if video_src else None
+    
+    if abs_v and os.path.exists(abs_v):
+        try:
+            from cli.ingest import get_ffmpeg_path
+            from api.decklink_manager import _sanitize_lut_for_ffmpeg
+            
+            # Check for CDL / LUT on clip to burn into thumbnail
+            cdl_data = target_clip.get("cdl_data") or target_clip.get("cdl") or {}
+            custom_lut_path = cdl_data.get("custom_lut_path")
+            custom_lut_name = cdl_data.get("custom_lut_name")
+            
+            filters = ["scale=1920:-1"]
+            
+            lut_to_apply = None
+            if custom_lut_path and os.path.exists(custom_lut_path):
+                lut_to_apply = custom_lut_path
+            elif custom_lut_name:
+                lut_cand = resolve_lut_file_path(custom_lut_name)
+                if lut_cand and os.path.exists(lut_cand):
+                    lut_to_apply = lut_cand
+                    
+            if lut_to_apply:
+                clean_lut = _sanitize_lut_for_ffmpeg(lut_to_apply)
+                if clean_lut and os.path.exists(clean_lut):
+                    clean_lut_esc = clean_lut.replace('\\', '/').replace(':', '\\:')
+                    filters.append(f"lut3d='{clean_lut_esc}'")
+                    
+            vf_str = ",".join(filters)
+            ffmpeg_bin = get_ffmpeg_path()
+            
+            for sp in target_still_paths:
+                os.makedirs(os.path.dirname(sp), exist_ok=True)
+                cmd = [
+                    ffmpeg_bin,
+                    "-y",
+                    "-ss", f"{target_time:.3f}",
+                    "-i", abs_v,
+                    "-vframes", "1",
+                    "-vf", vf_str,
+                    "-q:v", "2",
+                    sp
+                ]
+                res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if res.returncode == 0 and os.path.exists(sp) and os.path.getsize(sp) > 0:
+                    image_written = True
+        except Exception as e:
+            logger.warning(f"[Thumbnail] FFmpeg extraction failed: {e}")
+
+    # Fallback to base64 only if video extraction was not possible (e.g. still-only media, or FFmpeg failed)
+    if not image_written and body.image_base64:
         try:
             import base64
             b64_str = body.image_base64
@@ -462,30 +537,9 @@ async def clip_set_thumbnail_frame(body: SetThumbnailFrameRequest):
             image_written = True
         except Exception as e:
             logger.warning(f"[Thumbnail] Failed writing base64 image: {e}")
-            
-    if not image_written:
-        # Fallback to FFmpeg frame extraction at time_pos
-        video_src = target_clip.get("proxy_path") or target_clip.get("proxy_path_symlink") or target_clip.get("ingested_path") or target_clip.get("path")
-        if video_src:
-            abs_v = resolve_dest_path(video_src, dest_dir)
-            if os.path.exists(abs_v):
-                from cli.ingest import get_ffmpeg_path
-                for sp in target_still_paths:
-                    os.makedirs(os.path.dirname(sp), exist_ok=True)
-                    cmd = [
-                        get_ffmpeg_path(),
-                        "-y",
-                        "-ss", f"{body.time_pos:.3f}",
-                        "-i", abs_v,
-                        "-vframes", "1",
-                        "-vf", "scale=1920:-1",
-                        sp
-                    ]
-                    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                image_written = True
 
     # Update metadata
-    target_clip["thumbnail_time"] = body.time_pos
+    target_clip["thumbnail_time"] = target_time
     import datetime
     target_clip["thumbnail_updated_at"] = datetime.datetime.now().isoformat()
     
@@ -515,7 +569,9 @@ async def clip_set_thumbnail_frame(body: SetThumbnailFrameRequest):
     return {
         "ok": True,
         "clip_id": body.clip_id,
-        "time_pos": body.time_pos,
+        "time_pos": target_time,
+        "thumbnail_path": primary_still,
+        "thumbnail_updated_at": target_clip["thumbnail_updated_at"],
         "updated_paths": list(target_still_paths)
     }
 

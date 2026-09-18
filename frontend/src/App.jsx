@@ -7945,13 +7945,18 @@ function App() {
             destDir={destDir || colorInspectorClip?.dest_dir || colorInspectorClip?.project_dir || ''}
             onClose={() => setColorInspectorClip(null)}
             onLookSaved={(clipId, updatedLooks) => {
-              if (updatedLooks) setSessionLooks(updatedLooks);
-              // Reload session looks so badge updates immediately
-              apiFetch(`/api/color/looks?dest_dir=${encodeURIComponent(destDir)}`)
-                .then(r => r.json())
-                .then(d => { if (d.looks) setSessionLooks(d.looks); })
-                .catch(() => {});
-              loadMetadata(destDir);
+              if (updatedLooks && typeof updatedLooks === 'object' && !updatedLooks.thumbnail_time) {
+                setSessionLooks(updatedLooks);
+              }
+              const effectiveDir = destDir || colorInspectorClip?.dest_dir || colorInspectorClip?.project_dir;
+              if (effectiveDir) {
+                // Reload session looks so badge updates immediately
+                apiFetch(`/api/color/looks?dest_dir=${encodeURIComponent(effectiveDir)}`)
+                  .then(r => r.json())
+                  .then(d => { if (d.looks) setSessionLooks(d.looks); })
+                  .catch(() => {});
+                loadMetadata(effectiveDir);
+              }
             }}
           />
         </ModalErrorBoundary>
