@@ -2979,6 +2979,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const refGlLutTextureRef = useRef(null);
   const refUniformLocsRef = useRef(null);
   const refImageElementRef = useRef(null);
+  const refTimecodeDisplayRef = useRef(null);
   const [isRefSyncLocked, setIsRefSyncLocked] = useState(true);
   const isRefSyncLockedRef = useRef(true);
   useEffect(() => { isRefSyncLockedRef.current = isRefSyncLocked; }, [isRefSyncLocked]);
@@ -3138,6 +3139,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       // Synchronize Reference Video during DeckLink SDI Playback
       const refVid = refVideoRef.current;
       if (refVid && isPlayingRef.current && splitScreenMode && isRefSyncLockedRef.current) {
+        if (refVid.paused) {
+          refVid.play().catch(() => {});
+        }
         const refTarget = Math.max(0, Math.min(refDuration || 100, newTime + (refTimeOffsetRef.current || 0)));
         const drift = refVid.currentTime - refTarget;
         if (Math.abs(drift) > 0.08) {
@@ -3146,6 +3150,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           refVid.playbackRate = (drift < 0) ? 1.05 : 0.95;
         } else {
           refVid.playbackRate = 1.0;
+        }
+        if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+        if (refTimecodeDisplayRef.current) {
+          refTimecodeDisplayRef.current.textContent = formatTimecode(refVid.currentTime, refClip?.start_tc, refClipFps);
         }
       }
 
@@ -3158,6 +3166,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           nativeStreamRef.current?.sendPlay(true, effectiveIn, fwdSpeed);
           if (vid) {
             vid.currentTime = effectiveIn;
+          }
+          if (refVid && splitScreenMode && isRefSyncLockedRef.current) {
+            const refLoopTarget = Math.max(0, Math.min(refDuration || 100, effectiveIn + (refTimeOffsetRef.current || 0)));
+            refVid.currentTime = refLoopTarget;
           }
           apiFetch('/api/decklink/play', {
             method: 'POST',
@@ -3179,6 +3191,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           nativeStreamRef.current?.sendPlay(true, targetOut, shuttleSpeedRef.current);
           if (vid) {
             vid.currentTime = targetOut;
+          }
+          if (refVid && splitScreenMode && isRefSyncLockedRef.current) {
+            const refLoopTarget = Math.max(0, Math.min(refDuration || 100, targetOut + (refTimeOffsetRef.current || 0)));
+            refVid.currentTime = refLoopTarget;
           }
           apiFetch('/api/decklink/play', {
             method: 'POST',
@@ -4970,9 +4986,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const newTime = Math.max(0, Math.min(refDuration || 100, video.currentTime + (deltaFrames / fps)));
     video.currentTime = newTime;
     setRefCurrentTime(newTime);
-    setRefTimeOffset(newTime - currentTime);
+    const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
+    setRefTimeOffset(newTime - currentPlayhead);
     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
-  }, [refClipFps, refDuration, currentTime]);
+    if (refTimecodeDisplayRef.current) {
+      refTimecodeDisplayRef.current.textContent = formatTimecode(newTime, refClip?.start_tc, fps);
+    }
+  }, [refClipFps, refDuration, currentTime, refClip]);
 
   const handleRefScrub = useCallback((targetTime) => {
     const video = refVideoRef.current;
@@ -4980,19 +5000,93 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const safeT = Math.max(0, Math.min(refDuration || 100, targetTime));
     video.currentTime = safeT;
     setRefCurrentTime(safeT);
-    setRefTimeOffset(safeT - currentTime);
+    const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
+    setRefTimeOffset(safeT - currentPlayhead);
     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
-  }, [refDuration, currentTime]);
+    if (refTimecodeDisplayRef.current) {
+      refTimecodeDisplayRef.current.textContent = formatTimecode(safeT, refClip?.start_tc, refClipFps);
+    }
+  }, [refDuration, currentTime, refClip, refClipFps]);
 
   const resetRefSync = useCallback(() => {
     setRefTimeOffset(0);
+    const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
     if (refVideoRef.current) {
-      const safeT = Math.max(0, Math.min(refDuration || 100, currentTime));
+      const safeT = Math.max(0, Math.min(refDuration || 100, currentPlayhead));
       refVideoRef.current.currentTime = safeT;
       setRefCurrentTime(safeT);
+      if (refTimecodeDisplayRef.current) {
+        refTimecodeDisplayRef.current.textContent = formatTimecode(safeT, refClip?.start_tc, refClipFps);
+      }
     }
     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
-  }, [currentTime, refDuration]);
+  }, [currentTime, refDuration, refClip, refClipFps]);
+
+  // ─── Real-Time WebGL 60fps Rendering Loop for Reference Video in Split Screen ───
+  useEffect(() => {
+    if (!splitScreenMode || !refClip || !refHasVideo) return;
+    let active = true;
+    let animId = null;
+    let rvfcId = null;
+    let lastRenderedTime = -1;
+
+    const onRefVideoFrame = () => {
+      if (!active) return;
+      if (renderRefWebGLRef.current) {
+        renderRefWebGLRef.current();
+      }
+      const vid = refVideoRef.current;
+      if (vid && !vid.paused && !vid.ended && 'requestVideoFrameCallback' in vid) {
+        rvfcId = vid.requestVideoFrameCallback(onRefVideoFrame);
+      } else {
+        rvfcId = null;
+      }
+    };
+
+    const startRefRVFC = () => {
+      if (!active) return;
+      const v = refVideoRef.current;
+      if (!v || !('requestVideoFrameCallback' in v)) return;
+      if (rvfcId && 'cancelVideoFrameCallback' in v) {
+        try { v.cancelVideoFrameCallback(rvfcId); } catch (_) {}
+      }
+      rvfcId = v.requestVideoFrameCallback(onRefVideoFrame);
+    };
+
+    const refRenderLoop = () => {
+      if (!active) return;
+      const v = refVideoRef.current;
+      if (v) {
+        const isVidPlaying = !v.paused && !v.ended;
+        const cur = v.currentTime;
+        if (isVidPlaying || Math.abs(cur - lastRenderedTime) > 0.005) {
+          lastRenderedTime = cur;
+          if (renderRefWebGLRef.current) {
+            renderRefWebGLRef.current();
+          }
+          if (refTimecodeDisplayRef.current) {
+            refTimecodeDisplayRef.current.textContent = formatTimecode(cur, refClip?.start_tc, refClipFps);
+          }
+        }
+      }
+      animId = requestAnimationFrame(refRenderLoop);
+    };
+
+    const vid = refVideoRef.current;
+    if (vid && 'requestVideoFrameCallback' in vid && !vid.paused) {
+      startRefRVFC();
+    }
+    animId = requestAnimationFrame(refRenderLoop);
+
+    return () => {
+      active = false;
+      if (vid && 'cancelVideoFrameCallback' in vid && rvfcId) {
+        try { vid.cancelVideoFrameCallback(rvfcId); } catch (_) {}
+        rvfcId = null;
+      }
+      if (animId) cancelAnimationFrame(animId);
+    };
+  }, [splitScreenMode, refClip, refHasVideo, isPlaying, refClipFps]);
 
   // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor (Dual Engine) ───
   // - Still Frame (forceSync=true): Direct synchronous gl.readPixels for 0ms instant display on open / grade change
@@ -5935,8 +6029,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       try {
         refVid.currentTime = refTargetTime;
       } catch (err) {}
+      if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+      if (refTimecodeDisplayRef.current) {
+        refTimecodeDisplayRef.current.textContent = formatTimecode(refTargetTime, refClip?.start_tc, refClipFps);
+      }
     }
-  }, [hasVideo, deckLinkActive, duration, clipDuration, clipFps, safeClip?.start_tc, setNativePendingSeek, updateProgressBar, splitScreenMode, refDuration]);
+  }, [hasVideo, deckLinkActive, duration, clipDuration, clipFps, safeClip?.start_tc, setNativePendingSeek, updateProgressBar, splitScreenMode, refDuration, refClip, refClipFps]);
 
   // ─── Clean Scrubber Pointer Drag Handlers ───
   const handleGlobalPointerMove = useCallback((e) => {
@@ -6217,6 +6315,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (refVideoRef.current) {
       refVideoRef.current.pause();
       refVideoRef.current.playbackRate = 1.0;
+      if (renderRefWebGLRef.current) renderRefWebGLRef.current();
     }
     const cur = isNativeActiveRef.current
       ? (nativeCurrentTimeRef.current ?? 0)
@@ -8471,23 +8570,36 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   }}
                 />
 
-                {/* Hidden HTML5 Video for Reference Proxy Playback */}
+                {/* Reference HTML5 Video element for WebGL Realtime Texture Pipeline */}
                 <video
                   ref={refVideoRef}
                   src={refVideoUrl || undefined}
-                  style={{ display: 'none' }}
+                  crossOrigin="anonymous"
                   playsInline
                   muted
                   preload="auto"
+                  style={{
+                    position: 'fixed',
+                    top: 0,
+                    left: 0,
+                    width: 1,
+                    height: 1,
+                    opacity: 0.001,
+                    pointerEvents: 'none',
+                    zIndex: -1000
+                  }}
+                  onLoadedData={() => {
+                    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+                  }}
+                  onCanPlay={() => {
+                    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+                  }}
                   onLoadedMetadata={(e) => {
                     const dur = e.target.duration;
                     if (dur && isFinite(dur)) setRefDuration(dur);
-                    const targetTime = Math.max(0, Math.min(dur || 100, currentTime + (refTimeOffsetRef.current || 0)));
+                    const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
+                    const targetTime = Math.max(0, Math.min(dur || 100, currentPlayhead + (refTimeOffsetRef.current || 0)));
                     try { e.target.currentTime = targetTime; } catch (_) {}
-                    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
-                  }}
-                  onTimeUpdate={(e) => {
-                    setRefCurrentTime(e.target.currentTime);
                     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
                   }}
                   onSeeked={() => {
@@ -8496,7 +8608,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   onEnded={() => {
                     if (isLoopingRef.current && refVideoRef.current) {
                       refVideoRef.current.currentTime = 0;
-                      refVideoRef.current.play().catch(() => {});
+                      if (isPlayingRef.current) {
+                        refVideoRef.current.play().catch(() => {});
+                      }
                     }
                   }}
                 />
@@ -8730,7 +8844,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
                       {/* Timecode & Offset Readout */}
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.68rem', fontFamily: 'monospace' }}>
-                        <span style={{ color: '#e2e8f0', fontWeight: 600 }}>
+                        <span ref={refTimecodeDisplayRef} style={{ color: '#e2e8f0', fontWeight: 600 }}>
                           {formatTimecode(refCurrentTime, refClip?.start_tc, refClipFps)}
                         </span>
                         {Math.abs(refTimeOffset) > 0.001 ? (
