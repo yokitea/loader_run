@@ -2805,6 +2805,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const proxyPollIntervalRef = useRef(null);
   const proxyToastTimeoutRef = useRef(null);
 
+  // ─── NLE J - K - L Shuttle Playback State ───
+  const shuttleSpeedRef = useRef(0);
+  const reverseShuttleTimerRef = useRef(null);
+  const isKPressedRef = useRef(false);
+
+  const stopReverseShuttle = useCallback(() => {
+    if (reverseShuttleTimerRef.current) {
+      clearInterval(reverseShuttleTimerRef.current);
+      reverseShuttleTimerRef.current = null;
+    }
+  }, []);
+
   const stopProxyPoll = () => {
     if (proxyPollIntervalRef.current) {
       clearInterval(proxyPollIntervalRef.current);
@@ -2812,13 +2824,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   };
 
-  // Never leave a transcode poll or a pending toast timer behind on unmount.
+  // Never leave a transcode poll, reverse timer, or a pending toast timer behind on unmount.
   useEffect(() => {
     return () => {
+      stopReverseShuttle();
       if (proxyPollIntervalRef.current) clearInterval(proxyPollIntervalRef.current);
       if (proxyToastTimeoutRef.current) clearTimeout(proxyToastTimeoutRef.current);
     };
-  }, []);
+  }, [stopReverseShuttle]);
 
   // ─── Multi-Cam Split Screen & Color Matcher ───
   const [splitScreenMode, setSplitScreenMode] = useState(false);
@@ -5446,8 +5459,121 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     playVideoRef.current = playVideo;
   }, [playVideo]);
 
-  const togglePlayPause = useCallback(async () => {
+  const handleShuttlePause = useCallback(() => {
+    stopReverseShuttle();
+    shuttleSpeedRef.current = 0;
     const video = videoRef.current;
+    if (video) {
+      video.pause();
+      video.playbackRate = 1.0;
+    }
+    if (isNativeActiveRef.current) {
+      nativeStreamRef.current?.sendPause(nativeCurrentTimeRef.current);
+    }
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+    setScopeTrigger(prev => prev + 1);
+    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+      const cur = isNativeActiveRef.current ? nativeCurrentTimeRef.current : (video ? video.currentTime : 0);
+      apiFetch('/api/decklink/pause', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ time: cur, video_path: videoPath, still_path: null })
+      }).catch(() => {});
+    }
+    setPlaybackToast('⏸️ Paused (K)');
+    setTimeout(() => setPlaybackToast(null), 1200);
+  }, [stopReverseShuttle, deckLinkActive, videoPath]);
+
+  const handleShuttleForward = useCallback(async () => {
+    const video = videoRef.current;
+    if (!hasVideo || !video) {
+      setPlaybackToast('ℹ️ Live Playback requires a proxy. Click "⚡ Generate Proxy" to enable live playback for RAW media.');
+      setTimeout(() => setPlaybackToast(null), 4000);
+      return;
+    }
+    stopReverseShuttle();
+
+    let newSpeed = 1;
+    if (shuttleSpeedRef.current > 0) {
+      if (shuttleSpeedRef.current === 1) newSpeed = 2;
+      else if (shuttleSpeedRef.current === 2) newSpeed = 4;
+      else if (shuttleSpeedRef.current === 4) newSpeed = 8;
+      else newSpeed = 8;
+    } else {
+      newSpeed = 1;
+    }
+    shuttleSpeedRef.current = newSpeed;
+
+    if (video) {
+      video.playbackRate = newSpeed;
+      if (video.paused) {
+        await playVideo();
+      }
+    }
+    if (isNativeActiveRef.current) {
+      if (!isPlayingRef.current) {
+        await playVideo();
+      }
+    }
+    const label = newSpeed === 1 ? '▶️ Play 1x (L)' : `▶️▶️ Shuttle ${newSpeed}x (L)`;
+    setPlaybackToast(label);
+    setTimeout(() => setPlaybackToast(null), 1500);
+  }, [hasVideo, stopReverseShuttle, playVideo]);
+
+  const handleShuttleReverse = useCallback(() => {
+    const video = videoRef.current;
+    if (!hasVideo || !video) {
+      setPlaybackToast('ℹ️ Live Playback requires a proxy. Click "⚡ Generate Proxy" to enable live playback for RAW media.');
+      setTimeout(() => setPlaybackToast(null), 4000);
+      return;
+    }
+    if (video && !video.paused) {
+      video.pause();
+    }
+    if (isNativeActiveRef.current && isPlayingRef.current) {
+      nativeStreamRef.current?.sendPause(nativeCurrentTimeRef.current);
+    }
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+
+    let newSpeed = -1;
+    if (shuttleSpeedRef.current < 0) {
+      if (shuttleSpeedRef.current === -1) newSpeed = -2;
+      else if (shuttleSpeedRef.current === -2) newSpeed = -4;
+      else if (shuttleSpeedRef.current === -4) newSpeed = -8;
+      else newSpeed = -8;
+    } else {
+      newSpeed = -1;
+    }
+    shuttleSpeedRef.current = newSpeed;
+
+    stopReverseShuttle();
+
+    const fps = clipFps || 24;
+    const absSpeed = Math.abs(newSpeed);
+    const intervalMs = 40;
+    const framesPerTick = Math.max(1, Math.round(absSpeed * fps * (intervalMs / 1000)));
+
+    reverseShuttleTimerRef.current = setInterval(() => {
+      const curTime = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (video ? video.currentTime : 0);
+      if (curTime <= 0.05) {
+        handleShuttlePause();
+        return;
+      }
+      stepFrame(-framesPerTick);
+    }, intervalMs);
+
+    const label = absSpeed === 1 ? '◀️ Reverse 1x (J)' : `◀️◀️ Reverse ${absSpeed}x (J)`;
+    setPlaybackToast(label);
+    setTimeout(() => setPlaybackToast(null), 1500);
+  }, [hasVideo, clipFps, stopReverseShuttle, handleShuttlePause, stepFrame]);
+
+  const togglePlayPause = useCallback(async () => {
+    stopReverseShuttle();
+    shuttleSpeedRef.current = 0;
+    const video = videoRef.current;
+    if (video) video.playbackRate = 1.0;
     if (!hasVideo || !video) {
       setPlaybackToast('ℹ️ Live Playback requires a proxy. Click "⚡ Generate Proxy" to enable live playback for RAW media.');
       setTimeout(() => setPlaybackToast(null), 4000);
@@ -5499,7 +5625,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setPlaybackToast('▶️ Play');
       setTimeout(() => setPlaybackToast(null), 1500);
     }
-  }, [hasVideo, deckLinkActive, videoPath, playVideo]);
+  }, [hasVideo, deckLinkActive, videoPath, playVideo, stopReverseShuttle]);
 
   // ─── Mark 3-Point Functions (In / Out & Thumbnail Poster) ───
   const persistMarks = useCallback(async (newIn, newOut) => {
@@ -5924,14 +6050,44 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         handleSetThumbnailPoster();
       } else if (e.key === 'x' || e.key === 'X') {
         if (splitScreenMode) handleMatchShot();
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'k' || e.key === 'K')) {
+        e.preventDefault();
+        isKPressedRef.current = true;
+        handleShuttlePause();
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'j' || e.key === 'J')) {
+        e.preventDefault();
+        if (isKPressedRef.current) {
+          stepFrame(-1);
+          setPlaybackToast('|◀ Step -1 frame');
+          setTimeout(() => setPlaybackToast(null), 1000);
+        } else {
+          handleShuttleReverse();
+        }
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'l' || e.key === 'L')) {
+        e.preventDefault();
+        if (isKPressedRef.current) {
+          stepFrame(1);
+          setPlaybackToast('▶| Step +1 frame');
+          setTimeout(() => setPlaybackToast(null), 1000);
+        } else {
+          handleShuttleForward();
+        }
+      }
+    };
+
+    const handleKeyUp = (e) => {
+      if (e.key === 'k' || e.key === 'K') {
+        isKPressedRef.current = false;
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo, customLutEnabled, customLutMix, splitScreenMode, handleMatchShot, handleSetMarkIn, handleSetMarkOut, handleClearMarks, handleJumpToMarkIn, handleJumpToMarkOut, handleFirstFrame, handleLastFrame, handleSetThumbnailPoster, handleExtractSpeedFlowStills, markIn, markOut, persistMarks, togglePlayPause, stepFrame, seekTo, clipFps]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo, customLutEnabled, customLutMix, splitScreenMode, handleMatchShot, handleSetMarkIn, handleSetMarkOut, handleClearMarks, handleJumpToMarkIn, handleJumpToMarkOut, handleFirstFrame, handleLastFrame, handleSetThumbnailPoster, handleExtractSpeedFlowStills, markIn, markOut, persistMarks, togglePlayPause, handleShuttlePause, handleShuttleForward, handleShuttleReverse, stepFrame, seekTo, clipFps]);
 
   // ─── Run EV analysis ───
   const runAnalysis = useCallback(async (forcedLogFormat) => {
@@ -7532,7 +7688,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   <button
                     onClick={() => stepFrame(-1)}
                     style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
-                    title="Step 1 Frame Back [Left Arrow]"
+                    title="Step 1 Frame Back [Left Arrow / K+J] · Hold J for Reverse Shuttle"
                   >
                     ◀
                   </button>
@@ -7549,14 +7705,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       fontWeight: 800,
                       boxShadow: '0 0 10px rgba(56, 189, 248, 0.4)'
                     }}
-                    title="Play / Pause [Spacebar]"
+                    title="Play / Pause [Spacebar] · Shuttle Playback [J - K - L]"
                   >
                     {isPlaying ? '⏸ PAUSE' : '▶ PLAY'}
                   </button>
                   <button
                     onClick={(e) => { e.currentTarget?.blur(); stepFrame(1); }}
                     style={{ background: '#181d26', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', fontSize: '11px' }}
-                    title="Step 1 Frame Forward [Right Arrow]"
+                    title="Step 1 Frame Forward [Right Arrow / K+L] · Press L for Forward Shuttle (1x-8x)"
                   >
                     ▶
                   </button>
