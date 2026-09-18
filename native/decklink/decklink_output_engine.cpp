@@ -1776,28 +1776,38 @@ static void ParseColorParamsJson(const std::string& json, ColorParams& p, std::s
             cur = end_brace + 1;
         }
         if (parsed.size() >= 2) {
+            std::sort(parsed.begin(), parsed.end(), [](const CurvePoint& a, const CurvePoint& b) {
+                return a.x < b.x;
+            });
             out_pts = parsed;
         }
     };
 
-    get_curve_pts("curve_master", p.curve_master);
-    if (p.curve_master.empty()) get_curve_pts("curves.master", p.curve_master);
-    if (p.curve_master.empty()) get_curve_pts("master", p.curve_master);
+    if (json.find("\"curves\"") != std::string::npos || json.find("\"curve_master\"") != std::string::npos || json.find("\"master\"") != std::string::npos) {
+        std::vector<CurvePoint> m_pts, r_pts, g_pts, b_pts;
+        get_curve_pts("master", m_pts);
+        if (m_pts.empty()) get_curve_pts("curve_master", m_pts);
+        if (m_pts.empty()) get_curve_pts("curves.master", m_pts);
+        if (!m_pts.empty()) p.curve_master = m_pts;
 
-    get_curve_pts("curve_r", p.curve_r);
-    if (p.curve_r.empty()) get_curve_pts("curves.red", p.curve_r);
-    if (p.curve_r.empty()) get_curve_pts("curve_red", p.curve_r);
-    if (p.curve_r.empty()) get_curve_pts("red", p.curve_r);
+        get_curve_pts("red", r_pts);
+        if (r_pts.empty()) get_curve_pts("curve_r", r_pts);
+        if (r_pts.empty()) get_curve_pts("curves.red", r_pts);
+        if (r_pts.empty()) get_curve_pts("curve_red", r_pts);
+        if (!r_pts.empty()) p.curve_r = r_pts;
 
-    get_curve_pts("curve_g", p.curve_g);
-    if (p.curve_g.empty()) get_curve_pts("curves.green", p.curve_g);
-    if (p.curve_g.empty()) get_curve_pts("curve_green", p.curve_g);
-    if (p.curve_g.empty()) get_curve_pts("green", p.curve_g);
+        get_curve_pts("green", g_pts);
+        if (g_pts.empty()) get_curve_pts("curve_g", g_pts);
+        if (g_pts.empty()) get_curve_pts("curves.green", g_pts);
+        if (g_pts.empty()) get_curve_pts("curve_green", g_pts);
+        if (!g_pts.empty()) p.curve_g = g_pts;
 
-    get_curve_pts("curve_b", p.curve_b);
-    if (p.curve_b.empty()) get_curve_pts("curves.blue", p.curve_b);
-    if (p.curve_b.empty()) get_curve_pts("curve_blue", p.curve_b);
-    if (p.curve_b.empty()) get_curve_pts("blue", p.curve_b);
+        get_curve_pts("blue", b_pts);
+        if (b_pts.empty()) get_curve_pts("curve_b", b_pts);
+        if (b_pts.empty()) get_curve_pts("curves.blue", b_pts);
+        if (b_pts.empty()) get_curve_pts("curve_blue", b_pts);
+        if (!b_pts.empty()) p.curve_b = b_pts;
+    }
 
 
     if (json.find("\"lut_path\"") != std::string::npos) {

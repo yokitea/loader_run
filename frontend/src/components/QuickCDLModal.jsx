@@ -2053,6 +2053,8 @@ function ColorCurveEditor({ curves, onChange }) {
   const localDragPtsRef = useRef(null);
   const activeChannelRef = useRef('master');
   activeChannelRef.current = activeChannel;
+  const curvesPropRef = useRef(curves);
+  curvesPropRef.current = curves;
 
   const channels = {
     master: { label: '⚪ Master (RGB)', color: '#f8fafc', glow: 'rgba(255,255,255,0.4)', bg: '#ffffff15' },
@@ -2146,8 +2148,9 @@ function ColorCurveEditor({ curves, onChange }) {
     // 2. Throttle parent state update & WebGL render to screen refresh rate (rAF)
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     rafRef.current = requestAnimationFrame(() => {
+      const currentCurves = curvesPropRef.current || curves;
       onChange({
-        ...curves,
+        ...currentCurves,
         [activeChannelRef.current]: updatedPts
       });
       rafRef.current = null;
@@ -2163,8 +2166,9 @@ function ColorCurveEditor({ curves, onChange }) {
       }
       const finalPts = localDragPtsRef.current;
       if (finalPts) {
+        const currentCurves = curvesPropRef.current || curves;
         onChange({
-          ...curves,
+          ...currentCurves,
           [activeChannelRef.current]: finalPts
         });
       }
@@ -4340,6 +4344,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (savedLook.tint !== undefined) setTint(savedLook.tint);
     if (savedLook.highlights !== undefined) setHighlights(savedLook.highlights);
     if (savedLook.shadows !== undefined) setShadows(savedLook.shadows);
+    if (savedLook.curves) {
+      setCurves(savedLook.curves);
+      curvesRef.current = savedLook.curves;
+      if (glContextRef.current) {
+        uploadCurveTexture(glContextRef.current, savedLook.curves);
+      }
+    }
     if (savedLook.notes) setNotes(savedLook.notes);
     if (savedLook.custom_lut_path) {
       hasCustomLut = true;
@@ -4786,8 +4797,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
         // Curves Texture & Uniform
         gl.uniform1i(locs.curveTexture, 2);
-        const isCurveActive = hasActiveCurves(curves);
+        const isCurveActive = hasActiveCurves(curvesRef.current || curves);
         gl.uniform1i(locs.curveEnabled, isCurveActive ? 1 : 0);
+        if (isCurveActive && glContextRef.current) {
+          uploadCurveTexture(glContextRef.current, curvesRef.current || curves);
+        }
 
         gl.uniform1f(locs.exposure, exposure);
         gl.uniform1f(locs.contrast, contrast);
@@ -4829,8 +4843,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         gl.uniform1f(gl.getUniformLocation(program, 'u_lutMix'), customLutMix);
 
         gl.uniform1i(gl.getUniformLocation(program, 'u_curveTexture'), 2);
-        const isCurveActive = hasActiveCurves(curves);
+        const isCurveActive = hasActiveCurves(curvesRef.current || curves);
         gl.uniform1i(gl.getUniformLocation(program, 'u_curveEnabled'), isCurveActive ? 1 : 0);
+        if (isCurveActive && glContextRef.current) {
+          uploadCurveTexture(glContextRef.current, curvesRef.current || curves);
+        }
 
         gl.uniform1f(gl.getUniformLocation(program, 'u_exposure'), exposure);
         gl.uniform1f(gl.getUniformLocation(program, 'u_contrast'), contrast);
@@ -5339,6 +5356,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   useEffect(() => {
     uniformsDirtyRef.current = true;
+    if (glContextRef.current) {
+      uploadCurveTexture(glContextRef.current, curvesRef.current || curves);
+    }
     renderWebGL();
     setScopeTrigger(prev => prev + 1);
     if (updateScopesRef.current) {
@@ -5347,7 +5367,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
       pushFrameToDeckLink(true);
     }
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, customLutPath, renderWebGL, deckLinkActive, pushFrameToDeckLink]);
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, customLutPath, renderWebGL, deckLinkActive, pushFrameToDeckLink, uploadCurveTexture]);
 
   // ── Instant WebSocket DeckLink Grade Sync (Throttled to 30fps to avoid UI/network stalls during drag) ──
   useEffect(() => {
@@ -5378,7 +5398,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       cdl_saturation: saturation,
       lut_path: absLut,
       lut_mix: customLutMix,
-      curves: curves,
+      curves: curvesRef.current || curves,
       still_path: (activeStill ? (resolveAbsPath(activeStill) || activeStill) : null),
       video_path: (videoPath ? (resolveAbsPath(videoPath) || videoPath) : null),
       sync_offset_frames: sdiSyncOffset,
@@ -5444,7 +5464,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         cdl_saturation: saturation,
         lut_path: absLut,
         lut_mix: customLutMix,
-        curves: curves,
+        curves: curvesRef.current || curves,
         still_path: (activeStill ? (resolveAbsPath(activeStill) || activeStill) : null),
         video_path: (videoPath ? (resolveAbsPath(videoPath) || videoPath) : null),
         sync_offset_frames: sdiSyncOffset,
