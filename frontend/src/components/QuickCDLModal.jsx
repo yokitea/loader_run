@@ -2961,6 +2961,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   // ─── Multi-Cam Split Screen & Color Matcher (Dual Video + Session Looks) ───
   const [splitScreenMode, setSplitScreenMode] = useState(false);
+  const splitScreenModeRef = useRef(false);
+  useEffect(() => { splitScreenModeRef.current = splitScreenMode; }, [splitScreenMode]);
   const [refClip, setRefClip] = useState(null);
   const [refStillUrl, setRefStillUrl] = useState(null);
   const [matchLoading, setMatchLoading] = useState(false);
@@ -3139,29 +3141,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       }
 
-      // Synchronize Reference Video during DeckLink SDI Playback
-      const refVid = refVideoRef.current;
-      if (refVid && isPlayingRef.current && splitScreenMode && isRefSyncLockedRef.current) {
-        if (refVid.paused) {
-          refVid.play().catch(() => {});
-        }
-        const fps = refClipFps || 24;
-        const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
-        const safeRefMax = Math.max(0, refMax - (1.5 / fps));
-        const rawTarget = newTime + (refTimeOffsetRef.current || 0);
-        const refTarget = Math.max(0, Math.min(safeRefMax, rawTarget));
-        const drift = refVid.currentTime - refTarget;
-        if (Math.abs(drift) > 0.08) {
-          refVid.currentTime = refTarget;
-        } else if (Math.abs(drift) > 0.02) {
-          refVid.playbackRate = (drift < 0) ? 1.05 : 0.95;
-        } else {
-          refVid.playbackRate = 1.0;
-        }
-        if (renderRefWebGLRef.current) renderRefWebGLRef.current();
-        if (refTimecodeDisplayRef.current) {
-          refTimecodeDisplayRef.current.textContent = formatTimecode(refVid.currentTime, refClip?.start_tc, fps);
-        }
+      // Synchronize Reference Video during DeckLink SDI / Native Playback
+      if (syncRefVideoPlaybackRef.current) {
+        syncRefVideoPlaybackRef.current(newTime);
       }
 
       // Forward Loop / Stop Boundary at effectiveOut
@@ -3174,9 +3156,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           if (vid) {
             vid.currentTime = effectiveIn;
           }
-          if (refVid && splitScreenMode && isRefSyncLockedRef.current) {
-            const refLoopTarget = Math.max(0, Math.min(refDuration || 100, effectiveIn + (refTimeOffsetRef.current || 0)));
+          if (refVid && splitScreenModeRef.current && isRefSyncLockedRef.current) {
+            const fps = refClipFps || 24;
+            const refLoopTarget = getSafeRefTargetTime(effectiveIn + (refTimeOffsetRef.current || 0), refDuration, fps);
             refVid.currentTime = refLoopTarget;
+            if (renderRefWebGLRef.current) renderRefWebGLRef.current();
           }
           apiFetch('/api/decklink/play', {
             method: 'POST',
@@ -3199,9 +3183,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           if (vid) {
             vid.currentTime = targetOut;
           }
-          if (refVid && splitScreenMode && isRefSyncLockedRef.current) {
-            const refLoopTarget = Math.max(0, Math.min(refDuration || 100, targetOut + (refTimeOffsetRef.current || 0)));
+          if (refVid && splitScreenModeRef.current && isRefSyncLockedRef.current) {
+            const fps = refClipFps || 24;
+            const refLoopTarget = getSafeRefTargetTime(targetOut + (refTimeOffsetRef.current || 0), refDuration, fps);
             refVid.currentTime = refLoopTarget;
+            if (renderRefWebGLRef.current) renderRefWebGLRef.current();
           }
           apiFetch('/api/decklink/play', {
             method: 'POST',
@@ -5138,6 +5124,102 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
   }, [currentTime, refDuration, refClip, refClipFps, getSafeRefTargetTime]);
 
+  // ─── Real-Time Playback Synchronization Engine for Reference Video ───
+  const syncRefVideoPlayback = useCallback((primaryTime) => {
+    if (!splitScreenModeRef.current || !isRefSyncLockedRef.current) return;
+    const refVid = refVideoRef.current;
+    if (!refVid) return;
+
+    if (!refVid.muted) {
+      refVid.muted = true;
+      refVid.volume = 0;
+      refVid.playsInline = true;
+    }
+
+    const fps = refClipFps || 24;
+    const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
+    const safeRefMax = Math.max(0, refMax - (1.5 / fps));
+    const rawTarget = primaryTime + (refTimeOffsetRef.current || 0);
+    const refTarget = Math.max(0, Math.min(safeRefMax, rawTarget));
+
+    if (isPlayingRef.current) {
+      if (refVid.paused && !refVid.ended) {
+        refVid.playbackRate = 1.0;
+        refVid.play().catch(() => {});
+      }
+      const drift = refVid.currentTime - refTarget;
+      if (Math.abs(drift) > 0.08) {
+        refVid.currentTime = refTarget;
+      } else if (Math.abs(drift) > 0.02) {
+        refVid.playbackRate = (drift < 0) ? 1.05 : 0.95;
+      } else {
+        refVid.playbackRate = 1.0;
+      }
+    } else {
+      if (!refVid.paused) {
+        refVid.pause();
+      }
+      if (Math.abs(refVid.currentTime - refTarget) > 0.02) {
+        refVid.currentTime = refTarget;
+      }
+    }
+
+    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+    if (refTimecodeDisplayRef.current) {
+      refTimecodeDisplayRef.current.textContent = formatTimecode(refVid.currentTime, refClip?.start_tc, fps);
+    }
+  }, [refClipFps, refDuration, refClip]);
+
+  const syncRefVideoPlaybackRef = useRef(syncRefVideoPlayback);
+  useEffect(() => {
+    syncRefVideoPlaybackRef.current = syncRefVideoPlayback;
+  }, [syncRefVideoPlayback]);
+
+  // Ensure reference video immediately starts/stops in lockstep whenever isPlaying state changes
+  useEffect(() => {
+    if (!splitScreenMode || !refHasVideo) return;
+    const refVid = refVideoRef.current;
+    if (!refVid) return;
+
+    refVid.muted = true;
+    refVid.volume = 0;
+    refVid.playsInline = true;
+
+    if (isPlaying && isRefSyncLocked) {
+      const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
+      const fps = refClipFps || 24;
+      const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
+      const safeRefMax = Math.max(0, refMax - (1.5 / fps));
+      const rawTarget = currentPlayhead + (refTimeOffsetRef.current || 0);
+      const refTarget = Math.max(0, Math.min(safeRefMax, rawTarget));
+      if (Math.abs(refVid.currentTime - refTarget) > 0.05) {
+        refVid.currentTime = refTarget;
+      }
+      refVid.playbackRate = 1.0;
+      refVid.play().catch(e => {
+        if (e.name !== 'AbortError') console.warn('[RefVideo] Play error:', e);
+      });
+    } else {
+      if (!refVid.paused) {
+        refVid.pause();
+      }
+      if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+    }
+  }, [isPlaying, splitScreenMode, isRefSyncLocked, refHasVideo, refDuration, refClipFps]);
+
+  // Force video reload & muted properties when ref video source URL changes
+  useEffect(() => {
+    const vid = refVideoRef.current;
+    if (vid) {
+      vid.muted = true;
+      vid.volume = 0;
+      vid.playsInline = true;
+      if (refVideoUrl) {
+        try { vid.load(); } catch (_) {}
+      }
+    }
+  }, [refVideoUrl]);
+
   // ─── Real-Time WebGL 60fps Rendering Loop for Reference Video in Split Screen ───
   useEffect(() => {
     if (!splitScreenMode || !refClip || !refHasVideo) return;
@@ -5805,6 +5887,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
           uploadSourceTexture(gl, vid, true);
           if (renderWebGLRef.current) renderWebGLRef.current(true);
+          if (syncRefVideoPlaybackRef.current) {
+            syncRefVideoPlaybackRef.current(mediaTime);
+          }
 
           // Zero-IPC Timecode & Scrubber UI Update directly from rVFC decoder metadata
           // When DeckLink is active and playing, DeckLink hardware clock is master; do NOT double-update!
@@ -5909,6 +5994,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           initialVideoFramePaintedRef.current = true;
           uploadSourceTexture(gl, vid, true);
           if (renderWebGLRef.current) renderWebGLRef.current(true);
+          if (syncRefVideoPlaybackRef.current) {
+            syncRefVideoPlaybackRef.current(currTime);
+          }
 
           const isDeckLinkMaster = deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native' && isPlayingRef.current;
           if (!isDeckLinkMaster && (now - lastTimecodeUpdate > 30)) {
@@ -6404,8 +6492,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     // Synchronize Reference Video Playback in Split Screen
-    if (splitScreenMode && refVideoRef.current && isRefSyncLockedRef.current) {
+    if (splitScreenModeRef.current && refVideoRef.current && isRefSyncLockedRef.current) {
       const refVid = refVideoRef.current;
+      refVid.muted = true;
+      refVid.volume = 0;
+      refVid.playsInline = true;
       const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
       const fps = refClipFps || 24;
       const rawTarget = currentPos + (refTimeOffsetRef.current || 0);
@@ -6485,8 +6576,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (video) {
       video.playbackRate = newSpeed;
     }
-    if (splitScreenMode && isRefSyncLockedRef.current && refVideoRef.current) {
+    if (splitScreenModeRef.current && isRefSyncLockedRef.current && refVideoRef.current) {
       refVideoRef.current.playbackRate = newSpeed;
+      if (refVideoRef.current.paused) {
+        refVideoRef.current.play().catch(() => {});
+      }
     }
 
     const isAlreadyPlayingForward = isPlayingRef.current && prevSpeed > 0;
@@ -8681,7 +8775,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               }}>
                 {/* Reference HTML5 Video element for WebGL Realtime Texture Pipeline (Full size in layout for AVPlayerLayer GPU frame decode) */}
                 <video
-                  ref={refVideoRef}
+                  ref={(el) => {
+                    refVideoRef.current = el;
+                    if (el) {
+                      el.muted = true;
+                      el.volume = 0;
+                      el.playsInline = true;
+                    }
+                  }}
                   src={refVideoUrl || undefined}
                   crossOrigin="anonymous"
                   playsInline
