@@ -2042,6 +2042,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             if (!active->load(std::memory_order_relaxed) || !g_running) return S_OK;
 
             int slotToDisplay = -1;
+            bool hasNewFrameFromQueue = false;
 
             {
                 std::lock_guard<std::mutex> lock(*qMutex);
@@ -2070,6 +2071,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         isQueuedArr[slotToDisplay] = false;
                     }
                     displayedIdx->store(slotToDisplay, std::memory_order_release);
+                    hasNewFrameFromQueue = true;
                 } else {
                     slotToDisplay = prevHeld;
                 }
@@ -2106,7 +2108,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
 #if defined(__APPLE__) && TARGET_OS_MAC
                 if (frameDataArr && slotToDisplay >= 0 && slotToDisplay < numBufs && frameDataArr[slotToDisplay]) {
-                    PushFrameToSharedIOSurface(frameDataArr[slotToDisplay], frameW, frameH, t);
+                    if (hasNewFrameFromQueue) {
+                        PushFrameToSharedIOSurface(frameDataArr[slotToDisplay], frameW, frameH, t);
+                    }
                 }
 #endif
             }
@@ -5675,9 +5679,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
 
                     slotPts[writeSlot] = framePts;
-
-                    // Zero-copy sync to native CAMetalLayer GUI viewport via shared memory
-                    UpdateSharedSurfaceFrame(writeSlot, frameDataPtrs[writeSlot], framePts);
 
                     // Push directly into readyQueue so Blackmagic hardware VSYNC is NEVER starved!
                     {

@@ -2985,9 +2985,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         timecodeDisplayRef.current.textContent = formatTimecode(newTime, safeClip?.start_tc, clipFps);
       }
 
-      // GUI Video Sync: Keep HTML5 <video> tightly phase-locked with DeckLink output!
+      // GUI Video Sync: Only sync HTML5 <video> when native C++ engine is NOT active
       const vid = videoRef.current;
-      if (vid && isPlayingRef.current) {
+      if (vid && isPlayingRef.current && !isNativeActiveRef.current) {
         const drift = vid.currentTime - newTime;
         if (Math.abs(drift) > 0.08) {
           vid.currentTime = newTime;
@@ -5488,25 +5488,27 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // Launch DeckLink SDI playback in parallel with WebKit video.play so both engines start synchronously
     startDeckLinkPlayback(currentPos);
 
-    // Launch HTML5 video playback (set isPlayingRef before play() so onPlay guard allows it)
+    // Launch HTML5 video playback only when native engine is not active
     isPlayingRef.current = true;
     setIsPlaying(true);
-    video.play().then(() => {
-      if (video.paused) {
+    if (!isNativeActiveRef.current && video) {
+      video.play().then(() => {
+        if (video.paused) {
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+        } else {
+          if (startRVFCRef.current) {
+            startRVFCRef.current();
+          }
+        }
+      }).catch((e) => {
         isPlayingRef.current = false;
         setIsPlaying(false);
-      } else {
-        if (startRVFCRef.current) {
-          startRVFCRef.current();
-        }
-      }
-    }).catch((e) => {
-      isPlayingRef.current = false;
-      setIsPlaying(false);
-      if (e.name === 'AbortError') return;
-      setPlaybackToast(`⚠️ Video play error: ${e.message}`);
-      setTimeout(() => setPlaybackToast(null), 3000);
-    });
+        if (e.name === 'AbortError') return;
+        setPlaybackToast(`⚠️ Video play error: ${e.message}`);
+        setTimeout(() => setPlaybackToast(null), 3000);
+      });
+    }
   }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, duration, clipDuration]);
 
   useEffect(() => {
