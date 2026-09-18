@@ -146,10 +146,21 @@ static CVReturn DisplayLinkCallback(CVDisplayLinkRef displayLink,
     return self;
 }
 
+// Fallback symbol for compiler-rt if Clang or any linked library references ___isPlatformVersionAtLeast
+// when targeting macOS versions with rustc's -nodefaultlibs.
+extern "C" int __isPlatformVersionAtLeast(uint32_t platform, uint32_t major, uint32_t minor, uint32_t subminor) {
+    (void)platform;
+    NSOperatingSystemVersion v = [[NSProcessInfo processInfo] operatingSystemVersion];
+    if ((uint32_t)v.majorVersion > major) return 1;
+    if ((uint32_t)v.majorVersion == major && (uint32_t)v.minorVersion > minor) return 1;
+    if ((uint32_t)v.majorVersion == major && (uint32_t)v.minorVersion == minor && (uint32_t)v.patchVersion >= subminor) return 1;
+    return 0;
+}
+
 - (void)configureWebViewTransparency:(WKWebView*)wv {
     if (!wv) return;
     [wv setValue:@NO forKey:@"drawsBackground"];
-    if (@available(macOS 12.0, *)) {
+    if ([wv respondsToSelector:@selector(setUnderPageBackgroundColor:)]) {
         wv.underPageBackgroundColor = [NSColor clearColor];
     }
     wv.wantsLayer = YES;
@@ -480,8 +491,8 @@ static CVReturn DisplayLinkCallback(CVDisplayLinkRef displayLink,
             CGFloat titleBarH = winH - contentH;
             if (titleBarH > 0.0) {
                 topInset = titleBarH;
-            } else if (@available(macOS 11.0, *)) {
-                if (self.webView && self.webView.safeAreaInsets.top > 0.0) {
+            } else if ([contentView respondsToSelector:@selector(safeAreaInsets)]) {
+                if (self.webView && [self.webView respondsToSelector:@selector(safeAreaInsets)] && self.webView.safeAreaInsets.top > 0.0) {
                     topInset = self.webView.safeAreaInsets.top;
                 } else if (contentView && contentView.safeAreaInsets.top > 0.0) {
                     topInset = contentView.safeAreaInsets.top;
