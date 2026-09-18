@@ -2959,7 +2959,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     };
   }, [stopReverseShuttle]);
 
-  // ─── Multi-Cam Split Screen & Color Matcher ───
+  // ─── Multi-Cam Split Screen & Color Matcher (Dual Video + Session Looks) ───
   const [splitScreenMode, setSplitScreenMode] = useState(false);
   const [refClip, setRefClip] = useState(null);
   const [refStillUrl, setRefStillUrl] = useState(null);
@@ -2969,6 +2969,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [splitPickerOpen, setSplitPickerOpen] = useState(false);
   const [loadedImageElement, setLoadedImageElement] = useState(null);
   const isImageLoadedRef = useRef(false);
+
+  // Dual-Video Playback & Looks for Reference Panel
+  const refCanvasRef = useRef(null);
+  const refVideoRef = useRef(null);
+  const refGlContextRef = useRef(null);
+  const refGlProgramRef = useRef(null);
+  const refGlTextureRef = useRef(null);
+  const refGlLutTextureRef = useRef(null);
+  const refUniformLocsRef = useRef(null);
+  const refImageElementRef = useRef(null);
+  const [isRefSyncLocked, setIsRefSyncLocked] = useState(true);
+  const isRefSyncLockedRef = useRef(true);
+  useEffect(() => { isRefSyncLockedRef.current = isRefSyncLocked; }, [isRefSyncLocked]);
+  const [refTimeOffset, setRefTimeOffset] = useState(0);
+  const refTimeOffsetRef = useRef(0);
+  useEffect(() => { refTimeOffsetRef.current = refTimeOffset; }, [refTimeOffset]);
+  const [refHasCustomLut, setRefHasCustomLut] = useState(false);
+  const [refLutSize, setRefLutSize] = useState(33);
+  const [allSessionLooks, setAllSessionLooks] = useState({});
 
   // ─── Automatic Native C++ Engine Hardware Integration (SpeedFlow CAMetalLayer) ───
   const [nativeEngineRunning, setNativeEngineRunning] = useState(false);
@@ -3387,15 +3406,86 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     return destDir ? `${destDir}/${p}`.replace(/\\/g, '/') : p;
   }, [destDir]);
 
+  // Load project session looks for reference playback and matching
+  useEffect(() => {
+    if (destDir) {
+      apiFetch(`/api/color/looks?dest_dir=${encodeURIComponent(destDir)}`)
+        .then(r => r.json())
+        .then(d => {
+          if (d.ok && d.looks) {
+            setAllSessionLooks(d.looks);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [destDir]);
+
+  // Resolve reference video path & URL for synchronized playback
+  const getRefVideoPath = useCallback(() => {
+    if (!refClip) return null;
+    if (refClip.proxy_path_symlink) return resolveAbsPath(refClip.proxy_path_symlink);
+    if (refClip.proxy_path) return resolveAbsPath(refClip.proxy_path);
+    if (refClip.proxy_video_path) return resolveAbsPath(refClip.proxy_video_path);
+    const master = refClip.ingested_path || refClip.path || '';
+    const absMaster = resolveAbsPath(master);
+    if (absMaster && ['.mov', '.mp4', '.m4v', '.mxf', '.mkv', '.avi', '.ts', '.webm'].some(e => absMaster.toLowerCase().endsWith(e))) {
+      return absMaster;
+    }
+    return null;
+  }, [refClip, resolveAbsPath]);
+
+  const refVideoPath = getRefVideoPath();
+  const refHasVideo = Boolean(refVideoPath);
+  const refVideoUrl = useMemo(() => {
+    return refVideoPath ? videoFileUrl(refVideoPath) : null;
+  }, [refVideoPath]);
+
+  const refClipFps = useMemo(() => parseClipFps(refClip || {}), [refClip]);
+  const refClipDuration = useMemo(() => parseClipDuration(refClip || {}, refClipFps), [refClip, refClipFps]);
+  const [refDuration, setRefDuration] = useState(refClipDuration || 0);
+  const [refCurrentTime, setRefCurrentTime] = useState(0);
+
+  // Parse saved session looks for reference clip
+  const refSessionLook = useMemo(() => {
+    if (!refClip) return null;
+    const cid = refClip.id || refClip.name;
+    const cstem = (refClip.name || '').replace(/\.[^/.]+$/, '');
+    const saved = allSessionLooks[cid] || allSessionLooks[refClip.name] || allSessionLooks[cstem] || refClip.cdl_data || refClip.cdl_look || {};
+    return {
+      slope: saved.slope || [1.0, 1.0, 1.0],
+      offset: saved.offset || [0.0, 0.0, 0.0],
+      power: saved.power || [1.0, 1.0, 1.0],
+      saturation: saved.saturation !== undefined ? saved.saturation : 1.0,
+      exposure: saved.exposure !== undefined ? saved.exposure : 0.0,
+      contrast: saved.contrast !== undefined ? saved.contrast : 1.0,
+      pivot: saved.pivot !== undefined ? saved.pivot : 0.18,
+      temperature: saved.temperature !== undefined ? saved.temperature : 0.0,
+      tint: saved.tint !== undefined ? saved.tint : 0.0,
+      highlights: saved.highlights !== undefined ? saved.highlights : 0.0,
+      shadows: saved.shadows !== undefined ? saved.shadows : 0.0,
+      custom_lut_path: saved.custom_lut_path || null,
+      custom_lut_mix: saved.custom_lut_mix !== undefined ? saved.custom_lut_mix : 1.0,
+      log_format: saved.log_format || '',
+      isGraded: Boolean(
+        saved.slope || saved.offset || saved.power || saved.exposure || 
+        (saved.contrast !== undefined && saved.contrast !== 1.0) || 
+        (saved.saturation !== undefined && saved.saturation !== 1.0) || 
+        saved.temperature || saved.tint || saved.custom_lut_path
+      )
+    };
+  }, [refClip, allSessionLooks]);
+
   // ─── Upload Native 3D LUT Texture Buffer into WebGL2 Pipeline (Hardware Trilinear) ───
-  const uploadLutTexture = useCallback((gl, lutData) => {
+  const uploadLutTexture = useCallback((gl, lutData, targetLutTex = null) => {
     if (!gl || !lutData) return;
     try {
-      if (!glLutTextureRef.current) {
-        glLutTextureRef.current = gl.createTexture();
+      let tex = targetLutTex || glLutTextureRef.current;
+      if (!tex) {
+        tex = gl.createTexture();
+        if (!targetLutTex) glLutTextureRef.current = tex;
       }
       gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_3D, glLutTextureRef.current);
+      gl.bindTexture(gl.TEXTURE_3D, tex);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
       gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -3457,8 +3547,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, []);
 
   // ─── Dimension-Aware Direct WebGL Texture Uploader ───
-  const uploadSourceTexture = useCallback((gl, source) => {
-    if (!gl || !source || !glTextureRef.current) return;
+  const uploadSourceTexture = useCallback((gl, source, isPlayback = false, targetTex = null) => {
+    const tex = targetTex || glTextureRef.current;
+    if (!gl || !source || !tex) return;
     try {
       if (source.tagName === 'VIDEO' && source.readyState < 2) return;
       if (source.tagName === 'IMG' && source.naturalWidth === 0 && source.width === 0) return;
@@ -3467,21 +3558,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (w <= 0 || h <= 0) return;
 
       gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
       if (source.tagName === 'VIDEO') {
-        // macOS WebKit Hardware Zero-Copy: texImage2D with HTMLVideoElement directly binds
-        // the underlying CVPixelBuffer/IOSurface with zero CPU copying (< 0.1ms).
-        // texSubImage2D forces a synchronous CPU buffer copy (8.3MB - 33MB per frame), which causes slomo!
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-        glTextureWidthRef.current = w;
-        glTextureHeightRef.current = h;
+        if (!targetTex) {
+          glTextureWidthRef.current = w;
+          glTextureHeightRef.current = h;
+        }
       } else {
-        if (glTextureWidthRef.current === w && glTextureHeightRef.current === h) {
+        if (!targetTex && glTextureWidthRef.current === w && glTextureHeightRef.current === h) {
           gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
         } else {
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-          glTextureWidthRef.current = w;
-          glTextureHeightRef.current = h;
+          if (!targetTex) {
+            glTextureWidthRef.current = w;
+            glTextureHeightRef.current = h;
+          }
         }
       }
     } catch (err) {
@@ -4607,6 +4699,275 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     return true;
   }, [uploadCurveTexture, uploadLutTexture]);
 
+  // ─── Reference Clip Secondary WebGL2 Pipeline (Dual Video Split Screen) ───
+  const initRefWebGL = useCallback(() => {
+    const canvas = refCanvasRef.current;
+    if (!canvas) return false;
+
+    const glAttribs = {
+      preserveDrawingBuffer: true,
+      powerPreference: 'high-performance',
+      desynchronized: true,
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false
+    };
+
+    let gl = canvas.getContext('webgl2', glAttribs);
+    if (!gl) gl = canvas.getContext('webgl', glAttribs);
+    if (!gl) return false;
+
+    refGlContextRef.current = gl;
+
+    const vs = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(vs, VS_SOURCE);
+    gl.compileShader(vs);
+    if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) return false;
+
+    const fs = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(fs, FS_SOURCE);
+    gl.compileShader(fs);
+    if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) return false;
+
+    const program = gl.createProgram();
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return false;
+
+    gl.useProgram(program);
+    refGlProgramRef.current = program;
+
+    const positionBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      -1.0, -1.0,
+       1.0, -1.0,
+      -1.0,  1.0,
+      -1.0,  1.0,
+       1.0, -1.0,
+       1.0,  1.0,
+    ]), gl.STATIC_DRAW);
+
+    const aPos = gl.getAttribLocation(program, 'a_position');
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+    const texCoordBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, texCoordBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      0.0, 0.0,
+      1.0, 0.0,
+      0.0, 1.0,
+      0.0, 1.0,
+      1.0, 0.0,
+      1.0, 1.0,
+    ]), gl.STATIC_DRAW);
+
+    const aTex = gl.getAttribLocation(program, 'a_texCoord');
+    gl.enableVertexAttribArray(aTex);
+    gl.vertexAttribPointer(aTex, 2, gl.FLOAT, false, 0, 0);
+
+    const texture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([10, 12, 16, 255]));
+    refGlTextureRef.current = texture;
+
+    const lutTexture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_3D, lutTexture);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0,0,0,255]));
+    refGlLutTextureRef.current = lutTexture;
+
+    refUniformLocsRef.current = {
+      image: gl.getUniformLocation(program, 'u_image'),
+      lut3D: gl.getUniformLocation(program, 'u_lut3D'),
+      lutEnabled: gl.getUniformLocation(program, 'u_lutEnabled'),
+      lutMix: gl.getUniformLocation(program, 'u_lutMix'),
+      curveTexture: gl.getUniformLocation(program, 'u_curveTexture'),
+      curveEnabled: gl.getUniformLocation(program, 'u_curveEnabled'),
+      exposure: gl.getUniformLocation(program, 'u_exposure'),
+      contrast: gl.getUniformLocation(program, 'u_contrast'),
+      pivot: gl.getUniformLocation(program, 'u_pivot'),
+      temperature: gl.getUniformLocation(program, 'u_temperature'),
+      tint: gl.getUniformLocation(program, 'u_tint'),
+      highlights: gl.getUniformLocation(program, 'u_highlights'),
+      shadows: gl.getUniformLocation(program, 'u_shadows'),
+      slope: gl.getUniformLocation(program, 'u_slope'),
+      offset: gl.getUniformLocation(program, 'u_offset'),
+      power: gl.getUniformLocation(program, 'u_power'),
+      saturation: gl.getUniformLocation(program, 'u_saturation'),
+      viewMode: gl.getUniformLocation(program, 'u_viewMode'),
+      logFormat: gl.getUniformLocation(program, 'u_logFormat'),
+      bypass: gl.getUniformLocation(program, 'u_bypass'),
+      zebraMin: gl.getUniformLocation(program, 'u_zebraMin'),
+      zebraMax: gl.getUniformLocation(program, 'u_zebraMax')
+    };
+
+    return true;
+  }, []);
+
+  const renderRefWebGL = useCallback(() => {
+    if (!splitScreenMode || !refClip) return;
+    let gl = refGlContextRef.current;
+    if (!gl) {
+      initRefWebGL();
+      gl = refGlContextRef.current;
+    }
+    const prog = refGlProgramRef.current;
+    const locs = refUniformLocsRef.current;
+    if (!gl || !prog || !locs) return;
+
+    const refVid = refVideoRef.current;
+    const refImg = refImageElementRef.current;
+    const source = (refVid && refVid.readyState >= 2) ? refVid : (refImg || null);
+
+    if (source && refGlTextureRef.current) {
+      uploadSourceTexture(gl, source, false, refGlTextureRef.current);
+    }
+
+    gl.useProgram(prog);
+    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+
+    const look = refSessionLook || {};
+    const slope = look.slope || [1.0, 1.0, 1.0];
+    const offset = look.offset || [0.0, 0.0, 0.0];
+    const power = look.power || [1.0, 1.0, 1.0];
+    const sat = typeof look.saturation === 'number' ? look.saturation : 1.0;
+    const exp = typeof look.exposure === 'number' ? look.exposure : 0.0;
+    const con = typeof look.contrast === 'number' ? look.contrast : 1.0;
+    const piv = typeof look.pivot === 'number' ? look.pivot : 0.18;
+    const temp = typeof look.temperature === 'number' ? look.temperature : 0.0;
+    const tint = typeof look.tint === 'number' ? look.tint : 0.0;
+    const hl = typeof look.highlights === 'number' ? look.highlights : 0.0;
+    const sh = typeof look.shadows === 'number' ? look.shadows : 0.0;
+
+    if (locs.image) gl.uniform1i(locs.image, 0);
+    if (locs.lut3D) gl.uniform1i(locs.lut3D, 1);
+    if (locs.lutEnabled) gl.uniform1i(locs.lutEnabled, refHasCustomLut ? 1 : 0);
+    if (locs.lutMix) gl.uniform1f(locs.lutMix, look.custom_lut_mix !== undefined ? look.custom_lut_mix : 1.0);
+    if (locs.curveEnabled) gl.uniform1i(locs.curveEnabled, 0);
+
+    if (locs.exposure) gl.uniform1f(locs.exposure, exp);
+    if (locs.contrast) gl.uniform1f(locs.contrast, con);
+    if (locs.pivot) gl.uniform1f(locs.pivot, piv);
+    if (locs.temperature) gl.uniform1f(locs.temperature, temp);
+    if (locs.tint) gl.uniform1f(locs.tint, tint);
+    if (locs.highlights) gl.uniform1f(locs.highlights, hl);
+    if (locs.shadows) gl.uniform1f(locs.shadows, sh);
+
+    if (locs.slope) gl.uniform3f(locs.slope, slope[0], slope[1], slope[2]);
+    if (locs.offset) gl.uniform3f(locs.offset, offset[0], offset[1], offset[2]);
+    if (locs.power) gl.uniform3f(locs.power, power[0], power[1], power[2]);
+    if (locs.saturation) gl.uniform1f(locs.saturation, sat);
+
+    if (locs.viewMode) gl.uniform1i(locs.viewMode, 0);
+    if (locs.logFormat) gl.uniform1i(locs.logFormat, LOG_FORMAT_INDEX[look.log_format] ?? 3);
+    if (locs.bypass) gl.uniform1i(locs.bypass, 0);
+    if (locs.zebraMin) gl.uniform1f(locs.zebraMin, 0.95);
+    if (locs.zebraMax) gl.uniform1f(locs.zebraMax, 1.05);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, refGlTextureRef.current);
+    if (refHasCustomLut && refGlLutTextureRef.current) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_3D, refGlLutTextureRef.current);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }, [splitScreenMode, refClip, refSessionLook, initRefWebGL, uploadSourceTexture, refHasCustomLut]);
+
+  const renderRefWebGLRef = useRef(null);
+  useEffect(() => {
+    renderRefWebGLRef.current = renderRefWebGL;
+  }, [renderRefWebGL]);
+
+  useEffect(() => {
+    if (!splitScreenMode || !refStillUrl) {
+      refImageElementRef.current = null;
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      refImageElementRef.current = img;
+      if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+    };
+    img.src = refStillUrl;
+  }, [splitScreenMode, refStillUrl]);
+
+  useEffect(() => {
+    const lutPath = refSessionLook?.custom_lut_path;
+    if (!lutPath || !splitScreenMode) {
+      setRefHasCustomLut(false);
+      return;
+    }
+    const absPath = resolveAbsPath(lutPath);
+    apiFetch(`/api/file?path=${encodeURIComponent(absPath)}`)
+      .then(res => res.text())
+      .then(text => {
+        const parsed = parseCubeFile(text, absPath);
+        if (parsed) {
+          let gl = refGlContextRef.current;
+          if (!gl) {
+            initRefWebGL();
+            gl = refGlContextRef.current;
+          }
+          if (gl) {
+            uploadLutTexture(gl, parsed, refGlLutTextureRef.current);
+            setRefHasCustomLut(true);
+            setRefLutSize(parsed.size);
+            if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+          }
+        }
+      })
+      .catch(() => {
+        setRefHasCustomLut(false);
+      });
+  }, [refSessionLook?.custom_lut_path, splitScreenMode, resolveAbsPath, initRefWebGL, uploadLutTexture]);
+
+  const stepRefFrame = useCallback((deltaFrames) => {
+    const video = refVideoRef.current;
+    if (!video) return;
+    const fps = refClipFps || 24;
+    const newTime = Math.max(0, Math.min(refDuration || 100, video.currentTime + (deltaFrames / fps)));
+    video.currentTime = newTime;
+    setRefCurrentTime(newTime);
+    setRefTimeOffset(newTime - currentTime);
+    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+  }, [refClipFps, refDuration, currentTime]);
+
+  const handleRefScrub = useCallback((targetTime) => {
+    const video = refVideoRef.current;
+    if (!video) return;
+    const safeT = Math.max(0, Math.min(refDuration || 100, targetTime));
+    video.currentTime = safeT;
+    setRefCurrentTime(safeT);
+    setRefTimeOffset(safeT - currentTime);
+    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+  }, [refDuration, currentTime]);
+
+  const resetRefSync = useCallback(() => {
+    setRefTimeOffset(0);
+    if (refVideoRef.current) {
+      const safeT = Math.max(0, Math.min(refDuration || 100, currentTime));
+      refVideoRef.current.currentTime = safeT;
+      setRefCurrentTime(safeT);
+    }
+    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+  }, [currentTime, refDuration]);
+
   // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor (Dual Engine) ───
   // - Still Frame (forceSync=true): Direct synchronous gl.readPixels for 0ms instant display on open / grade change
   // - Live Video Playback (forceSync=false): WebGL2 PBO Async DMA for 60fps/25fps silky smooth non-blocking playback
@@ -4909,7 +5270,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
-  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix]);
+
+    if (splitScreenMode && renderRefWebGLRef.current) {
+      renderRefWebGLRef.current();
+    }
+  }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, splitScreenMode]);
 
   // Kirim still frame awal secara instan saat modal dibuka / clip berganti & DeckLink aktif
   useEffect(() => {
@@ -5535,7 +5900,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         video.currentTime = safeTime;
       } catch (err) {}
     }
-  }, [hasVideo, deckLinkActive, duration, clipDuration, clipFps, safeClip?.start_tc, setNativePendingSeek, updateProgressBar]);
+
+    // Synchronize Reference Video Seek in Split Screen
+    if (splitScreenMode && isRefSyncLockedRef.current && refVideoRef.current) {
+      const refVid = refVideoRef.current;
+      const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
+      const refTargetTime = Math.max(0, Math.min(refMax, safeTime + (refTimeOffsetRef.current || 0)));
+      try {
+        refVid.currentTime = refTargetTime;
+      } catch (err) {}
+    }
+  }, [hasVideo, deckLinkActive, duration, clipDuration, clipFps, safeClip?.start_tc, setNativePendingSeek, updateProgressBar, splitScreenMode, refDuration]);
 
   // ─── Clean Scrubber Pointer Drag Handlers ───
   const handleGlobalPointerMove = useCallback((e) => {
@@ -5785,7 +6160,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setTimeout(() => setPlaybackToast(null), 3000);
       });
     }
-  }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, duration, clipDuration]);
+
+    // Synchronize Reference Video Playback in Split Screen
+    if (splitScreenMode && refVideoRef.current && isRefSyncLockedRef.current) {
+      const refVid = refVideoRef.current;
+      const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
+      const refTarget = Math.max(0, Math.min(refMax, currentPos + (refTimeOffsetRef.current || 0)));
+      if (Math.abs(refVid.currentTime - refTarget) > 0.04) {
+        refVid.currentTime = refTarget;
+      }
+      refVid.playbackRate = 1.0;
+      refVid.play().catch(e => {
+        if (e.name !== 'AbortError') console.warn('[RefVideo] Play error:', e);
+      });
+    }
+  }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, duration, clipDuration, splitScreenMode, refDuration]);
 
   useEffect(() => {
     playVideoRef.current = playVideo;
@@ -5798,6 +6187,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (video) {
       video.pause();
       video.playbackRate = 1.0;
+    }
+    if (refVideoRef.current) {
+      refVideoRef.current.pause();
+      refVideoRef.current.playbackRate = 1.0;
     }
     const cur = isNativeActiveRef.current
       ? (nativeCurrentTimeRef.current ?? 0)
@@ -5846,6 +6239,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     if (video) {
       video.playbackRate = newSpeed;
+    }
+    if (splitScreenMode && isRefSyncLockedRef.current && refVideoRef.current) {
+      refVideoRef.current.playbackRate = newSpeed;
     }
 
     const isAlreadyPlayingForward = isPlayingRef.current && prevSpeed > 0;
@@ -6029,6 +6425,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           if (vid) {
             vid.currentTime = simulatedTime;
           }
+          if (splitScreenMode && isRefSyncLockedRef.current && refVideoRef.current) {
+            const refT = Math.max(0, Math.min(refDuration || 100, simulatedTime + (refTimeOffsetRef.current || 0)));
+            try { refVideoRef.current.currentTime = refT; } catch (_) {}
+          }
           nativeCurrentTimeRef.current = simulatedTime;
           setCurrentTime(simulatedTime);
           updateProgressBar(simulatedTime);
@@ -6050,7 +6450,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const label = absSpeed === 1 ? '◀️ Reverse 1x (J)' : `◀️◀️ Reverse ${absSpeed}x (J)`;
     setPlaybackToast(label);
     setTimeout(() => setPlaybackToast(null), 1500);
-  }, [hasVideo, clipFps, stopReverseShuttle, handleShuttlePause, deckLinkActive, videoPath, duration, clipDuration, seekTo, updateProgressBar, safeClip?.start_tc, uploadSourceTexture, customLutEnabled, customLutPath, resolveAbsPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves]);
+  }, [hasVideo, clipFps, stopReverseShuttle, handleShuttlePause, deckLinkActive, videoPath, duration, clipDuration, seekTo, updateProgressBar, safeClip?.start_tc, uploadSourceTexture, customLutEnabled, customLutPath, resolveAbsPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, splitScreenMode, refDuration]);
 
   const togglePlayPause = useCallback(async () => {
     triggerFeedback('play');
@@ -7614,9 +8014,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               fontSize: '0.7rem',
               fontWeight: 600,
               borderRadius: '6px',
-              border: splitScreenMode ? '1px solid #6366f1' : '1px solid rgba(255, 255, 255, 0.1)',
-              background: splitScreenMode ? 'rgba(99, 102, 241, 0.15)' : 'transparent',
-              color: splitScreenMode ? '#a5b4fc' : '#94a3b8',
+              border: splitScreenMode ? '1px solid rgba(255, 255, 255, 0.3)' : '1px solid rgba(255, 255, 255, 0.1)',
+              background: splitScreenMode ? 'rgba(255, 255, 255, 0.12)' : 'transparent',
+              color: splitScreenMode ? '#ffffff' : '#94a3b8',
               cursor: 'pointer',
               transition: 'all 0.12s',
               display: 'inline-flex', alignItems: 'center', gap: '4px',
@@ -7748,7 +8148,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               }}
             />
 
-            {/* ─── Split-Screen Reference Panel ─── */}
+            {/* ─── Split-Screen Reference Panel (Dual Video WebGL + Session Looks) ─── */}
             {splitScreenMode && (
               <div style={{
                 width: '50%',
@@ -7757,30 +8157,147 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
-                borderLeft: '2px solid #6366f1',
+                borderLeft: '1px solid rgba(255, 255, 255, 0.15)',
                 background: '#06080c',
                 position: 'relative',
                 flexShrink: 0
               }}>
-                {/* Reference Still */}
-                {refStillUrl ? (
-                  <img
-                    src={refStillUrl}
-                    alt="Reference Clip"
-                    style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
-                  />
-                ) : (
+                {/* WebGL Canvas for Reference Clip with applied Session Look & 3D LUT */}
+                <canvas
+                  ref={refCanvasRef}
+                  width={1920}
+                  height={1080}
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'contain',
+                    display: refClip ? 'block' : 'none',
+                    background: '#000000'
+                  }}
+                />
+
+                {/* Hidden HTML5 Video for Reference Proxy Playback */}
+                <video
+                  ref={refVideoRef}
+                  src={refVideoUrl || undefined}
+                  style={{ display: 'none' }}
+                  playsInline
+                  muted
+                  preload="auto"
+                  onLoadedMetadata={(e) => {
+                    const dur = e.target.duration;
+                    if (dur && isFinite(dur)) setRefDuration(dur);
+                    const targetTime = Math.max(0, Math.min(dur || 100, currentTime + (refTimeOffsetRef.current || 0)));
+                    try { e.target.currentTime = targetTime; } catch (_) {}
+                    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+                  }}
+                  onTimeUpdate={(e) => {
+                    setRefCurrentTime(e.target.currentTime);
+                    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+                  }}
+                  onSeeked={() => {
+                    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+                  }}
+                  onEnded={() => {
+                    if (isLoopingRef.current && refVideoRef.current) {
+                      refVideoRef.current.currentTime = 0;
+                      refVideoRef.current.play().catch(() => {});
+                    }
+                  }}
+                />
+
+                {/* Placeholder when no reference clip is selected */}
+                {!refClip && (
                   <div style={{
-                    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px',
-                    color: '#475569', fontSize: '0.85rem', textAlign: 'center', padding: '2rem'
+                    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px',
+                    color: '#64748b', fontSize: '0.85rem', textAlign: 'center', padding: '2rem'
                   }}>
-                    <span style={{ fontSize: '2.5rem' }}>🔀</span>
-                    <div style={{ fontWeight: 700, color: '#64748b' }}>Select a Reference Clip</div>
-                    <div style={{ fontSize: '0.75rem', color: '#334155' }}>Choose from the dropdown below</div>
+                    <span style={{ fontSize: '2rem', opacity: 0.7 }}>🔀</span>
+                    <div style={{ fontWeight: 600, color: '#e2e8f0', fontSize: '0.9rem' }}>Select a Reference Clip</div>
+                    <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Compare grades side-by-side with synchronized playback</div>
                   </div>
                 )}
 
-                {/* Reference Clip Selector Overlay */}
+                {/* Top Header Badge Overlay */}
+                <div style={{
+                  position: 'absolute',
+                  top: '12px',
+                  left: '12px',
+                  right: '12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  pointerEvents: 'none',
+                  zIndex: 10
+                }}>
+                  <div style={{
+                    background: 'rgba(15, 18, 23, 0.85)',
+                    border: '1px solid rgba(255, 255, 255, 0.12)',
+                    borderRadius: '5px',
+                    padding: '3px 8px',
+                    fontSize: '0.68rem',
+                    fontWeight: 700,
+                    color: '#e2e8f0',
+                    letterSpacing: '0.5px',
+                    backdropFilter: 'blur(6px)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px'
+                  }}>
+                    <span>REFERENCE ▶</span>
+                    {refClip && (
+                      <span style={{ color: '#94a3b8', fontWeight: 500 }}>
+                        {refClip.name}
+                      </span>
+                    )}
+                  </div>
+
+                  {refClip && (
+                    <div style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px'
+                    }}>
+                      {/* Look indicator badge */}
+                      <div style={{
+                        background: 'rgba(15, 18, 23, 0.85)',
+                        border: '1px solid rgba(255, 255, 255, 0.12)',
+                        borderRadius: '5px',
+                        padding: '3px 8px',
+                        fontSize: '0.65rem',
+                        fontWeight: 600,
+                        color: refSessionLook?.isGraded ? '#34d399' : '#94a3b8',
+                        backdropFilter: 'blur(6px)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '4px'
+                      }}>
+                        <span>{refSessionLook?.isGraded ? '🎨' : '⚪'}</span>
+                        <span>
+                          {refSessionLook?.isGraded
+                            ? (refHasCustomLut ? 'Session Look (CDL + LUT)' : 'Session Look (CDL)')
+                            : 'Rec.709 Baseline'}
+                        </span>
+                      </div>
+
+                      {/* Media type badge */}
+                      <div style={{
+                        background: 'rgba(15, 18, 23, 0.85)',
+                        border: '1px solid rgba(255, 255, 255, 0.12)',
+                        borderRadius: '5px',
+                        padding: '3px 8px',
+                        fontSize: '0.65rem',
+                        fontWeight: 600,
+                        color: '#cbd5e1',
+                        backdropFilter: 'blur(6px)'
+                      }}>
+                        {refHasVideo ? '🎞️ PROXY' : '📷 STILL'}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Bottom Reference Controls & Sync Toolbar Overlay */}
                 <div style={{
                   position: 'absolute',
                   bottom: '10px',
@@ -7788,39 +8305,165 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   right: '8px',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: '6px'
+                  gap: '6px',
+                  zIndex: 10
                 }}>
-                  {/* Label badges */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
+                  {/* Sync Transport & Slip Bar (Only when reference has video) */}
+                  {refClip && refHasVideo && (
                     <div style={{
-                      background: 'rgba(18,21,27,0.92)', border: '1px solid #6366f1',
-                      borderRadius: '5px', padding: '3px 8px',
-                      fontSize: '0.68rem', fontWeight: 800, color: '#a5b4fc', letterSpacing: '0.5px'
-                    }}>◀ CURRENT CLIP</div>
-                    <div style={{
-                      background: 'rgba(18,21,27,0.92)', border: '1px solid #6366f1',
-                      borderRadius: '5px', padding: '3px 8px',
-                      fontSize: '0.68rem', fontWeight: 800, color: '#a5b4fc', letterSpacing: '0.5px'
-                    }}>REFERENCE ▶</div>
-                  </div>
-
-                  {/* Reference clip name & picker */}
-                  {refClip && (
-                    <div style={{
-                      background: 'rgba(18,21,27,0.92)', border: '1px solid rgba(99,102,241,0.5)',
-                      borderRadius: '5px', padding: '4px 8px',
-                      fontSize: '0.72rem', fontWeight: 600, color: '#c7d2fe',
-                      display: 'flex', alignItems: 'center', gap: '6px'
+                      background: 'rgba(15, 18, 23, 0.92)',
+                      border: '1px solid rgba(255, 255, 255, 0.12)',
+                      backdropFilter: 'blur(8px)',
+                      borderRadius: '6px',
+                      padding: '4px 8px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px'
                     }}>
-                      <span>📷</span>
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {refClip.name}
-                      </span>
-                      {refClip.camera_model && (
-                        <span style={{ color: '#6366f1', fontSize: '0.65rem', whiteSpace: 'nowrap' }}>
-                          [{refClip.camera_model}]
+                      {/* Sync Lock Toggle */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerFeedback('sync');
+                          setIsRefSyncLocked(prev => {
+                            const next = !prev;
+                            setPlaybackToast(next ? '🔗 Sync Locked (Playing in lockstep)' : '🔓 Sync Free / Slip Mode');
+                            setTimeout(() => setPlaybackToast(null), 1500);
+                            return next;
+                          });
+                        }}
+                        title={isRefSyncLocked ? "Sync Locked: Reference plays and scrubs in lockstep with primary clip" : "Slip Mode: Adjust reference frame offset independently"}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          padding: '3px 8px',
+                          borderRadius: '4px',
+                          border: isRefSyncLocked ? '1px solid rgba(255, 255, 255, 0.3)' : '1px solid rgba(255, 255, 255, 0.1)',
+                          background: isRefSyncLocked ? 'rgba(255, 255, 255, 0.12)' : 'transparent',
+                          color: isRefSyncLocked ? '#ffffff' : '#94a3b8',
+                          fontSize: '0.68rem',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          transition: 'all 0.15s ease'
+                        }}
+                      >
+                        <span>{isRefSyncLocked ? '🔗' : '🔓'}</span>
+                        <span>{isRefSyncLocked ? 'LOCK SYNC' : 'SLIP MODE'}</span>
+                      </button>
+
+                      {/* Slip Nudge Stepper Controls */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                        <button
+                          type="button"
+                          onClick={() => stepRefFrame(-5)}
+                          title="Slip Reference -5 frames"
+                          style={{
+                            background: 'transparent',
+                            border: '1px solid rgba(255, 255, 255, 0.08)',
+                            borderRadius: '3px',
+                            color: '#94a3b8',
+                            padding: '2px 5px',
+                            fontSize: '0.65rem',
+                            cursor: 'pointer',
+                            fontFamily: 'monospace'
+                          }}
+                          onMouseEnter={e => { e.currentTarget.style.color = '#fff'; e.currentTarget.style.background = 'rgba(255,255,255,0.08)'; }}
+                          onMouseLeave={e => { e.currentTarget.style.color = '#94a3b8'; e.currentTarget.style.background = 'transparent'; }}
+                        >
+                          -5f
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => stepRefFrame(-1)}
+                          title="Slip Reference -1 frame"
+                          style={{
+                            background: 'transparent',
+                            border: '1px solid rgba(255, 255, 255, 0.08)',
+                            borderRadius: '3px',
+                            color: '#94a3b8',
+                            padding: '2px 5px',
+                            fontSize: '0.65rem',
+                            cursor: 'pointer',
+                            fontFamily: 'monospace'
+                          }}
+                          onMouseEnter={e => { e.currentTarget.style.color = '#fff'; e.currentTarget.style.background = 'rgba(255,255,255,0.08)'; }}
+                          onMouseLeave={e => { e.currentTarget.style.color = '#94a3b8'; e.currentTarget.style.background = 'transparent'; }}
+                        >
+                          -1f
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => stepRefFrame(1)}
+                          title="Slip Reference +1 frame"
+                          style={{
+                            background: 'transparent',
+                            border: '1px solid rgba(255, 255, 255, 0.08)',
+                            borderRadius: '3px',
+                            color: '#94a3b8',
+                            padding: '2px 5px',
+                            fontSize: '0.65rem',
+                            cursor: 'pointer',
+                            fontFamily: 'monospace'
+                          }}
+                          onMouseEnter={e => { e.currentTarget.style.color = '#fff'; e.currentTarget.style.background = 'rgba(255,255,255,0.08)'; }}
+                          onMouseLeave={e => { e.currentTarget.style.color = '#94a3b8'; e.currentTarget.style.background = 'transparent'; }}
+                        >
+                          +1f
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => stepRefFrame(5)}
+                          title="Slip Reference +5 frames"
+                          style={{
+                            background: 'transparent',
+                            border: '1px solid rgba(255, 255, 255, 0.08)',
+                            borderRadius: '3px',
+                            color: '#94a3b8',
+                            padding: '2px 5px',
+                            fontSize: '0.65rem',
+                            cursor: 'pointer',
+                            fontFamily: 'monospace'
+                          }}
+                          onMouseEnter={e => { e.currentTarget.style.color = '#fff'; e.currentTarget.style.background = 'rgba(255,255,255,0.08)'; }}
+                          onMouseLeave={e => { e.currentTarget.style.color = '#94a3b8'; e.currentTarget.style.background = 'transparent'; }}
+                        >
+                          +5f
+                        </button>
+                      </div>
+
+                      {/* Timecode & Offset Readout */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.68rem', fontFamily: 'monospace' }}>
+                        <span style={{ color: '#e2e8f0', fontWeight: 600 }}>
+                          {formatTimecode(refCurrentTime, refClip?.start_tc, refClipFps)}
                         </span>
-                      )}
+                        {Math.abs(refTimeOffset) > 0.001 ? (
+                          <span style={{ color: '#94a3b8', fontSize: '0.65rem' }}>
+                            ({refTimeOffset > 0 ? `+${Math.round(refTimeOffset * (refClipFps || 24))}f` : `${Math.round(refTimeOffset * (refClipFps || 24))}f`})
+                          </span>
+                        ) : null}
+                        {Math.abs(refTimeOffset) > 0.001 && (
+                          <button
+                            type="button"
+                            onClick={resetRefSync}
+                            title="Reset reference offset back to 0 (Align with primary playhead)"
+                            style={{
+                              background: 'transparent',
+                              border: '1px solid rgba(255, 255, 255, 0.1)',
+                              borderRadius: '3px',
+                              color: '#94a3b8',
+                              padding: '1px 4px',
+                              fontSize: '0.62rem',
+                              cursor: 'pointer'
+                            }}
+                            onMouseEnter={e => { e.currentTarget.style.color = '#fff'; }}
+                            onMouseLeave={e => { e.currentTarget.style.color = '#94a3b8'; }}
+                          >
+                            ⟲ Reset
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -7828,39 +8471,71 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   {matchResult && (
                     <div style={{
                       background: matchResult.ok ? 'rgba(34,197,94,0.15)' : 'rgba(239,68,68,0.15)',
-                      border: `1px solid ${matchResult.ok ? '#22c55e' : '#ef4444'}`,
+                      border: `1px solid ${matchResult.ok ? 'rgba(34,197,94,0.4)' : 'rgba(239,68,68,0.4)'}`,
                       borderRadius: '5px', padding: '3px 8px',
                       fontSize: '0.72rem', fontWeight: 700,
                       color: matchResult.ok ? '#4ade80' : '#f87171'
                     }}>{matchResult.msg}</div>
                   )}
 
-                  {/* Clip selector dropdown */}
-                  <select
-                    value={refClip?.id || refClip?.name || ''}
-                    onChange={e => {
-                      const found = allClips.find(c => (c.id || c.name) === e.target.value);
-                      setRefClip(found || null);
-                      setMatchResult(null);
-                    }}
-                    style={{
-                      width: '100%',
-                      padding: '5px 8px',
-                      fontSize: '0.75rem',
-                      background: 'rgba(18,21,27,0.95)',
-                      color: '#c7d2fe',
-                      border: '1px solid #4f46e5',
-                      borderRadius: '5px',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    <option value="">— Select Reference Clip —</option>
-                    {allClips.map(c => (
-                      <option key={c.id || c.name} value={c.id || c.name}>
-                        {c.name} {c.camera_model ? `[${c.camera_model}]` : ''} {c.scene ? `Sc${c.scene}` : ''}
-                      </option>
-                    ))}
-                  </select>
+                  {/* Selector dropdown & Match button row */}
+                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                    <select
+                      value={refClip?.id || refClip?.name || ''}
+                      onChange={e => {
+                        const found = allClips.find(c => (c.id || c.name) === e.target.value);
+                        setRefClip(found || null);
+                        setMatchResult(null);
+                        setRefTimeOffset(0);
+                      }}
+                      style={{
+                        flex: 1,
+                        padding: '5px 8px',
+                        fontSize: '0.75rem',
+                        background: 'rgba(15, 18, 23, 0.95)',
+                        color: '#e2e8f0',
+                        border: '1px solid rgba(255, 255, 255, 0.15)',
+                        borderRadius: '5px',
+                        cursor: 'pointer',
+                        outline: 'none'
+                      }}
+                    >
+                      <option value="">— Select Reference Clip —</option>
+                      {allClips.map(c => (
+                        <option key={c.id || c.name} value={c.id || c.name}>
+                          {c.name} {c.camera_model ? `[${c.camera_model}]` : ''} {c.scene ? `Sc${c.scene}` : ''}
+                        </option>
+                      ))}
+                    </select>
+
+                    {refClip && (
+                      <button
+                        type="button"
+                        onClick={handleMatchShot}
+                        disabled={matchLoading}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          padding: '5px 10px',
+                          fontSize: '0.72rem',
+                          fontWeight: 700,
+                          background: 'rgba(255, 255, 255, 0.08)',
+                          border: '1px solid rgba(255, 255, 255, 0.2)',
+                          borderRadius: '5px',
+                          color: '#ffffff',
+                          cursor: matchLoading ? 'wait' : 'pointer',
+                          whiteSpace: 'nowrap',
+                          transition: 'all 0.15s ease'
+                        }}
+                        onMouseEnter={e => { if (!matchLoading) e.currentTarget.style.background = 'rgba(255,255,255,0.15)'; }}
+                        onMouseLeave={e => { if (!matchLoading) e.currentTarget.style.background = 'rgba(255,255,255,0.08)'; }}
+                      >
+                        <span>{matchLoading ? '⏳' : '⚡'}</span>
+                        <span>MATCH [X]</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
