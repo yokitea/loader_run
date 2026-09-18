@@ -67,6 +67,15 @@ static WKWebView* FindWebViewRecursively(NSView* view) {
     return nil;
 }
 
+@interface SpeedFlowPassthroughMetalView : NSView
+@end
+
+@implementation SpeedFlowPassthroughMetalView
+- (NSView *)hitTest:(NSPoint)point {
+    return nil; // Transparent to clicks/drags: pass all mouse events straight through to WKWebView!
+}
+@end
+
 @interface NativeMetalViewport : NSObject
 @property (nonatomic, weak) NSWindow* parentWindow;
 @property (nonatomic, weak) WKWebView* webView;
@@ -250,7 +259,7 @@ static CVReturn DisplayLinkCallback(CVDisplayLinkRef displayLink,
     [contentView addSubview:_backgroundView positioned:NSWindowBelow relativeTo:nil];
 
     // Create metal container view (hidden until DOM layout passes valid bounds)
-    _metalContainerView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1920, 1080)];
+    _metalContainerView = [[SpeedFlowPassthroughMetalView alloc] initWithFrame:NSMakeRect(0, 0, 1920, 1080)];
     _metalContainerView.hidden = YES;
 
     _metalLayer = [CAMetalLayer layer];
@@ -259,22 +268,22 @@ static CVReturn DisplayLinkCallback(CVDisplayLinkRef displayLink,
     _metalLayer.framebufferOnly = YES;
     _metalLayer.displaySyncEnabled = YES;
     _metalLayer.contentsScale = _parentWindow.backingScaleFactor > 0 ? _parentWindow.backingScaleFactor : 1.0;
-    _metalLayer.zPosition = -1.0;
+    _metalLayer.zPosition = 100.0;
     _metalLayer.contentsGravity = kCAGravityResize;
     _metalLayer.backgroundColor = darkThemeColor.CGColor;
 
     _metalContainerView.layer = _metalLayer;
     _metalContainerView.wantsLayer = YES;
 
-    // Insert metal view between backgroundView and webView
+    // Insert metal view ABOVE webView so it renders live frames directly in front of DOM canvas
     if (_webView && _webView.superview == contentView) {
-        [contentView addSubview:_metalContainerView positioned:NSWindowBelow relativeTo:_webView];
+        [contentView addSubview:_metalContainerView positioned:NSWindowAbove relativeTo:_webView];
     } else {
-        [contentView addSubview:_metalContainerView positioned:NSWindowAbove relativeTo:_backgroundView];
+        [contentView addSubview:_metalContainerView positioned:NSWindowAbove relativeTo:nil];
     }
 
     _isInitialized = YES;
-    NSLog(@"[Native Viewport] Initialized CAMetalLayer and dark theme backgroundView behind WKWebView on NSWindow: %@", _parentWindow);
+    NSLog(@"[Native Viewport] Initialized CAMetalLayer passthrough view above WKWebView on NSWindow: %@", _parentWindow);
 }
 
 - (void)setupSharedMemory {
@@ -459,49 +468,26 @@ static CVReturn DisplayLinkCallback(CVDisplayLinkRef displayLink,
 
         NSView* targetParent = (self.webView && self.webView.superview) ? self.webView.superview : contentView;
 
-        // In macOS windows with FullSizeContentView (e.g. transparent windows), 
-        // the top ~28px is reserved for window title/buttons (safeAreaInsets.top).
-        // WebKit DOM getBoundingClientRect() measures coordinates relative to the web content area,
-        // so we must add topInset to bridge DOM Y with native NSView coordinate space.
-        CGFloat topInset = 0.0;
-        if (@available(macOS 11.0, *)) {
-            if (self.webView) {
-                topInset = self.webView.safeAreaInsets.top;
-            } else if (contentView) {
-                topInset = contentView.safeAreaInsets.top;
-            }
-        }
-        if (topInset == 0.0 && self.parentWindow) {
-            CGFloat titleBarH = self.parentWindow.frame.size.height - self.parentWindow.contentLayoutRect.size.height;
-            if (titleBarH > 0.0) {
-                topInset = titleBarH;
-            } else if (self.parentWindow.styleMask & NSWindowStyleMaskTitled) {
-                topInset = 28.0;
-            }
-        }
-
-        double realY = y + topInset;
-
         // Convert top-left DOM coordinates in webView to exact Cocoa coordinates in targetParent
+        NSRect domRectInWv = NSMakeRect(x, y, w, h);
         NSRect convertedRect;
         if (self.webView) {
-            NSRect domRectInWv = NSMakeRect(x, realY, w, h);
             convertedRect = [targetParent convertRect:domRectInWv fromView:self.webView];
         } else {
             CGFloat winH = targetParent.bounds.size.height;
-            CGFloat cocoaY = winH - realY - h;
+            CGFloat cocoaY = winH - y - h;
             convertedRect = NSMakeRect(x, cocoaY, w, h);
         }
 
-        // Maintain metalContainerView directly in targetParent behind webView
+        // Maintain metalContainerView directly in targetParent positioned ABOVE webView
         if (self.metalContainerView.superview != targetParent) {
             if (self.webView && self.webView.superview == targetParent) {
-                [targetParent addSubview:self.metalContainerView positioned:NSWindowBelow relativeTo:self.webView];
+                [targetParent addSubview:self.metalContainerView positioned:NSWindowAbove relativeTo:self.webView];
             } else {
-                [targetParent addSubview:self.metalContainerView positioned:NSWindowAbove relativeTo:self.backgroundView];
+                [targetParent addSubview:self.metalContainerView positioned:NSWindowAbove relativeTo:nil];
             }
         } else if (self.webView && self.webView.superview == targetParent) {
-            [targetParent addSubview:self.metalContainerView positioned:NSWindowBelow relativeTo:self.webView];
+            [targetParent addSubview:self.metalContainerView positioned:NSWindowAbove relativeTo:self.webView];
         }
 
         CGFloat scale = self.parentWindow.backingScaleFactor;

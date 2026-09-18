@@ -3740,6 +3740,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         // 3. Transport Actions: Play, Pause, Seek, Scrub with ATOMIC File Open & Seek
         std::string newVPath = extract_string("video_path");
         double seekT = extract_double("time", -1.0);
+        if (seekT < 0.0) {
+            double fVal = extract_double("frame", -1.0);
+            if (fVal >= 0.0) {
+                double fFps = (activeDecoder ? activeDecoder->getFramerate() : 25.0);
+                if (fFps <= 1.0 || std::isnan(fFps)) fFps = 25.0;
+                seekT = fVal / fFps;
+            }
+        }
         bool isCut = extract_bool("seamless_cut", false);
         double spd = extract_double("speed", 1.0);
 
@@ -4144,8 +4152,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         currentDve.active = false;
                         currentDve.videoPath.clear();
                     }
-                } else if (isSeekAction) {
-                    // Safe guard for null/empty incoming clip
+                } else if (isSeekAction && !activeDecoder) {
+                    // Safe guard for null/empty incoming clip when no decoder is currently active
                     hasDecoderVideo.store(false, std::memory_order_release);
                     activeDecoder = nullptr;
                     activeVideoPath.clear();
@@ -5667,6 +5675,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
 
                     slotPts[writeSlot] = framePts;
+
+                    // Zero-copy sync to native CAMetalLayer GUI viewport via shared memory
+                    UpdateSharedSurfaceFrame(writeSlot, frameDataPtrs[writeSlot], framePts);
 
                     // Push directly into readyQueue so Blackmagic hardware VSYNC is NEVER starved!
                     {

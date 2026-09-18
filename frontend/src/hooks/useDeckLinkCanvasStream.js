@@ -12,35 +12,40 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
 
   // Single In-Flight Seek & Coalescing Control (NLE Leaky Bucket)
   const isSeekInFlightRef = useRef(false);
-  const pendingScrubFrameRef = useRef(null);
+  const pendingScrubRef = useRef(null);
   const seekWatchdogTimerRef = useRef(null);
 
   const flushScrub = useCallback(() => {
-    if (pendingScrubFrameRef.current === null) return;
+    if (pendingScrubRef.current === null) return;
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
 
-    const targetFrame = pendingScrubFrameRef.current;
-    pendingScrubFrameRef.current = null;
+    const { frame, time } = pendingScrubRef.current;
+    pendingScrubRef.current = null;
     isSeekInFlightRef.current = true;
 
     // Safety watchdog: auto-release in-flight lock after 160ms if packet or ack is dropped
     if (seekWatchdogTimerRef.current) clearTimeout(seekWatchdogTimerRef.current);
     seekWatchdogTimerRef.current = setTimeout(() => {
       isSeekInFlightRef.current = false;
-      if (pendingScrubFrameRef.current !== null) {
+      if (pendingScrubRef.current !== null) {
         flushScrub();
       }
     }, 160);
 
     try {
-      wsRef.current.send(JSON.stringify({ cmd: 'scrub', frame: Math.round(targetFrame) }));
+      wsRef.current.send(JSON.stringify({
+        cmd: 'scrub',
+        action: 'scrub',
+        frame: Math.round(frame),
+        time: (typeof time === 'number' && isFinite(time)) ? time : (frame / 25.0)
+      }));
     } catch (_) {
       isSeekInFlightRef.current = false;
     }
   }, []);
 
-  const sendScrub = useCallback((frameIndex, immediate = false) => {
-    pendingScrubFrameRef.current = frameIndex;
+  const sendScrub = useCallback((frameIndex, time = null, immediate = false) => {
+    pendingScrubRef.current = { frame: frameIndex, time };
 
     // If a seek is already in flight and this is not immediate, wait for seek_ack!
     if (isSeekInFlightRef.current && !immediate) {

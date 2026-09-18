@@ -2920,6 +2920,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     };
   }, [isNativeActive, splitScreenMode]);
 
+  // Hide native Metal viewport when child modal dialogs (such as FilePicker) are open
+  useEffect(() => {
+    if (filePickerOpen) {
+      hideNativeViewport();
+    } else if (isNativeActiveRef.current && viewportContainerRef.current) {
+      const rect = viewportContainerRef.current.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        syncNativeViewportRect(rect);
+      }
+    }
+  }, [filePickerOpen]);
+
   // Direct 60fps DOM Sync for Native DeckLink Stream (Zero HTML Video Seek Thrashing)
   useEffect(() => {
     if (!isNativeActive) return;
@@ -5226,19 +5238,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     if (isNativeActiveRef.current) {
       const frameIndex = safeTime * (clipFps || 24);
-      nativeStreamRef.current?.sendScrub(frameIndex, !isDragging);
+      nativeStreamRef.current?.sendScrub(frameIndex, safeTime, !isDragging);
     }
-
-    const video = videoRef.current;
-    if (!hasVideo || !video) return;
 
     if (!isDragging && deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
       apiFetch('/api/decklink/seek', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ time: safeTime })
+        body: JSON.stringify({ time: safeTime, video_path: videoPath })
       }).catch(() => {});
     }
+
+    const video = videoRef.current;
+    if (!hasVideo || !video) return;
 
     // Canonical Single In-Flight Seek Pattern:
     // If video is currently seeking, hold safeTime as the latest target.
@@ -5376,16 +5388,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setIsPlaying(false);
     }
 
-    const cur = (video && typeof video.currentTime === 'number') ? video.currentTime : (nativeCurrentTimeRef.current || 0);
+    const cur = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : ((video && typeof video.currentTime === 'number') ? video.currentTime : 0);
     const newTime = Math.max(0, Math.min(maxDur, cur + (frames / (clipFps || 24))));
 
     seekTo(newTime, false);
 
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      apiFetch('/api/decklink/pause', {
+      apiFetch('/api/decklink/seek', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ time: newTime, video_path: videoPath, still_path: null })
+        body: JSON.stringify({ time: newTime, video_path: videoPath })
       }).catch(() => {});
     }
 
