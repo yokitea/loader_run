@@ -1872,6 +1872,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-process",
  "tauri-plugin-shell",
+ "uuid",
  "vf-color",
  "vf-decklink",
  "vf-io",

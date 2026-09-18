@@ -156,6 +156,26 @@ export async function apiFetch(input, init = {}) {
         headers: { 'Content-Type': 'application/json' },
       });
     }
+    if (routePath === '/api/metadata') {
+      const query = new URLSearchParams(path.includes('?') ? path.slice(path.indexOf('?') + 1) : '');
+      const dirs = query.getAll('dest_dir');
+      const destDir = dirs.at(-1) ?? '';
+      const data = await tauriInvoke('load_metadata', { destDir });
+      return new Response(JSON.stringify(data), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (routePath === '/api/color/cdl/looks') {
+      const query = new URLSearchParams(path.includes('?') ? path.slice(path.indexOf('?') + 1) : '');
+      const dirs = query.getAll('dest_dir');
+      const destDir = dirs.at(-1) ?? '';
+      const data = await tauriInvoke('load_session_looks', { destDir });
+      return new Response(JSON.stringify({ ok: true, looks: data }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
   }
 
   // Fully ported POST endpoints: same no-retry rule as the native GETs above.
@@ -191,6 +211,34 @@ export async function apiFetch(input, init = {}) {
     if (routePath === '/api/luts/restore_factory_presets') {
       const data = await tauriInvoke('restore_factory_presets');
       if (!data || typeof data.counts !== 'object') throw new Error('Invalid native restore factory presets response');
+      return new Response(JSON.stringify(data), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (routePath === '/api/metadata/save') {
+      let parsed = {};
+      try {
+        parsed = body ? JSON.parse(String(body)) : {};
+      } catch (_) {
+        throw new Error('Invalid native metadata/save request body');
+      }
+      const destDir = parsed.dest_dir ?? parsed.destDir ?? '';
+      const project = parsed.data ?? parsed.project ?? {};
+      await tauriInvoke('save_metadata', { destDir, project });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (routePath === '/api/color/cdl/save') {
+      let parsed = {};
+      try {
+        parsed = body ? JSON.parse(String(body)) : {};
+      } catch (_) {
+        throw new Error('Invalid native color/cdl/save request body');
+      }
+      const data = await tauriInvoke('color_cdl_save', { payload: parsed });
       return new Response(JSON.stringify(data), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },

@@ -26,6 +26,7 @@ vf-color = { path = "../crates/vf-color" }
 vf-decklink = { path = "../crates/vf-decklink" }
 vf-io = { path = "../crates/vf-io" }
 dirs = "5"
+uuid = { version = "1", features = ["v4"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

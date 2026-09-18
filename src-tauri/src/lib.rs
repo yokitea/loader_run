@@ -464,6 +464,8 @@ pub fn run() {
             commands::metadata::save_metadata,
             commands::metadata::get_clip_cdl,
             commands::metadata::update_clip_cdl,
+            commands::metadata::color_cdl_save,
+            commands::metadata::load_session_looks,
             // Native Filesystem commands
             commands::filesystem::list_directory,
             commands::filesystem::scan_root,

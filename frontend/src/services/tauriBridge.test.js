@@ -230,3 +230,57 @@ test('native LUT endpoints bypass HTTP and never retry', async () => {
   }
 });
 
+test('native metadata and CDL endpoints bypass HTTP and never retry', async () => {
+  const calls = [];
+  const fakeMetadata = { project_metadata: { project_title: 'Film' }, clips: [{ id: '1', name: 'A.mov' }] };
+  const fakeLooks = { '1': { slope: [1, 1, 1] } };
+  const fakeSaveCdl = { ok: true, clip_id: '1', is_neutral: false, looks: fakeLooks };
+
+  const restore = mockTauri(async (cmd, args) => {
+    calls.push({ cmd, args });
+    if (cmd === 'load_metadata') return fakeMetadata;
+    if (cmd === 'load_session_looks') return fakeLooks;
+    if (cmd === 'save_metadata') return null;
+    if (cmd === 'color_cdl_save') return fakeSaveCdl;
+    throw new Error(`Unexpected command ${cmd}`);
+  });
+
+  globalThis.fetch = async () => { throw new Error('Unexpected HTTP'); };
+
+  try {
+    // 1. GET /api/metadata
+    const resMeta = await apiFetch('/api/metadata?dest_dir=/Volumes/proj');
+    assert.equal(resMeta.status, 200);
+    assert.deepEqual(await resMeta.json(), fakeMetadata);
+    assert.deepEqual(calls.at(-1), { cmd: 'load_metadata', args: { destDir: '/Volumes/proj' } });
+
+    // 2. GET /api/color/cdl/looks
+    const resLooks = await apiFetch('/api/color/cdl/looks?dest_dir=/Volumes/proj');
+    assert.equal(resLooks.status, 200);
+    assert.deepEqual(await resLooks.json(), { ok: true, looks: fakeLooks });
+    assert.deepEqual(calls.at(-1), { cmd: 'load_session_looks', args: { destDir: '/Volumes/proj' } });
+
+    // 3. POST /api/metadata/save
+    const resSaveMeta = await apiFetch('/api/metadata/save', {
+      method: 'POST',
+      body: JSON.stringify({ dest_dir: '/Volumes/proj', data: fakeMetadata }),
+    });
+    assert.equal(resSaveMeta.status, 200);
+    assert.deepEqual(await resSaveMeta.json(), { ok: true });
+    assert.deepEqual(calls.at(-1), { cmd: 'save_metadata', args: { destDir: '/Volumes/proj', project: fakeMetadata } });
+
+    // 4. POST /api/color/cdl/save
+    const cdlPayload = { dest_dir: '/Volumes/proj', clip_id: '1', slope: [1.2, 1.0, 0.8] };
+    const resCdl = await apiFetch('/api/color/cdl/save', {
+      method: 'POST',
+      body: JSON.stringify(cdlPayload),
+    });
+    assert.equal(resCdl.status, 200);
+    assert.deepEqual(await resCdl.json(), fakeSaveCdl);
+    assert.deepEqual(calls.at(-1), { cmd: 'color_cdl_save', args: { payload: cdlPayload } });
+  } finally {
+    restore();
+  }
+});
+
+
