@@ -177,3 +177,56 @@ test('native scan_root accepts both body keys and never retries over HTTP', asyn
     restore();
   }
 });
+
+test('native LUT endpoints bypass HTTP and never retry', async () => {
+  const calls = [];
+  const fakeLuts = { luts: [{ name: 'ARRI/Look.cube', path: '/p/ARRI/Look.cube', brand: 'ARRI' }], path: '/p' };
+  const fakeStatus = { status: 'ok', counts: { ARRI: 1, SONY: 0 }, path: '/p' };
+  const fakeOpen = { success: true, path: '/p' };
+
+  const restore = mockTauri(async (cmd, args) => {
+    calls.push({ cmd, args });
+    if (cmd === 'list_luts') return fakeLuts;
+    if (cmd === 'get_lut_status') return fakeStatus;
+    if (cmd === 'open_lut_folder') return fakeOpen;
+    if (cmd === 'restore_factory_presets') return fakeStatus;
+    throw new Error(`Unexpected command ${cmd}`);
+  });
+
+  globalThis.fetch = async () => { throw new Error('Unexpected HTTP'); };
+
+  try {
+    // 1. GET /api/luts
+    const resLuts = await apiFetch('/api/luts?dir=/custom/luts');
+    assert.equal(resLuts.status, 200);
+    assert.deepEqual(await resLuts.json(), fakeLuts);
+    assert.deepEqual(calls.at(-1), { cmd: 'list_luts', args: { customDir: '/custom/luts' } });
+
+    await apiFetch('/api/luts');
+    assert.deepEqual(calls.at(-1), { cmd: 'list_luts', args: { customDir: null } });
+
+    // 2. GET /api/luts/status
+    const resStatus = await apiFetch('/api/luts/status');
+    assert.equal(resStatus.status, 200);
+    assert.deepEqual(await resStatus.json(), fakeStatus);
+    assert.deepEqual(calls.at(-1), { cmd: 'get_lut_status', args: {} });
+
+    // 3. POST /api/luts/open_folder
+    const resOpen = await apiFetch('/api/luts/open_folder', {
+      method: 'POST',
+      body: JSON.stringify({ custom_dir: '/custom/dir' }),
+    });
+    assert.equal(resOpen.status, 200);
+    assert.deepEqual(await resOpen.json(), fakeOpen);
+    assert.deepEqual(calls.at(-1), { cmd: 'open_lut_folder', args: { customDir: '/custom/dir' } });
+
+    // 4. POST /api/luts/restore_factory_presets
+    const resRestore = await apiFetch('/api/luts/restore_factory_presets', { method: 'POST' });
+    assert.equal(resRestore.status, 200);
+    assert.deepEqual(await resRestore.json(), fakeStatus);
+    assert.deepEqual(calls.at(-1), { cmd: 'restore_factory_presets', args: {} });
+  } finally {
+    restore();
+  }
+});
+

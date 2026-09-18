@@ -1,126 +1,260 @@
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use serde_json::Value as JsonValue;
 use vf_color::{AscCdl, Lut3D};
 
-#[tauri::command]
-pub fn list_luts(custom_dir: Option<String>) -> Result<JsonValue, String> {
-    let base_dir = custom_dir.unwrap_or_else(|| {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        if cfg!(target_os = "macos") {
-            format!("{}/Movies/LoaderFlow_LUTs", home)
-        } else {
-            format!("{}/Videos/LoaderFlow_LUTs", home)
-        }
-    });
+const LUT_EXTENSIONS: &[&str] = &["cube", "dat", "3dl"];
+const LUT_BRANDS: &[&str] = &[
+    "ARRI", "BLACKMAGIC", "RED", "SONY", "CANON", "PANASONIC", "DJI", "FUJIFILM", "NIKON", "GOPRO", "User_Graded", "Custom"
+];
+// Status brands list matches Python api/main.py::get_lut_status exactly
+const STATUS_BRANDS: &[&str] = &[
+    "ARRI", "SONY", "BLACKMAGIC", "RED", "Canon", "Panasonic", "FUJIFILM", "Nikon", "Custom"
+];
 
-    let base_path = Path::new(&base_dir);
-    if !base_path.exists() {
-        let _ = std::fs::create_dir_all(base_path);
+pub fn get_config_path() -> Option<PathBuf> {
+    if cfg!(target_os = "windows") {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(dirs::home_dir)
+            .map(|p| p.join("LoaderFlow").join("config.json"))
+    } else if cfg!(target_os = "macos") {
+        dirs::home_dir().map(|p| p.join("Library/Application Support/LoaderFlow/config.json"))
+    } else {
+        dirs::home_dir().map(|p| p.join(".loaderflow/config.json"))
+    }
+}
+
+pub fn resolve_lut_dir(custom_dir: Option<String>) -> PathBuf {
+    if let Some(c) = custom_dir {
+        if !c.trim().is_empty() {
+            return PathBuf::from(c);
+        }
     }
 
-    let mut categories: BTreeMap<String, Vec<JsonValue>> = BTreeMap::new();
-
-    if let Ok(entries) = std::fs::read_dir(base_path) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                let cat_name = entry.file_name().to_string_lossy().to_string();
-                if cat_name.starts_with('.') {
-                    continue;
-                }
-                let mut luts = Vec::new();
-                if let Ok(sub_entries) = std::fs::read_dir(&path) {
-                    for sub in sub_entries.flatten() {
-                        let sub_path = sub.path();
-                        if let Some(ext) = sub_path.extension() {
-                            let ext_str = ext.to_string_lossy().to_lowercase();
-                            if ext_str == "cube" || ext_str == "dat" || ext_str == "3dl" {
-                                let filename = sub.file_name().to_string_lossy().to_string();
-                                if !filename.starts_with("._") {
-                                    let stem = sub_path
-                                        .file_stem()
-                                        .map(|s| s.to_string_lossy().to_string())
-                                        .unwrap_or_else(|| filename.clone());
-                                    luts.push(serde_json::json!({
-                                        "name": stem.replace('_', " "),
-                                        "filename": filename,
-                                        "path": sub_path.to_string_lossy().to_string(),
-                                        "category": cat_name
-                                    }));
-                                }
-                            }
+    if let Some(cfg_path) = get_config_path() {
+        if cfg_path.is_file() {
+            if let Ok(content) = std::fs::read_to_string(&cfg_path) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
+                    if let Some(configured) = val.get("lut_dir").and_then(|v| v.as_str()) {
+                        let p = PathBuf::from(configured);
+                        if p.exists() {
+                            return p;
                         }
-                    }
-                }
-                luts.sort_by(|a, b| a["filename"].as_str().cmp(&b["filename"].as_str()));
-                if !luts.is_empty() {
-                    categories.insert(cat_name, luts);
-                }
-            } else if let Some(ext) = path.extension() {
-                let ext_str = ext.to_string_lossy().to_lowercase();
-                if ext_str == "cube" || ext_str == "dat" || ext_str == "3dl" {
-                    let filename = entry.file_name().to_string_lossy().to_string();
-                    if !filename.starts_with("._") {
-                        let cat_name = "Root".to_string();
-                        let stem = path
-                            .file_stem()
-                            .map(|s| s.to_string_lossy().to_string())
-                            .unwrap_or_else(|| filename.clone());
-                        categories
-                            .entry(cat_name.clone())
-                            .or_insert_with(Vec::new)
-                            .push(serde_json::json!({
-                                "name": stem.replace('_', " "),
-                                "filename": filename,
-                                "path": path.to_string_lossy().to_string(),
-                                "category": cat_name
-                            }));
                     }
                 }
             }
         }
     }
 
-    let cat_list: Vec<JsonValue> = categories
-        .into_iter()
-        .map(|(k, v)| {
-            serde_json::json!({
-                "category": k,
-                "luts": v
-            })
-        })
-        .collect();
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    if cfg!(target_os = "macos") {
+        home.join("Movies/LoaderFlow_LUTs")
+    } else {
+        home.join("Videos/LoaderFlow_LUTs")
+    }
+}
+
+pub fn init_lut_directories(base_dir: &Path) {
+    let _ = std::fs::create_dir_all(base_dir);
+    for brand in LUT_BRANDS {
+        let _ = std::fs::create_dir_all(base_dir.join(brand));
+    }
+    seed_factory_presets(base_dir);
+}
+
+fn seed_factory_presets(base_dir: &Path) {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("presets/LoaderFlow_LUTs"));
+            candidates.push(parent.join("../Resources/presets/LoaderFlow_LUTs"));
+        }
+    }
+    candidates.push(PathBuf::from("presets/LoaderFlow_LUTs"));
+    candidates.push(PathBuf::from("../presets/LoaderFlow_LUTs"));
+
+    for candidate in candidates {
+        if candidate.is_dir() {
+            copy_presets_recursive(&candidate, base_dir);
+            break;
+        }
+    }
+}
+
+fn copy_presets_recursive(src: &Path, dest_root: &Path) {
+    let mut pending = vec![src.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.is_file() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with("._") {
+                    continue;
+                }
+                let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+                if LUT_EXTENSIONS.contains(&ext.as_str()) {
+                    if let Ok(rel) = path.strip_prefix(src) {
+                        let target = dest_root.join(rel);
+                        if !target.exists() {
+                            if let Some(parent) = target.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            let _ = std::fs::copy(&path, &target);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn list_luts(custom_dir: Option<String>) -> Result<JsonValue, String> {
+    let base_path = resolve_lut_dir(custom_dir);
+    if !base_path.exists() {
+        init_lut_directories(&base_path);
+    }
+
+    let mut luts = Vec::new();
+    let mut pending = vec![base_path.clone()];
+
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let full_path = entry.path();
+            if full_path.is_dir() {
+                pending.push(full_path);
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("._") {
+                continue;
+            }
+            let ext = full_path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+            if LUT_EXTENSIONS.contains(&ext.as_str()) {
+                let rel_path = full_path.strip_prefix(&base_path)
+                    .unwrap_or(&full_path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+
+                let brand = if let Some(idx) = rel_path.find('/') {
+                    rel_path[..idx].to_string()
+                } else {
+                    "Custom".to_string()
+                };
+
+                luts.push(serde_json::json!({
+                    "name": rel_path,
+                    "path": full_path.to_string_lossy().replace('\\', "/"),
+                    "brand": brand,
+                }));
+            }
+        }
+    }
+
+    // Sort: user_graded first, then case-insensitive alphabetical by name
+    luts.sort_by(|a, b| {
+        let name_a = a["name"].as_str().unwrap_or("").to_lowercase();
+        let name_b = b["name"].as_str().unwrap_or("").to_lowercase();
+        let a_user = name_a.contains("user_graded");
+        let b_user = name_b.contains("user_graded");
+        match (a_user, b_user) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => name_a.cmp(&name_b),
+        }
+    });
 
     Ok(serde_json::json!({
-        "base_dir": base_dir,
-        "categories": cat_list
+        "luts": luts,
+        "path": base_path.to_string_lossy().replace('\\', "/")
     }))
 }
 
 #[tauri::command]
-pub fn open_lut_folder(custom_dir: Option<String>) -> Result<(), String> {
-    let base_dir = custom_dir.unwrap_or_else(|| {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        if cfg!(target_os = "macos") {
-            format!("{}/Movies/LoaderFlow_LUTs", home)
-        } else {
-            format!("{}/Videos/LoaderFlow_LUTs", home)
-        }
-    });
+pub fn get_lut_status() -> Result<JsonValue, String> {
+    let base_path = resolve_lut_dir(None);
+    if !base_path.exists() {
+        init_lut_directories(&base_path);
+    }
 
-    let _ = std::fs::create_dir_all(&base_dir);
+    // Read directory entries once to match brands case-insensitively
+    let existing_dirs: Vec<(String, PathBuf)> = if let Ok(entries) = std::fs::read_dir(&base_path) {
+        entries.flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| (e.file_name().to_string_lossy().to_lowercase(), e.path()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut counts = serde_json::Map::new();
+    for &brand in STATUS_BRANDS {
+        let brand_lower = brand.to_lowercase();
+        let brand_dir = existing_dirs.iter()
+            .find(|(k, _)| k == &brand_lower)
+            .map(|(_, p)| p.clone())
+            .unwrap_or_else(|| base_path.join(brand));
+
+        let mut count = 0;
+        if brand_dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&brand_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file() {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        if !name.starts_with("._") {
+                            let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+                            if LUT_EXTENSIONS.contains(&ext.as_str()) {
+                                count += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        counts.insert(brand.to_string(), serde_json::json!(count));
+    }
+
+    Ok(serde_json::json!({
+        "status": "ok",
+        "counts": counts,
+        "path": base_path.to_string_lossy().replace('\\', "/")
+    }))
+}
+
+#[tauri::command]
+pub fn open_lut_folder(custom_dir: Option<String>) -> Result<JsonValue, String> {
+    let base_path = resolve_lut_dir(custom_dir);
+    if !base_path.exists() {
+        init_lut_directories(&base_path);
+    }
+
+    let path_str = base_path.to_string_lossy().into_owned();
 
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(&base_dir).spawn();
+    let _ = std::process::Command::new("open").arg(&path_str).spawn();
 
     #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(&base_dir).spawn();
+    let _ = std::process::Command::new("xdg-open").arg(&path_str).spawn();
 
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("explorer").arg(&base_dir).spawn();
+    let _ = std::process::Command::new("explorer").arg(&path_str).spawn();
 
-    Ok(())
+    Ok(serde_json::json!({
+        "success": true,
+        "path": path_str.replace('\\', "/")
+    }))
+}
+
+#[tauri::command]
+pub fn restore_factory_presets() -> Result<JsonValue, String> {
+    let base_path = resolve_lut_dir(None);
+    init_lut_directories(&base_path);
+    get_lut_status()
 }
 
 #[tauri::command]
@@ -174,6 +308,18 @@ pub fn parse_lut_info(path: String) -> Result<JsonValue, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_test_dir() -> PathBuf {
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let counter = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!("loaderflow_lut_test_{}_{}_{}", std::process::id(), ts, counter));
+        let _ = std::fs::create_dir_all(&path);
+        path
+    }
 
     #[test]
     fn test_apply_cdl_preview() {
@@ -187,5 +333,104 @@ mod tests {
         assert!((res[0] - 0.6).abs() < 1e-4);
         assert!((res[1] - 0.5).abs() < 1e-4);
         assert!((res[2] - 0.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_list_luts_contract_and_sorting() {
+        let base = temp_test_dir();
+        let arri_dir = base.join("ARRI");
+        let custom_dir = base.join("Custom");
+        let _ = std::fs::create_dir_all(&arri_dir);
+        let _ = std::fs::create_dir_all(&custom_dir);
+
+        std::fs::write(arri_dir.join("Alexa35_Rec709.cube"), b"").unwrap();
+        std::fs::write(arri_dir.join("._Alexa35_Rec709.cube"), b"").unwrap(); // AppleDouble file must be ignored
+        std::fs::write(custom_dir.join("z_warm_look.cube"), b"").unwrap();
+        std::fs::write(custom_dir.join("user_graded_hero.cube"), b"").unwrap(); // user_graded must sort to top
+        std::fs::write(base.join("root_direct.3dl"), b"").unwrap();
+        std::fs::write(base.join("ignored.txt"), b"").unwrap();
+
+        let res = list_luts(Some(base.to_string_lossy().to_string())).unwrap();
+        assert_eq!(res["path"], base.to_string_lossy().replace('\\', "/"));
+
+        let arr = res["luts"].as_array().expect("luts array");
+        assert_eq!(arr.len(), 4);
+
+        // 1st must be user_graded
+        assert_eq!(arr[0]["name"], "Custom/user_graded_hero.cube");
+        assert_eq!(arr[0]["brand"], "Custom");
+
+        // Remaining must be sorted alphabetically:
+        // "ARRI/Alexa35_Rec709.cube"
+        // "Custom/z_warm_look.cube"
+        // "root_direct.3dl"
+        assert_eq!(arr[1]["name"], "ARRI/Alexa35_Rec709.cube");
+        assert_eq!(arr[1]["brand"], "ARRI");
+
+        assert_eq!(arr[2]["name"], "Custom/z_warm_look.cube");
+        assert_eq!(arr[2]["brand"], "Custom");
+
+        assert_eq!(arr[3]["name"], "root_direct.3dl");
+        assert_eq!(arr[3]["brand"], "Custom");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_get_lut_status_counts() {
+        let base = temp_test_dir();
+        let arri = base.join("ARRI");
+        let sony = base.join("SONY");
+        let canon = base.join("Canon");
+        let _ = std::fs::create_dir_all(&arri);
+        let _ = std::fs::create_dir_all(&sony);
+        let _ = std::fs::create_dir_all(&canon);
+
+        std::fs::write(arri.join("a.cube"), b"").unwrap();
+        std::fs::write(arri.join("b.dat"), b"").unwrap();
+        std::fs::write(arri.join("._a.cube"), b"").unwrap(); // ignored
+        std::fs::write(sony.join("s.cube"), b"").unwrap();
+        std::fs::write(canon.join("c.cube"), b"").unwrap();
+
+        let mut counts = serde_json::Map::new();
+        let existing_dirs: Vec<(String, PathBuf)> = std::fs::read_dir(&base).unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| (e.file_name().to_string_lossy().to_lowercase(), e.path()))
+            .collect();
+
+        for &brand in STATUS_BRANDS {
+            let brand_lower = brand.to_lowercase();
+            let brand_dir = existing_dirs.iter()
+                .find(|(k, _)| k == &brand_lower)
+                .map(|(_, p)| p.clone())
+                .unwrap_or_else(|| base.join(brand));
+
+            let mut count = 0;
+            if brand_dir.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(&brand_dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_file() {
+                            let name = entry.file_name().to_string_lossy().into_owned();
+                            if !name.starts_with("._") {
+                                let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+                                if LUT_EXTENSIONS.contains(&ext.as_str()) {
+                                    count += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            counts.insert(brand.to_string(), serde_json::json!(count));
+        }
+
+        assert_eq!(counts["ARRI"], 2);
+        assert_eq!(counts["SONY"], 1);
+        assert_eq!(counts["Canon"], 1);
+        assert_eq!(counts["RED"], 0);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

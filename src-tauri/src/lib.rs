@@ -469,7 +469,9 @@ pub fn run() {
             commands::filesystem::scan_root,
             // vf-color commands
             commands::color::list_luts,
+            commands::color::get_lut_status,
             commands::color::open_lut_folder,
+            commands::color::restore_factory_presets,
             commands::color::apply_cdl_preview,
             commands::color::parse_lut_info,
             // vf-decklink SDI hardware commands

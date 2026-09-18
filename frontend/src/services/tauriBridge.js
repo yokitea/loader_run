@@ -137,23 +137,65 @@ export async function apiFetch(input, init = {}) {
         });
       }
     }
+    if (routePath === '/api/luts') {
+      const query = new URLSearchParams(path.includes('?') ? path.slice(path.indexOf('?') + 1) : '');
+      const dirs = query.getAll('dir');
+      const customDir = dirs.at(-1) ?? null;
+      const data = await tauriInvoke('list_luts', { customDir });
+      if (!data || !Array.isArray(data.luts)) throw new Error('Invalid native luts response');
+      return new Response(JSON.stringify(data), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (routePath === '/api/luts/status') {
+      const data = await tauriInvoke('get_lut_status');
+      if (!data || typeof data.counts !== 'object') throw new Error('Invalid native lut status response');
+      return new Response(JSON.stringify(data), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
   }
 
   // Fully ported POST endpoints: same no-retry rule as the native GETs above.
-  if (isTauri() && path.split('?')[0] === '/api/project/scan_root' && methodUpper === 'POST') {
-    let targetDir = null;
-    try {
-      const parsed = body ? JSON.parse(String(body)) : {};
-      targetDir = parsed.target_dir ?? parsed.targetDir ?? null;
-    } catch (_) {
-      throw new Error('Invalid native scan_root request body');
+  if (isTauri() && methodUpper === 'POST') {
+    const routePath = path.split('?')[0];
+    if (routePath === '/api/project/scan_root') {
+      let targetDir = null;
+      try {
+        const parsed = body ? JSON.parse(String(body)) : {};
+        targetDir = parsed.target_dir ?? parsed.targetDir ?? null;
+      } catch (_) {
+        throw new Error('Invalid native scan_root request body');
+      }
+      const data = await tauriInvoke('scan_root', { targetDir });
+      if (!data || !Array.isArray(data.projects)) throw new Error('Invalid native scan response');
+      return new Response(JSON.stringify(data), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
-    const data = await tauriInvoke('scan_root', { targetDir });
-    if (!data || !Array.isArray(data.projects)) throw new Error('Invalid native scan response');
-    return new Response(JSON.stringify(data), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    if (routePath === '/api/luts/open_folder') {
+      let customDir = null;
+      try {
+        const parsed = body ? JSON.parse(String(body)) : {};
+        customDir = parsed.custom_dir ?? parsed.customDir ?? null;
+      } catch (_) {}
+      const data = await tauriInvoke('open_lut_folder', { customDir });
+      return new Response(JSON.stringify(data || { success: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (routePath === '/api/luts/restore_factory_presets') {
+      const data = await tauriInvoke('restore_factory_presets');
+      if (!data || typeof data.counts !== 'object') throw new Error('Invalid native restore factory presets response');
+      return new Response(JSON.stringify(data), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
   }
 
   // Non-string bodies (FormData / Blob / streams) cannot cross the JSON IPC
@@ -635,7 +677,7 @@ export async function listLuts(customDir) {
   } catch (e) {
     console.warn('[HTTP] listLuts failed:', e);
   }
-  return { base_dir: '', categories: [] };
+  return { luts: [], path: '' };
 }
 
 export async function openLutFolder(customDir) {
