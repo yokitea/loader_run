@@ -2958,15 +2958,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       // Guard against C++ engine internal loop wrap to 0.0 when Mark In is defined!
       // This prevents C++ engine from violently pulling the playhead back to frame 0.
-      if (isPlayingRef.current && activeMarkIn !== null && newTime < (effectiveIn - 0.08)) {
+      if (isPlayingRef.current && shuttleSpeedRef.current >= 0 && activeMarkIn !== null && newTime < (effectiveIn - 0.08)) {
         if (isLoopingRef.current) {
           const frameIndex = effectiveIn * (clipFps || 24);
           nativeStreamRef.current?.sendScrub(frameIndex, true);
-          nativeStreamRef.current?.sendPlay(true, effectiveIn);
+          const fwdSpeed = shuttleSpeedRef.current > 0 ? shuttleSpeedRef.current : 1.0;
+          nativeStreamRef.current?.sendPlay(true, effectiveIn, fwdSpeed);
           apiFetch('/api/decklink/play', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ time: effectiveIn, speed: 1.0, video_path: videoPath, loop: true })
+            body: JSON.stringify({ time: effectiveIn, speed: fwdSpeed, video_path: videoPath, loop: true })
           }).catch(() => {});
         } else {
           handleShuttlePause();
@@ -3003,14 +3004,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         if (isLoopingRef.current) {
           const frameIndex = effectiveIn * (clipFps || 24);
           nativeStreamRef.current?.sendScrub(frameIndex, true);
-          nativeStreamRef.current?.sendPlay(true, effectiveIn);
+          const fwdSpeed = shuttleSpeedRef.current > 0 ? shuttleSpeedRef.current : 1.0;
+          nativeStreamRef.current?.sendPlay(true, effectiveIn, fwdSpeed);
           if (vid) {
             vid.currentTime = effectiveIn;
           }
           apiFetch('/api/decklink/play', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ time: effectiveIn, speed: 1.0, video_path: videoPath, loop: true })
+            body: JSON.stringify({ time: effectiveIn, speed: fwdSpeed, video_path: videoPath, loop: true })
           }).catch(() => {});
         } else {
           handleShuttlePause();
@@ -3024,7 +3026,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           const targetOut = effectiveOut - 0.04;
           const frameIndex = targetOut * (clipFps || 24);
           nativeStreamRef.current?.sendScrub(frameIndex, true);
-          nativeStreamRef.current?.sendPlay(true, targetOut);
+          nativeStreamRef.current?.sendPlay(true, targetOut, shuttleSpeedRef.current);
           if (vid) {
             vid.currentTime = targetOut;
           }
@@ -5426,7 +5428,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const effectiveIn = (activeMarkIn !== null) ? activeMarkIn : 0;
     const effectiveOut = (activeMarkOut !== null) ? activeMarkOut : maxDur;
 
-    let currentPos = (typeof startPos === 'number') ? startPos : video.currentTime;
+    const fallbackPos = isNativeActiveRef.current
+      ? (nativeCurrentTimeRef.current ?? 0)
+      : (typeof video.currentTime === 'number' ? video.currentTime : 0);
+
+    let currentPos = (typeof startPos === 'number') ? startPos : fallbackPos;
 
     // Strict In/Out Playback Range Restriction:
     // If playhead is before effectiveIn or at/past effectiveOut, snap to effectiveIn
@@ -5441,12 +5447,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (Math.abs(video.currentTime - currentPos) > 0.01) {
       video.currentTime = currentPos;
     }
+    nativeCurrentTimeRef.current = currentPos;
     video.playbackRate = 1.0;
     isLoopResettingRef.current = false;
 
     // Notify DeckLink C++ Native Engine
     if (nativeStreamRef.current) {
-      nativeStreamRef.current.sendPlay(isLoopingRef.current, currentPos);
+      nativeStreamRef.current.sendPlay(isLoopingRef.current, currentPos, 1.0);
     }
 
     const startDeckLinkPlayback = (exactPos) => {
@@ -5523,14 +5530,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       video.pause();
       video.playbackRate = 1.0;
     }
+    const cur = isNativeActiveRef.current
+      ? (nativeCurrentTimeRef.current ?? 0)
+      : (video ? video.currentTime : 0);
+
+    if (video && typeof cur === 'number') {
+      try { video.currentTime = cur; } catch (_) {}
+    }
     if (isNativeActiveRef.current) {
-      nativeStreamRef.current?.sendPause(nativeCurrentTimeRef.current);
+      nativeStreamRef.current?.sendPause(cur);
     }
     isPlayingRef.current = false;
     setIsPlaying(false);
     setScopeTrigger(prev => prev + 1);
     if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      const cur = isNativeActiveRef.current ? nativeCurrentTimeRef.current : (video ? video.currentTime : 0);
       apiFetch('/api/decklink/pause', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -5550,11 +5563,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
     stopReverseShuttle();
 
+    const prevSpeed = shuttleSpeedRef.current;
     let newSpeed = 1;
-    if (shuttleSpeedRef.current > 0) {
-      if (shuttleSpeedRef.current === 1) newSpeed = 2;
-      else if (shuttleSpeedRef.current === 2) newSpeed = 4;
-      else if (shuttleSpeedRef.current === 4) newSpeed = 8;
+    if (prevSpeed > 0) {
+      if (prevSpeed === 1) newSpeed = 2;
+      else if (prevSpeed === 2) newSpeed = 4;
+      else if (prevSpeed === 4) newSpeed = 8;
       else newSpeed = 8;
     } else {
       newSpeed = 1;
@@ -5563,17 +5577,44 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     if (video) {
       video.playbackRate = newSpeed;
-      if (video.paused) {
-        await playVideo();
+    }
+
+    const isAlreadyPlayingForward = isPlayingRef.current && prevSpeed > 0;
+
+    if (isAlreadyPlayingForward) {
+      // Smoothly update speed on the fly without restarting playback or jumping playhead!
+      if (nativeStreamRef.current) {
+        nativeStreamRef.current.sendSpeed(newSpeed);
+      }
+      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+        apiFetch('/api/decklink/speed', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ speed: newSpeed })
+        }).catch(() => {});
+      }
+    } else {
+      // Start forward playback from CURRENT playhead position
+      const curPos = isNativeActiveRef.current
+        ? (nativeCurrentTimeRef.current ?? 0)
+        : (typeof video.currentTime === 'number' ? video.currentTime : 0);
+
+      await playVideo(curPos);
+
+      if (newSpeed > 1) {
+        if (nativeStreamRef.current) {
+          nativeStreamRef.current.sendSpeed(newSpeed);
+        }
+        if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+          apiFetch('/api/decklink/speed', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ speed: newSpeed })
+          }).catch(() => {});
+        }
       }
     }
-    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      apiFetch('/api/decklink/speed', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ speed: newSpeed })
-      }).catch(() => {});
-    }
+
     const label = newSpeed === 1 ? '▶️ Play 1x (L)' : `▶️▶️ Shuttle ${newSpeed}x (L)`;
     setPlaybackToast(label);
     setTimeout(() => setPlaybackToast(null), 1500);
@@ -5586,100 +5627,161 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setTimeout(() => setPlaybackToast(null), 4000);
       return;
     }
-    if (video && !video.paused) {
-      video.pause();
-    }
-    stopReverseShuttle();
 
+    const prevSpeed = shuttleSpeedRef.current;
     let newSpeed = -1;
-    if (shuttleSpeedRef.current < 0) {
-      if (shuttleSpeedRef.current === -1) newSpeed = -2;
-      else if (shuttleSpeedRef.current === -2) newSpeed = -4;
-      else if (shuttleSpeedRef.current === -4) newSpeed = -8;
+    if (prevSpeed < 0) {
+      if (prevSpeed === -1) newSpeed = -2;
+      else if (prevSpeed === -2) newSpeed = -4;
+      else if (prevSpeed === -4) newSpeed = -8;
       else newSpeed = -8;
     } else {
       newSpeed = -1;
     }
     shuttleSpeedRef.current = newSpeed;
-    isPlayingRef.current = true;
-    setIsPlaying(true);
 
-    const fps = clipFps || 24;
-    const absSpeed = Math.abs(newSpeed);
-    const intervalMs = 33;
-    const stepSeconds = (absSpeed * (intervalMs / 1000));
-    const curTime = (video && typeof video.currentTime === 'number') ? video.currentTime : (nativeCurrentTimeRef.current || 0);
+    const isAlreadyReversing = isPlayingRef.current && prevSpeed < 0;
 
-    if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-      apiFetch('/api/decklink/play', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          time: curTime,
-          speed: newSpeed,
-          video_path: videoPath,
-          loop: isLoopingRef.current,
-        })
-      }).catch(() => {});
-      apiFetch('/api/decklink/speed', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ speed: newSpeed })
-      }).catch(() => {});
-    }
+    if (isAlreadyReversing) {
+      // Smoothly accelerate reverse speed on the fly without re-seeking or jumping to out-point!
+      if (nativeStreamRef.current) {
+        nativeStreamRef.current.sendSpeed(newSpeed);
+      }
+      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+        apiFetch('/api/decklink/speed', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ speed: newSpeed })
+        }).catch(() => {});
+      }
+    } else {
+      // Initiating reverse playback from current playhead position
+      if (video && !video.paused) {
+        video.pause();
+      }
+      stopReverseShuttle();
 
-    reverseShuttleTimerRef.current = setInterval(() => {
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+
       const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
       const activeMarkIn = markInRef.current;
       const activeMarkOut = markOutRef.current;
       const effectiveIn = (activeMarkIn !== null) ? activeMarkIn : 0;
       const effectiveOut = (activeMarkOut !== null) ? activeMarkOut : maxDur;
 
-      const vid = videoRef.current;
-      const cur = (vid && typeof vid.currentTime === 'number') ? vid.currentTime : (nativeCurrentTimeRef.current || 0);
-      let nextTime = cur - stepSeconds;
+      const curPos = isNativeActiveRef.current
+        ? (nativeCurrentTimeRef.current ?? 0)
+        : (typeof video.currentTime === 'number' ? video.currentTime : 0);
 
-      if (nextTime <= effectiveIn) {
+      let startPos = curPos;
+      // If playhead is already at or before Mark In, wrap to Mark Out if looping; otherwise clamp and pause.
+      if (startPos <= effectiveIn + 0.04) {
         if (isLoopingRef.current) {
-          nextTime = effectiveOut - 0.04;
-          if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-            apiFetch('/api/decklink/play', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ time: nextTime, speed: newSpeed, video_path: videoPath, loop: true })
-            }).catch(() => {});
-          }
+          startPos = effectiveOut - 0.04;
         } else {
-          nextTime = effectiveIn;
+          startPos = effectiveIn;
           handleShuttlePause();
-          if (vid) vid.currentTime = effectiveIn;
           seekTo(effectiveIn, false);
           return;
         }
+      } else if (startPos >= effectiveOut) {
+        startPos = effectiveOut - 0.04;
       }
 
-      if (vid) {
-        vid.currentTime = nextTime;
-      }
-      nativeCurrentTimeRef.current = nextTime;
-      setCurrentTime(nextTime);
-      updateProgressBar(nextTime);
-      if (timecodeDisplayRef.current) {
-        timecodeDisplayRef.current.textContent = formatTimecode(nextTime, safeClip?.start_tc, fps);
+      nativeCurrentTimeRef.current = startPos;
+      if (video) {
+        try { video.currentTime = startPos; } catch (_) {}
       }
 
-      const gl = glContextRef.current;
-      if (gl && glTextureRef.current && vid) {
-        uploadSourceTexture(gl, vid, true);
-        if (renderWebGLRef.current) renderWebGLRef.current(true);
-        setScopeTrigger(prev => prev + 1);
+      if (nativeStreamRef.current) {
+        nativeStreamRef.current.sendPlay(isLoopingRef.current, startPos, newSpeed);
       }
-    }, intervalMs);
 
+      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+        const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
+        apiFetch('/api/decklink/play', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            time: startPos,
+            speed: newSpeed,
+            video_path: videoPath,
+            still_path: null,
+            loop: isLoopingRef.current,
+            view_mode: viewMode,
+            bypass: bypass,
+            zebra_mode: zebraMode,
+            log_format: logFormat,
+            exposure: exposure,
+            contrast: contrast,
+            pivot: pivot,
+            temperature: temperature,
+            tint: tint,
+            highlights: highlights,
+            shadows: shadows,
+            cdl_slope: slope,
+            cdl_offset: offset,
+            cdl_power: power,
+            cdl_saturation: saturation,
+            lut_path: absLut,
+            lut_mix: customLutMix,
+            curves: curves,
+          })
+        }).catch((err) => {
+          console.warn('[DeckLink] Reverse play request error:', err);
+        });
+      }
+
+      // Browser-only fallback: Only run software reverse simulation when native C++ engine is NOT active!
+      if (!isNativeActiveRef.current) {
+        const fps = clipFps || 24;
+        const absSpeed = Math.abs(newSpeed);
+        const intervalMs = 33;
+        const stepSeconds = (absSpeed * (intervalMs / 1000));
+        let simulatedTime = startPos;
+
+        reverseShuttleTimerRef.current = setInterval(() => {
+          const vid = videoRef.current;
+          simulatedTime -= stepSeconds;
+
+          if (simulatedTime <= effectiveIn) {
+            if (isLoopingRef.current) {
+              simulatedTime = effectiveOut - 0.04;
+            } else {
+              simulatedTime = effectiveIn;
+              handleShuttlePause();
+              if (vid) vid.currentTime = effectiveIn;
+              seekTo(effectiveIn, false);
+              return;
+            }
+          }
+
+          if (vid) {
+            vid.currentTime = simulatedTime;
+          }
+          nativeCurrentTimeRef.current = simulatedTime;
+          setCurrentTime(simulatedTime);
+          updateProgressBar(simulatedTime);
+          if (timecodeDisplayRef.current) {
+            timecodeDisplayRef.current.textContent = formatTimecode(simulatedTime, safeClip?.start_tc, fps);
+          }
+
+          const gl = glContextRef.current;
+          if (gl && glTextureRef.current && vid) {
+            uploadSourceTexture(gl, vid, true);
+            if (renderWebGLRef.current) renderWebGLRef.current(true);
+            setScopeTrigger(prev => prev + 1);
+          }
+        }, intervalMs);
+      }
+    }
+
+    const absSpeed = Math.abs(newSpeed);
     const label = absSpeed === 1 ? '◀️ Reverse 1x (J)' : `◀️◀️ Reverse ${absSpeed}x (J)`;
     setPlaybackToast(label);
     setTimeout(() => setPlaybackToast(null), 1500);
-  }, [hasVideo, clipFps, stopReverseShuttle, handleShuttlePause, deckLinkActive, videoPath, duration, clipDuration, seekTo, updateProgressBar, safeClip?.start_tc, uploadSourceTexture]);
+  }, [hasVideo, clipFps, stopReverseShuttle, handleShuttlePause, deckLinkActive, videoPath, duration, clipDuration, seekTo, updateProgressBar, safeClip?.start_tc, uploadSourceTexture, customLutEnabled, customLutPath, resolveAbsPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves]);
 
   const togglePlayPause = useCallback(async () => {
     stopReverseShuttle();
