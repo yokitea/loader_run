@@ -198,10 +198,14 @@ pub struct ScanResult {
 }
 
 #[tauri::command]
-pub fn scan_root(params: ScanRootParams) -> Result<ScanResult, String> {
-    // Python takes {"target_dir"}; App.jsx sends {targetDir}. Accept either,
+pub fn scan_root(
+    target_dir: Option<String>,
+    params: Option<ScanRootParams>,
+) -> Result<ScanResult, String> {
+    // Python takes {"target_dir"}; App.jsx sends {targetDir}. Accept either direct target_dir or nested params,
     // and match Python by returning zero projects when the dir is unusable.
-    let Some(target_dir) = params.target_dir else {
+    let resolved_target = target_dir.or_else(|| params.and_then(|p| p.target_dir));
+    let Some(target_dir) = resolved_target else {
         return Ok(ScanResult { projects: Vec::new() });
     };
     let dir = Path::new(&target_dir);
@@ -337,9 +341,10 @@ mod tests {
             r#"{"project_metadata": {"project_title": "Ep One"}, "clips": []}"#,
         )
         .unwrap();
-        let root_only = scan_root(ScanRootParams {
-            target_dir: Some(base.to_str().unwrap().to_string()),
-        })
+        let root_only = scan_root(
+            Some(base.to_str().unwrap().to_string()),
+            None,
+        )
         .unwrap();
         assert_eq!(root_only.projects.len(), 1);
         assert_eq!(root_only.projects[0].title, "Root Movie");
@@ -347,18 +352,21 @@ mod tests {
         assert_eq!(root_only.projects[0].path, base.to_str().unwrap().to_string());
 
         fs::remove_file(base.join("metadata.json")).unwrap();
-        let sub = scan_root(ScanRootParams {
-            target_dir: Some(base.to_str().unwrap().to_string()),
-        })
+        let sub = scan_root(
+            None,
+            Some(ScanRootParams {
+                target_dir: Some(base.to_str().unwrap().to_string()),
+            }),
+        )
         .unwrap();
         assert_eq!(sub.projects.len(), 1);
         assert_eq!(sub.projects[0].title, "Ep One");
         assert_eq!(sub.projects[0].r#type, "series");
 
         // Unusable dirs return zero projects, exactly like Python.
-        assert!(scan_root(ScanRootParams { target_dir: None }).unwrap().projects.is_empty());
+        assert!(scan_root(None, None).unwrap().projects.is_empty());
         let gone = base.join("gone").to_str().unwrap().to_string();
-        assert!(scan_root(ScanRootParams { target_dir: Some(gone) }).unwrap().projects.is_empty());
+        assert!(scan_root(Some(gone), None).unwrap().projects.is_empty());
         // serde alias accepts the Python-side {"target_dir"} key.
         let aliased: ScanRootParams = serde_json::from_str(
             &format!(r#"{{"target_dir": "{}"}}"#, base.to_str().unwrap().replace('\\', "/")),

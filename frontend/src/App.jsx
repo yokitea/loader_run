@@ -2475,17 +2475,24 @@ function App() {
     if (pickerTarget === 'open_project') {
       try {
         let data = null;
-        const tauriResult = await tauriInvoke('scan_root', { targetDir: path });
-        if (tauriResult) {
-          data = tauriResult;
-        } else {
+        try {
+          const tauriResult = await tauriInvoke('scan_root', { targetDir: path });
+          if (tauriResult && Array.isArray(tauriResult.projects)) {
+            data = tauriResult;
+          }
+        } catch (tErr) {
+          console.warn('[scan_root] Native scan_root invoke error, trying HTTP fallback:', tErr);
+        }
+
+        if (!data) {
           const res = await apiFetch("/api/project/scan_root", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ target_dir: path })
           });
           data = await res.json();
         }
-        if (data.projects && data.projects.length > 0) {
+
+        if (data && data.projects && data.projects.length > 0) {
           if (data.projects.length === 1) {
             const proj = data.projects[0];
             setDestDir(proj.path || proj.dir);
@@ -2496,10 +2503,22 @@ function App() {
             setProjectSelectionOpen(true);
           }
         } else {
+          // Direct fallback: if user selected a project directory directly, try loading metadata directly
+          const directCheck = await apiFetch(`/api/metadata/load?dest_dir=${encodeURIComponent(path)}`);
+          if (directCheck.ok) {
+            const directData = await directCheck.json();
+            if (directData && (directData.project_metadata || (directData.clips && directData.clips.length > 0))) {
+              setDestDir(path);
+              setReportsAvailable(false);
+              loadMetadata(path);
+              return;
+            }
+          }
           await showAlert("No LoaderFlow project (metadata.json) found in this folder or its subdirectories.");
         }
       } catch (e) {
-        await showAlert("Error scanning folder.");
+        console.error('[scan_root] Error scanning folder:', e);
+        await showAlert(`Error scanning folder: ${e.message || e}`);
       }
     }
     if (pickerTarget.startsWith('add_dest_')) {
