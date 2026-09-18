@@ -4253,53 +4253,6 @@ function App() {
             <span>{t('navSearchFootage')}</span>
           </button>
           
-          {systemEdition?.is_studio && (
-            <button 
-              id="btn-sidebar-livegrade"
-              className={`tab-button ${colorInspectorClip ? 'active' : ''}`}
-              onClick={() => {
-                const targetClip = clips && clips.length > 0 ? clips[0] : null;
-                if (targetClip) {
-                  setColorInspectorClip(targetClip);
-                } else {
-                  setColorInspectorClip({
-                    id: 'live_feed',
-                    name: 'LIVE CAMERA FEED',
-                    is_live_feed: true,
-                    camera_brand: 'LIVE',
-                    camera_model: 'SDI / USB IN',
-                    card: 'LIVE',
-                    scene: '1',
-                    shot: '1',
-                    take: '1',
-                    fps: 25.0,
-                    duration_seconds: 0
-                  });
-                }
-              }}
-              style={{
-                color: colorInspectorClip ? '#fff' : '#ef4444',
-                background: colorInspectorClip ? 'rgba(239, 68, 68, 0.2)' : 'transparent',
-                borderColor: colorInspectorClip ? '#ef4444' : 'transparent',
-                fontWeight: 700
-              }}
-              title="Open Live Camera Feed & On-Set CDL Color Grading Console (Studio Edition)"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="9" />
-                <path d="m4.93 4.93 4.24 4.24" />
-                <path d="m14.83 9.17 4.24-4.24" />
-                <path d="m14.83 14.83 4.24 4.24" />
-                <path d="m9.17 14.83-4.24 4.24" />
-                <circle cx="12" cy="12" r="3" fill="#ef4444" stroke="none" />
-              </svg>
-              <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#ef4444', boxShadow: '0 0 6px #ef4444' }}></span>
-                LIVE GRADE
-              </span>
-            </button>
-          )}
-          
           <div style={{ flex: 1 }}></div>
           
           <button id="btn-settings" className="tab-button" onClick={() => setSettingsOpen(true)} style={{ marginTop: 'auto', borderTop: '1px solid var(--border-color)', padding: '1rem 1.5rem', background: 'transparent' }}>

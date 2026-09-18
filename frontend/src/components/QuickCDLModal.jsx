@@ -2732,9 +2732,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const updateProgressBar = useCallback((time) => {
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
     if (maxDur > 0) {
+      const activeMarkIn = markInRef.current;
+      const activeMarkOut = markOutRef.current;
       const pct = Math.min(100, Math.max(0, (time / maxDur) * 100));
       if (progressBarFillRef.current) {
-        progressBarFillRef.current.style.width = `${pct}%`;
+        if (activeMarkIn !== null) {
+          const inPct = Math.min(100, Math.max(0, (activeMarkIn / maxDur) * 100));
+          const effectiveOut = (activeMarkOut !== null) ? activeMarkOut : maxDur;
+          const clampedTime = Math.max(activeMarkIn, Math.min(effectiveOut, time));
+          const fillWidth = Math.max(0, ((clampedTime - activeMarkIn) / maxDur) * 100);
+          progressBarFillRef.current.style.left = `${inPct}%`;
+          progressBarFillRef.current.style.width = `${fillWidth}%`;
+        } else {
+          progressBarFillRef.current.style.left = '0%';
+          progressBarFillRef.current.style.width = `${pct}%`;
+        }
       }
       if (playheadThumbRef.current) {
         playheadThumbRef.current.style.left = `${pct}%`;
@@ -2926,23 +2938,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         if (nativeSeekTimeoutRef.current) clearTimeout(nativeSeekTimeoutRef.current);
       }
 
-      nativeCurrentTimeRef.current = newTime;
-
-      if (scrubberInputRef.current && !isScrubbingRef.current) {
-        scrubberInputRef.current.value = newTime;
-      }
-      updateProgressBar(newTime);
-      if (timecodeDisplayRef.current) {
-        timecodeDisplayRef.current.textContent = formatTimecode(newTime, safeClip?.start_tc, clipFps);
-      }
       const activeMarkOut = markOutRef.current;
       const activeMarkIn = markInRef.current;
       const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
       const effectiveIn = activeMarkIn !== null ? activeMarkIn : 0;
       const effectiveOut = activeMarkOut !== null ? activeMarkOut : maxDur;
 
-      // ONLY loop & sendPlay if currently playing! Never trigger auto-play while paused.
-      if (isPlayingRef.current && newTime >= (effectiveOut - 0.03)) {
+      // Guard against C++ engine internal loop wrap to 0.0 when Mark In is defined!
+      // This prevents C++ engine from violently pulling the playhead back to frame 0.
+      if (isPlayingRef.current && activeMarkIn !== null && newTime < (effectiveIn - 0.08)) {
         if (isLoopingRef.current) {
           const frameIndex = effectiveIn * (clipFps || 24);
           nativeStreamRef.current?.sendScrub(frameIndex, true);
@@ -2954,7 +2958,72 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }).catch(() => {});
         } else {
           handleShuttlePause();
+          seekTo(effectiveIn, false);
+        }
+        return;
+      }
+
+      nativeCurrentTimeRef.current = newTime;
+
+      if (scrubberInputRef.current && !isScrubbingRef.current) {
+        scrubberInputRef.current.value = newTime;
+      }
+      updateProgressBar(newTime);
+      if (timecodeDisplayRef.current) {
+        timecodeDisplayRef.current.textContent = formatTimecode(newTime, safeClip?.start_tc, clipFps);
+      }
+
+      // GUI Video Sync: Keep HTML5 <video> tightly phase-locked with DeckLink output!
+      const vid = videoRef.current;
+      if (vid && isPlayingRef.current) {
+        const drift = vid.currentTime - newTime;
+        if (Math.abs(drift) > 0.08) {
+          vid.currentTime = newTime;
+        } else if (Math.abs(drift) > 0.02) {
+          vid.playbackRate = (drift < 0) ? 1.05 : 0.95;
+        } else {
+          vid.playbackRate = 1.0;
+        }
+      }
+
+      // Forward Loop / Stop Boundary at effectiveOut
+      if (isPlayingRef.current && shuttleSpeedRef.current >= 0 && newTime >= (effectiveOut - 0.03)) {
+        if (isLoopingRef.current) {
+          const frameIndex = effectiveIn * (clipFps || 24);
+          nativeStreamRef.current?.sendScrub(frameIndex, true);
+          nativeStreamRef.current?.sendPlay(true, effectiveIn);
+          if (vid) {
+            vid.currentTime = effectiveIn;
+          }
+          apiFetch('/api/decklink/play', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ time: effectiveIn, speed: 1.0, video_path: videoPath, loop: true })
+          }).catch(() => {});
+        } else {
+          handleShuttlePause();
           seekTo(effectiveOut, false);
+        }
+      }
+
+      // Reverse Loop / Stop Boundary at effectiveIn
+      if (isPlayingRef.current && shuttleSpeedRef.current < 0 && newTime <= (effectiveIn + 0.03)) {
+        if (isLoopingRef.current) {
+          const targetOut = effectiveOut - 0.04;
+          const frameIndex = targetOut * (clipFps || 24);
+          nativeStreamRef.current?.sendScrub(frameIndex, true);
+          nativeStreamRef.current?.sendPlay(true, targetOut);
+          if (vid) {
+            vid.currentTime = targetOut;
+          }
+          apiFetch('/api/decklink/play', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ time: targetOut, speed: shuttleSpeedRef.current, video_path: videoPath, loop: true })
+          }).catch(() => {});
+        } else {
+          handleShuttlePause();
+          seekTo(effectiveIn, false);
         }
       }
     };
@@ -4861,8 +4930,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           if (renderWebGLRef.current) renderWebGLRef.current(true);
 
           // Zero-IPC Timecode & Scrubber UI Update directly from rVFC decoder metadata
+          // When DeckLink is active and playing, DeckLink hardware clock is master; do NOT double-update!
+          const isDeckLinkMaster = deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native' && isPlayingRef.current;
           const nowMs = performance.now();
-          if (nowMs - lastTimecodeUpdate > 30) {
+          if (!isDeckLinkMaster && (nowMs - lastTimecodeUpdate > 30)) {
             lastTimecodeUpdate = nowMs;
             if (timecodeDisplayRef.current) {
               timecodeDisplayRef.current.textContent = formatTimecode(mediaTime, clip?.start_tc, clipFps);
@@ -4870,26 +4941,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             updateProgressBar(mediaTime);
           }
 
-          // Mark In/Out Playback Boundary Check (Latched to prevent WebKit rapid seek aborts)
+          // Mark In/Out Playback Boundary Check (Only when DeckLink is not master)
           const activeMarkOut = markOutRef.current;
           const activeMarkIn = markInRef.current;
           const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
           const effectiveIn = (activeMarkIn !== null) ? activeMarkIn : 0;
           const effectiveOut = (activeMarkOut !== null) ? activeMarkOut : maxDur;
 
-          if (isPlayingRef.current && mediaTime >= (effectiveOut - 0.03)) {
+          if (!isDeckLinkMaster && isPlayingRef.current && mediaTime >= (effectiveOut - 0.03)) {
             if (isLoopingRef.current) {
               if (!isLoopResettingRef.current) {
                 isLoopResettingRef.current = true;
                 vid.currentTime = effectiveIn;
                 seekTo(effectiveIn, false);
-                if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                  apiFetch('/api/decklink/play', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ time: effectiveIn, speed: 1.0, video_path: videoPath, loop: true })
-                  }).catch(() => {});
-                }
               }
             } else {
               // Loop OFF: Stop precisely at effectiveOut
@@ -4904,14 +4968,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }
 
           // Native Loop Wrap-Around Sync for DeckLink SDI
-          if (isLoopingRef.current && isPlayingRef.current && activeMarkOut === null) {
+          if (!isDeckLinkMaster && isLoopingRef.current && isPlayingRef.current && activeMarkOut === null) {
             const prevTime = lastReportedTimeRef.current;
             if (prevTime > 2.0 && mediaTime < 0.5) {
               if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
                 apiFetch('/api/decklink/play', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ time: 0.0, speed: 1.0, video_path: videoPath, loop: true })
+                  body: JSON.stringify({ time: effectiveIn, speed: 1.0, video_path: videoPath, loop: true })
                 }).catch(() => {});
               }
             }
@@ -4969,7 +5033,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           uploadSourceTexture(gl, vid, true);
           if (renderWebGLRef.current) renderWebGLRef.current(true);
 
-          if (now - lastTimecodeUpdate > 30) {
+          const isDeckLinkMaster = deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native' && isPlayingRef.current;
+          if (!isDeckLinkMaster && (now - lastTimecodeUpdate > 30)) {
             lastTimecodeUpdate = now;
             if (timecodeDisplayRef.current) {
               timecodeDisplayRef.current.textContent = formatTimecode(currTime, clip?.start_tc, clipFps);
@@ -5698,9 +5763,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setMarkOut(newOut);
     }
     persistMarks(safeIn, newOut);
+    updateProgressBar(currentTime);
     setPlaybackToast(`[ IN Point: ${formatTimecode(safeIn, clip?.start_tc, clipFps)}`);
     setTimeout(() => setPlaybackToast(null), 2500);
-  }, [getPlaybackTime, clipFps, duration, clipDuration, clip?.start_tc, persistMarks]);
+  }, [getPlaybackTime, clipFps, duration, clipDuration, clip?.start_tc, persistMarks, updateProgressBar, currentTime]);
 
   const handleSetMarkOut = useCallback(() => {
     const time = getPlaybackTime();
@@ -5722,9 +5788,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setMarkIn(newIn);
     }
     persistMarks(newIn, safeOut);
+    updateProgressBar(currentTime);
     setPlaybackToast(`OUT ] Point: ${formatTimecode(safeOut, clip?.start_tc, clipFps)}`);
     setTimeout(() => setPlaybackToast(null), 2500);
-  }, [getPlaybackTime, clipFps, duration, clipDuration, clip?.start_tc, persistMarks]);
+  }, [getPlaybackTime, clipFps, duration, clipDuration, clip?.start_tc, persistMarks, updateProgressBar, currentTime]);
 
   const handleClearMarks = useCallback(() => {
     markInRef.current = null;
@@ -5732,9 +5799,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setMarkIn(null);
     setMarkOut(null);
     persistMarks(null, null);
+    updateProgressBar(currentTime);
     setPlaybackToast('⌧ Cleared In/Out Points');
     setTimeout(() => setPlaybackToast(null), 2500);
-  }, [persistMarks]);
+  }, [persistMarks, updateProgressBar, currentTime]);
 
   const handleJumpToMarkIn = useCallback(() => {
     const activeMarkIn = markInRef.current;
@@ -7877,10 +7945,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                         ref={progressBarFillRef}
                         style={{
                           position: 'absolute',
-                          left: 0,
+                          left: (markIn !== null && duration > 0) ? `${(markIn / duration) * 100}%` : 0,
                           top: 0,
                           bottom: 0,
-                          width: `${(duration > 0 ? (currentTime / duration) * 100 : 0)}%`,
+                          width: (markIn !== null && duration > 0)
+                            ? `${Math.max(0, ((Math.max(markIn, Math.min(currentTime, markOut !== null ? markOut : duration)) - markIn) / duration) * 100)}%`
+                            : `${(duration > 0 ? (currentTime / duration) * 100 : 0)}%`,
                           background: 'linear-gradient(to right, #0284c7, #38bdf8)',
                           borderRadius: '4px',
                           pointerEvents: 'none'
