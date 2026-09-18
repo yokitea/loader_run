@@ -32,10 +32,24 @@ pub fn copy_and_hash_file<F>(
     source: &Path,
     destinations: &[PathBuf],
     chunk_size: usize,
-    mut progress_cb: F,
+    progress_cb: F,
 ) -> Result<OffloadResult, String>
 where
     F: FnMut(OffloadProgress),
+{
+    copy_and_hash_file_with_cancel(source, destinations, chunk_size, progress_cb, || false)
+}
+
+pub fn copy_and_hash_file_with_cancel<F, C>(
+    source: &Path,
+    destinations: &[PathBuf],
+    chunk_size: usize,
+    mut progress_cb: F,
+    is_cancelled: C,
+) -> Result<OffloadResult, String>
+where
+    F: FnMut(OffloadProgress),
+    C: Fn() -> bool,
 {
     let mut src_file = File::open(source).map_err(|e| format!("Cannot open source {:?}: {}", source, e))?;
     let metadata = src_file.metadata().map_err(|e| format!("Cannot read metadata: {}", e))?;
@@ -65,6 +79,10 @@ where
     let mut last_report_bytes = 0u64;
 
     loop {
+        if is_cancelled() {
+            return Err("Cancelled by user".to_string());
+        }
+
         let n = src_file.read(&mut buffer).map_err(|e| format!("Read error on {:?}: {}", source, e))?;
         if n == 0 {
             break;

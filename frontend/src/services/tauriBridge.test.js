@@ -283,4 +283,61 @@ test('native metadata and CDL endpoints bypass HTTP and never retry', async () =
   }
 });
 
+test('native job status and cancel endpoints bypass HTTP and never retry', async () => {
+  const calls = [];
+  const fakeStatus = {
+    job_id: 'job-xyz-123',
+    job_type: 'ingest',
+    overall_status: 'running',
+    status: 'running',
+    progress: 55.0,
+    description: 'Offloading files...',
+  };
+  const fakeCancel = { status: 'cancelled' };
+
+  const restore = mockTauri(async (cmd, args) => {
+    calls.push({ cmd, args });
+    if (cmd === 'job_get_status') {
+      if (args.jobId === 'missing-job') throw new Error('Job not found');
+      return fakeStatus;
+    }
+    if (cmd === 'job_cancel') return fakeCancel;
+    throw new Error(`Unexpected command ${cmd}`);
+  });
+
+  globalThis.fetch = async () => { throw new Error('Unexpected HTTP'); };
+
+  try {
+    // 1. GET /api/status/:job_id (Found)
+    const resStatus = await apiFetch('/api/status/job-xyz-123');
+    assert.equal(resStatus.status, 200);
+    assert.deepEqual(await resStatus.json(), fakeStatus);
+    assert.deepEqual(calls.at(-1), { cmd: 'job_get_status', args: { jobId: 'job-xyz-123' } });
+
+    // 2. GET /api/status/:job_id (Not Found -> 404)
+    const resMissing = await apiFetch('/api/status/missing-job');
+    assert.equal(resMissing.status, 404);
+    assert.deepEqual(calls.at(-1), { cmd: 'job_get_status', args: { jobId: 'missing-job' } });
+
+    // 3. POST /api/ingest/cancel/:job_id
+    const resCancelIngest = await apiFetch('/api/ingest/cancel/job-xyz-123', { method: 'POST' });
+    assert.equal(resCancelIngest.status, 200);
+    const cancelIngestBody = await resCancelIngest.json();
+    assert.equal(cancelIngestBody.status, 'Cancellation requested');
+    assert.deepEqual(calls.at(-1), { cmd: 'job_cancel', args: { jobId: 'job-xyz-123' } });
+
+    // 4. POST /api/transcode/cancel
+    const resCancelTranscode = await apiFetch('/api/transcode/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ job_id: 'job-xyz-123' }),
+    });
+    assert.equal(resCancelTranscode.status, 200);
+    const cancelTranscodeBody = await resCancelTranscode.json();
+    assert.equal(cancelTranscodeBody.status, 'cancelled');
+    assert.deepEqual(calls.at(-1), { cmd: 'job_cancel', args: { jobId: 'job-xyz-123' } });
+  } finally {
+    restore();
+  }
+});
+
 

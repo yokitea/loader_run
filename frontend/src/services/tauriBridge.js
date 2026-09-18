@@ -176,6 +176,23 @@ export async function apiFetch(input, init = {}) {
         headers: { 'Content-Type': 'application/json' },
       });
     }
+    if (routePath.startsWith('/api/status/')) {
+      const jobId = routePath.slice('/api/status/'.length);
+      try {
+        const data = await tauriInvoke('job_get_status', { jobId });
+        return new Response(JSON.stringify(data), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      } catch (e) {
+        const message = String((e && e.message) || e || '');
+        const status = message.toLowerCase().includes('not found') ? 404 : 500;
+        return new Response(JSON.stringify({ detail: message }), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+    }
   }
 
   // Fully ported POST endpoints: same no-retry rule as the native GETs above.
@@ -243,6 +260,42 @@ export async function apiFetch(input, init = {}) {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
+    }
+    if (routePath.startsWith('/api/ingest/cancel/')) {
+      const jobId = routePath.slice('/api/ingest/cancel/'.length);
+      try {
+        const data = await tauriInvoke('job_cancel', { jobId });
+        return new Response(JSON.stringify({ ...data, status: 'Cancellation requested' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      } catch (e) {
+        const message = String((e && e.message) || e || '');
+        return new Response(JSON.stringify({ detail: message }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+    }
+    if (routePath === '/api/transcode/cancel') {
+      let jobId = '';
+      try {
+        const parsed = body ? JSON.parse(String(body)) : {};
+        jobId = parsed.job_id ?? parsed.jobId ?? '';
+      } catch (_) {}
+      try {
+        const data = await tauriInvoke('job_cancel', { jobId });
+        return new Response(JSON.stringify({ status: 'cancelled', ...data }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      } catch (e) {
+        const message = String((e && e.message) || e || '');
+        return new Response(JSON.stringify({ detail: message }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
     }
   }
 
@@ -669,12 +722,16 @@ export async function startTranscode(params) {
 }
 
 export async function cancelTranscode(jobId) {
-  const tauriResult = await tauriInvoke('cancel_transcode', { jobId });
-  if (tauriResult) return tauriResult;
+  try {
+    const tauriResult = await tauriInvoke('job_cancel', { jobId });
+    if (tauriResult) return tauriResult;
+  } catch (_) {}
 
   try {
-    const res = await apiFetch(`/api/transcode/cancel/${jobId}`, {
-      method: 'POST'
+    const res = await apiFetch('/api/transcode/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ job_id: jobId }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();

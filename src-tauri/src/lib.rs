@@ -1,4 +1,5 @@
 mod commands;
+pub mod jobs;
 
 #[cfg(target_os = "macos")]
 extern "C" {
@@ -497,6 +498,10 @@ pub fn run() {
             // Fully native ports of FastAPI endpoints (A.2 slice 1)
             commands::backend::color_get_formats,
             commands::videos::fs_list_videos,
+            // Native Job Lifecycle & Offload commands (Phase 5)
+            commands::jobs::job_get_status,
+            commands::jobs::job_cancel,
+            commands::jobs::start_offload_job,
         ])
         .on_window_event(|window, event| {
             // Only the MAIN window may tear the app down. Closing the scopes /
@@ -508,6 +513,7 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed = event {
                 // Ensure DeckLink SDI hardware blanks out on window close
                 let _ = vf_decklink::stop_playout();
+                jobs::JobManager::global().kill_all_active();
                 stop_python_backend();
             }
         })
@@ -517,6 +523,7 @@ pub fn run() {
     app.run(|_app_handle, event| {
         if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
             let _ = vf_decklink::stop_playout();
+            jobs::JobManager::global().kill_all_active();
             stop_python_backend();
         }
     });

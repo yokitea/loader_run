@@ -5,3 +5,4 @@ pub mod decklink;
 pub mod io;
 pub mod backend;
 pub mod videos;
+pub mod jobs;
