@@ -1698,6 +1698,8 @@ class ExportDeliveryRequest(BaseModel):
     report_type: str
     report_date: Optional[str] = None
     episode_filter: Optional[str] = None
+    scene_filter: Optional[str] = None
+    card_filter: Optional[str] = None
     copy_raw: bool = True
     copy_proxy: bool = True
     copy_stills: bool = True
@@ -1807,6 +1809,22 @@ def scan_project_root(req: ScanRootRequest):
         pass
         
     return {"projects": projects}
+
+@app.get("/api/fs/disk_usage")
+def get_disk_usage(path: str):
+    if not path or not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Path does not exist")
+    try:
+        usage = shutil.disk_usage(path)
+        return {
+            "path": path,
+            "total": usage.total,
+            "used": usage.used,
+            "free": usage.free,
+            "percent": round((usage.used / usage.total) * 100, 1) if usage.total > 0 else 0
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/fs/list")
 def list_fs(path: str = ""):
@@ -5166,7 +5184,9 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
             dest_dir=req.dest_dir,
             report_type=req.report_type,
             report_date=req.report_date,
-            episode_filter=req.episode_filter
+            episode_filter=req.episode_filter,
+            scene_filter=req.scene_filter,
+            card_filter=req.card_filter
         )
         date_clips, pm, target_date, tanggal_str = _get_filtered_report_data(report_req)
         
@@ -5175,16 +5195,19 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
             
         total_clips = len(date_clips)
         processed_clips = 0
+        failed_copies = []
         
         # Determine Root Delivery Folder Name & Location
         ep_suffix = f"_Eps{req.episode_filter}" if req.episode_filter else ""
+        sc_suffix = f"_Scene_{req.scene_filter}" if req.scene_filter else ""
+        card_suffix = f"_Card_{req.card_filter}" if req.card_filter else ""
         if req.report_type == 'daily':
             safe_date = target_date.strftime("%Y-%m-%d") if target_date else (req.report_date or "Daily")
-            delivery_root_name = f"DIT_Daily_Report_{safe_date}{ep_suffix}"
+            delivery_root_name = f"DIT_Daily_Report_{safe_date}{ep_suffix}{card_suffix}"
         elif req.report_type == 'editor':
-            delivery_root_name = f"Editor_Scene_Report{ep_suffix}"
+            delivery_root_name = f"Editor_Scene_Report{ep_suffix}{sc_suffix}"
         else:
-            delivery_root_name = f"DIT_Report_Global{ep_suffix}"
+            delivery_root_name = f"DIT_Report_Global{ep_suffix}{card_suffix}"
             
         delivery_root = os.path.join(req.target_dir, delivery_root_name)
         os.makedirs(delivery_root, exist_ok=True)
@@ -5257,6 +5280,77 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                                         stills_found.append(cand)
             return stills_found
 
+        def _safe_copy_file(src, dst):
+            if not src or not os.path.exists(src):
+                raise FileNotFoundError(f"Source file not found: {src}")
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            try:
+                if os.path.isdir(src):
+                    if os.path.exists(dst):
+                        shutil.rmtree(dst)
+                    shutil.copytree(src, dst)
+                else:
+                    shutil.copy2(src, dst)
+                    if os.path.getsize(src) > 0 and os.path.getsize(dst) == 0:
+                        try:
+                            os.remove(dst)
+                        except Exception:
+                            pass
+                        raise IOError(f"Copied file resulted in 0 bytes (disk full or write error): {dst}")
+            except Exception as copy_err:
+                if os.path.exists(dst) and not os.path.isdir(dst):
+                    try:
+                        if os.path.getsize(dst) == 0:
+                            os.remove(dst)
+                    except Exception:
+                        pass
+                raise copy_err
+
+        # Pre-flight Disk Space Validation
+        def _get_path_size(p):
+            if not p or not os.path.exists(p): return 0
+            if os.path.isdir(p):
+                total_sz = 0
+                for root, _, files in os.walk(p):
+                    for f in files:
+                        fp = os.path.join(root, f)
+                        try: total_sz += os.path.getsize(fp)
+                        except Exception: pass
+                return total_sz
+            try:
+                return os.path.getsize(p)
+            except Exception:
+                return 0
+
+        estimated_bytes = 0
+        for c in date_clips:
+            if req.copy_raw:
+                raw_cand = c.get("path") or c.get("ingested_path") or c.get("original_path")
+                s_raw = _heal_path(raw_cand)
+                estimated_bytes += _get_path_size(s_raw)
+            if req.copy_proxy:
+                s_proxy = _find_proxy_file(c, req.dest_dir)
+                estimated_bytes += _get_path_size(s_proxy)
+            if req.copy_stills:
+                for s_st in _find_stills_files(c, req.dest_dir):
+                    estimated_bytes += _get_path_size(s_st)
+
+        # Allow 50MB extra overhead for reports and XMLs
+        estimated_bytes += 50 * 1024 * 1024
+
+        try:
+            shuttle_usage = shutil.disk_usage(req.target_dir)
+            if shuttle_usage.free < estimated_bytes:
+                def _fmt_sz(b):
+                    for u in ['B', 'KB', 'MB', 'GB', 'TB']:
+                        if b < 1024: return f"{b:.2f} {u}"
+                        b /= 1024
+                    return f"{b:.2f} PB"
+                raise Exception(f"Insufficient disk space on shuttle drive! Required: ~{_fmt_sz(estimated_bytes)}, Available: {_fmt_sz(shuttle_usage.free)}")
+        except Exception as space_err:
+            if "Insufficient disk space" in str(space_err):
+                raise space_err
+
         import copy
         report_clips = copy.deepcopy(date_clips)
 
@@ -5270,15 +5364,8 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
             sc = c.get("scene", "")
             sh = c.get("shot", "")
             card = c.get("card", "Unknown_Card")
-            project_title = pm.get("project_title") or pm.get("project_prefix", "")
-            safe_title = "".join([ch for ch in project_title if ch.isalnum() or ch in (' ', '_', '-')]).strip()
-            card_with_title = f"{safe_title}_{card}" if safe_title and not card.startswith(safe_title) else card
             
-            # Destination folder per Card inside delivery root
-            dest_folder = os.path.join(delivery_root, card_with_title)
-            os.makedirs(dest_folder, exist_ok=True)
-            
-            # Standard Sub-parts hierarchy for series / scene
+            # Standard Sub-parts hierarchy matching preview: [Episode_XX /] Scene_XX
             sub_parts = []
             if (pm.get("project_type") == "series" or req.episode_filter) and ep:
                 ep_clean = str(ep).strip()
@@ -5289,21 +5376,22 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
             else:
                 sub_parts.append("No_Scene")
 
+            # Canonical tree per preview: {delivery_root}/{card}/{sub_parts}/(RAW|PROXY|STILLS)
+            scene_folder = os.path.join(delivery_root, card, *sub_parts)
+            raw_folder = os.path.join(scene_folder, "RAW")
+            proxy_folder = os.path.join(scene_folder, "PROXY")
+            stills_folder = os.path.join(scene_folder, "STILLS")
+
             # 1. Copy RAW
             if req.copy_raw:
                 raw_candidate = c.get("path") or c.get("ingested_path") or c.get("original_path")
                 src_raw = _heal_path(raw_candidate)
                 if src_raw and os.path.exists(src_raw):
                     try:
-                        raw_folder = os.path.join(dest_folder, "RAW", *sub_parts)
-                        os.makedirs(raw_folder, exist_ok=True)
                         dest_raw = os.path.join(raw_folder, os.path.basename(src_raw))
-                        if os.path.isdir(src_raw):
-                            if os.path.exists(dest_raw): shutil.rmtree(dest_raw)
-                            shutil.copytree(src_raw, dest_raw)
-                        else:
-                            shutil.copy2(src_raw, dest_raw)
+                        _safe_copy_file(src_raw, dest_raw)
                     except Exception as e:
+                        failed_copies.append(f"RAW '{c.get('name')}': {e}")
                         print(f"Failed to copy raw {src_raw}: {e}")
 
             # 2. Copy PROXY (with auto-rename support and subfolder structure)
@@ -5311,15 +5399,13 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                 src_proxy = _find_proxy_file(c, req.dest_dir)
                 if src_proxy and os.path.exists(src_proxy):
                     try:
-                        proxy_folder = os.path.join(dest_folder, "PROXY", *sub_parts)
                         os.makedirs(proxy_folder, exist_ok=True)
-                        
                         if req.rename_proxy:
                             c["_project_title"] = pm.get("project_title") or ""
                             c["_project_prefix"] = pm.get("project_prefix") or pm.get("project_code") or ""
                             c["_episode"] = c.get("episode") or pm.get("episode") or ""
                             template = req.rename_template or None
-                            new_proxy_basename = generate_proxy_filename(c, True, suffix="", template=template)
+                            new_proxy_basename = generate_proxy_filename(c, True, suffix="_Proxy", template=template)
                             ext = os.path.splitext(src_proxy)[1]
                             dest_proxy = os.path.join(proxy_folder, f"{new_proxy_basename}{ext}")
                             rep_clip["renamed_to"] = f"{new_proxy_basename}{ext}"
@@ -5342,12 +5428,9 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                                         except Exception:
                                             pass
                         
-                        if os.path.isdir(src_proxy):
-                            if os.path.exists(dest_proxy): shutil.rmtree(dest_proxy)
-                            shutil.copytree(src_proxy, dest_proxy)
-                        else:
-                            shutil.copy2(src_proxy, dest_proxy)
+                        _safe_copy_file(src_proxy, dest_proxy)
                     except Exception as e:
+                        failed_copies.append(f"Proxy '{c.get('name')}': {e}")
                         print(f"Failed to copy proxy {src_proxy}: {e}")
 
             # 3. Copy STILLS (with auto-rename descriptor support)
@@ -5355,9 +5438,7 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                 stills_files = _find_stills_files(c, req.dest_dir)
                 if stills_files:
                     try:
-                        stills_folder = os.path.join(dest_folder, "STILLS", *sub_parts)
                         os.makedirs(stills_folder, exist_ok=True)
-                        
                         first_dest_still = None
                         for s_src in stills_files:
                             if req.rename_proxy:
@@ -5376,7 +5457,7 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                             else:
                                 dest_still = os.path.join(stills_folder, os.path.basename(s_src))
                                 
-                            shutil.copy2(s_src, dest_still)
+                            _safe_copy_file(s_src, dest_still)
                             if not first_dest_still:
                                 first_dest_still = dest_still
                                 
@@ -5384,7 +5465,11 @@ def run_export_delivery_task(job_id: str, req: ExportDeliveryRequest):
                             rep_clip["still_path"] = first_dest_still
                             rep_clip["ingest_still_path"] = first_dest_still
                     except Exception as se:
+                        failed_copies.append(f"Stills '{c.get('name')}': {se}")
                         print(f"Failed to copy stills for {c.get('name')}: {se}")
+
+        if failed_copies:
+            raise Exception(f"Failed to copy {len(failed_copies)} asset(s): " + "; ".join(failed_copies[:3]))
 
         # 4. Generate the PDF Report at the root of the delivery folder with renamed clip names!
         job_progress[job_id] = {"status": "running", "progress": 90, "description": "Generating Delivery Report PDF..."}
@@ -5804,6 +5889,8 @@ class GenerateReportRequest(BaseModel):
     report_type: str  # 'global', 'editor', 'daily'
     report_date: Optional[str] = None
     episode_filter: Optional[str] = None
+    scene_filter: Optional[str] = None
+    card_filter: Optional[str] = None
     include_cover: Optional[bool] = False
     cover_still_path: Optional[str] = None
 
@@ -5846,6 +5933,18 @@ def _get_filtered_report_data(req: GenerateReportRequest):
         clips = [c for c in clips if str(c.get("episode", "")).strip() == req.episode_filter.strip()]
         project_metadata = dict(project_metadata)
         project_metadata["_report_episode"] = req.episode_filter
+
+    if getattr(req, "scene_filter", None):
+        sf_clean = str(req.scene_filter).strip().lower()
+        clips = [c for c in clips if str(c.get("scene", "")).strip().lower() == sf_clean]
+        project_metadata = dict(project_metadata)
+        project_metadata["_report_scene"] = req.scene_filter
+
+    if getattr(req, "card_filter", None):
+        cf_clean = str(req.card_filter).strip().lower()
+        clips = [c for c in clips if str(c.get("card", "")).strip().lower() == cf_clean]
+        project_metadata = dict(project_metadata)
+        project_metadata["_report_card"] = req.card_filter
 
     tanggal_str = None
     target_date = None
@@ -5891,28 +5990,30 @@ def generate_report_html_endpoint(req: GenerateReportRequest):
     os.makedirs(html_dir, exist_ok=True)
     
     ep_suffix = f"_Eps{req.episode_filter}" if req.episode_filter else ""
+    sc_suffix = f"_Scene_{req.scene_filter}" if getattr(req, "scene_filter", None) else ""
+    card_suffix = f"_Card_{req.card_filter}" if getattr(req, "card_filter", None) else ""
     
     from cli.exporters import export_html_report, export_html_editor_report
     
     if req.report_type == 'global':
-        filename = f"preview_global{ep_suffix}.html"
+        filename = f"preview_global{ep_suffix}{card_suffix}.html"
         output_path = os.path.join(html_dir, filename)
         export_html_report(clips, output_path, project_metadata)
         
     elif req.report_type == 'editor':
-        filename = f"preview_editor{ep_suffix}.html"
+        filename = f"preview_editor{ep_suffix}{sc_suffix}.html"
         output_path = os.path.join(html_dir, filename)
         export_html_editor_report(clips, output_path, project_metadata)
         
     elif req.report_type == 'daily':
         safe_date = target_date.strftime("%Y-%m-%d")
-        filename = f"preview_daily_{safe_date}{ep_suffix}.html"
+        filename = f"preview_daily_{safe_date}{ep_suffix}{sc_suffix}{card_suffix}.html"
         output_path = os.path.join(html_dir, filename)
         export_html_report(clips, output_path, project_metadata, report_title="Daily DIT Report", date_str=tanggal_str)
         
     elif req.report_type == 'gallery':
         from cli.exporters import export_gallery_report
-        filename = f"gallery_report{ep_suffix}.html"
+        filename = f"gallery_report{ep_suffix}{sc_suffix}{card_suffix}.html"
         output_path = os.path.join(html_dir, filename)
         export_gallery_report(clips, output_path, project_metadata)
     else:
@@ -5946,6 +6047,8 @@ def generate_report_pdf_endpoint(req: GenerateReportRequest):
     os.makedirs(pdf_dir, exist_ok=True)
     
     ep_suffix = f"_Eps{req.episode_filter}" if req.episode_filter else ""
+    sc_suffix = f"_Scene_{req.scene_filter}" if getattr(req, "scene_filter", None) else ""
+    card_suffix = f"_Card_{req.card_filter}" if getattr(req, "card_filter", None) else ""
     
     # Resolve cover settings
     eff_include_cover = req.include_cover if req.include_cover is not None else project_metadata.get("include_cover", False)
@@ -5959,18 +6062,18 @@ def generate_report_pdf_endpoint(req: GenerateReportRequest):
     from cli.exporters import export_pdf_report, export_pdf_editor_report, export_pdf_daily_report
     
     if req.report_type == 'global':
-        filename = f"DIT_Report{ep_suffix}.pdf"
+        filename = f"DIT_Report{ep_suffix}{card_suffix}.pdf"
         output_path = os.path.join(pdf_dir, filename)
         export_pdf_report(clips, output_path, project_metadata, include_cover=eff_include_cover, cover_still_path=eff_cover_still)
         
     elif req.report_type == 'editor':
-        filename = f"Editor_Scene_Report{ep_suffix}.pdf"
+        filename = f"Editor_Scene_Report{ep_suffix}{sc_suffix}.pdf"
         output_path = os.path.join(pdf_dir, filename)
         export_pdf_editor_report(clips, output_path, project_metadata, include_cover=eff_include_cover, cover_still_path=eff_cover_still)
         
     elif req.report_type == 'daily':
         safe_date = target_date.strftime("%Y-%m-%d")
-        filename = f"DIT_Daily_Report_{safe_date}{ep_suffix}.pdf"
+        filename = f"DIT_Daily_Report_{safe_date}{ep_suffix}{sc_suffix}{card_suffix}.pdf"
         output_path = os.path.join(pdf_dir, filename)
         export_pdf_daily_report(clips, output_path, project_metadata, target_date, include_cover=eff_include_cover, cover_still_path=eff_cover_still)
     else:

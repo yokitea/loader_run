@@ -218,6 +218,8 @@ export default function PDFCoverModal({
   reportType = 'global', // 'global', 'editor', 'daily'
   dailyReportDate = '',
   dailyReportEpisode = '',
+  sceneFilter = '',
+  cardFilter = '',
   projectType = 'movie',
   includeCover = false,
   setIncludeCover,
@@ -246,6 +248,16 @@ export default function PDFCoverModal({
       });
     }
 
+    // Filter by editor scene if editor mode
+    if (reportType === 'editor' && sceneFilter) {
+      list = list.filter(c => String(c.scene || '').trim().toLowerCase() === String(sceneFilter).trim().toLowerCase());
+    }
+
+    // Filter by card if global mode
+    if (reportType === 'global' && cardFilter) {
+      list = list.filter(c => String(c.card || '').trim().toLowerCase() === String(cardFilter).trim().toLowerCase());
+    }
+
     // Search query
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
@@ -259,7 +271,7 @@ export default function PDFCoverModal({
     }
 
     return list;
-  }, [clips, projectType, dailyReportEpisode, reportType, dailyReportDate, searchQuery, projectMetadata]);
+  }, [clips, projectType, dailyReportEpisode, reportType, dailyReportDate, sceneFilter, cardFilter, searchQuery, projectMetadata]);
 
   // Compute total duration string HH:MM:SS matching exporter standard
   const totalDurationStr = useMemo(() => {
@@ -351,13 +363,16 @@ export default function PDFCoverModal({
   const reportSubtitle = useMemo(() => {
     const epStr = (projectType === 'series' && dailyReportEpisode) ? ` — EPISODE ${dailyReportEpisode}` : '';
     if (reportType === 'daily') {
-      return `DIT DAILY PRODUCTION REPORT${epStr}${dailyReportDate ? ` (${dailyReportDate})` : ''}`;
+      const cardStr = cardFilter ? ` · CARD ${cardFilter}` : '';
+      return `DIT DAILY PRODUCTION REPORT${epStr}${cardStr}${dailyReportDate ? ` (${dailyReportDate})` : ''}`;
     }
     if (reportType === 'editor') {
-      return `EDITOR SCENE CONTINUITY REPORT${epStr}`;
+      const scStr = sceneFilter ? (epStr ? ` · SCENE ${sceneFilter}` : ` — SCENE ${sceneFilter}`) : '';
+      return `EDITOR SCENE CONTINUITY REPORT${epStr}${scStr}`;
     }
-    return `DIT PRODUCTION SHOOT REPORT${epStr}`;
-  }, [reportType, projectType, dailyReportEpisode, dailyReportDate]);
+    const cardStr = cardFilter ? (epStr ? ` · CARD ${cardFilter}` : ` — CARD ${cardFilter}`) : '';
+    return `DIT PRODUCTION SHOOT REPORT${epStr}${cardStr}`;
+  }, [reportType, projectType, dailyReportEpisode, dailyReportDate, sceneFilter, cardFilter]);
 
   const projectTitle = String(
     projectMetadata?.project_title || 

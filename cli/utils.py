@@ -205,9 +205,13 @@ def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template=None):
     result = sanitize_filename(result)
     
     if not result:
-        return f"{base_name}{suffix}"
-    
-    return f"{result}{suffix}"
+        res = base_name
+    else:
+        res = result
+
+    if suffix and not res.endswith(suffix):
+        res = f"{res}{suffix}"
+    return res
 
 
 def is_1d_lut(lut_path):

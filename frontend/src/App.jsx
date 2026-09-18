@@ -899,6 +899,9 @@ function App() {
   const [reportCacheBuster, setReportCacheBuster] = useState(Date.now())
   const [dailyReportDate, setDailyReportDate] = useState(() => new Date().toISOString().split('T')[0])
   const [dailyReportEpisode, setDailyReportEpisode] = useState('')
+  const [reportSceneFilter, setReportSceneFilter] = useState('')
+  const [reportCardFilter, setReportCardFilter] = useState('')
+  const [shuttleDiskUsage, setShuttleDiskUsage] = useState(null)
   const [dailyReportLoading, setDailyReportLoading] = useState(false)
   const [reportIframeLoaded, setReportIframeLoaded] = useState(false)
   const [galleryIframeLoaded, setGalleryIframeLoaded] = useState(false)
@@ -920,6 +923,8 @@ function App() {
           dest_dir: destDir, 
           report_type: reportPreviewType,
           episode_filter: (projectType === 'series' && dailyReportEpisode) ? dailyReportEpisode : null,
+          scene_filter: (reportPreviewType === 'editor' && reportSceneFilter) ? reportSceneFilter : null,
+          card_filter: (reportPreviewType === 'global' && reportCardFilter) ? reportCardFilter : null,
           report_date: reportPreviewType === 'daily' ? dailyReportDate : null
         })
       });
@@ -936,7 +941,21 @@ function App() {
 
   useEffect(() => {
     refreshHtmlReport();
-  }, [reportPreviewType, dailyReportEpisode, dailyReportDate, destDir, projectType]);
+  }, [reportPreviewType, dailyReportEpisode, reportSceneFilter, reportCardFilter, dailyReportDate, destDir, projectType]);
+
+  useEffect(() => {
+    if (showDeliveryModal && deliveryTarget) {
+      apiFetch(`/api/fs/disk_usage?path=${encodeURIComponent(deliveryTarget)}`)
+        .then(r => r.json())
+        .then(d => {
+          if (d && d.total) setShuttleDiskUsage(d);
+          else setShuttleDiskUsage(null);
+        })
+        .catch(() => setShuttleDiskUsage(null));
+    } else {
+      setShuttleDiskUsage(null);
+    }
+  }, [showDeliveryModal, deliveryTarget]);
   const [aboutOpen, setAboutOpen] = useState(false)
   const [aboutTab, setAboutTab] = useState('info')
   const [trialStatus, setTrialStatus] = useState({ days_remaining: 30, expired: false })
@@ -1675,17 +1694,34 @@ function App() {
   const getActiveReportClips = () => {
     let list = clips || [];
     if (activeTab === 3 || showDeliveryModal) {
-      if (reportPreviewType === 'daily' && dailyReportDate) {
-        const dFiltered = list.filter(c => {
-          const sDate = c.shoot_date || (c.created_at ? c.created_at.split('T')[0] : '');
-          const matchDate = sDate === dailyReportDate;
-          const matchEp = !dailyReportEpisode || String(c.episode) === String(dailyReportEpisode) || String(c.episode_folder) === `Episode_${dailyReportEpisode}`;
-          return matchDate && matchEp;
-        });
-        if (dFiltered.length > 0) return dFiltered;
-      } else if (projectType === 'series' && dailyReportEpisode) {
-        const epFiltered = list.filter(c => String(c.episode) === String(dailyReportEpisode) || String(c.episode_folder) === `Episode_${dailyReportEpisode}`);
-        if (epFiltered.length > 0) return epFiltered;
+      if (reportPreviewType === 'daily') {
+        if (dailyReportDate) {
+          list = list.filter(c => {
+            const sDate = c.shoot_date || (c.created_at ? c.created_at.split('T')[0] : '');
+            return sDate === dailyReportDate;
+          });
+        }
+        if (projectType === 'series' && dailyReportEpisode) {
+          list = list.filter(c => String(c.episode) === String(dailyReportEpisode) || String(c.episode_folder) === `Episode_${dailyReportEpisode}`);
+        }
+        return list;
+      } else if (reportPreviewType === 'editor') {
+        if (projectType === 'series' && dailyReportEpisode) {
+          list = list.filter(c => String(c.episode) === String(dailyReportEpisode) || String(c.episode_folder) === `Episode_${dailyReportEpisode}`);
+        }
+        if (reportSceneFilter) {
+          list = list.filter(c => String(c.scene || '').trim().toLowerCase() === String(reportSceneFilter).trim().toLowerCase());
+        }
+        return list;
+      } else {
+        // global
+        if (projectType === 'series' && dailyReportEpisode) {
+          list = list.filter(c => String(c.episode) === String(dailyReportEpisode) || String(c.episode_folder) === `Episode_${dailyReportEpisode}`);
+        }
+        if (reportCardFilter) {
+          list = list.filter(c => String(c.card || '').trim().toLowerCase() === String(reportCardFilter).trim().toLowerCase());
+        }
+        return list;
       }
     } else if (activeTab === 2) {
       if (selectedPreviewCard && selectedPreviewCard !== 'All') {
@@ -2622,6 +2658,8 @@ function App() {
           report_type: reportPreviewType,
           report_date: reportPreviewType === 'daily' ? dailyReportDate : null,
           episode_filter: (projectType === 'series' && dailyReportEpisode) ? dailyReportEpisode : null,
+          scene_filter: (reportPreviewType === 'editor' && reportSceneFilter) ? reportSceneFilter : null,
+          card_filter: (reportPreviewType === 'global' && reportCardFilter) ? reportCardFilter : null,
           include_cover: includeCoverPdf,
           cover_still_path: activeCoverStill
         })
@@ -3692,6 +3730,8 @@ function App() {
         report_type: reportPreviewType,
         report_date: reportPreviewType === 'daily' ? dailyReportDate : null,
         episode_filter: (projectType === 'series' && dailyReportEpisode) ? dailyReportEpisode : null,
+        scene_filter: (reportPreviewType === 'editor' && reportSceneFilter) ? reportSceneFilter : null,
+        card_filter: (reportPreviewType === 'global' && reportCardFilter) ? reportCardFilter : null,
         copy_raw: deliveryCopyRaw,
         copy_proxy: deliveryCopyProxy,
         copy_stills: deliveryCopyStills,
@@ -6588,10 +6628,8 @@ function App() {
                 const total = clips.length;
                 if (total === 0) return null;
                 
-                // Filter clips to match current report episode filter
-                const scopedClips = (projectType === 'series' && dailyReportEpisode)
-                  ? clips.filter(c => c.episode === dailyReportEpisode)
-                  : clips;
+                // Filter clips to match current report preview state
+                const scopedClips = getActiveReportClips();
                 const n = scopedClips.length;
                 if (n === 0) return null;
                 
@@ -6689,11 +6727,55 @@ function App() {
                         setDailyReportEpisode(ep);
                         handleEpisodeReportFilter(ep);
                       }}
-                      style={{ background: '#1c1c1e', color: dailyReportEpisode ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${dailyReportEpisode ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.38rem 0.65rem', fontWeight: dailyReportEpisode ? 700 : 400, minWidth: '160px', fontSize: '12px' }}
+                      style={{ background: '#1c1c1e', color: dailyReportEpisode ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${dailyReportEpisode ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.38rem 0.65rem', fontWeight: dailyReportEpisode ? 700 : 400, minWidth: '140px', fontSize: '12px' }}
                     >
                       <option value="">🎬 All Episodes</option>
                       {Array.from(new Set(clips.map(c => c.episode).filter(Boolean))).sort().map(ep => (
                         <option key={ep} value={ep}>📺 Episode {ep}</option>
+                      ))}
+                    </select>
+                  )}
+
+                  {/* Scene Selector for Editor Report */}
+                  {reportPreviewType === 'editor' && (
+                    <select
+                      value={reportSceneFilter}
+                      onChange={e => {
+                        setReportIframeLoaded(false);
+                        setReportSceneFilter(e.target.value);
+                      }}
+                      style={{ background: '#1c1c1e', color: reportSceneFilter ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${reportSceneFilter ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.38rem 0.65rem', fontWeight: reportSceneFilter ? 700 : 400, minWidth: '135px', fontSize: '12px' }}
+                    >
+                      <option value="">🎬 All Scenes</option>
+                      {Array.from(new Set(
+                        (projectType === 'series' && dailyReportEpisode
+                          ? clips.filter(c => String(c.episode) === String(dailyReportEpisode))
+                          : clips
+                        ).map(c => c.scene).filter(Boolean)
+                      )).sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' })).map(sc => (
+                        <option key={sc} value={sc}>🎬 Scene {sc}</option>
+                      ))}
+                    </select>
+                  )}
+
+                  {/* Card Selector for Global Report */}
+                  {reportPreviewType === 'global' && (
+                    <select
+                      value={reportCardFilter}
+                      onChange={e => {
+                        setReportIframeLoaded(false);
+                        setReportCardFilter(e.target.value);
+                      }}
+                      style={{ background: '#1c1c1e', color: reportCardFilter ? 'var(--accent)' : 'var(--text-muted)', border: `1px solid ${reportCardFilter ? 'var(--accent)' : 'var(--border-color)'}`, borderRadius: '4px', padding: '0.38rem 0.65rem', fontWeight: reportCardFilter ? 700 : 400, minWidth: '135px', fontSize: '12px' }}
+                    >
+                      <option value="">💳 All Cards</option>
+                      {Array.from(new Set(
+                        (projectType === 'series' && dailyReportEpisode
+                          ? clips.filter(c => String(c.episode) === String(dailyReportEpisode))
+                          : clips
+                        ).map(c => c.card).filter(Boolean)
+                      )).sort().map(cd => (
+                        <option key={cd} value={cd}>💳 {cd}</option>
                       ))}
                     </select>
                   )}
@@ -8039,6 +8121,8 @@ function App() {
           reportType={reportPreviewType}
           dailyReportDate={dailyReportDate}
           dailyReportEpisode={dailyReportEpisode}
+          sceneFilter={reportSceneFilter}
+          cardFilter={reportCardFilter}
           projectType={projectType}
           includeCover={includeCoverPdf}
           setIncludeCover={setIncludeCoverPdf}
@@ -8270,7 +8354,8 @@ function App() {
                 <div style={{ fontSize: '0.68rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 1, marginBottom: '0.15rem' }}>Active Filter</div>
                 <div style={{ fontWeight: 700, color: '#f97316', fontSize: '0.95rem' }}>
                   {reportPreviewType === 'daily' ? `Daily Report — ${dailyReportDate || 'No Date Selected'}` : 
-                   reportPreviewType === 'editor' ? 'Editor Scene Report' : 'Global Card Report'}
+                   reportPreviewType === 'editor' ? (reportSceneFilter ? `Editor Scene Report — Scene ${reportSceneFilter}` : 'Editor Scene Report (All Scenes)') : 
+                   (reportCardFilter ? `Global Report — Card ${reportCardFilter}` : 'Global Card Report (All Cards)')}
                   {projectType === 'series' && dailyReportEpisode ? <span style={{ color: '#94a3b8', fontWeight: 400 }}> · Eps {dailyReportEpisode}</span> : ''}
                 </div>
               </div>
@@ -8278,7 +8363,15 @@ function App() {
 
             {/* Destination */}
             <div>
-              <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: 1, marginBottom: '0.4rem' }}>Folder Tujuan (Shuttle Drive)</label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
+                <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: 1 }}>Folder Tujuan (Shuttle Drive)</label>
+                {shuttleDiskUsage && (
+                  <span style={{ fontSize: '0.72rem', color: shuttleDiskUsage.free < 5 * 1024 * 1024 * 1024 ? '#f87171' : '#10b981', fontWeight: 600 }}>
+                    💾 {(shuttleDiskUsage.free / (1024 * 1024 * 1024)).toFixed(1)} GB free of {(shuttleDiskUsage.total / (1024 * 1024 * 1024)).toFixed(1)} GB ({shuttleDiskUsage.percent}% used)
+                    {shuttleDiskUsage.free < 2 * 1024 * 1024 * 1024 && ' ⚠️ LOW SPACE'}
+                  </span>
+                )}
+              </div>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
                 <input 
                   type="text" 

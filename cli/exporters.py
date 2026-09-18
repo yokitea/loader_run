@@ -477,7 +477,7 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
     <div class="header">
         <div>
             <h1>LoaderFlow</h1>
-            <div class="meta-summary">Editor Scene Report</div>
+            <div class="meta-summary">{report_sub}</div>
             {project_details_html}
         </div>
         <div class="meta-summary" style="text-align: right;">
@@ -491,6 +491,16 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
     import datetime
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     
+    report_sub = "Editor Scene Report"
+    ep = project_metadata.get("_report_episode") if project_metadata else None
+    sc = project_metadata.get("_report_scene") if project_metadata else None
+    if ep and sc:
+        report_sub = f"Editor Scene Report — Episode {ep} · Scene {sc}"
+    elif sc:
+        report_sub = f"Editor Scene Report — Scene {sc}"
+    elif ep:
+        report_sub = f"Editor Scene Report — Episode {ep}"
+    
     project_details_html = ""
     if project_metadata and any(project_metadata.values()):
         project_details_html = '<div class="project-details">'
@@ -502,7 +512,7 @@ def export_html_editor_report(clips_data, output_path, project_metadata=None):
         if project_metadata.get("loader"): project_details_html += f'<div>LOADER:<strong>{html_escape(str(project_metadata["loader"]))}</strong></div>'
         project_details_html += '</div>'
         
-    html = html.replace("{total_clips}", str(len(clips_data))).replace("{gen_date}", now_str).replace("{project_details_html}", project_details_html)
+    html = html.replace("{total_clips}", str(len(clips_data))).replace("{gen_date}", now_str).replace("{project_details_html}", project_details_html).replace("{report_sub}", report_sub)
     
     # Group clips by scene or episode/scene
     grouped_clips = {}
@@ -1596,8 +1606,14 @@ def export_pdf_report(clips_data, output_path, project_metadata=None, include_co
                 return
             self.set_font("helvetica", "B", 18)
             report_title = "LoaderFlow DIT Report (Global)"
-            if project_metadata and project_metadata.get("_report_episode"):
-                report_title = f"LoaderFlow DIT Report (Global - Episode {project_metadata['_report_episode']})"
+            ep = project_metadata.get("_report_episode") if project_metadata else None
+            card = project_metadata.get("_report_card") if project_metadata else None
+            if ep and card:
+                report_title = f"LoaderFlow DIT Report (Card: {card} - Episode {ep})"
+            elif card:
+                report_title = f"LoaderFlow DIT Report (Card: {card})"
+            elif ep:
+                report_title = f"LoaderFlow DIT Report (Global - Episode {ep})"
             self.cell(0, 10, report_title, align="L", ln=True)
             self.line(10, 20, 200, 20)
             self.ln(5)
@@ -1615,8 +1631,14 @@ def export_pdf_report(clips_data, output_path, project_metadata=None, include_co
     
     if has_cover:
         sub_title = "DIT PRODUCTION SHOOT REPORT"
-        if project_metadata and project_metadata.get("_report_episode"):
-            sub_title = f"DIT PRODUCTION SHOOT REPORT — EPISODE {project_metadata['_report_episode']}"
+        ep = project_metadata.get("_report_episode") if project_metadata else None
+        card = project_metadata.get("_report_card") if project_metadata else None
+        if ep and card:
+            sub_title = f"DIT PRODUCTION SHOOT REPORT — CARD: {card} · EPISODE {ep}"
+        elif card:
+            sub_title = f"DIT PRODUCTION SHOOT REPORT — CARD: {card}"
+        elif ep:
+            sub_title = f"DIT PRODUCTION SHOOT REPORT — EPISODE {ep}"
         draw_executive_pdf_cover(pdf, project_metadata, sub_title, cover_still, clips_data)
         pdf.add_page()
     
@@ -2195,8 +2217,14 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None, inc
                 return
             self.set_font("helvetica", "B", 18)
             report_title = "LoaderFlow - EDITOR SCENE REPORT (Per Scene)"
-            if project_metadata and project_metadata.get("_report_episode"):
-                report_title = f"LoaderFlow - EDITOR SCENE REPORT (Scene - Episode {project_metadata['_report_episode']})"
+            ep = project_metadata.get("_report_episode") if project_metadata else None
+            sc = project_metadata.get("_report_scene") if project_metadata else None
+            if ep and sc:
+                report_title = f"LoaderFlow - EDITOR SCENE REPORT (Ep {ep} · Scene {sc})"
+            elif sc:
+                report_title = f"LoaderFlow - EDITOR SCENE REPORT (Scene {sc})"
+            elif ep:
+                report_title = f"LoaderFlow - EDITOR SCENE REPORT (Scene - Episode {ep})"
             self.cell(0, 10, report_title, align="L", ln=True)
             self.line(10, 20, 200, 20)
             self.ln(5)
@@ -2213,13 +2241,21 @@ def export_pdf_editor_report(clips_data, output_path, project_metadata=None, inc
 
     if has_cover:
         sub_title = "EDITOR SCENE CONTINUITY REPORT"
-        if project_metadata and project_metadata.get("_report_episode"):
-            sub_title = f"EDITOR SCENE CONTINUITY REPORT — EPISODE {project_metadata['_report_episode']}"
+        ep = project_metadata.get("_report_episode") if project_metadata else None
+        sc = project_metadata.get("_report_scene") if project_metadata else None
+        if ep and sc:
+            sub_title = f"EDITOR SCENE CONTINUITY REPORT — EPISODE {ep} · SCENE {sc}"
+        elif sc:
+            sub_title = f"EDITOR SCENE CONTINUITY REPORT — SCENE {sc}"
+        elif ep:
+            sub_title = f"EDITOR SCENE CONTINUITY REPORT — EPISODE {ep}"
         draw_executive_pdf_cover(pdf, project_metadata, sub_title, cover_still, clips_data)
         pdf.add_page()
 
+    sc_filter = project_metadata.get("_report_scene") if project_metadata else None
+    extra_line = f"Clips for Scene {sc_filter}" if sc_filter else "Clips grouped by SCENE"
     _pdf_header_info(pdf, project_metadata,
-                     extra_title_line="Clips grouped by SCENE")
+                     extra_title_line=extra_line)
 
     # Group by episode and scene — preserve scene numbering order
     grouped = {}
