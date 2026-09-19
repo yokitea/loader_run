@@ -6523,6 +6523,92 @@ def stream_prores_on_the_fly(path: str):
                 
     return StreamingResponse(stream_generator(), media_type="video/webm")
 
+_browser_compatibility_cache = {}
+
+def is_video_browser_compatible(fpath: str) -> bool:
+    """Checks whether a video container/codec can be decoded natively by WebKit/AVFoundation/Browsers."""
+    if not os.path.exists(fpath):
+        return True
+    ext = os.path.splitext(fpath)[1].lower()
+    if ext not in ('.mov', '.mp4', '.m4v', '.webm', '.mxf', '.mkv', '.avi', '.ts'):
+        return True
+    if ext in ('.mxf', '.mkv', '.avi', '.ts'):
+        return False
+    if ext in ('.mp4', '.m4v'):
+        return True
+
+    mtime = os.path.getmtime(fpath)
+    cache_key = (fpath, mtime)
+    if cache_key in _browser_compatibility_cache:
+        return _browser_compatibility_cache[cache_key]
+
+    try:
+        from cli.ingest import get_ffprobe_path
+        ffprobe = get_ffprobe_path()
+        r = subprocess.run(
+            [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", fpath],
+            capture_output=True, text=True, timeout=2
+        )
+        codec = r.stdout.strip().lower()
+        if 'dnxhd' in codec or 'dnxhr' in codec:
+            _browser_compatibility_cache[cache_key] = False
+            return False
+        if not sys.platform.startswith("darwin") and 'prores' in codec:
+            _browser_compatibility_cache[cache_key] = False
+            return False
+        _browser_compatibility_cache[cache_key] = True
+        return True
+    except Exception:
+        _browser_compatibility_cache[cache_key] = True
+        return True
+
+
+def get_cached_web_compatible_video(fpath: str) -> str:
+    """Fast-transcodes unplayable video (DNxHD, MXF, etc.) to a web-compatible H.264 MP4 with faststart."""
+    import hashlib
+    import tempfile
+    cache_dir = os.path.join(tempfile.gettempdir(), "loaderflow_web_cache")
+    os.makedirs(cache_dir, exist_ok=True)
+    mtime = os.path.getmtime(fpath) if os.path.exists(fpath) else 0
+    h = hashlib.md5(f"{fpath}_{mtime}".encode("utf-8")).hexdigest()
+    out_mp4 = os.path.join(cache_dir, f"{h}.mp4")
+    if os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 1024:
+        return out_mp4
+
+    from cli.transcoder import get_ffmpeg_path
+    cmd = [
+        get_ffmpeg_path(), "-y", "-i", fpath,
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "26",
+        "-c:a", "aac", "-b:a", "128k",
+        "-movflags", "+faststart",
+        out_mp4
+    ]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    return out_mp4
+
+
+@app.get("/api/file/web_video")
+def get_web_video(path: str, dest_dir: Optional[str] = None):
+    """Serve a 100% browser-playable MP4 for any video file, transcoding on demand if needed."""
+    from fastapi.responses import FileResponse
+    target_path = path
+    if not os.path.exists(target_path) and dest_dir:
+        cleaned_rel = path.replace("\\", "/").lstrip("/")
+        cand = os.path.join(dest_dir, cleaned_rel)
+        if os.path.exists(cand):
+            target_path = cand
+    if not os.path.exists(target_path):
+        raise HTTPException(status_code=404, detail="File not found")
+
+    if is_video_browser_compatible(target_path):
+        ext = os.path.splitext(target_path)[1].lower()
+        media_type = 'video/mp4' if ext in ('.mp4', '.m4v') else 'video/quicktime'
+        return FileResponse(target_path, media_type=media_type, headers={"Accept-Ranges": "bytes"})
+
+    cached_mp4 = get_cached_web_compatible_video(target_path)
+    return FileResponse(cached_mp4, media_type="video/mp4", headers={"Accept-Ranges": "bytes"})
+
+
 @app.api_route("/api/file", methods=["GET", "HEAD"])
 def get_file(path: str, dest_dir: Optional[str] = None):
     from fastapi.responses import FileResponse
@@ -6557,8 +6643,16 @@ def get_file(path: str, dest_dir: Optional[str] = None):
     
     # 1. Direct path check
     if os.path.exists(path):
-        if not sys.platform.startswith("darwin") and path.lower().endswith(('.mov', '.mxf')):
-            return stream_prores_on_the_fly(path)
+        ext = os.path.splitext(path)[1].lower()
+        if ext in ('.mov', '.mxf', '.mkv', '.avi', '.ts'):
+            if not is_video_browser_compatible(path):
+                try:
+                    cached_mp4 = get_cached_web_compatible_video(path)
+                    return make_file_response(cached_mp4)
+                except Exception as e:
+                    logger.warning(f"[API] Web proxy transcode fallback failed for {path}: {e}")
+                    if not sys.platform.startswith("darwin"):
+                        return stream_prores_on_the_fly(path)
         return make_file_response(path)
         
     # 2. Check if dest_dir is provided or can resolve relative to dest_dir

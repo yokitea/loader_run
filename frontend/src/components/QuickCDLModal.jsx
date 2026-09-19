@@ -3060,6 +3060,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [isRefLooping, setIsRefLooping] = useState(true);
   const isRefLoopingRef = useRef(true);
   useEffect(() => { isRefLoopingRef.current = isRefLooping; }, [isRefLooping]);
+  const [isRefSyncLocked, setIsRefSyncLocked] = useState(true);
+  const isRefSyncLockedRef = useRef(true);
+  useEffect(() => { isRefSyncLockedRef.current = isRefSyncLocked; }, [isRefSyncLocked]);
+  const [refTimeOffset, setRefTimeOffset] = useState(0);
+  const refTimeOffsetRef = useRef(0);
+  useEffect(() => { refTimeOffsetRef.current = refTimeOffset; }, [refTimeOffset]);
+  const refSourceIsVideoRef = useRef(false);
   const [refHasCustomLut, setRefHasCustomLut] = useState(false);
   const [refLutSize, setRefLutSize] = useState(33);
   const [allSessionLooks, setAllSessionLooks] = useState({});
@@ -3208,6 +3215,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         } else {
           vid.playbackRate = 1.0;
         }
+      }
+
+      // Dual Playback Reference Clip Sync
+      if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
+        syncRefPlayback(newTime, false);
       }
 
       // Forward Loop / Stop Boundary at effectiveOut
@@ -3550,25 +3562,63 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [destDir]);
 
-  // Resolve reference video path & URL for synchronized playback
-  const getRefVideoPath = useCallback(() => {
-    if (!refClip) return null;
-    if (refClip.proxy_path_symlink) return resolveAbsPath(refClip.proxy_path_symlink);
-    if (refClip.proxy_path) return resolveAbsPath(refClip.proxy_path);
-    if (refClip.proxy_video_path) return resolveAbsPath(refClip.proxy_video_path);
+  // Multi-tier candidate resolution for Reference Clip playback in WebKit / AVPlayer
+  const [refCandidateIdx, setRefCandidateIdx] = useState(0);
+
+  const refVideoCandidates = useMemo(() => {
+    if (!refClip) return [];
+    const list = [];
+    const seen = new Set();
+
+    const pushCand = (rawPath, isWeb = false, label = '') => {
+      if (!rawPath) return;
+      const abs = resolveAbsPath(rawPath);
+      if (!abs) return;
+      const key = `${isWeb ? 'web:' : 'raw:'}${abs}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+
+      let url;
+      if (isWeb) {
+        url = `http://127.0.0.1:8000/api/file/web_video?path=${encodeURIComponent(abs)}`;
+      } else {
+        url = videoFileUrl(abs);
+      }
+      list.push({ path: abs, url, isWeb, label });
+    };
+
+    // Candidate 1: Standard proxy paths
+    if (refClip.proxy_path_symlink) pushCand(refClip.proxy_path_symlink, false, 'Proxy Symlink');
+    if (refClip.proxy_path) pushCand(refClip.proxy_path, false, 'Proxy Video');
+    if (refClip.proxy_video_path) pushCand(refClip.proxy_video_path, false, 'Proxy Video Path');
+
+    // Candidate 2: Ingested master file if browser-friendly video format (.mp4, .mov, .m4v, .webm)
     const master = refClip.ingested_path || refClip.path || '';
-    const absMaster = resolveAbsPath(master);
-    if (absMaster && ['.mov', '.mp4', '.m4v', '.mxf', '.mkv', '.avi', '.ts', '.webm'].some(e => absMaster.toLowerCase().endsWith(e))) {
-      return absMaster;
+    if (master) {
+      const lower = master.toLowerCase();
+      if (['.mp4', '.m4v', '.mov', '.webm'].some(ext => lower.endsWith(ext))) {
+        pushCand(master, false, 'Master Video');
+      }
     }
-    return null;
+
+    // Candidate 3: Backend web-compatible stream for proxy (fast on-the-fly H.264 MP4 if DNxHD/MXF)
+    const primaryProxy = refClip.proxy_path || refClip.proxy_video_path || refClip.proxy_path_symlink;
+    if (primaryProxy) {
+      pushCand(primaryProxy, true, 'Web Proxy (H.264)');
+    }
+
+    // Candidate 4: Backend web-compatible stream for master if any
+    if (master) {
+      pushCand(master, true, 'Web Master (H.264)');
+    }
+
+    return list;
   }, [refClip, resolveAbsPath]);
 
-  const refVideoPath = getRefVideoPath();
-  const refHasVideo = Boolean(refVideoPath);
-  const refVideoUrl = useMemo(() => {
-    return refVideoPath ? videoFileUrl(refVideoPath) : null;
-  }, [refVideoPath]);
+  const activeRefCandidate = refVideoCandidates[refCandidateIdx] || null;
+  const refVideoPath = activeRefCandidate?.path || null;
+  const refVideoUrl = activeRefCandidate?.url || null;
+  const refHasVideo = Boolean(refVideoUrl);
 
   const refClipFps = useMemo(() => parseClipFps(refClip || {}), [refClip]);
   const refClipDuration = useMemo(() => parseClipDuration(refClip || {}, refClipFps), [refClip, refClipFps]);
@@ -3622,6 +3672,46 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     return Math.min(modTime, safeMax);
   }, []);
 
+  // Synchronize Reference Clip playback with Primary Clip (handling loop wrap-around & offset)
+  const syncRefPlayback = useCallback((primaryTime, forceSeek = false) => {
+    if (!isRefSyncLockedRef.current || !splitScreenMode || !refClip) return;
+    const refVid = refVideoRef.current;
+    const refDur = (typeof refDurationRef.current === 'number' && isFinite(refDurationRef.current) && refDurationRef.current > 0)
+      ? refDurationRef.current
+      : (refDuration || 100);
+    if (refDur <= 0) return;
+
+    const fps = refClipFps || 24;
+    const targetRefTime = getSafeRefTargetTime(primaryTime + refTimeOffsetRef.current, refDur, fps);
+
+    // Update scrubber & timecode
+    updateRefProgressBar(targetRefTime);
+    if (refTimecodeDisplayRef.current) {
+      refTimecodeDisplayRef.current.textContent = formatTimecode(targetRefTime, refClip?.start_tc, fps);
+    }
+    setRefCurrentTime(targetRefTime);
+
+    if (!refVid) return;
+
+    const curRefVidTime = (typeof refVid.currentTime === 'number' && isFinite(refVid.currentTime)) ? refVid.currentTime : 0;
+    const diff = Math.abs(curRefVidTime - targetRefTime);
+
+    if (forceSeek || diff > 0.08) {
+      if (refVid.seeking || isRefSeekingRef.current) {
+        pendingRefSeekTargetRef.current = targetRefTime;
+      } else {
+        isRefSeekingRef.current = true;
+        try {
+          refVid.currentTime = targetRefTime;
+        } catch (_) {
+          isRefSeekingRef.current = false;
+        }
+      }
+    }
+
+    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+  }, [splitScreenMode, refClip, refDuration, refClipFps, getSafeRefTargetTime, updateRefProgressBar]);
+
   // Initialize reference clip playback state when refClip changes
   useEffect(() => {
     setIsRefPlaying(false);
@@ -3629,6 +3719,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (refVideoRef.current && !refVideoRef.current.paused) {
       try { refVideoRef.current.pause(); } catch (_) {}
     }
+
+    setRefCandidateIdx(0);
+    setRefTimeOffset(0);
+    refTimeOffsetRef.current = 0;
+    refSourceIsVideoRef.current = false;
 
     if (refClip) {
       const fps = refClipFps || 24;
@@ -5120,15 +5215,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     let uploaded = false;
     if (refVid && refVid.readyState >= 2 && refVid.videoWidth > 0 && refVid.videoHeight > 0) {
       const curT = refVid.currentTime;
-      if (Math.abs(curT - lastUploadedRefTimeRef.current) > 0.005 || !refHasTextureRef.current) {
+      if (Math.abs(curT - lastUploadedRefTimeRef.current) > 0.005 || !refHasTextureRef.current || !refSourceIsVideoRef.current) {
         lastUploadedRefTimeRef.current = curT;
         uploaded = uploadSourceTexture(gl, refVid, false, refGlTextureRef.current);
-        if (uploaded) refHasTextureRef.current = true;
+        if (uploaded) {
+          refHasTextureRef.current = true;
+          refSourceIsVideoRef.current = true;
+        }
       } else {
         uploaded = true; // Texture already current for this frame
       }
     }
-    if (!uploaded && refImg && (refImg.naturalWidth > 0 || refImg.width > 0)) {
+    if (!uploaded && !refSourceIsVideoRef.current && refImg && (refImg.naturalWidth > 0 || refImg.width > 0)) {
       uploaded = uploadSourceTexture(gl, refImg, false, refGlTextureRef.current);
       if (uploaded) refHasTextureRef.current = true;
     }
@@ -5265,7 +5363,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       });
   }, [refSessionLook?.custom_lut_path, splitScreenMode, refClip?.lut1_name, resolveAbsPath, initRefWebGL, uploadLutTexture]);
 
-  // Pure, Independent Reference Clip Playback & Scrubbing
+  // Reference Clip Playback, Scrubbing & Offset Slip
   const handleRefScrub = useCallback((targetTime, isDragging = false) => {
     const video = refVideoRef.current;
     const fps = refClipFps || 24;
@@ -5273,6 +5371,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       ? refDurationRef.current
       : (refDuration || (refClip ? parseClipDuration(refClip, fps) : 0) || 100);
     const safeT = Math.max(0, Math.min(dur, targetTime));
+
+    // Calculate slip offset relative to primary clip
+    const currentPrimary = isNativeActiveRef.current
+      ? (nativeCurrentTimeRef.current ?? 0)
+      : (videoRef.current ? videoRef.current.currentTime : (currentTime ?? 0));
+    const newOffset = safeT - currentPrimary;
+    refTimeOffsetRef.current = newOffset;
+    setRefTimeOffset(newOffset);
 
     updateRefProgressBar(safeT);
     if (refTimecodeDisplayRef.current) {
@@ -5293,7 +5399,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     } catch (_) {}
 
     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
-  }, [refClipFps, refDuration, refClip, updateRefProgressBar]);
+  }, [refClipFps, refDuration, refClip, currentTime, updateRefProgressBar]);
 
   const toggleRefPlay = useCallback(() => {
     const vid = refVideoRef.current;
@@ -5321,6 +5427,46 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, []);
 
+  const toggleRefSyncLock = useCallback(() => {
+    setIsRefSyncLocked(prev => {
+      const next = !prev;
+      isRefSyncLockedRef.current = next;
+      const refVid = refVideoRef.current;
+      if (!next) {
+        if (refVid && !refVid.paused) {
+          try { refVid.pause(); } catch (_) {}
+          setIsRefPlaying(false);
+          isRefPlayingRef.current = false;
+        }
+      } else {
+        const primaryCur = isNativeActiveRef.current
+          ? (nativeCurrentTimeRef.current ?? 0)
+          : (videoRef.current ? videoRef.current.currentTime : (currentTime ?? 0));
+        const refCur = (refVid && isFinite(refVid.currentTime)) ? refVid.currentTime : refCurrentTime;
+        const newOffset = refCur - primaryCur;
+        setRefTimeOffset(newOffset);
+        refTimeOffsetRef.current = newOffset;
+
+        if (isPlayingRef.current && refVid) {
+          refVid.playbackRate = 1.0;
+          refVid.play().catch(() => {});
+          setIsRefPlaying(true);
+          isRefPlayingRef.current = true;
+        }
+      }
+      return next;
+    });
+  }, [currentTime, refCurrentTime]);
+
+  const resetRefOffset = useCallback(() => {
+    refTimeOffsetRef.current = 0;
+    setRefTimeOffset(0);
+    const primaryCur = isNativeActiveRef.current
+      ? (nativeCurrentTimeRef.current ?? 0)
+      : (videoRef.current ? videoRef.current.currentTime : (currentTime ?? 0));
+    syncRefPlayback(primaryCur, true);
+  }, [syncRefPlayback, currentTime]);
+
   const stepRefFrame = useCallback((deltaFrames) => {
     const video = refVideoRef.current;
     if (!video) return;
@@ -5335,6 +5481,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       ? refDurationRef.current
       : (refDuration || 100);
     const safeT = Math.max(0, Math.min(dur, curTime + (deltaFrames / fps)));
+
+    const currentPrimary = isNativeActiveRef.current
+      ? (nativeCurrentTimeRef.current ?? 0)
+      : (videoRef.current ? videoRef.current.currentTime : (currentTime ?? 0));
+    const newOffset = safeT - currentPrimary;
+    refTimeOffsetRef.current = newOffset;
+    setRefTimeOffset(newOffset);
+
     try { video.currentTime = safeT; } catch (_) {}
     setRefCurrentTime(safeT);
     updateRefProgressBar(safeT);
@@ -5342,7 +5496,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       refTimecodeDisplayRef.current.textContent = formatTimecode(safeT, refClip?.start_tc, fps);
     }
     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
-  }, [refClipFps, refCurrentTime, refDuration, refClip, updateRefProgressBar]);
+  }, [refClipFps, refCurrentTime, refDuration, refClip, currentTime, updateRefProgressBar]);
 
   // Force video reload & muted properties when ref video source URL changes
   useEffect(() => {
@@ -6039,6 +6193,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           uploadSourceTexture(gl, vid, true);
           if (renderWebGLRef.current) renderWebGLRef.current(true);
 
+          // Dual Playback Reference Clip Sync during HTML5 video playback
+          if (!isDeckLinkMaster && isRefSyncLockedRef.current && splitScreenMode && refClip) {
+            syncRefPlayback(mediaTime, false);
+          }
+
           // Zero-IPC Timecode & Scrubber UI Update directly from rVFC decoder metadata
           // When DeckLink is active and playing, DeckLink hardware clock is master; do NOT double-update!
           const isDeckLinkMaster = deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native' && isPlayingRef.current;
@@ -6142,6 +6301,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           initialVideoFramePaintedRef.current = true;
           uploadSourceTexture(gl, vid, true);
           if (renderWebGLRef.current) renderWebGLRef.current(true);
+
+          // Dual Playback Reference Clip Sync during HTML5 video playback fallback loop
+          if (!isDeckLinkMaster && isRefSyncLockedRef.current && splitScreenMode && refClip) {
+            syncRefPlayback(currTime, false);
+          }
 
           const isDeckLinkMaster = deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native' && isPlayingRef.current;
           if (!isDeckLinkMaster && (now - lastTimecodeUpdate > 30)) {
@@ -6354,6 +6518,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }).catch(() => {});
     }
 
+    // Dual Playback Reference Clip Sync on Seek/Scrub
+    if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
+      syncRefPlayback(safeTime, !isDragging);
+    }
+
     const video = videoRef.current;
     if (!hasVideo || !video) return;
 
@@ -6369,7 +6538,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         video.currentTime = safeTime;
       } catch (err) {}
     }
-  }, [hasVideo, deckLinkActive, duration, clipDuration, clipFps, safeClip?.start_tc, setNativePendingSeek, updateProgressBar]);
+  }, [hasVideo, deckLinkActive, duration, clipDuration, clipFps, safeClip?.start_tc, setNativePendingSeek, updateProgressBar, splitScreenMode, refClip, syncRefPlayback]);
 
   // ─── Clean Scrubber Pointer Drag Handlers ───
   const handleGlobalPointerMove = useCallback((e) => {
@@ -6601,6 +6770,29 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // Launch HTML5 video playback only when native engine is not active
     isPlayingRef.current = true;
     setIsPlaying(true);
+
+    // Launch Dual Playback on Reference Clip if sync locked and split screen active
+    if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
+      const refVid = refVideoRef.current;
+      if (refVid) {
+        const refDur = (typeof refDurationRef.current === 'number' && isFinite(refDurationRef.current) && refDurationRef.current > 0)
+          ? refDurationRef.current
+          : (refDuration || 100);
+        const fps = refClipFps || 24;
+        const targetRefTime = getSafeRefTargetTime(currentPos + refTimeOffsetRef.current, refDur, fps);
+        try {
+          refVid.currentTime = targetRefTime;
+        } catch (_) {}
+        refVid.playbackRate = 1.0;
+        refVid.play().then(() => {
+          setIsRefPlaying(true);
+          isRefPlayingRef.current = true;
+        }).catch((e) => {
+          console.warn('[RefVideo] Dual play error:', e);
+        });
+      }
+    }
+
     if (!isNativeActiveRef.current && video) {
       video.play().then(() => {
         if (video.paused) {
@@ -6619,7 +6811,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setTimeout(() => setPlaybackToast(null), 3000);
       });
     }
-  }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, duration, clipDuration]);
+  }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, duration, clipDuration, splitScreenMode, refClip, refDuration, refClipFps]);
 
   useEffect(() => {
     playVideoRef.current = playVideo;
@@ -6636,6 +6828,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (refVideoRef.current) {
       refVideoRef.current.pause();
       refVideoRef.current.playbackRate = 1.0;
+      setIsRefPlaying(false);
+      isRefPlayingRef.current = false;
       if (renderRefWebGLRef.current) renderRefWebGLRef.current();
     }
     const cur = isNativeActiveRef.current
@@ -9227,14 +9421,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                           fontSize: '0.62rem',
                           fontWeight: 700,
                           fontFamily: 'monospace',
-                          color: isRefPlaying ? '#38bdf8' : '#94a3b8',
-                          background: isRefPlaying ? 'rgba(56, 189, 248, 0.15)' : 'rgba(255, 255, 255, 0.06)',
+                          color: isRefSyncLocked ? '#34d399' : '#fbbf24',
+                          background: isRefSyncLocked ? 'rgba(52, 211, 153, 0.15)' : 'rgba(245, 158, 11, 0.15)',
                           padding: '1px 5px',
                           borderRadius: '3px',
-                          border: isRefPlaying ? '1px solid rgba(56, 189, 248, 0.3)' : '1px solid rgba(255, 255, 255, 0.12)',
+                          border: isRefSyncLocked ? '1px solid rgba(52, 211, 153, 0.3)' : '1px solid rgba(245, 158, 11, 0.3)',
                           flexShrink: 0
                         }}>
-                          {isRefPlaying ? 'REF PLAY' : 'REF PARK'}
+                          {isRefSyncLocked ? (isRefPlaying ? 'REF DUAL PLAY' : 'REF SYNC') : 'REF PARKED'}
                         </div>
 
                         {/* Interactive Scrubber Track Bar */}
@@ -9316,8 +9510,47 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                         justifyContent: 'space-between',
                         gap: '6px'
                       }}>
-                        {/* Left Side: Play/Pause, Loop & Frame Steppers */}
+                        {/* Left Side: Dual Play Lock, Play/Pause, Loop & Frame Steppers */}
                         <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          {/* Sync Lock: Dual Play vs Parked */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsRefSyncLocked(prev => {
+                                const next = !prev;
+                                isRefSyncLockedRef.current = next;
+                                if (!next && refVideoRef.current) {
+                                  refVideoRef.current.pause();
+                                  setIsRefPlaying(false);
+                                  isRefPlayingRef.current = false;
+                                } else if (next && isPlayingRef.current) {
+                                  const mainTime = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current?.currentTime || 0);
+                                  syncRefPlayback(mainTime, false);
+                                }
+                                return next;
+                              });
+                            }}
+                            title={isRefSyncLocked
+                              ? "Dual Play Active: Reference plays in sync with Main timeline. Click to PARK on current frame."
+                              : "Parked: Reference clip is held frozen on this frame. Click to enable Dual Play."}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '3px',
+                              padding: '2px 7px',
+                              borderRadius: '4px',
+                              border: isRefSyncLocked ? '1px solid #10b981' : '1px solid #f59e0b',
+                              background: isRefSyncLocked ? 'rgba(16, 185, 129, 0.2)' : 'rgba(245, 158, 11, 0.2)',
+                              color: isRefSyncLocked ? '#34d399' : '#fbbf24',
+                              fontSize: '0.64rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease'
+                            }}
+                          >
+                            <span>{isRefSyncLocked ? '▶️ DUAL PLAY' : '⏸️ PARKED'}</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => {
@@ -9325,9 +9558,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                                 if (isRefPlaying) {
                                   refVideoRef.current.pause();
                                   setIsRefPlaying(false);
+                                  isRefPlayingRef.current = false;
                                 } else {
-                                  refVideoRef.current.play().catch(() => {});
-                                  setIsRefPlaying(true);
+                                  refVideoRef.current.play().then(() => {
+                                    setIsRefPlaying(true);
+                                    isRefPlayingRef.current = true;
+                                  }).catch(() => {});
                                 }
                               }
                             }}
@@ -9336,18 +9572,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                               display: 'flex',
                               alignItems: 'center',
                               gap: '4px',
-                              padding: '2px 8px',
+                              padding: '2px 7px',
                               borderRadius: '4px',
                               border: isRefPlaying ? '1px solid #38bdf8' : '1px solid #334155',
                               background: isRefPlaying ? '#0284c7' : '#181d26',
                               color: '#ffffff',
-                              fontSize: '0.66rem',
+                              fontSize: '0.64rem',
                               fontWeight: 700,
                               cursor: 'pointer',
                               transition: 'all 0.15s ease'
                             }}
                           >
-                            <span>{isRefPlaying ? '⏸ PAUSE' : '▶ PLAY'}</span>
+                            <span>{isRefPlaying ? '⏸' : '▶'}</span>
                           </button>
 
                           <button
@@ -9378,6 +9614,35 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                             <span>🔁 LOOP</span>
                           </button>
 
+                          {/* Reset Slip Offset (if reference has slipped) */}
+                          {refTimeOffset !== 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                refTimeOffsetRef.current = 0;
+                                setRefTimeOffset(0);
+                                const mainTime = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current?.currentTime || 0);
+                                syncRefPlayback(mainTime, true);
+                              }}
+                              title={`Reference timeline slipped by ${refTimeOffset > 0 ? `+${refTimeOffset.toFixed(2)}` : refTimeOffset.toFixed(2)}s. Click to re-sync 1:1 with Main.`}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '2px',
+                                padding: '2px 5px',
+                                borderRadius: '3px',
+                                border: '1px solid rgba(168, 85, 247, 0.4)',
+                                background: 'rgba(168, 85, 247, 0.15)',
+                                color: '#c084fc',
+                                fontSize: '0.62rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              <span>⟲ 0s</span>
+                            </button>
+                          )}
+
                           {/* Slip Steppers */}
                           <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
                             {[-5, -1, 1, 5].map((delta) => (
@@ -9385,7 +9650,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                                 key={delta}
                                 type="button"
                                 onClick={() => stepRefFrame(delta)}
-                                title={`Step Reference ${delta > 0 ? `+${delta}` : delta} frame${Math.abs(delta) > 1 ? 's' : ''}`}
+                                title={`Slip Reference ${delta > 0 ? `+${delta}` : delta} frame${Math.abs(delta) > 1 ? 's' : ''}`}
                                 style={{
                                   background: 'transparent',
                                   border: '1px solid rgba(255, 255, 255, 0.08)',
@@ -9405,8 +9670,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                           </div>
                         </div>
 
-                        {/* Right Side: Timecode / Duration Readout */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.67rem', fontFamily: 'monospace' }}>
+                        {/* Right Side: Fallback Notice, Timecode / Duration Readout */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.67rem', fontFamily: 'monospace' }}>
+                          {refVideoFallbackNotice && (
+                            <div
+                              title={refVideoFallbackNotice}
+                              style={{
+                                fontSize: '0.58rem',
+                                color: '#38bdf8',
+                                background: 'rgba(56, 189, 248, 0.12)',
+                                border: '1px solid rgba(56, 189, 248, 0.3)',
+                                borderRadius: '3px',
+                                padding: '1px 5px',
+                                cursor: 'help'
+                              }}
+                            >
+                              ⚡ Web Fallback
+                            </div>
+                          )}
                           <span ref={refTimecodeDisplayRef} style={{ color: '#f1f5f9', fontWeight: 600 }}>
                             {formatTimecode(refCurrentTime, refClip?.start_tc, refClipFps)}
                           </span>
