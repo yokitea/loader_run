@@ -36,7 +36,20 @@ def show_splash():
     """
     global _splash_window, _splash_start_time, _splash_hold_start_time
     base = get_base_path()
-    img_path = os.path.join(base, "Splash_Screen.png")
+    # Pick edition-specific splash inline (safe, no forward-reference to detect_edition_at_launch)
+    _cli_args = [a.lower() for a in sys.argv[1:]]
+    _is_studio = (
+        any(a in ('--studio', 'studio', '-studio', '-s') for a in _cli_args)
+        or os.environ.get('LOADERFLOW_EDITION', '').upper() == 'STUDIO'
+        or os.path.exists(os.path.join(base, 'EDITION_STUDIO'))
+        or (getattr(sys, 'frozen', False) and ('studio' in (os.path.basename(sys.executable) or '').lower()))
+    )
+    if _is_studio:
+        img_path = os.path.join(base, "Splash_Screen_Studio.png")
+    else:
+        img_path = os.path.join(base, "Splash_Screen_Pro.jpg")
+    if not os.path.exists(img_path):
+        img_path = os.path.join(base, "Splash_Screen.png")   # legacy fallback
     if not os.path.exists(img_path):
         _splash_done.set()
         return

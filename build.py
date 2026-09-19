@@ -352,13 +352,14 @@ def main():
         "--workpath", "/tmp/loaderflow_work" if sys.platform.startswith("darwin") else "build",
         "--onedir" if sys.platform.startswith("darwin") else "--onefile",
         "--windowed",
-        "--name", app_name, "--icon", "Icon/loaderflow_final.icns" if sys.platform.startswith("darwin") else "Icon/loaderflow_final_orange.ico",
+        "--name", app_name, "--icon", ("Icon/loaderflow_studio.icns" if is_studio else "Icon/loaderflow_pro.icns") if sys.platform.startswith("darwin") else "Icon/loaderflow_final_orange.ico",
         "--add-data", f"frontend/dist{os.pathsep}frontend/dist",
         "--add-data", f"resolve{os.pathsep}resolve",
         "--add-data", f"cli{os.pathsep}cli",
         "--add-data", f"api{os.pathsep}api",
         "--add-data", f"ffmpeg{os.pathsep}ffmpeg",
-        "--add-data", f"Splash_Screen.png{os.pathsep}.",
+        # Bundle edition-specific splash screen
+        "--add-data", (f"Splash_Screen_Studio.png{os.pathsep}." if is_studio else f"Splash_Screen_Pro.jpg{os.pathsep}."),
         "--add-data", f"LICENSES.txt{os.pathsep}.",
         "--add-data", f"presets/LoaderFlow_LUTs{os.pathsep}presets/LoaderFlow_LUTs",
     ]

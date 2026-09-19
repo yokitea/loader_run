@@ -3971,11 +3971,11 @@ function App() {
         <div className={`splash-screen ${splashState === 'flying' ? 'hide' : ''}`}>
           <div className="splash-artwork-wrapper">
             <img 
-              src="/Splash_Screen.png" 
+              src={systemEdition?.is_studio ? '/Splash_Screen_Studio.png' : '/Splash_Screen_Pro.jpg'} 
               alt="LoaderFlow Cinema Splash" 
               className="splash-cinema-img"
               onError={(e) => {
-                e.target.src = '/logo.png';
+                e.target.src = systemEdition?.is_studio ? '/logo_studio.png' : '/logo.png';
                 e.target.className = 'splash-logo';
               }}
             />
@@ -4004,7 +4004,7 @@ function App() {
           title={systemEdition?.is_studio ? 'Click to cycle Console Theme (Pro Slate Grey / Cinema Dark / OLED / Tactical)' : 'LoaderFlow Pro'}
           style={{ padding: '1.75rem 1.5rem 1.25rem', borderBottom: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', cursor: systemEdition?.is_studio ? 'pointer' : 'default' }}
         >
-          <img src="/logo_full.png" alt="LoaderFlow" style={{ width: '78px', height: 'auto', pointerEvents: 'none' }} />
+          <img src={systemEdition?.is_studio ? '/logo_full_studio.png' : '/logo_full.png'} alt="LoaderFlow" style={{ width: '78px', height: 'auto', pointerEvents: 'none' }} />
           <div className={systemEdition?.is_studio ? 'badge-studio' : 'badge-pro'} title={systemEdition?.is_studio ? 'Click to cycle theme' : 'PRO EDITION'}>
             <span className="badge-studio-pulse"></span>
             {systemEdition?.is_studio ? 'STUDIO EDITION' : 'PRO EDITION'}
