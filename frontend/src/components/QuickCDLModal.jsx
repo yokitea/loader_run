@@ -133,6 +133,65 @@ export const findFactoryLutMatch = (fmt, availableLuts = [], clipCam = '') => {
   return match;
 };
 
+// ─── Camera IDT LUT Detector ───
+// Detects whether a LUT is a camera manufacturer IDT (Input Device Transform from Log/RAW to Rec.709).
+// IDT LUTs must NEVER be applied to clips whose proxy or still is already developed to Rec.709.
+export const isCameraIdtLut = (lutPathOrName) => {
+  if (!lutPathOrName || typeof lutPathOrName !== 'string') return false;
+  const s = lutPathOrName.toLowerCase();
+
+  // 1. Check known camera manufacturer IDT directories
+  if (
+    s.includes('/loaderflow_luts/arri/') ||
+    s.includes('/loaderflow_luts/blackmagic/') ||
+    s.includes('/loaderflow_luts/canon/') ||
+    s.includes('/loaderflow_luts/dji/') ||
+    s.includes('/loaderflow_luts/fujifilm/') ||
+    s.includes('/loaderflow_luts/nikon/') ||
+    s.includes('/loaderflow_luts/panasonic/') ||
+    s.includes('/loaderflow_luts/red/') ||
+    s.includes('/loaderflow_luts/sony/')
+  ) {
+    // Exclude creative film looks or look library subfolders if present in manufacturer paths
+    if (!s.includes('look library') && !s.includes('creative') && !s.includes('film look')) {
+      return true;
+    }
+  }
+
+  // 2. Check canonical IDT naming patterns (converting Log/Raw to standard display Rec709/Video)
+  const idtPatterns = [
+    '_to_rec709',
+    '_to_video',
+    'to rec709',
+    'to video',
+    'to_709',
+    'to709',
+    'film to video',
+    'film to extended video',
+    'film_to_video',
+    'logc3_to',
+    'logc4_to',
+    'log3g10_to',
+    'slog3_to',
+    'clog2_to',
+    'clog3_to',
+    'dlog_to',
+    'dlog_m_to',
+    'vlog_to',
+    'flog_to',
+    'nlog_to',
+    'lc-709',
+    'cine+709',
+    'slog2-709',
+    'log to rec709',
+    'log_to_rec709',
+    'log to 709',
+    'bt1886'
+  ];
+
+  return idtPatterns.some(pat => s.includes(pat));
+};
+
 // ─── Timecode & Duration Math Helpers ───
 function parseClipDuration(clip, fps = 24) {
   if (!clip) return 0;
@@ -2995,8 +3054,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const refDurationRef = useRef(0);
   const lastRefHardSeekTimeRef = useRef(0);
   const lastUploadedRefTimeRef = useRef(-1);
-  const [isRefSyncLocked, setIsRefSyncLocked] = useState(true);
-  const isRefSyncLockedRef = useRef(true);
+  const [isRefSyncLocked, setIsRefSyncLocked] = useState(false);
+  const isRefSyncLockedRef = useRef(false);
   useEffect(() => { isRefSyncLockedRef.current = isRefSyncLocked; }, [isRefSyncLocked]);
   const [refTimeOffset, setRefTimeOffset] = useState(0);
   const refTimeOffsetRef = useRef(0);
@@ -3547,23 +3606,32 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [refClipDuration]);
 
-  // Synchronize Reference In-Point and auto-align offset from metadata
+  // Synchronize Reference In-Point and park reference playhead
   useEffect(() => {
     if (refClip) {
       const initialRefIn = (refClip.mark_in !== undefined && refClip.mark_in !== null)
         ? Number(refClip.mark_in)
-        : null;
-      setRefMarkIn(initialRefIn);
-      refMarkInRef.current = initialRefIn;
+        : 0;
+      setRefMarkIn((refClip.mark_in !== undefined && refClip.mark_in !== null) ? Number(refClip.mark_in) : null);
+      refMarkInRef.current = (refClip.mark_in !== undefined && refClip.mark_in !== null) ? Number(refClip.mark_in) : null;
 
-      if (initialRefIn !== null && isFinite(initialRefIn)) {
-        const primaryIn = (markInRef.current !== null && isFinite(markInRef.current)) ? markInRef.current : 0;
-        const initialOffset = initialRefIn - primaryIn;
-        setRefTimeOffset(initialOffset);
-        refTimeOffsetRef.current = initialOffset;
+      setRefCurrentTime(initialRefIn);
+      if (refVideoRef.current) {
+        try { refVideoRef.current.currentTime = initialRefIn; } catch (_) {}
       }
+      updateRefProgressBar(initialRefIn);
+      if (refTimecodeDisplayRef.current) {
+        refTimecodeDisplayRef.current.textContent = formatTimecode(initialRefIn, refClip?.start_tc, refClipFps);
+      }
+
+      const primaryIn = (markInRef.current !== null && isFinite(markInRef.current)) ? markInRef.current : 0;
+      const initialOffset = initialRefIn - primaryIn;
+      setRefTimeOffset(initialOffset);
+      refTimeOffsetRef.current = initialOffset;
+
+      if (renderRefWebGLRef.current) renderRefWebGLRef.current();
     }
-  }, [refClip]);
+  }, [refClip, refClipFps, updateRefProgressBar]);
 
   // Zero-lag 60fps direct DOM updater for reference clip scrubber & thumb
   const updateRefProgressBar = useCallback((time) => {
@@ -4694,10 +4762,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setLogFormatDetected(false);
     }
 
-    // Auto-bind factory Rec.709 IDT LUT if no saved custom look and user hasn't explicitly unloaded (unless proxy already has baked LUT)
+    // Auto-bind factory Rec.709 IDT LUT ONLY if:
+    // 1. Clip does NOT already have a proxy (all proxies in LoaderFlow are already developed to Rec.709 baseline)
+    // 2. No saved custom look exists and user hasn't explicitly unloaded
     const curLuts = availableLutsRef.current || availableLuts;
-    const hasBakedProxy = Boolean(safeClip?.proxy_path && (safeClip?.lut1_name || safeClip?.has_baked_lut || safeClip?.proxy_lut));
-    if (!hasBakedProxy && !hasCustomLut && !userExplicitlyUnloadedLutRef.current && detected && curLuts && curLuts.length > 0) {
+    const isAlreadyRec709 = Boolean(safeClip?.proxy_path || safeClip?.proxy_video_path || safeClip?.lut1_name || safeClip?.has_baked_lut || safeClip?.proxy_lut);
+    if (!isAlreadyRec709 && !hasCustomLut && !userExplicitlyUnloadedLutRef.current && detected && curLuts && curLuts.length > 0) {
       const match = findFactoryLutMatch(detected, curLuts, camStr);
       if (match) {
         handleSelectLutPath(match.path);
@@ -5150,6 +5220,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setRefHasCustomLut(false);
       return;
     }
+
+    // Guard against Double IDT on Reference Clip:
+    // Reference clip source (proxy video or lut1 still) is ALREADY transcoded to Rec.709.
+    // If the saved look specifies an IDT (Camera Log -> Rec.709), applying it here would double-transform the image!
+    if (isCameraIdtLut(lutPath)) {
+      setRefHasCustomLut(false);
+      return;
+    }
+
+    // Also guard against double-applying a creative LUT if the proxy was already baked with it
+    const isAlreadyBaked = Boolean(
+      refClip?.lut1_name && 
+      lutPath.toLowerCase().includes(refClip.lut1_name.toLowerCase())
+    );
+    if (isAlreadyBaked) {
+      setRefHasCustomLut(false);
+      return;
+    }
+
     const absPath = resolveAbsPath(lutPath);
     apiFetch(`/api/file?path=${encodeURIComponent(absPath)}`)
       .then(res => res.text())
@@ -5172,7 +5261,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       .catch(() => {
         setRefHasCustomLut(false);
       });
-  }, [refSessionLook?.custom_lut_path, splitScreenMode, resolveAbsPath, initRefWebGL, uploadLutTexture]);
+  }, [refSessionLook?.custom_lut_path, splitScreenMode, refClip?.lut1_name, resolveAbsPath, initRefWebGL, uploadLutTexture]);
 
   const handleRefScrub = useCallback((targetTime, isDragging = false) => {
     const video = refVideoRef.current;
@@ -9333,7 +9422,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                           border: isRefSyncLocked ? '1px solid rgba(52, 211, 153, 0.3)' : '1px solid rgba(245, 158, 11, 0.3)',
                           flexShrink: 0
                         }}>
-                          V2 REF
+                          {isRefSyncLocked ? 'V2 SYNC' : 'V2 REF'}
                         </div>
 
                         {/* Interactive Scrubber Track Bar */}
@@ -9452,12 +9541,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                               triggerFeedback('sync');
                               setIsRefSyncLocked(prev => {
                                 const next = !prev;
-                                setPlaybackToast(next ? '🔗 Sync Locked (Scrub & Play in lockstep)' : '🔓 Slip Mode Active (Drag V2 Scrubber or use [-5f]/[+5f] to offset)');
+                                setPlaybackToast(next ? '🔗 Sync Locked (Scrub & Play in lockstep)' : '🔓 Independent Reference (Parked at current frame)');
                                 setTimeout(() => setPlaybackToast(null), 2000);
                                 return next;
                               });
                             }}
-                            title={isRefSyncLocked ? "Sync Locked: Primary and reference playhead move together in lockstep. Press Space to play." : "Slip Mode: Adjust reference playhead independently. Drag scrubber or use [-5f] / [+5f]"}
+                            title={isRefSyncLocked ? "Sync Locked: Primary and reference playhead move together in lockstep. Press Space to play." : "Independent Reference: Reference frame stays parked at current frame while primary clip plays. Drag scrubber or use [-5f] / [+5f] to adjust."}
                             style={{
                               display: 'flex',
                               alignItems: 'center',
@@ -9474,7 +9563,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                             }}
                           >
                             <span>{isRefSyncLocked ? '🔗' : '🔓'}</span>
-                            <span>{isRefSyncLocked ? 'LOCK SYNC' : 'SLIP MODE'}</span>
+                            <span>{isRefSyncLocked ? 'LOCK SYNC' : 'FREE REF'}</span>
                           </button>
 
                           {/* Set Reference In-Point Button */}
@@ -9628,21 +9717,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                         const found = allClips.find(c => (c.id || c.name) === e.target.value);
                         setRefClip(found || null);
                         setMatchResult(null);
-                        const primaryIn = (markInRef.current !== null && isFinite(markInRef.current)) ? markInRef.current : 0;
-                        const foundIn = (found?.mark_in !== undefined && found?.mark_in !== null) ? Number(found.mark_in) : null;
-                        setRefMarkIn(foundIn);
-                        refMarkInRef.current = foundIn;
-                        if (foundIn !== null && isFinite(foundIn)) {
-                          const smartOffset = foundIn - primaryIn;
-                          setRefTimeOffset(smartOffset);
-                          refTimeOffsetRef.current = smartOffset;
-                        } else {
-                          const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
-                          const targetDur = found?.duration_seconds || 100;
-                          const smartOffset = (currentPlayhead >= (targetDur - 0.5)) ? -currentPlayhead : 0;
-                          setRefTimeOffset(smartOffset);
-                          refTimeOffsetRef.current = smartOffset;
+                        const foundIn = (found?.mark_in !== undefined && found?.mark_in !== null) ? Number(found.mark_in) : 0;
+                        setRefMarkIn((found?.mark_in !== undefined && found?.mark_in !== null) ? Number(found.mark_in) : null);
+                        refMarkInRef.current = (found?.mark_in !== undefined && found?.mark_in !== null) ? Number(found.mark_in) : null;
+                        setRefCurrentTime(foundIn);
+                        if (refVideoRef.current) {
+                          try { refVideoRef.current.currentTime = foundIn; } catch (_) {}
                         }
+                        updateRefProgressBar(foundIn);
+                        const primaryIn = (markInRef.current !== null && isFinite(markInRef.current)) ? markInRef.current : 0;
+                        const smartOffset = foundIn - primaryIn;
+                        setRefTimeOffset(smartOffset);
+                        refTimeOffsetRef.current = smartOffset;
+                        if (renderRefWebGLRef.current) renderRefWebGLRef.current();
                       }}
                       style={{
                         flex: 1,
