@@ -2985,6 +2985,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const refUniformLocsRef = useRef(null);
   const refImageElementRef = useRef(null);
   const refTimecodeDisplayRef = useRef(null);
+  const refProgressBarFillRef = useRef(null);
+  const refPlayheadThumbRef = useRef(null);
+  const refScrubTrackRef = useRef(null);
+  const refScrubTrackRectRef = useRef(null);
+  const isRefScrubbingRef = useRef(false);
+  const isRefSeekingRef = useRef(false);
+  const pendingRefSeekTargetRef = useRef(null);
+  const refDurationRef = useRef(0);
   const lastRefHardSeekTimeRef = useRef(0);
   const lastUploadedRefTimeRef = useRef(-1);
   const [isRefSyncLocked, setIsRefSyncLocked] = useState(true);
@@ -3525,10 +3533,46 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [refDuration, setRefDuration] = useState(refClipDuration || 0);
   const [refCurrentTime, setRefCurrentTime] = useState(0);
 
+  useEffect(() => {
+    refDurationRef.current = refDuration;
+  }, [refDuration]);
+
+  useEffect(() => {
+    if (refClipDuration && isFinite(refClipDuration) && refClipDuration > 0) {
+      setRefDuration(refClipDuration);
+      refDurationRef.current = refClipDuration;
+    }
+  }, [refClipDuration]);
+
+  // Zero-lag 60fps direct DOM updater for reference clip scrubber & thumb
+  const updateRefProgressBar = useCallback((time) => {
+    const dur = (typeof refDurationRef.current === 'number' && isFinite(refDurationRef.current) && refDurationRef.current > 0)
+      ? refDurationRef.current
+      : ((refVideoRef.current && isFinite(refVideoRef.current.duration) && refVideoRef.current.duration > 0)
+        ? refVideoRef.current.duration
+        : (refClipDuration || 100));
+
+    if (dur > 0) {
+      const pct = Math.min(100, Math.max(0, (time / dur) * 100));
+      if (refProgressBarFillRef.current) {
+        refProgressBarFillRef.current.style.width = `${pct}%`;
+      }
+      if (refPlayheadThumbRef.current) {
+        refPlayheadThumbRef.current.style.left = `${pct}%`;
+      }
+    }
+  }, [refClipDuration]);
+
   // Safe reference target calculation to prevent seeking to EOF container end (which produces black frames in WebKit)
   const getSafeRefTargetTime = useCallback((targetTime, dur, fps = 24) => {
-    if (!dur || !isFinite(dur) || dur <= 0) return 0;
-    const safeMax = Math.max(0, dur - (1.5 / (fps || 24)));
+    const effectiveDur = (dur && isFinite(dur) && dur > 0)
+      ? dur
+      : ((refDurationRef.current && isFinite(refDurationRef.current) && refDurationRef.current > 0)
+        ? refDurationRef.current
+        : ((refVideoRef.current && isFinite(refVideoRef.current.duration) && refVideoRef.current.duration > 0)
+          ? refVideoRef.current.duration
+          : 100));
+    const safeMax = Math.max(0, effectiveDur - (1.5 / (fps || 24)));
     return Math.max(0, Math.min(safeMax, targetTime));
   }, []);
 
@@ -5109,56 +5153,57 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       });
   }, [refSessionLook?.custom_lut_path, splitScreenMode, resolveAbsPath, initRefWebGL, uploadLutTexture]);
 
+  const handleRefScrub = useCallback((targetTime, isDragging = false) => {
+    const video = refVideoRef.current;
+    if (!video) return;
+    const fps = refClipFps || 24;
+    const dur = refDurationRef.current || refDuration || video.duration || 100;
+    const safeT = getSafeRefTargetTime(targetTime, dur, fps);
+
+    // Direct, zero-lag visual update for playhead thumb & progress bar
+    updateRefProgressBar(safeT);
+    if (refTimecodeDisplayRef.current) {
+      refTimecodeDisplayRef.current.textContent = formatTimecode(safeT, refClip?.start_tc, fps);
+    }
+
+    const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
+    const newOffset = safeT - currentPlayhead;
+    refTimeOffsetRef.current = newOffset;
+
+    if (!isDragging) {
+      setRefCurrentTime(safeT);
+      setRefTimeOffset(newOffset);
+    }
+
+    // Canonical Single In-Flight Seek Pattern for Reference Video:
+    // If video is currently seeking, hold safeT as the latest target.
+    // As soon as onSeeked fires, it consumes this latest target without backlog!
+    if (video.seeking || isRefSeekingRef.current) {
+      pendingRefSeekTargetRef.current = safeT;
+    } else {
+      isRefSeekingRef.current = true;
+      try {
+        video.currentTime = safeT;
+      } catch (_) {}
+    }
+    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+  }, [refClipFps, refDuration, currentTime, refClip, getSafeRefTargetTime, updateRefProgressBar]);
+
   const stepRefFrame = useCallback((deltaFrames) => {
     const video = refVideoRef.current;
     if (!video) return;
     const fps = refClipFps || 24;
-    const rawTarget = video.currentTime + (deltaFrames / fps);
-    const newTime = getSafeRefTargetTime(rawTarget, refDuration, fps);
-    video.currentTime = newTime;
-    setRefCurrentTime(newTime);
-    const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
-    const newOffset = newTime - currentPlayhead;
-    setRefTimeOffset(newOffset);
-    refTimeOffsetRef.current = newOffset;
-    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
-    if (refTimecodeDisplayRef.current) {
-      refTimecodeDisplayRef.current.textContent = formatTimecode(newTime, refClip?.start_tc, fps);
-    }
-  }, [refClipFps, refDuration, currentTime, refClip, getSafeRefTargetTime]);
-
-  const handleRefScrub = useCallback((targetTime) => {
-    const video = refVideoRef.current;
-    if (!video) return;
-    const fps = refClipFps || 24;
-    const safeT = getSafeRefTargetTime(targetTime, refDuration, fps);
-    video.currentTime = safeT;
-    setRefCurrentTime(safeT);
-    const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
-    const newOffset = safeT - currentPlayhead;
-    setRefTimeOffset(newOffset);
-    refTimeOffsetRef.current = newOffset;
-    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
-    if (refTimecodeDisplayRef.current) {
-      refTimecodeDisplayRef.current.textContent = formatTimecode(safeT, refClip?.start_tc, fps);
-    }
-  }, [refDuration, currentTime, refClip, refClipFps, getSafeRefTargetTime]);
+    const curTime = (typeof video.currentTime === 'number' && isFinite(video.currentTime)) ? video.currentTime : refCurrentTime;
+    const rawTarget = curTime + (deltaFrames / fps);
+    handleRefScrub(rawTarget, false);
+  }, [refClipFps, refCurrentTime, handleRefScrub]);
 
   const resetRefSync = useCallback(() => {
     setRefTimeOffset(0);
     refTimeOffsetRef.current = 0;
     const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
-    if (refVideoRef.current) {
-      const fps = refClipFps || 24;
-      const safeT = getSafeRefTargetTime(currentPlayhead, refDuration, fps);
-      refVideoRef.current.currentTime = safeT;
-      setRefCurrentTime(safeT);
-      if (refTimecodeDisplayRef.current) {
-        refTimecodeDisplayRef.current.textContent = formatTimecode(safeT, refClip?.start_tc, fps);
-      }
-    }
-    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
-  }, [currentTime, refDuration, refClip, refClipFps, getSafeRefTargetTime]);
+    handleRefScrub(currentPlayhead, false);
+  }, [currentTime, handleRefScrub]);
 
   // ─── NLE Timeline Conforming Engine (V1 Master Ruler & V2 Slave Track) ───
   // Master timeline duration and transport are 100% driven by V1 (active live grade clip).
@@ -5243,7 +5288,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (refTimecodeDisplayRef.current) {
       refTimecodeDisplayRef.current.textContent = formatTimecode(refVid.currentTime, refClip?.start_tc, fps);
     }
-  }, [refClipFps, refDuration, refClip]);
+    updateRefProgressBar(refVid.currentTime);
+  }, [refClipFps, refDuration, refClip, updateRefProgressBar]);
 
   const syncRefVideoPlaybackRef = useRef(syncRefVideoPlayback);
   useEffect(() => {
@@ -5316,10 +5362,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         renderRefWebGLRef.current();
       }
       const vid = refVideoRef.current;
-      if (vid && !vid.paused && !vid.ended && 'requestVideoFrameCallback' in vid) {
-        rvfcId = vid.requestVideoFrameCallback(onRefVideoFrame);
-      } else {
-        rvfcId = null;
+      if (vid) {
+        updateRefProgressBar(vid.currentTime);
+        if (refTimecodeDisplayRef.current) {
+          refTimecodeDisplayRef.current.textContent = formatTimecode(vid.currentTime, refClip?.start_tc, refClipFps);
+        }
+        if (!vid.paused && !vid.ended && 'requestVideoFrameCallback' in vid) {
+          rvfcId = vid.requestVideoFrameCallback(onRefVideoFrame);
+        } else {
+          rvfcId = null;
+        }
       }
     };
 
@@ -5348,6 +5400,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           if (refTimecodeDisplayRef.current) {
             refTimecodeDisplayRef.current.textContent = formatTimecode(cur, refClip?.start_tc, refClipFps);
           }
+          updateRefProgressBar(cur);
         }
       }
       animId = requestAnimationFrame(refRenderLoop);
@@ -6326,8 +6379,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (refTimecodeDisplayRef.current) {
         refTimecodeDisplayRef.current.textContent = formatTimecode(refTargetTime, refClip?.start_tc, fps);
       }
+      updateRefProgressBar(refTargetTime);
     }
-  }, [hasVideo, deckLinkActive, duration, clipDuration, clipFps, safeClip?.start_tc, setNativePendingSeek, updateProgressBar, splitScreenMode, refDuration, refClip, refClipFps, getSafeRefTargetTime]);
+  }, [hasVideo, deckLinkActive, duration, clipDuration, clipFps, safeClip?.start_tc, setNativePendingSeek, updateProgressBar, updateRefProgressBar, splitScreenMode, refDuration, refClip, refClipFps, getSafeRefTargetTime]);
 
   // ─── Clean Scrubber Pointer Drag Handlers ───
   const handleGlobalPointerMove = useCallback((e) => {
@@ -6645,6 +6699,93 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setPlaybackToast('⏸️ Paused (K)');
     setTimeout(() => setPlaybackToast(null), 1200);
   }, [stopReverseShuttle, deckLinkActive, videoPath]);
+
+  // ─── Reference Clip Scrubber Pointer Drag Handlers ───
+  const handleRefGlobalPointerMove = useCallback((e) => {
+    if (!isRefScrubbingRef.current) return;
+    const rect = refScrubTrackRectRef.current;
+    if (!rect || rect.width <= 0) return;
+
+    const dur = (typeof refDurationRef.current === 'number' && isFinite(refDurationRef.current) && refDurationRef.current > 0)
+      ? refDurationRef.current
+      : (refDuration || (refVideoRef.current && refVideoRef.current.duration) || 0);
+    if (dur <= 0) return;
+
+    const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const targetTime = pct * dur;
+    handleRefScrub(targetTime, true);
+  }, [refDuration, handleRefScrub]);
+
+  const handleRefGlobalPointerUp = useCallback((e) => {
+    if (!isRefScrubbingRef.current) return;
+    isRefScrubbingRef.current = false;
+
+    window.removeEventListener('pointermove', handleRefGlobalPointerMove);
+    window.removeEventListener('pointerup', handleRefGlobalPointerUp);
+    window.removeEventListener('pointercancel', handleRefGlobalPointerUp);
+
+    const dur = (typeof refDurationRef.current === 'number' && isFinite(refDurationRef.current) && refDurationRef.current > 0)
+      ? refDurationRef.current
+      : (refDuration || (refVideoRef.current && refVideoRef.current.duration) || 0);
+    if (dur <= 0) return;
+
+    const rect = refScrubTrackRectRef.current;
+    let finalTime = (refVideoRef.current && isFinite(refVideoRef.current.currentTime)) ? refVideoRef.current.currentTime : refCurrentTime;
+    if (rect && rect.width > 0 && e && typeof e.clientX === 'number') {
+      const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      finalTime = pct * dur;
+    }
+
+    handleRefScrub(finalTime, false);
+  }, [refDuration, refCurrentTime, handleRefScrub, handleRefGlobalPointerMove]);
+
+  const handleRefScrubPointerDown = useCallback((e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+
+    const dur = (typeof refDurationRef.current === 'number' && isFinite(refDurationRef.current) && refDurationRef.current > 0)
+      ? refDurationRef.current
+      : (refDuration || (refVideoRef.current && refVideoRef.current.duration) || 0);
+    if (dur <= 0) return;
+
+    if (refScrubTrackRef.current) {
+      refScrubTrackRectRef.current = refScrubTrackRef.current.getBoundingClientRect();
+    }
+    const rect = refScrubTrackRectRef.current;
+    if (!rect || rect.width <= 0) return;
+
+    isRefScrubbingRef.current = true;
+
+    // Pause transport cleanly if user grabs reference scrubber during playback
+    if (isPlayingRef.current) {
+      handleShuttlePause();
+    }
+
+    const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const targetTime = pct * dur;
+    handleRefScrub(targetTime, true);
+
+    window.addEventListener('pointermove', handleRefGlobalPointerMove, { passive: true });
+    window.addEventListener('pointerup', handleRefGlobalPointerUp);
+    window.addEventListener('pointercancel', handleRefGlobalPointerUp);
+  }, [refDuration, handleShuttlePause, handleRefScrub, handleRefGlobalPointerMove, handleRefGlobalPointerUp]);
+
+  useEffect(() => {
+    const handleBlur = () => {
+      if (isRefScrubbingRef.current) {
+        isRefScrubbingRef.current = false;
+        window.removeEventListener('pointermove', handleRefGlobalPointerMove);
+        window.removeEventListener('pointerup', handleRefGlobalPointerUp);
+        window.removeEventListener('pointercancel', handleRefGlobalPointerUp);
+      }
+    };
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('pointermove', handleRefGlobalPointerMove);
+      window.removeEventListener('pointerup', handleRefGlobalPointerUp);
+      window.removeEventListener('pointercancel', handleRefGlobalPointerUp);
+    };
+  }, [handleRefGlobalPointerMove, handleRefGlobalPointerUp]);
 
   const handleShuttleForward = useCallback(async () => {
     const video = videoRef.current;
@@ -8920,10 +9061,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     }
                     const targetTime = Math.max(0, Math.min(safeRefMax, currentPlayhead + offset));
                     try { e.target.currentTime = targetTime; } catch (_) {}
+                    updateRefProgressBar(targetTime);
                     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
                   }}
                   onSeeked={() => {
-                    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+                    if (pendingRefSeekTargetRef.current !== null) {
+                      const nextTarget = pendingRefSeekTargetRef.current;
+                      pendingRefSeekTargetRef.current = null;
+                      try {
+                        if (refVideoRef.current) refVideoRef.current.currentTime = nextTarget;
+                      } catch (_) {}
+                    } else {
+                      isRefSeekingRef.current = false;
+                      if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+                    }
                   }}
                   onError={(e) => {
                     console.warn('[RefVideo] Error loading reference video:', e.target.error, refVideoUrl);
@@ -9088,161 +9239,233 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   gap: '6px',
                   zIndex: 10
                 }}>
-                  {/* Sync Transport & Slip Bar (Only when reference has video) */}
+                  {/* Sync Transport, Scrubber & Slip Bar (Only when reference has video) */}
                   {refClip && refHasVideo && (
                     <div style={{
-                      background: 'rgba(15, 18, 23, 0.92)',
-                      border: '1px solid rgba(255, 255, 255, 0.12)',
-                      backdropFilter: 'blur(8px)',
+                      background: 'rgba(15, 18, 23, 0.94)',
+                      border: '1px solid rgba(255, 255, 255, 0.14)',
+                      backdropFilter: 'blur(10px)',
                       borderRadius: '6px',
-                      padding: '4px 8px',
+                      padding: '6px 8px 5px 8px',
                       display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '8px'
+                      flexDirection: 'column',
+                      gap: '5px',
+                      boxShadow: '0 4px 16px rgba(0, 0, 0, 0.5)'
                     }}>
-                      {/* Sync Lock Toggle */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          triggerFeedback('sync');
-                          setIsRefSyncLocked(prev => {
-                            const next = !prev;
-                            setPlaybackToast(next ? '🔗 Sync Locked (Scrub & Play in lockstep)' : '🔓 Slip Mode Active (Use -5f / +5f to offset reference)');
-                            setTimeout(() => setPlaybackToast(null), 1800);
-                            return next;
-                          });
-                        }}
-                        title={isRefSyncLocked ? "Sync Locked: Primary and reference playhead move together in lockstep. Press Space to play." : "Slip Mode: Adjust reference frame offset independently using [-5f] / [+5f]"}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          padding: '3px 8px',
-                          borderRadius: '4px',
-                          border: isRefSyncLocked ? '1px solid rgba(52, 211, 153, 0.4)' : '1px solid rgba(245, 158, 11, 0.4)',
-                          background: isRefSyncLocked ? 'rgba(52, 211, 153, 0.12)' : 'rgba(245, 158, 11, 0.12)',
-                          color: isRefSyncLocked ? '#34d399' : '#fbbf24',
-                          fontSize: '0.68rem',
+                      {/* Row 1: Dedicated Full-Duration Timeline Scrubber Track for Reference Clip */}
+                      <div style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        width: '100%',
+                        position: 'relative',
+                        userSelect: 'none'
+                      }}>
+                        {/* Track Label Badge */}
+                        <div style={{
+                          fontSize: '0.62rem',
                           fontWeight: 700,
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease'
-                        }}
-                      >
-                        <span>{isRefSyncLocked ? '🔗' : '🔓'}</span>
-                        <span>{isRefSyncLocked ? 'LOCK SYNC' : 'SLIP MODE'}</span>
-                      </button>
+                          fontFamily: 'monospace',
+                          color: isRefSyncLocked ? '#34d399' : '#fbbf24',
+                          background: isRefSyncLocked ? 'rgba(52, 211, 153, 0.15)' : 'rgba(245, 158, 11, 0.15)',
+                          padding: '1px 5px',
+                          borderRadius: '3px',
+                          border: isRefSyncLocked ? '1px solid rgba(52, 211, 153, 0.3)' : '1px solid rgba(245, 158, 11, 0.3)',
+                          flexShrink: 0
+                        }}>
+                          V2 REF
+                        </div>
 
-                      {/* Slip Nudge Stepper Controls */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
-                        <button
-                          type="button"
-                          onClick={() => stepRefFrame(-5)}
-                          title="Slip Reference -5 frames"
+                        {/* Interactive Scrubber Track Bar */}
+                        <div
                           style={{
-                            background: 'transparent',
-                            border: '1px solid rgba(255, 255, 255, 0.08)',
-                            borderRadius: '3px',
-                            color: '#94a3b8',
-                            padding: '2px 5px',
-                            fontSize: '0.65rem',
-                            cursor: 'pointer',
-                            fontFamily: 'monospace'
+                            position: 'relative',
+                            flex: 1,
+                            height: '18px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            cursor: 'pointer'
                           }}
-                          onMouseEnter={e => { e.currentTarget.style.color = '#fff'; e.currentTarget.style.background = 'rgba(255,255,255,0.08)'; }}
-                          onMouseLeave={e => { e.currentTarget.style.color = '#94a3b8'; e.currentTarget.style.background = 'transparent'; }}
                         >
-                          -5f
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => stepRefFrame(-1)}
-                          title="Slip Reference -1 frame"
-                          style={{
-                            background: 'transparent',
-                            border: '1px solid rgba(255, 255, 255, 0.08)',
+                          {/* Track Background Groove */}
+                          <div style={{
+                            position: 'absolute',
+                            left: 0,
+                            right: 0,
+                            height: '5px',
+                            background: 'rgba(255, 255, 255, 0.12)',
                             borderRadius: '3px',
-                            color: '#94a3b8',
-                            padding: '2px 5px',
-                            fontSize: '0.65rem',
-                            cursor: 'pointer',
-                            fontFamily: 'monospace'
-                          }}
-                          onMouseEnter={e => { e.currentTarget.style.color = '#fff'; e.currentTarget.style.background = 'rgba(255,255,255,0.08)'; }}
-                          onMouseLeave={e => { e.currentTarget.style.color = '#94a3b8'; e.currentTarget.style.background = 'transparent'; }}
-                        >
-                          -1f
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => stepRefFrame(1)}
-                          title="Slip Reference +1 frame"
-                          style={{
-                            background: 'transparent',
-                            border: '1px solid rgba(255, 255, 255, 0.08)',
-                            borderRadius: '3px',
-                            color: '#94a3b8',
-                            padding: '2px 5px',
-                            fontSize: '0.65rem',
-                            cursor: 'pointer',
-                            fontFamily: 'monospace'
-                          }}
-                          onMouseEnter={e => { e.currentTarget.style.color = '#fff'; e.currentTarget.style.background = 'rgba(255,255,255,0.08)'; }}
-                          onMouseLeave={e => { e.currentTarget.style.color = '#94a3b8'; e.currentTarget.style.background = 'transparent'; }}
-                        >
-                          +1f
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => stepRefFrame(5)}
-                          title="Slip Reference +5 frames"
-                          style={{
-                            background: 'transparent',
-                            border: '1px solid rgba(255, 255, 255, 0.08)',
-                            borderRadius: '3px',
-                            color: '#94a3b8',
-                            padding: '2px 5px',
-                            fontSize: '0.65rem',
-                            cursor: 'pointer',
-                            fontFamily: 'monospace'
-                          }}
-                          onMouseEnter={e => { e.currentTarget.style.color = '#fff'; e.currentTarget.style.background = 'rgba(255,255,255,0.08)'; }}
-                          onMouseLeave={e => { e.currentTarget.style.color = '#94a3b8'; e.currentTarget.style.background = 'transparent'; }}
-                        >
-                          +5f
-                        </button>
+                            overflow: 'hidden'
+                          }}>
+                            {/* Progress Fill Bar */}
+                            <div
+                              ref={refProgressBarFillRef}
+                              style={{
+                                width: `${(refDuration && refDuration > 0) ? Math.min(100, Math.max(0, (refCurrentTime / refDuration) * 100)) : 0}%`,
+                                height: '100%',
+                                background: isRefSyncLocked
+                                  ? 'linear-gradient(90deg, #059669, #10b981)'
+                                  : 'linear-gradient(90deg, #d97706, #f59e0b)',
+                                borderRadius: '3px',
+                                transition: 'none'
+                              }}
+                            />
+                          </div>
+
+                          {/* Playhead Thumb Indicator */}
+                          <div
+                            ref={refPlayheadThumbRef}
+                            style={{
+                              position: 'absolute',
+                              left: `${(refDuration && refDuration > 0) ? Math.min(100, Math.max(0, (refCurrentTime / refDuration) * 100)) : 0}%`,
+                              top: '50%',
+                              transform: 'translate(-50%, -50%)',
+                              width: '11px',
+                              height: '11px',
+                              borderRadius: '50%',
+                              background: '#ffffff',
+                              border: isRefSyncLocked ? '2px solid #10b981' : '2px solid #f59e0b',
+                              boxShadow: '0 0 5px rgba(0,0,0,0.6)',
+                              pointerEvents: 'none',
+                              zIndex: 2
+                            }}
+                          />
+
+                          {/* Invisible Drag / Hit Surface (Full height for effortless grabbing) */}
+                          <div
+                            ref={refScrubTrackRef}
+                            onPointerDown={handleRefScrubPointerDown}
+                            title="Drag or click to scrub Reference Clip across its full duration"
+                            style={{
+                              position: 'absolute',
+                              left: 0,
+                              right: 0,
+                              top: 0,
+                              bottom: 0,
+                              zIndex: 5,
+                              cursor: 'pointer',
+                              touchAction: 'none'
+                            }}
+                          />
+                        </div>
                       </div>
 
-                      {/* Timecode & Offset Readout */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.68rem', fontFamily: 'monospace' }}>
-                        <span ref={refTimecodeDisplayRef} style={{ color: '#e2e8f0', fontWeight: 600 }}>
-                          {formatTimecode(refCurrentTime, refClip?.start_tc, refClipFps)}
-                        </span>
-                        {Math.abs(refTimeOffset) > 0.001 ? (
-                          <span style={{ color: '#94a3b8', fontSize: '0.65rem' }}>
-                            ({refTimeOffset > 0 ? `+${Math.round(refTimeOffset * (refClipFps || 24))}f` : `${Math.round(refTimeOffset * (refClipFps || 24))}f`})
-                          </span>
-                        ) : null}
-                        {Math.abs(refTimeOffset) > 0.001 && (
+                      {/* Row 2: Controls, Steppers & Timecode Readout */}
+                      <div style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '6px'
+                      }}>
+                        {/* Left Side: Sync Toggle & Frame Steppers */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
                           <button
                             type="button"
-                            onClick={resetRefSync}
-                            title="Reset reference offset back to 0 (Align with primary playhead)"
-                            style={{
-                              background: 'transparent',
-                              border: '1px solid rgba(255, 255, 255, 0.1)',
-                              borderRadius: '3px',
-                              color: '#94a3b8',
-                              padding: '1px 4px',
-                              fontSize: '0.62rem',
-                              cursor: 'pointer'
+                            onClick={() => {
+                              triggerFeedback('sync');
+                              setIsRefSyncLocked(prev => {
+                                const next = !prev;
+                                setPlaybackToast(next ? '🔗 Sync Locked (Scrub & Play in lockstep)' : '🔓 Slip Mode Active (Drag V2 Scrubber or use [-5f]/[+5f] to offset)');
+                                setTimeout(() => setPlaybackToast(null), 2000);
+                                return next;
+                              });
                             }}
-                            onMouseEnter={e => { e.currentTarget.style.color = '#fff'; }}
-                            onMouseLeave={e => { e.currentTarget.style.color = '#94a3b8'; }}
+                            title={isRefSyncLocked ? "Sync Locked: Primary and reference playhead move together in lockstep. Press Space to play." : "Slip Mode: Adjust reference playhead independently. Drag scrubber or use [-5f] / [+5f]"}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '2px 7px',
+                              borderRadius: '4px',
+                              border: isRefSyncLocked ? '1px solid rgba(52, 211, 153, 0.4)' : '1px solid rgba(245, 158, 11, 0.4)',
+                              background: isRefSyncLocked ? 'rgba(52, 211, 153, 0.12)' : 'rgba(245, 158, 11, 0.12)',
+                              color: isRefSyncLocked ? '#34d399' : '#fbbf24',
+                              fontSize: '0.66rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease'
+                            }}
                           >
-                            ⟲ Reset
+                            <span>{isRefSyncLocked ? '🔗' : '🔓'}</span>
+                            <span>{isRefSyncLocked ? 'LOCK SYNC' : 'SLIP MODE'}</span>
                           </button>
-                        )}
+
+                          {/* Slip Steppers */}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
+                            {[-5, -1, 1, 5].map((delta) => (
+                              <button
+                                key={delta}
+                                type="button"
+                                onClick={() => stepRefFrame(delta)}
+                                title={`Slip Reference ${delta > 0 ? `+${delta}` : delta} frame${Math.abs(delta) > 1 ? 's' : ''}`}
+                                style={{
+                                  background: 'transparent',
+                                  border: '1px solid rgba(255, 255, 255, 0.08)',
+                                  borderRadius: '3px',
+                                  color: '#94a3b8',
+                                  padding: '2px 5px',
+                                  fontSize: '0.64rem',
+                                  cursor: 'pointer',
+                                  fontFamily: 'monospace'
+                                }}
+                                onMouseEnter={e => { e.currentTarget.style.color = '#fff'; e.currentTarget.style.background = 'rgba(255,255,255,0.08)'; }}
+                                onMouseLeave={e => { e.currentTarget.style.color = '#94a3b8'; e.currentTarget.style.background = 'transparent'; }}
+                              >
+                                {delta > 0 ? `+${delta}f` : `${delta}f`}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Right Side: Timecode / Duration Readout & Offset Badge */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.67rem', fontFamily: 'monospace' }}>
+                          <span ref={refTimecodeDisplayRef} style={{ color: '#f1f5f9', fontWeight: 600 }}>
+                            {formatTimecode(refCurrentTime, refClip?.start_tc, refClipFps)}
+                          </span>
+                          <span style={{ color: '#475569' }}>/</span>
+                          <span style={{ color: '#94a3b8' }}>
+                            {formatDuration(refDuration || refClipDuration || 0)}
+                          </span>
+
+                          {Math.abs(refTimeOffset) > 0.001 ? (
+                            <span style={{
+                              color: '#fbbf24',
+                              background: 'rgba(245, 158, 11, 0.12)',
+                              border: '1px solid rgba(245, 158, 11, 0.3)',
+                              padding: '1px 4px',
+                              borderRadius: '3px',
+                              fontSize: '0.62rem',
+                              fontWeight: 600
+                            }}>
+                              {refTimeOffset > 0 ? `+${Math.round(refTimeOffset * (refClipFps || 24))}f` : `${Math.round(refTimeOffset * (refClipFps || 24))}f`}
+                            </span>
+                          ) : (
+                            <span style={{ color: '#475569', fontSize: '0.62rem' }}>
+                              (0f)
+                            </span>
+                          )}
+
+                          {Math.abs(refTimeOffset) > 0.001 && (
+                            <button
+                              type="button"
+                              onClick={resetRefSync}
+                              title="Reset reference offset back to 0 (Align with primary playhead)"
+                              style={{
+                                background: 'transparent',
+                                border: '1px solid rgba(255, 255, 255, 0.12)',
+                                borderRadius: '3px',
+                                color: '#cbd5e1',
+                                padding: '1px 5px',
+                                fontSize: '0.62rem',
+                                cursor: 'pointer'
+                              }}
+                              onMouseEnter={e => { e.currentTarget.style.color = '#fff'; e.currentTarget.style.background = 'rgba(255,255,255,0.08)'; }}
+                              onMouseLeave={e => { e.currentTarget.style.color = '#cbd5e1'; e.currentTarget.style.background = 'transparent'; }}
+                            >
+                              ⟲ Reset
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   )}
