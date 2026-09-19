@@ -899,6 +899,7 @@ def _stop_all_procs():
     for attr, name in [("ffmpeg_proc", "ffmpeg"), ("engine_proc", "engine")]:
         proc = getattr(state, attr)
         if proc:
+            pid = proc.pid
             try:
                 if hasattr(proc, 'stdin') and proc.stdin:
                     proc.stdin.close()
@@ -913,10 +914,17 @@ def _stop_all_procs():
                     proc.wait(timeout=0.2)
                 except Exception:
                     pass
+            if sys.platform == "win32" and pid:
+                try:
+                    subprocess.run(["taskkill", "/F", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except Exception:
+                    pass
             setattr(state, attr, None)
             logger.info(f"[DeckLink] {name} stopped")
 
     _stop_ffmpeg_only()
+    if sys.platform == "win32":
+        cleanup_orphaned_decklink_engines()
     sock_path = "/tmp/loaderflow_decklink.sock"
     if os.path.exists(sock_path):
         try:

@@ -117,6 +117,9 @@ pub fn get_engine_candidates() -> Vec<PathBuf> {
     // 1. Current executable directory (when packaged)
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
+            candidates.push(exe_dir.join("decklink_output_engine.exe"));
+            candidates.push(exe_dir.join("bin").join("decklink_output_engine.exe"));
+            candidates.push(exe_dir.join("bin").join("decklink_output_engine-x86_64-pc-windows-msvc.exe"));
             candidates.push(exe_dir.join("decklink_output_engine"));
             candidates.push(exe_dir.join("bin").join("decklink_output_engine"));
             candidates.push(exe_dir.join("bin").join("decklink_output_engine_mac"));
@@ -135,13 +138,20 @@ pub fn get_engine_candidates() -> Vec<PathBuf> {
         .unwrap_or(&manifest_dir)
         .to_path_buf();
     candidates.extend([
-        // Shipped next to the app bundle
+        // Shipped next to the app bundle (Windows & POSIX)
+        workspace_root.join("native").join("decklink").join("decklink_output_engine.exe"),
+        workspace_root.join("src-tauri").join("bin").join("decklink_output_engine.exe"),
+        workspace_root.join("src-tauri").join("bin").join("decklink_output_engine-x86_64-pc-windows-msvc.exe"),
         workspace_root.join("native").join("decklink").join("decklink_output_engine"),
         workspace_root.join("src-tauri").join("bin").join("decklink_output_engine"),
         workspace_root.join("src-tauri").join("bin").join("decklink_output_engine_mac"),
         // Legacy dev-tree locations (relative only)
+        workspace_root.join("native_decklink").join("decklink_output_engine.exe"),
         workspace_root.join("native_decklink").join("decklink_output_engine"),
+        PathBuf::from("native/decklink/decklink_output_engine.exe"),
         PathBuf::from("native/decklink/decklink_output_engine"),
+        PathBuf::from("src-tauri/bin/decklink_output_engine.exe"),
+        PathBuf::from("src-tauri/bin/decklink_output_engine-x86_64-pc-windows-msvc.exe"),
         PathBuf::from("src-tauri/bin/decklink_output_engine"),
     ]);
 
@@ -312,6 +322,14 @@ pub fn stop_playout() -> Result<(), String> {
     #[cfg(unix)]
     {
         let _ = Command::new("killall").arg("-TERM").arg("decklink_output_engine").status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "decklink_output_engine.exe"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 
     log::info!("[vf-decklink] Stopped engine process cleanly with blackout");

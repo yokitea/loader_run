@@ -206,6 +206,9 @@ fn resolve_python(root_dir: &Path) -> String {
     }
 
     let venvs = [
+        ".venv/Scripts/python.exe",
+        ".venv_win/Scripts/python.exe",
+        ".venv/python.exe",
         ".venv/bin/python3",
         ".venv_mac/bin/python3",
         ".venv_linux/bin/python3",
@@ -240,6 +243,15 @@ fn ensure_python_backend() {
         eprintln!("[LoaderFlow Backend] {}", message);
         set_backend_status(|s| { s.running = false; s.managed = false; s.last_error = Some(message); });
         return;
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "decklink_output_engine.exe"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 
     let root_dir = resolve_project_root();
@@ -352,6 +364,17 @@ fn stop_python_backend() {
                 }
                 #[cfg(not(unix))]
                 {
+                    // Tree-kill the python process and any children (uvicorn, ffmpeg, decklink_output_engine)
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/T", "/PID", &pid.to_string()])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/IM", "decklink_output_engine.exe"])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
                     let _ = child.kill();
                 }
 
@@ -366,6 +389,15 @@ fn stop_python_backend() {
                 }
                 let _ = child.kill();
                 let _ = child.wait();
+
+                #[cfg(windows)]
+                {
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/IM", "decklink_output_engine.exe"])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
             }
         }
     }
@@ -513,6 +545,14 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed = event {
                 // Ensure DeckLink SDI hardware blanks out on window close
                 let _ = vf_decklink::stop_playout();
+                #[cfg(windows)]
+                {
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/IM", "decklink_output_engine.exe"])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
                 jobs::JobManager::global().kill_all_active();
                 stop_python_backend();
             }
@@ -523,6 +563,14 @@ pub fn run() {
     app.run(|_app_handle, event| {
         if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
             let _ = vf_decklink::stop_playout();
+            #[cfg(windows)]
+            {
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/IM", "decklink_output_engine.exe"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
             jobs::JobManager::global().kill_all_active();
             stop_python_backend();
         }

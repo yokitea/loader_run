@@ -116,6 +116,19 @@ pub fn list_directory(path: String) -> Result<ListResult, String> {
                 project_info: None,
             });
         }
+        if cfg!(target_os = "windows") {
+            for drive_letter in b'A'..=b'Z' {
+                let drive_str = format!("{}:\\", drive_letter as char);
+                if Path::new(&drive_str).exists() {
+                    items.push(FsItem {
+                        name: format!("Drive ({}:)", drive_letter as char),
+                        path: drive_str.replace('\\', "/"),
+                        is_dir: true,
+                        project_info: None,
+                    });
+                }
+            }
+        }
         if cfg!(target_os = "macos") && Path::new("/Volumes").exists() {
             items.push(FsItem {
                 name: "Volumes (External Drives)".to_string(),
@@ -368,11 +381,12 @@ mod tests {
         let gone = base.join("gone").to_str().unwrap().to_string();
         assert!(scan_root(Some(gone), None).unwrap().projects.is_empty());
         // serde alias accepts the Python-side {"target_dir"} key.
+        let formatted_path = base.to_str().unwrap().replace('\\', "/");
         let aliased: ScanRootParams = serde_json::from_str(
-            &format!(r#"{{"target_dir": "{}"}}"#, base.to_str().unwrap().replace('\\', "/")),
+            &format!(r#"{{"target_dir": "{}"}}"#, formatted_path),
         )
         .unwrap();
-        assert_eq!(aliased.target_dir, Some(base.to_str().unwrap().to_string()));
+        assert_eq!(aliased.target_dir, Some(formatted_path));
 
         let _ = fs::remove_dir_all(&base);
     }

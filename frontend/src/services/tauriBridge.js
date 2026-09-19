@@ -405,9 +405,8 @@ export const appShell = {
     try {
       const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
       // The media URL (asset:// URL in Tauri, HTTP fallback in a browser) can
-      // never be used as a window URL directly, so the external monitor webview
-      // boots the player route of the app bundle instead.
-      const mediaUrl = videoFileUrl(clipPath);
+      const playable = await resolvePlayableMedia(clipPath);
+      const mediaUrl = playable.url || videoFileUrl(clipPath);
       const label = 'external-monitor-' + Date.now();
       new WebviewWindow(label, {
         url: `index.html?player=true&videoUrl=${encodeURIComponent(mediaUrl)}`,
@@ -621,41 +620,40 @@ export function isVideoPath(filePath) {
  */
 export function videoFileUrl(filePath, extraParams) {
   if (!filePath) return '';
+  const clean = String(filePath).replace(/\\/g, '/');
 
   if (isTauri()) {
     const fn = _convertFileSrc || window.__TAURI_INTERNALS__?.convertFileSrc;
     if (typeof fn === 'function') {
-      const base = fn(filePath);
+      const base = fn(clean);
       return extraParams ? `${base}?${extraParams}` : base;
     }
   }
 
   const params = extraParams ? `&${extraParams}` : '';
-  return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(filePath)}${params}`;
+  return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clean)}${params}`;
 }
 
 /**
- * Probes whether a video is browser-compatible (not unplayable Avid DNxHD/MXF)
+ * Probes whether a video is browser-compatible (not unplayable Avid DNxHD/MXF/ProRes on Windows)
  * and resolves either the native zero-copy local path or the ultrafast transcoded web MP4 path.
  */
 export async function resolvePlayableMedia(filePath) {
   if (!filePath) return { url: '', localPath: '', isFallback: false };
   try {
-    const res = await apiFetch(`/api/video/resolve_playable?path=${encodeURIComponent(filePath)}`);
+    const cleanPath = String(filePath).replace(/\\/g, '/');
+    const res = await apiFetch(`/api/video/resolve_playable?path=${encodeURIComponent(cleanPath)}`);
     if (res.ok) {
       const data = await res.json();
       if (data.compatible) {
         return { url: videoFileUrl(data.local_path), localPath: data.local_path, isFallback: false };
       } else {
-        if (isTauri() && data.local_path) {
-          const fn = _convertFileSrc || window.__TAURI_INTERNALS__?.convertFileSrc;
-          if (typeof fn === 'function') {
-            return { url: fn(data.local_path), localPath: data.local_path, isFallback: true };
-          }
-        }
+        const fallbackUrl = (data.local_path && isTauri())
+          ? videoFileUrl(data.local_path)
+          : (data.web_url || `http://127.0.0.1:8000/api/file/web_video?path=${encodeURIComponent(cleanPath)}`);
         return {
-          url: data.web_url || `http://127.0.0.1:8000/api/file/web_video?path=${encodeURIComponent(filePath)}`,
-          localPath: data.local_path,
+          url: fallbackUrl,
+          localPath: data.local_path || filePath,
           isFallback: true
         };
       }

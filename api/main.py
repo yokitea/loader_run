@@ -6631,7 +6631,7 @@ def is_video_browser_compatible(fpath: str) -> bool:
         return True
     ext = os.path.splitext(fpath)[1].lower()
     if ext not in ('.mov', '.mp4', '.m4v', '.webm', '.mxf', '.mkv', '.avi', '.ts'):
-        return True
+        return False
     if ext in ('.mxf', '.mkv', '.avi', '.ts'):
         return False
     if ext in ('.mp4', '.m4v'):
@@ -6663,28 +6663,48 @@ def is_video_browser_compatible(fpath: str) -> bool:
         return True
 
 
+_web_video_cache_lock = threading.Lock()
+
 def get_cached_web_compatible_video(fpath: str) -> str:
-    """Fast-transcodes unplayable video (DNxHD, MXF, etc.) to a web-compatible H.264 MP4 with faststart."""
+    """Fast-transcodes unplayable video (DNxHD, ProRes on non-macOS, MXF, etc.) to a web-compatible H.264 MP4 with faststart."""
     import hashlib
     import tempfile
+    import uuid
     cache_dir = os.path.join(tempfile.gettempdir(), "loaderflow_web_cache")
     os.makedirs(cache_dir, exist_ok=True)
     mtime = os.path.getmtime(fpath) if os.path.exists(fpath) else 0
     h = hashlib.md5(f"{fpath}_{mtime}".encode("utf-8")).hexdigest()
     out_mp4 = os.path.join(cache_dir, f"{h}.mp4")
-    if os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 1024:
-        return out_mp4
 
-    from cli.transcoder import get_ffmpeg_path
-    cmd = [
-        get_ffmpeg_path(), "-y", "-i", fpath,
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "26",
-        "-c:a", "aac", "-b:a", "128k",
-        "-movflags", "+faststart",
-        out_mp4
-    ]
-    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-    return out_mp4
+    with _web_video_cache_lock:
+        if os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 1024:
+            return out_mp4
+
+        from cli.transcoder import get_ffmpeg_path
+        tmp_id = uuid.uuid4().hex[:8]
+        tmp_mp4 = os.path.join(cache_dir, f"{h}_{tmp_id}.tmp.mp4")
+        cmd = [
+            get_ffmpeg_path(), "-y", "-i", fpath,
+            "-vf", "scale='min(1920,iw)':-2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "26",
+            "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart",
+            tmp_mp4
+        ]
+        try:
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            if os.path.exists(tmp_mp4):
+                if os.path.exists(out_mp4):
+                    try: os.remove(out_mp4)
+                    except: pass
+                os.replace(tmp_mp4, out_mp4)
+                return out_mp4
+        except Exception as e:
+            logger.warning(f"[WebVideoCache] Fast-transcode fallback for {fpath}: {e}")
+            if os.path.exists(tmp_mp4):
+                try: os.remove(tmp_mp4)
+                except: pass
+        return out_mp4 if os.path.exists(out_mp4) else fpath
 
 
 @app.api_route("/api/file/web_video", methods=["GET", "HEAD"])
