@@ -3182,6 +3182,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           nativeStreamRef.current?.sendScrub(frameIndex, true);
           const fwdSpeed = shuttleSpeedRef.current > 0 ? shuttleSpeedRef.current : 1.0;
           nativeStreamRef.current?.sendPlay(true, effectiveIn, fwdSpeed);
+          if (vid) {
+            vid.currentTime = effectiveIn;
+          }
+          if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
+            syncRefPlayback(effectiveIn, true);
+            if (refVideoRef.current && refVideoRef.current.paused) {
+              refVideoRef.current.play().catch(() => {});
+            }
+          }
           apiFetch('/api/decklink/play', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -3232,6 +3241,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           if (vid) {
             vid.currentTime = effectiveIn;
           }
+          if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
+            syncRefPlayback(effectiveIn, true);
+            if (refVideoRef.current && refVideoRef.current.paused) {
+              refVideoRef.current.play().catch(() => {});
+            }
+          }
           apiFetch('/api/decklink/play', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -3252,6 +3267,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           nativeStreamRef.current?.sendPlay(true, targetOut, shuttleSpeedRef.current);
           if (vid) {
             vid.currentTime = targetOut;
+          }
+          if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
+            syncRefPlayback(targetOut, true);
+            if (refVideoRef.current && refVideoRef.current.paused) {
+              refVideoRef.current.play().catch(() => {});
+            }
           }
           apiFetch('/api/decklink/play', {
             method: 'POST',
@@ -6316,6 +6337,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 isLoopResettingRef.current = true;
                 vid.currentTime = effectiveIn;
                 seekTo(effectiveIn, false);
+                if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
+                  syncRefPlayback(effectiveIn, true);
+                  if (refVideoRef.current && refVideoRef.current.paused) {
+                    refVideoRef.current.play().catch(() => {});
+                  }
+                }
               }
             } else {
               // Loop OFF: Stop precisely at effectiveOut
@@ -8279,6 +8306,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   if (startRVFCRef.current) startRVFCRef.current();
                 }).catch(() => {});
               }
+              if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
+                syncRefPlayback(targetIn, true);
+                if (refVideoRef.current && refVideoRef.current.paused) {
+                  refVideoRef.current.play().catch(() => {});
+                }
+              }
             } else {
               handleShuttlePause();
               if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
@@ -9324,6 +9357,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       } catch (_) {
                         isRefSeekingRef.current = false;
                       }
+                    }
+                    if (isRefPlayingRef.current && refVideoRef.current && refVideoRef.current.paused) {
+                      refVideoRef.current.play().catch(() => {});
                     }
                     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
                   }}
