@@ -4365,8 +4365,27 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     );
     const refStill = refRaw ? (refRaw.startsWith('/') ? refRaw : `${destDir}/${refRaw}`) : null;
 
-    if (!srcStill || !refStill) {
-      setPlaybackToast('❌ Source or Reference still not found for Color Match.');
+    // Capture live video frame snapshots from active viewports if video elements are ready
+    const captureVideoSnapshot = (vidEl) => {
+      if (!vidEl || vidEl.readyState < 2 || vidEl.videoWidth === 0) return null;
+      try {
+        const c = document.createElement('canvas');
+        c.width = 640;
+        c.height = 360;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(vidEl, 0, 0, 640, 360);
+        return c.toDataURL('image/jpeg', 0.85);
+      } catch (err) {
+        console.warn('[MatchShot] Live frame capture warning:', err);
+        return null;
+      }
+    };
+
+    const srcBase64 = captureVideoSnapshot(videoRef.current);
+    const refBase64 = captureVideoSnapshot(refVideoRef.current);
+
+    if ((!srcBase64 && !srcStill) || (!refBase64 && !refStill)) {
+      setPlaybackToast('❌ Source or Reference frame/still not found for Color Match.');
       setTimeout(() => setPlaybackToast(null), 4000);
       return;
     }
@@ -4380,23 +4399,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         body: JSON.stringify({
           source_still: srcStill,
           reference_still: refStill,
+          source_base64: srcBase64,
+          reference_base64: refBase64,
           log_format: logFormat || 'arri_logc3',
           dest_dir: destDir || null
         })
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.detail || 'Color match failed');
-      // Reset extreme tint/temperature and apply balanced matched CDL values
+      // Reset extreme tint/temperature and exposure to clean baseline; apply balanced matched CDL values
       setTemperature(0.0);
       setTint(0.0);
+      setExposure(0.0);
       if (d.slope) setSlope(d.slope);
       if (d.offset) setOffset(d.offset);
       if (d.power) setPower(d.power);
-      if (d.exposure !== undefined) setExposure(d.exposure);
       if (d.saturation !== undefined) setSaturation(d.saturation);
       markDirty();
       setMatchResult({ ok: true, msg: `✅ Matched! ΔE: ${d.delta_e?.toFixed(2) ?? '—'}` });
-      setPlaybackToast(`🎯 Color Match Applied! ΔE ${d.delta_e?.toFixed(2) ?? '—'} → Check result in viewport.`);
+      setPlaybackToast(`🎯 Color Match Applied (Balanced CDL)! ΔE ${d.delta_e?.toFixed(2) ?? '—'} → Check result in viewport.`);
       setTimeout(() => setPlaybackToast(null), 5000);
     } catch (err) {
       setMatchResult({ ok: false, msg: `❌ ${err.message}` });
@@ -5159,10 +5180,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const rawTarget = primaryTime + (refTimeOffsetRef.current || 0);
 
     if (isPlayingRef.current) {
-      // 1. V2 Track End Boundary:
-      // If the V1 sequence playhead has moved past V2's duration:
-      // Track V2 freezes on its last frame cleanly, while Master Track V1 finishes smoothly!
-      if (rawTarget >= safeRefMax) {
+      if (shuttleSpeedRef.current < 0) {
+        // Reverse Playback (J / negative shuttle speed):
+        // HTML5 video cannot play natively with negative playbackRate, so Track V2 is stepped backward in lockstep with V1.
+        if (!refVid.paused) {
+          refVid.pause();
+        }
+        const refTarget = Math.max(0, Math.min(safeRefMax, rawTarget));
+        if (Math.abs(refVid.currentTime - refTarget) > 0.02) {
+          try { refVid.currentTime = refTarget; } catch (_) {}
+        }
+        if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+      } else if (rawTarget >= safeRefMax) {
+        // 1. V2 Track End Boundary:
+        // If the V1 sequence playhead has moved past V2's duration:
+        // Track V2 freezes on its last frame cleanly, while Master Track V1 finishes smoothly!
         if (!refVid.paused) {
           refVid.pause();
         }
@@ -5179,9 +5211,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       } else {
         // V2 is within its active timeline region:
-        // Ensure V2 is rolling freely at exact 1.0x speed.
+        // Ensure V2 is rolling freely at matched forward shuttle speed.
+        const targetRate = (shuttleSpeedRef.current && shuttleSpeedRef.current > 0) ? shuttleSpeedRef.current : 1.0;
+        if (refVid.playbackRate !== targetRate) {
+          refVid.playbackRate = targetRate;
+        }
         if (refVid.paused && !refVid.ended) {
-          refVid.playbackRate = 1.0;
           refVid.play().catch(() => {});
         }
         // Catastrophic desync watchdog only (> 1.5s drift, e.g. after long OS stall/freeze):
@@ -6722,6 +6757,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (video && !video.paused) {
         video.pause();
       }
+      if (refVideoRef.current && !refVideoRef.current.paused) {
+        refVideoRef.current.pause();
+      }
       stopReverseShuttle();
 
       isPlayingRef.current = true;
@@ -6829,6 +6867,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             const rawTarget = simulatedTime + (refTimeOffsetRef.current || 0);
             const refT = getSafeRefTargetTime(rawTarget, refMax, fps);
             try { refVideoRef.current.currentTime = refT; } catch (_) {}
+            if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+            if (refTimecodeDisplayRef.current) {
+              refTimecodeDisplayRef.current.textContent = formatTimecode(refT, refClip?.start_tc, fps);
+            }
           }
           nativeCurrentTimeRef.current = simulatedTime;
           setCurrentTime(simulatedTime);

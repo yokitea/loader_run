@@ -789,8 +789,10 @@ async def color_batch_apply(body: CDLBatchApplyRequest):
 
 
 class MatchShotRequest(BaseModel):
-    source_still: str       # Path to current clip's still (source to be adjusted)
-    reference_still: str    # Path to reference clip's still (target look)
+    source_still: Optional[str] = None       # Path to current clip's still (source to be adjusted)
+    reference_still: Optional[str] = None    # Path to reference clip's still (target look)
+    source_base64: Optional[str] = None      # Live viewport frame snapshot (base64 data URL)
+    reference_base64: Optional[str] = None   # Live reference frame snapshot (base64 data URL)
     log_format: Optional[str] = "arri_logc3"
     dest_dir: Optional[str] = None
 
@@ -798,13 +800,15 @@ class MatchShotRequest(BaseModel):
 @app.post("/api/color/match_shot")
 async def color_match_shot(body: MatchShotRequest):
     """
-    Auto Color Match: compute balanced CDL (slope, offset, power, exposure, saturation)
-    that aligns the source shot's luminance, chromatic white balance, and contrast curve
+    Auto Color Match: compute balanced CDL (slope, offset, power, saturation)
+    that aligns the source shot's tonal distribution, black level, and chromatic balance
     to closely match the reference shot with broadcast-safe limits.
     """
     if not _COLOR_ENGINE_AVAILABLE:
         raise HTTPException(status_code=503, detail="Color Engine module not available")
     try:
+        import base64
+        import io
         import numpy as np
         from PIL import Image
         from cli.exporters import resolve_still
@@ -812,7 +816,6 @@ async def color_match_shot(body: MatchShotRequest):
         def clean_media_path(p: str) -> str:
             if not p: return p
             norm = p.replace("\\", "/")
-            # Handle drive letter artifacts like /Volumes/.../D:/... or D:/...
             if ":/" in norm:
                 norm = "/" + norm.split(":/")[-1].lstrip("/")
             return norm
@@ -843,75 +846,95 @@ async def color_match_shot(body: MatchShotRequest):
 
             return cleaned
 
-        src_path = resolve_match_still(body.source_still, body.dest_dir)
-        ref_path = resolve_match_still(body.reference_still, body.dest_dir)
+        def load_image_from_source(b64_str: Optional[str], file_path: Optional[str], project_dir: Optional[str]) -> np.ndarray:
+            if b64_str and "base64," in b64_str:
+                raw_b64 = b64_str.split("base64,", 1)[1]
+                img_data = base64.b64decode(raw_b64)
+                img = Image.open(io.BytesIO(img_data)).convert("RGB")
+                return np.array(img, dtype=np.float32) / 255.0
 
-        if not os.path.exists(src_path):
-            raise HTTPException(status_code=404, detail=f"Source still not found: {body.source_still}")
-        if not os.path.exists(ref_path):
-            raise HTTPException(status_code=404, detail=f"Reference still not found: {body.reference_still}")
+            if not file_path:
+                raise ValueError("Neither base64 frame snapshot nor file path was provided")
 
-        def load_image_linear(path: str) -> np.ndarray:
-            """Load image, convert to float32 [0,1], gamma-expand to linear."""
-            img = Image.open(path).convert("RGB")
-            arr = np.array(img, dtype=np.float32) / 255.0
-            # sRGB to linear (standard inverse transfer)
-            return np.where(arr <= 0.04045, arr / 12.92, ((arr + 0.055) / 1.055) ** 2.4)
+            resolved = resolve_match_still(file_path, project_dir)
+            if not os.path.exists(resolved):
+                raise FileNotFoundError(f"Still image not found: {file_path}")
 
-        src_lin  = load_image_linear(src_path)
-        ref_lin  = load_image_linear(ref_path)
+            img = Image.open(resolved).convert("RGB")
+            return np.array(img, dtype=np.float32) / 255.0
 
-        EPSILON = 1e-5
+        src_arr = load_image_from_source(body.source_base64, body.source_still, body.dest_dir)
+        ref_arr = load_image_from_source(body.reference_base64, body.reference_still, body.dest_dir)
 
-        # 1. Global Luminance Matching (Exposure Stops Delta)
-        src_lum_map = 0.2126 * src_lin[:,:,0] + 0.7152 * src_lin[:,:,1] + 0.0722 * src_lin[:,:,2]
-        ref_lum_map = 0.2126 * ref_lin[:,:,0] + 0.7152 * ref_lin[:,:,1] + 0.0722 * ref_lin[:,:,2]
+        # Exclude outer 10% margins to eliminate black letterbox bars, pillarboxes, and edge vignetting
+        sh, sw, _ = src_arr.shape
+        src_roi = src_arr[int(sh * 0.1):int(sh * 0.9), int(sw * 0.1):int(sw * 0.9)]
+        rh, rw, _ = ref_arr.shape
+        ref_roi = ref_arr[int(rh * 0.1):int(rh * 0.9), int(rw * 0.1):int(rw * 0.9)]
 
-        src_lum = float(np.mean(src_lum_map))
-        ref_lum = float(np.mean(ref_lum_map))
+        # Rec.709 Luminance
+        src_y = 0.2126 * src_roi[:,:,0] + 0.7152 * src_roi[:,:,1] + 0.0722 * src_roi[:,:,2]
+        ref_y = 0.2126 * ref_roi[:,:,0] + 0.7152 * ref_roi[:,:,1] + 0.0722 * ref_roi[:,:,2]
 
-        exposure_delta = float(np.log2((ref_lum + EPSILON) / (src_lum + EPSILON)))
-        exposure_delta = float(np.clip(exposure_delta, -1.25, 1.25))
+        src_p02, src_p20, src_p50, src_p80, src_p98 = np.percentile(src_y, [2, 20, 50, 80, 98])
+        ref_p02, ref_p20, ref_p50, ref_p80, ref_p98 = np.percentile(ref_y, [2, 20, 50, 80, 98])
 
-        # 2. White Balance / Chromatic Slope (Normalized by luminance to avoid double-gain)
-        src_mean_rgb = np.mean(src_lin, axis=(0,1))
-        ref_mean_rgb = np.mean(ref_lin, axis=(0,1))
+        # 1. Shadow / Black Level Alignment (Offset via 2nd percentile, safe subtle range [-0.03, +0.03])
+        offset_val = float(np.clip(ref_p02 - src_p02, -0.03, 0.03))
+        offset = [round(offset_val, 4)] * 3
 
-        src_chroma_gain = src_mean_rgb / (src_lum + EPSILON)
-        ref_chroma_gain = ref_mean_rgb / (ref_lum + EPSILON)
+        # 2. Dynamic Range & Highlight Gain
+        src_dyn = max(0.01, float(src_p98 - src_p02))
+        ref_dyn = max(0.01, float(ref_p98 - ref_p02))
+        gain = float(np.clip(ref_dyn / src_dyn, 0.85, 1.18))
 
-        raw_slope = ref_chroma_gain / (src_chroma_gain + EPSILON)
-        # Normalize around 1.0 and clamp to safe color grading range
-        slope = np.clip(raw_slope, 0.75, 1.35).tolist()
+        # 3. Chromatic Slope & White Balance (Midtones: 20th to 80th percentile)
+        src_mask = (src_y >= src_p20) & (src_y <= src_p80)
+        ref_mask = (ref_y >= ref_p20) & (ref_y <= ref_p80)
 
-        # 3. Shadow / Black Level Alignment (Offset via 2nd percentile)
-        src_p02 = np.percentile(src_lin, 2, axis=(0,1))
-        ref_p02 = np.percentile(ref_lin, 2, axis=(0,1))
-        offset = np.clip(ref_p02 - src_p02, -0.05, 0.05).tolist()
+        src_mid_rgb = np.mean(src_roi[src_mask], axis=0) if np.any(src_mask) else np.mean(src_roi, axis=(0, 1))
+        ref_mid_rgb = np.mean(ref_roi[ref_mask], axis=0) if np.any(ref_mask) else np.mean(ref_roi, axis=(0, 1))
 
-        # 4. Midtone Gamma / Contrast Curvature (Power)
-        src_std = np.std(src_lin, axis=(0,1))
-        ref_std = np.std(ref_lin, axis=(0,1))
-        raw_power = (src_std + EPSILON) / (ref_std + EPSILON)
-        power = np.clip(raw_power, 0.85, 1.15).tolist()
+        src_mid_y = 0.2126 * src_mid_rgb[0] + 0.7152 * src_mid_rgb[1] + 0.0722 * src_mid_rgb[2]
+        ref_mid_y = 0.2126 * ref_mid_rgb[0] + 0.7152 * ref_mid_rgb[1] + 0.0722 * ref_mid_rgb[2]
+
+        chroma_src = src_mid_rgb / (src_mid_y + 1e-5)
+        chroma_ref = ref_mid_rgb / (ref_mid_y + 1e-5)
+        chroma_ratio = chroma_ref / (chroma_src + 1e-5)
+
+        raw_slope = gain * chroma_ratio
+        # Normalize luminance scale of slope so it tunes color balance without runaway exposure shift
+        luma_slope = 0.2126 * raw_slope[0] + 0.7152 * raw_slope[1] + 0.0722 * raw_slope[2]
+        norm_slope = raw_slope * (gain / (luma_slope + 1e-5))
+        slope = np.clip(norm_slope, 0.85, 1.18).round(4).tolist()
+
+        # 4. Midtone Gamma / Curvature (Power)
+        src_mid_mapped = src_p50 * gain + offset_val
+        if src_mid_mapped > 0.01 and ref_p50 > 0.01:
+            raw_power = float(np.log(ref_p50) / np.log(src_mid_mapped))
+        else:
+            raw_power = 1.0
+        power_val = float(np.clip(raw_power, 0.90, 1.10))
+        power = [round(power_val, 4)] * 3
 
         # 5. Saturation Alignment (Ratio of chroma deviations from luma)
-        src_sat = float(np.std(src_lin[:,:,0] - src_lum_map) + np.std(src_lin[:,:,2] - src_lum_map))
-        ref_sat = float(np.std(ref_lin[:,:,0] - ref_lum_map) + np.std(ref_lin[:,:,2] - ref_lum_map))
-        saturation = float(np.clip(ref_sat / (src_sat + EPSILON), 0.75, 1.35))
+        src_chroma_spread = float(np.mean(np.sqrt((src_roi[:,:,0] - src_y)**2 + (src_roi[:,:,2] - src_y)**2)))
+        ref_chroma_spread = float(np.mean(np.sqrt((ref_roi[:,:,0] - ref_y)**2 + (ref_roi[:,:,2] - ref_y)**2)))
+        sat = float(np.clip(ref_chroma_spread / (src_chroma_spread + 1e-5), 0.85, 1.20))
 
-        # Delta-E estimate: Perceptual error proxy between shots
-        delta_e = float(np.sqrt(np.sum((ref_mean_rgb - src_mean_rgb) ** 2)) * 100.0)
+        # 6. Delta-E estimate: Perceptual error proxy between shots
+        delta_e = float(np.sqrt(np.sum((ref_mid_rgb - src_mid_rgb) ** 2)) * 100.0)
 
-        logger.info(f"[MatchShot] balanced slope={slope} offset={offset} power={power} exposure={exposure_delta:.3f} sat={saturation:.2f} ΔE={delta_e:.2f}")
+        # Note: exposure is kept at clean 0.0 to prevent double-scaling with CDL parameters!
+        logger.info(f"[MatchShot] balanced slope={slope} offset={offset} power={power} sat={sat:.2f} ΔE={delta_e:.2f}")
 
         return {
             "ok": True,
             "slope": slope,
             "offset": offset,
             "power": power,
-            "exposure": round(exposure_delta, 3),
-            "saturation": round(saturation, 3),
+            "exposure": 0.0,
+            "saturation": round(sat, 3),
             "delta_e": round(delta_e, 2)
         }
     except Exception as e:
