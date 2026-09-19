@@ -3001,6 +3001,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [refTimeOffset, setRefTimeOffset] = useState(0);
   const refTimeOffsetRef = useRef(0);
   useEffect(() => { refTimeOffsetRef.current = refTimeOffset; }, [refTimeOffset]);
+  const [refMarkIn, setRefMarkIn] = useState(null);
+  const refMarkInRef = useRef(null);
+  useEffect(() => { refMarkInRef.current = refMarkIn; }, [refMarkIn]);
   const [refHasCustomLut, setRefHasCustomLut] = useState(false);
   const [refLutSize, setRefLutSize] = useState(33);
   const [allSessionLooks, setAllSessionLooks] = useState({});
@@ -3543,6 +3546,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       refDurationRef.current = refClipDuration;
     }
   }, [refClipDuration]);
+
+  // Synchronize Reference In-Point and auto-align offset from metadata
+  useEffect(() => {
+    if (refClip) {
+      const initialRefIn = (refClip.mark_in !== undefined && refClip.mark_in !== null)
+        ? Number(refClip.mark_in)
+        : null;
+      setRefMarkIn(initialRefIn);
+      refMarkInRef.current = initialRefIn;
+
+      if (initialRefIn !== null && isFinite(initialRefIn)) {
+        const primaryIn = (markInRef.current !== null && isFinite(markInRef.current)) ? markInRef.current : 0;
+        const initialOffset = initialRefIn - primaryIn;
+        setRefTimeOffset(initialOffset);
+        refTimeOffsetRef.current = initialOffset;
+      }
+    }
+  }, [refClip]);
 
   // Zero-lag 60fps direct DOM updater for reference clip scrubber & thumb
   const updateRefProgressBar = useCallback((time) => {
@@ -5205,6 +5226,43 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     handleRefScrub(currentPlayhead, false);
   }, [currentTime, handleRefScrub]);
 
+  // Set Reference Clip In-Point (Conforming Alignment)
+  const handleSetRefMarkIn = useCallback(() => {
+    triggerFeedback('in');
+    const video = refVideoRef.current;
+    const curTime = (video && isFinite(video.currentTime)) ? video.currentTime : refCurrentTime;
+    const fps = refClipFps || 24;
+    const snappedTime = Math.round(curTime * fps) / fps;
+    const dur = refDurationRef.current || refDuration || 100;
+    const safeIn = Math.max(0, Math.min(dur, snappedTime));
+
+    setRefMarkIn(safeIn);
+    refMarkInRef.current = safeIn;
+
+    // Conforming alignment:
+    // When primary clip is at its In-Point (or 0), reference clip will be at safeIn
+    const primaryIn = (markInRef.current !== null && isFinite(markInRef.current)) ? markInRef.current : 0;
+    const newOffset = safeIn - primaryIn;
+    setRefTimeOffset(newOffset);
+    refTimeOffsetRef.current = newOffset;
+
+    // Align visual display if paused
+    if (!isPlayingRef.current) {
+      if (refVideoRef.current) {
+        try { refVideoRef.current.currentTime = safeIn; } catch (_) {}
+      }
+      setRefCurrentTime(safeIn);
+      updateRefProgressBar(safeIn);
+      if (refTimecodeDisplayRef.current) {
+        refTimecodeDisplayRef.current.textContent = formatTimecode(safeIn, refClip?.start_tc, fps);
+      }
+      if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+    }
+
+    setPlaybackToast(`[ V2 Reference IN Point set to ${formatTimecode(safeIn, refClip?.start_tc, fps)} (Aligned with Primary IN)`);
+    setTimeout(() => setPlaybackToast(null), 2500);
+  }, [refCurrentTime, refClipFps, refDuration, refClip, updateRefProgressBar]);
+
   // ─── NLE Timeline Conforming Engine (V1 Master Ruler & V2 Slave Track) ───
   // Master timeline duration and transport are 100% driven by V1 (active live grade clip).
   // Track V2 rolls forward freely at 1.0x without seeking interruptions or rate jitter.
@@ -5220,7 +5278,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     const fps = refClipFps || 24;
-    const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
+    const refMax = (typeof refDurationRef.current === 'number' && isFinite(refDurationRef.current) && refDurationRef.current > 0)
+      ? refDurationRef.current
+      : ((refVid && isFinite(refVid.duration) && refVid.duration > 0) ? refVid.duration : (refDuration || 100));
     const safeRefMax = Math.max(0, refMax - (1.5 / fps));
     const rawTarget = primaryTime + (refTimeOffsetRef.current || 0);
 
@@ -5261,14 +5321,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         if (refVid.playbackRate !== targetRate) {
           refVid.playbackRate = targetRate;
         }
-        if (refVid.paused && !refVid.ended) {
+        if (refVid.paused && !refVid.ended && !refVid.seeking) {
           refVid.play().catch(() => {});
         }
-        // Catastrophic desync watchdog only (> 1.5s drift, e.g. after long OS stall/freeze):
+        // Catastrophic desync watchdog only (> 1.5s drift, e.g. after long OS stall/freeze) when NOT currently seeking:
         const drift = Math.abs(refVid.currentTime - rawTarget);
-        if (drift > 1.5) {
+        if (drift > 1.5 && !refVid.seeking) {
           const now = performance.now();
-          if (now - lastRefHardSeekTimeRef.current > 2000) {
+          if (now - lastRefHardSeekTimeRef.current > 2500) {
             lastRefHardSeekTimeRef.current = now;
             try { refVid.currentTime = rawTarget; } catch (_) {}
           }
@@ -5280,7 +5340,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (!refVid.paused) {
         refVid.pause();
       }
-      if (Math.abs(refVid.currentTime - refTarget) > 0.03) {
+      if (Math.abs(refVid.currentTime - refTarget) > 0.03 && !refVid.seeking) {
         try { refVid.currentTime = refTarget; } catch (_) {}
       }
     }
@@ -5296,7 +5356,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     syncRefVideoPlaybackRef.current = syncRefVideoPlayback;
   }, [syncRefVideoPlayback]);
 
-  // Ensure reference video immediately starts/stops in lockstep with timeline transport changes
+  // Ensure reference video immediately pauses when timeline transport stops
   useEffect(() => {
     if (!splitScreenMode || !refHasVideo) return;
     const refVid = refVideoRef.current;
@@ -5306,34 +5366,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     refVid.volume = 0;
     refVid.playsInline = true;
 
-    if (isPlaying && isRefSyncLocked) {
-      const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
-      const fps = refClipFps || 24;
-      const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
-      const safeRefMax = Math.max(0, refMax - (1.5 / fps));
-      const rawTarget = currentPlayhead + (refTimeOffsetRef.current || 0);
-      const refTarget = Math.max(0, Math.min(safeRefMax, rawTarget));
-
-      if (rawTarget >= 0 && rawTarget < safeRefMax) {
-        if (Math.abs(refVid.currentTime - refTarget) > 0.08) {
-          refVid.currentTime = refTarget;
-        }
-        refVid.playbackRate = 1.0;
-        refVid.play().catch(e => {
-          if (e.name !== 'AbortError') console.warn('[RefVideo] Play error:', e);
-        });
-      } else {
-        refVid.currentTime = (rawTarget < 0) ? 0 : safeRefMax;
-        if (!refVid.paused) refVid.pause();
-      }
-    } else {
+    if (!isPlaying) {
       if (!refVid.paused) {
         refVid.pause();
       }
       refVid.playbackRate = 1.0;
       if (renderRefWebGLRef.current) renderRefWebGLRef.current();
     }
-  }, [isPlaying, splitScreenMode, isRefSyncLocked, refHasVideo, refDuration, refClipFps]);
+  }, [isPlaying, splitScreenMode, refHasVideo]);
 
   // Force video reload & muted properties when ref video source URL changes
   useEffect(() => {
@@ -6364,7 +6404,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // Synchronize Reference Video Seek in Split Screen (Timeline Track V2)
     if (splitScreenMode && isRefSyncLockedRef.current && refVideoRef.current) {
       const refVid = refVideoRef.current;
-      const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
+      const refMax = (typeof refDurationRef.current === 'number' && isFinite(refDurationRef.current) && refDurationRef.current > 0)
+        ? refDurationRef.current
+        : ((refVid && isFinite(refVid.duration) && refVid.duration > 0) ? refVid.duration : (refDuration || 100));
       const fps = refClipFps || 24;
       const rawTarget = safeTime + (refTimeOffsetRef.current || 0);
       const refTargetTime = getSafeRefTargetTime(rawTarget, refMax, fps);
@@ -6638,7 +6680,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       refVid.muted = true;
       refVid.volume = 0;
       refVid.playsInline = true;
-      const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
+      const refMax = (typeof refDurationRef.current === 'number' && isFinite(refDurationRef.current) && refDurationRef.current > 0)
+        ? refDurationRef.current
+        : ((refVid && isFinite(refVid.duration) && refVid.duration > 0) ? refVid.duration : (refDuration || 100));
       const fps = refClipFps || 24;
       const safeRefMax = Math.max(0, refMax - (1.5 / fps));
       const rawTarget = currentPos + (refTimeOffsetRef.current || 0);
@@ -6646,7 +6690,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (rawTarget >= 0 && rawTarget < safeRefMax) {
         const refTarget = Math.max(0, Math.min(safeRefMax, rawTarget));
         if (Math.abs(refVid.currentTime - refTarget) > 0.05) {
-          refVid.currentTime = refTarget;
+          try { refVid.currentTime = refTarget; } catch (_) {}
         }
         refVid.playbackRate = 1.0;
         refVid.play().catch(e => {
@@ -7477,6 +7521,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       } else if (e.shiftKey && (e.key === 's' || e.key === 'S')) {
         e.preventDefault();
         handleExtractSpeedFlowStills();
+      } else if (e.altKey && (e.key === 'i' || e.key === 'I')) {
+        e.preventDefault();
+        if (splitScreenMode) handleSetRefMarkIn();
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'i' || e.key === 'I')) {
         e.preventDefault();
         handleSetMarkIn();
@@ -8046,6 +8093,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 vid.play().then(() => {
                   if (startRVFCRef.current) startRVFCRef.current();
                 }).catch(() => {});
+              }
+              // Also loop reference video in lockstep!
+              if (splitScreenModeRef.current && isRefSyncLockedRef.current && refVideoRef.current) {
+                const fps = refClipFps || 24;
+                const rawRefTarget = targetIn + (refTimeOffsetRef.current || 0);
+                const refTarget = getSafeRefTargetTime(rawRefTarget, refDurationRef.current || 100, fps);
+                try { refVideoRef.current.currentTime = refTarget; } catch (_) {}
+                refVideoRef.current.playbackRate = 1.0;
+                refVideoRef.current.play().catch(() => {});
+                updateRefProgressBar(refTarget);
               }
             } else {
               isPlayingRef.current = false;
@@ -9049,13 +9106,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   }}
                   onLoadedMetadata={(e) => {
                     const dur = e.target.duration;
-                    if (dur && isFinite(dur)) setRefDuration(dur);
+                    if (dur && isFinite(dur)) {
+                      setRefDuration(dur);
+                      refDurationRef.current = dur;
+                    }
                     const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
                     const fps = refClipFps || 24;
                     const safeRefMax = Math.max(0, (dur || 100) - (1.5 / fps));
                     let offset = refTimeOffsetRef.current || 0;
                     if (currentPlayhead + offset >= safeRefMax) {
-                      offset = -currentPlayhead;
+                      offset = Math.max(0, safeRefMax - 0.1) - currentPlayhead;
                       setRefTimeOffset(offset);
                       refTimeOffsetRef.current = offset;
                     }
@@ -9312,6 +9372,33 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                             />
                           </div>
 
+                          {/* Visual Reference In Point Marker '[' on Track */}
+                          {refDuration > 0 && refMarkIn !== null && refMarkIn >= 0 && refMarkIn <= refDuration && (
+                            <div
+                              style={{
+                                position: 'absolute',
+                                left: `${(refMarkIn / refDuration) * 100}%`,
+                                top: '-11px',
+                                transform: 'translateX(-50%)',
+                                zIndex: 12,
+                                cursor: 'pointer',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'center'
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleRefScrub(refMarkIn, false);
+                                setPlaybackToast(`Go to V2 [ IN (${formatTimecode(refMarkIn, refClip?.start_tc, refClipFps)})`);
+                                setTimeout(() => setPlaybackToast(null), 2000);
+                              }}
+                              title={`[ Reference IN Point at ${formatTimecode(refMarkIn, refClip?.start_tc, refClipFps)} (Click to jump)`}
+                            >
+                              <span style={{ fontSize: '10px', fontWeight: 800, color: '#34d399' }}>[</span>
+                              <div style={{ width: '2px', height: '11px', background: '#34d399', borderRadius: '1px' }} />
+                            </div>
+                          )}
+
                           {/* Playhead Thumb Indicator */}
                           <div
                             ref={refPlayheadThumbRef}
@@ -9357,8 +9444,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                         justifyContent: 'space-between',
                         gap: '6px'
                       }}>
-                        {/* Left Side: Sync Toggle & Frame Steppers */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                        {/* Left Side: Sync Toggle, In-Point Marker & Frame Steppers */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                           <button
                             type="button"
                             onClick={() => {
@@ -9389,6 +9476,58 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                             <span>{isRefSyncLocked ? '🔗' : '🔓'}</span>
                             <span>{isRefSyncLocked ? 'LOCK SYNC' : 'SLIP MODE'}</span>
                           </button>
+
+                          {/* Set Reference In-Point Button */}
+                          <button
+                            type="button"
+                            onClick={handleSetRefMarkIn}
+                            title="Set Reference In-Point [ (Opt+I): Aligns this reference frame with Primary Mark In"
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '3px',
+                              padding: '2px 6px',
+                              borderRadius: '3px',
+                              border: refMarkIn !== null ? '1px solid rgba(52, 211, 153, 0.4)' : '1px solid rgba(255, 255, 255, 0.15)',
+                              background: refMarkIn !== null ? 'rgba(52, 211, 153, 0.15)' : 'rgba(255, 255, 255, 0.06)',
+                              color: refMarkIn !== null ? '#34d399' : '#cbd5e1',
+                              fontSize: '0.64rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease'
+                            }}
+                            onMouseEnter={e => { e.currentTarget.style.background = 'rgba(52, 211, 153, 0.25)'; e.currentTarget.style.color = '#fff'; }}
+                            onMouseLeave={e => { e.currentTarget.style.background = refMarkIn !== null ? 'rgba(52, 211, 153, 0.15)' : 'rgba(255, 255, 255, 0.06)'; e.currentTarget.style.color = refMarkIn !== null ? '#34d399' : '#cbd5e1'; }}
+                          >
+                            <span>[</span>
+                            <span>{refMarkIn !== null ? 'IN SET' : 'SET IN'}</span>
+                          </button>
+
+                          {refMarkIn !== null && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRefMarkIn(null);
+                                refMarkInRef.current = null;
+                                setPlaybackToast('Cleared Reference IN Point');
+                                setTimeout(() => setPlaybackToast(null), 1500);
+                              }}
+                              title="Clear Reference IN Point"
+                              style={{
+                                background: 'transparent',
+                                border: '1px solid rgba(255, 255, 255, 0.1)',
+                                borderRadius: '3px',
+                                color: '#94a3b8',
+                                padding: '2px 4px',
+                                fontSize: '0.6rem',
+                                cursor: 'pointer'
+                              }}
+                              onMouseEnter={e => { e.currentTarget.style.color = '#fff'; }}
+                              onMouseLeave={e => { e.currentTarget.style.color = '#94a3b8'; }}
+                            >
+                              ✕
+                            </button>
+                          )}
 
                           {/* Slip Steppers */}
                           <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
@@ -9489,12 +9628,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                         const found = allClips.find(c => (c.id || c.name) === e.target.value);
                         setRefClip(found || null);
                         setMatchResult(null);
-                        // Smart initial offset: if primary playhead exceeds found clip duration, start from 0
-                        const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
-                        const targetDur = found?.duration_seconds || 100;
-                        const smartOffset = (currentPlayhead >= (targetDur - 0.5)) ? -currentPlayhead : 0;
-                        setRefTimeOffset(smartOffset);
-                        refTimeOffsetRef.current = smartOffset;
+                        const primaryIn = (markInRef.current !== null && isFinite(markInRef.current)) ? markInRef.current : 0;
+                        const foundIn = (found?.mark_in !== undefined && found?.mark_in !== null) ? Number(found.mark_in) : null;
+                        setRefMarkIn(foundIn);
+                        refMarkInRef.current = foundIn;
+                        if (foundIn !== null && isFinite(foundIn)) {
+                          const smartOffset = foundIn - primaryIn;
+                          setRefTimeOffset(smartOffset);
+                          refTimeOffsetRef.current = smartOffset;
+                        } else {
+                          const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
+                          const targetDur = found?.duration_seconds || 100;
+                          const smartOffset = (currentPlayhead >= (targetDur - 0.5)) ? -currentPlayhead : 0;
+                          setRefTimeOffset(smartOffset);
+                          refTimeOffsetRef.current = smartOffset;
+                        }
                       }}
                       style={{
                         flex: 1,
