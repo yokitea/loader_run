@@ -3619,6 +3619,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const refVideoPath = activeRefCandidate?.path || null;
   const refVideoUrl = activeRefCandidate?.url || null;
   const refHasVideo = Boolean(refVideoUrl);
+  const refVideoFallbackNotice = useMemo(() => {
+    if (!activeRefCandidate) return null;
+    if (refCandidateIdx > 0 || activeRefCandidate.isWeb) {
+      return `Using fallback source: ${activeRefCandidate.label || 'Web Compatible Video'}`;
+    }
+    return null;
+  }, [activeRefCandidate, refCandidateIdx]);
 
   const refClipFps = useMemo(() => parseClipFps(refClip || {}), [refClip]);
   const refClipDuration = useMemo(() => parseClipDuration(refClip || {}, refClipFps), [refClip, refClipFps]);
