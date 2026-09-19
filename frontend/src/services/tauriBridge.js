@@ -635,6 +635,36 @@ export function videoFileUrl(filePath, extraParams) {
 }
 
 /**
+ * Probes whether a video is browser-compatible (not unplayable Avid DNxHD/MXF)
+ * and resolves either the native zero-copy local path or the ultrafast transcoded web MP4 path.
+ */
+export async function resolvePlayableMedia(filePath) {
+  if (!filePath) return { url: '', localPath: '', isFallback: false };
+  try {
+    const res = await apiFetch(`/api/video/resolve_playable?path=${encodeURIComponent(filePath)}`);
+    if (res.ok) {
+      const data = await res.json();
+      if (data.compatible) {
+        return { url: videoFileUrl(data.local_path), localPath: data.local_path, isFallback: false };
+      } else {
+        if (isTauri() && data.local_path) {
+          const fn = _convertFileSrc || window.__TAURI_INTERNALS__?.convertFileSrc;
+          if (typeof fn === 'function') {
+            return { url: fn(data.local_path), localPath: data.local_path, isFallback: true };
+          }
+        }
+        return {
+          url: data.web_url || `http://127.0.0.1:8000/api/file/web_video?path=${encodeURIComponent(filePath)}`,
+          localPath: data.local_path,
+          isFallback: true
+        };
+      }
+    }
+  } catch (_) {}
+  return { url: videoFileUrl(filePath), localPath: filePath, isFallback: false };
+}
+
+/**
  * Convert a local file path to a URL that the webview can load.
  * - In Tauri: uses convertFileSrc() for native zero-copy disk access.
  * - In Electron / Browser: routes via HTTP /api/file.

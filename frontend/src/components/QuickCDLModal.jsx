@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import FilePicker from './FilePicker';
 import { useDeckLinkCanvasStream } from '../hooks/useDeckLinkCanvasStream';
-import { fileUrl, videoFileUrl, appShell, isTauri, syncNativeViewportRect, hideNativeViewport, getActiveTelemetryFrame, decklinkListDevices, apiFetch } from '../services/tauriBridge';
+import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNativeViewportRect, hideNativeViewport, getActiveTelemetryFrame, decklinkListDevices, apiFetch } from '../services/tauriBridge';
 // ─── Supported log formats (fetched from /api/color/formats) ───
 const FALLBACK_FORMATS = [
   { id: 'arri_logc3',  label: 'ARRI LogC3 (AWG3 / Alexa Mini, LF, SXT)' },
@@ -3615,17 +3615,38 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     return list;
   }, [refClip, resolveAbsPath]);
 
+  const [refPlayableOverrideUrl, setRefPlayableOverrideUrl] = useState(null);
+
+  useEffect(() => {
+    setRefCandidateIdx(0);
+    setRefPlayableOverrideUrl(null);
+    if (!refClip) return;
+    const target = refClip.proxy_path || refClip.proxy_video_path || refClip.proxy_path_symlink || refClip.ingested_path;
+    if (!target) return;
+    const abs = resolveAbsPath(target);
+    if (!abs) return;
+    let cancelled = false;
+    resolvePlayableMedia(abs).then(res => {
+      if (cancelled) return;
+      if (res.isFallback && res.url) {
+        setRefPlayableOverrideUrl(res.url);
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [refClip?.id, refClip?.name, refClip?.proxy_path, resolveAbsPath]);
+
   const activeRefCandidate = refVideoCandidates[refCandidateIdx] || null;
   const refVideoPath = activeRefCandidate?.path || null;
-  const refVideoUrl = activeRefCandidate?.url || null;
+  const refVideoUrl = refPlayableOverrideUrl || activeRefCandidate?.url || null;
   const refHasVideo = Boolean(refVideoUrl);
   const refVideoFallbackNotice = useMemo(() => {
+    if (refPlayableOverrideUrl) return 'Using hardware-accelerated web video';
     if (!activeRefCandidate) return null;
     if (refCandidateIdx > 0 || activeRefCandidate.isWeb) {
       return `Using fallback source: ${activeRefCandidate.label || 'Web Compatible Video'}`;
     }
     return null;
-  }, [activeRefCandidate, refCandidateIdx]);
+  }, [refPlayableOverrideUrl, activeRefCandidate, refCandidateIdx]);
 
   const refClipFps = useMemo(() => parseClipFps(refClip || {}), [refClip]);
   const refClipDuration = useMemo(() => parseClipDuration(refClip || {}, refClipFps), [refClip, refClipFps]);
@@ -3979,6 +4000,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [handleUnloadCube, markDirty, uploadLutTexture]);
 
   // ─── Media path resolution ───
+  const [mainCandidateIdx, setMainCandidateIdx] = useState(0);
+  const [mainPlayableOverrideUrl, setMainPlayableOverrideUrl] = useState(null);
+
   const getVideoPath = useCallback(() => {
     if (isLiveMode) return null;
     if (proxyGenerated) return resolveAbsPath(proxyGenerated);
@@ -3992,9 +4016,71 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     return null;
   }, [proxyGenerated, safeClip, resolveAbsPath, isLiveMode]);
 
-  const videoPath = getVideoPath();
+  const mainVideoCandidates = useMemo(() => {
+    if (isLiveMode || !safeClip) return [];
+    const list = [];
+    const seen = new Set();
+
+    const pushCand = (rawPath, isWeb = false, label = '') => {
+      if (!rawPath) return;
+      const abs = resolveAbsPath(rawPath);
+      if (!abs) return;
+      const key = `${isWeb ? 'web:' : 'raw:'}${abs}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+
+      let url;
+      if (isWeb) {
+        url = `http://127.0.0.1:8000/api/file/web_video?path=${encodeURIComponent(abs)}`;
+      } else {
+        url = videoFileUrl(abs);
+      }
+      list.push({ path: abs, url, isWeb, label });
+    };
+
+    if (proxyGenerated) pushCand(proxyGenerated, false, 'Generated Proxy');
+    if (safeClip.proxy_path_symlink) pushCand(safeClip.proxy_path_symlink, false, 'Proxy Symlink');
+    if (safeClip.proxy_path) pushCand(safeClip.proxy_path, false, 'Proxy Video');
+    if (safeClip.proxy_video_path) pushCand(safeClip.proxy_video_path, false, 'Proxy Video Path');
+
+    const master = safeClip.ingested_path || safeClip.path || '';
+    if (master) {
+      const lower = master.toLowerCase();
+      if (['.mp4', '.m4v', '.mov', '.webm'].some(ext => lower.endsWith(ext))) {
+        pushCand(master, false, 'Master Video');
+      }
+    }
+
+    const primaryProxy = proxyGenerated || safeClip.proxy_path || safeClip.proxy_video_path || safeClip.proxy_path_symlink;
+    if (primaryProxy) {
+      pushCand(primaryProxy, true, 'Web Proxy (H.264)');
+    }
+    if (master) {
+      pushCand(master, true, 'Web Master (H.264)');
+    }
+    return list;
+  }, [proxyGenerated, safeClip, resolveAbsPath, isLiveMode]);
+
+  const activeMainCandidate = mainVideoCandidates[mainCandidateIdx] || null;
+  const rawVideoPath = activeMainCandidate?.path || getVideoPath();
+
+  useEffect(() => {
+    setMainCandidateIdx(0);
+    setMainPlayableOverrideUrl(null);
+    if (!rawVideoPath || isLiveMode) return;
+    let cancelled = false;
+    resolvePlayableMedia(rawVideoPath).then(res => {
+      if (cancelled) return;
+      if (res.isFallback && res.url) {
+        setMainPlayableOverrideUrl(res.url);
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [safeClip?.id, safeClip?.name, safeClip?.proxy_path, rawVideoPath, isLiveMode]);
+
+  const videoPath = rawVideoPath;
   const hasVideo = isLiveMode || Boolean(videoPath);
-  const videoUrl = (!isLiveMode && hasVideo) ? videoFileUrl(videoPath) : null;
+  const videoUrl = (!isLiveMode && hasVideo) ? (mainPlayableOverrideUrl || activeMainCandidate?.url || videoFileUrl(videoPath)) : null;
 
   const stillPath = useMemo(() => {
     if (isLiveMode) return null;
@@ -8204,6 +8290,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               }
             }
           }}
+          onError={(e) => {
+            console.warn('[MainVideo] Error playing candidate', mainCandidateIdx, ':', activeMainCandidate?.label, videoUrl);
+            if (mainCandidateIdx < mainVideoCandidates.length - 1) {
+              setMainCandidateIdx(prev => prev + 1);
+            }
+          }}
           style={{
             position: 'fixed',
             top: 0,
@@ -9238,7 +9330,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   onError={(e) => {
                     isRefSeekingRef.current = false;
                     pendingRefSeekTargetRef.current = null;
-                    console.warn('[RefVideo] Error loading reference video:', e.target.error, refVideoUrl);
+                    console.warn('[RefVideo] Error loading reference video candidate', refCandidateIdx, ':', e.target.error, refVideoUrl);
+                    if (refCandidateIdx < refVideoCandidates.length - 1) {
+                      console.log('[RefVideo] Falling back to candidate', refCandidateIdx + 1, refVideoCandidates[refCandidateIdx + 1]?.label);
+                      setRefCandidateIdx(prev => prev + 1);
+                    }
                     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
                   }}
                   onEnded={() => {

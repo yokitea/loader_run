@@ -6587,7 +6587,7 @@ def get_cached_web_compatible_video(fpath: str) -> str:
     return out_mp4
 
 
-@app.get("/api/file/web_video")
+@app.api_route("/api/file/web_video", methods=["GET", "HEAD"])
 def get_web_video(path: str, dest_dir: Optional[str] = None):
     """Serve a 100% browser-playable MP4 for any video file, transcoding on demand if needed."""
     from fastapi.responses import FileResponse
@@ -6607,6 +6607,34 @@ def get_web_video(path: str, dest_dir: Optional[str] = None):
 
     cached_mp4 = get_cached_web_compatible_video(target_path)
     return FileResponse(cached_mp4, media_type="video/mp4", headers={"Accept-Ranges": "bytes"})
+
+
+@app.api_route("/api/video/resolve_playable", methods=["GET", "HEAD"])
+def resolve_playable_video(path: str, dest_dir: Optional[str] = None):
+    """Returns whether a file is browser compatible, and if not, provides the local transcoded MP4 path and web streaming URL."""
+    import urllib.parse
+    target_path = path
+    if not os.path.exists(target_path) and dest_dir:
+        cleaned_rel = path.replace("\\", "/").lstrip("/")
+        cand = os.path.join(dest_dir, cleaned_rel)
+        if os.path.exists(cand):
+            target_path = cand
+    if not os.path.exists(target_path):
+        raise HTTPException(status_code=404, detail="File not found")
+
+    if is_video_browser_compatible(target_path):
+        return {
+            "compatible": True,
+            "local_path": target_path,
+            "web_url": f"http://127.0.0.1:8000/api/file?path={urllib.parse.quote(target_path)}"
+        }
+
+    cached_mp4 = get_cached_web_compatible_video(target_path)
+    return {
+        "compatible": False,
+        "local_path": cached_mp4,
+        "web_url": f"http://127.0.0.1:8000/api/file/web_video?path={urllib.parse.quote(target_path)}"
+    }
 
 
 @app.api_route("/api/file", methods=["GET", "HEAD"])
