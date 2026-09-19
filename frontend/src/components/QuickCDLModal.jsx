@@ -6337,6 +6337,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 isLoopResettingRef.current = true;
                 vid.currentTime = effectiveIn;
                 seekTo(effectiveIn, false);
+                if (vid.paused) {
+                  vid.play().catch(() => {});
+                }
                 if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
                   syncRefPlayback(effectiveIn, true);
                   if (refVideoRef.current && refVideoRef.current.paused) {
@@ -7777,11 +7780,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       } else if (!e.shiftKey && !e.altKey && (((e.metaKey || e.ctrlKey) && (e.key === 'l' || e.key === 'L')) || e.key === '/')) {
         e.preventDefault();
-        triggerFeedback('loop');
         setIsLooping(prev => {
           const next = !prev;
           setPlaybackToast(next ? '🔁 Loop: ON' : '➡️ Loop: OFF');
-          setTimeout(() => setPlaybackToast(null), 1500);
+          setTimeout(() => setPlaybackToast(null), 1200);
+          if (nativeStreamRef.current && isPlayingRef.current) {
+            const curTime = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current?.currentTime || 0);
+            nativeStreamRef.current.sendPlay(next, curTime, shuttleSpeedRef.current || 1.0);
+          }
           return next;
         });
       }
@@ -8243,6 +8249,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             // a paused video, it can emit a spurious 'play' event. Re-enforce pause state.
             if (!isPlayingRef.current && !vid.paused) {
               try { vid.pause(); } catch (_) {}
+            } else if (isPlayingRef.current && vid.paused && !isScrubbingRef.current) {
+              vid.play().catch(() => {});
             }
 
             // Single in-flight seek queue drain
@@ -10024,12 +10032,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     ⏭
                   </button>
                   <button
-                    onClick={(e) => { e.currentTarget?.blur(); triggerFeedback('loop'); setIsLooping(prev => !prev); }}
+                    onClick={(e) => {
+                      e.currentTarget?.blur();
+                      setIsLooping(prev => {
+                        const next = !prev;
+                        setPlaybackToast(next ? '🔁 Loop: ON' : '➡️ Loop: OFF');
+                        setTimeout(() => setPlaybackToast(null), 1200);
+                        if (nativeStreamRef.current && isPlayingRef.current) {
+                          const curTime = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current?.currentTime || 0);
+                          nativeStreamRef.current.sendPlay(next, curTime, shuttleSpeedRef.current || 1.0);
+                        }
+                        return next;
+                      });
+                    }}
                     style={{
-                      background: activeFeedbackBtn === 'loop' ? 'rgba(52, 211, 153, 0.25)' : (isLooping ? '#222b38' : '#181d26'),
-                      border: activeFeedbackBtn === 'loop' ? '1px solid #34d399' : (isLooping ? '1px solid #475569' : '1px solid #334155'),
-                      color: activeFeedbackBtn === 'loop' ? '#34d399' : (isLooping ? '#f8fafc' : '#94a3b8'),
-                      boxShadow: activeFeedbackBtn === 'loop' ? '0 0 10px rgba(52, 211, 153, 0.5)' : 'none',
+                      background: isLooping ? 'rgba(52, 211, 153, 0.2)' : '#181d26',
+                      border: isLooping ? '1px solid #34d399' : '1px solid #334155',
+                      color: isLooping ? '#34d399' : '#94a3b8',
+                      boxShadow: isLooping ? '0 0 10px rgba(52, 211, 153, 0.4)' : 'none',
                       borderRadius: '4px',
                       padding: '4px 8px',
                       cursor: 'pointer',
