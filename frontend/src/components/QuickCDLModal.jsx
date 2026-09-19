@@ -3593,6 +3593,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const refClipFps = useMemo(() => parseClipFps(refClip || {}), [refClip]);
   const refClipDuration = useMemo(() => parseClipDuration(refClip || {}, refClipFps), [refClip, refClipFps]);
   const [refDuration, setRefDuration] = useState(refClipDuration || 0);
+  const effectiveRefDuration = (refDuration && refDuration > 0) ? refDuration : (refClipDuration || 0);
   const [refCurrentTime, setRefCurrentTime] = useState(0);
 
   useEffect(() => {
@@ -3644,6 +3645,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // Synchronize Reference In-Point and park reference playhead
   useEffect(() => {
     if (refClip) {
+      const fps = refClipFps || 24;
+      const computedDur = parseClipDuration(refClip, fps) || 0;
+      setRefDuration(computedDur);
+      refDurationRef.current = computedDur;
+
+      isRefSeekingRef.current = false;
+      pendingRefSeekTargetRef.current = null;
+      lastUploadedRefTimeRef.current = -1;
+      refHasTextureRef.current = false;
+      refImageElementRef.current = null;
+
       const initialRefIn = (refClip.mark_in !== undefined && refClip.mark_in !== null)
         ? Number(refClip.mark_in)
         : 0;
@@ -3651,12 +3663,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       refMarkInRef.current = (refClip.mark_in !== undefined && refClip.mark_in !== null) ? Number(refClip.mark_in) : null;
 
       setRefCurrentTime(initialRefIn);
-      if (refVideoRef.current) {
-        try { refVideoRef.current.currentTime = initialRefIn; } catch (_) {}
-      }
       updateRefProgressBar(initialRefIn);
       if (refTimecodeDisplayRef.current) {
-        refTimecodeDisplayRef.current.textContent = formatTimecode(initialRefIn, refClip?.start_tc, refClipFps);
+        refTimecodeDisplayRef.current.textContent = formatTimecode(initialRefIn, refClip?.start_tc, fps);
       }
 
       const primaryIn = (markInRef.current !== null && isFinite(markInRef.current)) ? markInRef.current : 0;
@@ -3664,7 +3673,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setRefTimeOffset(initialOffset);
       refTimeOffsetRef.current = initialOffset;
 
+      if (refVideoRef.current && refVideoRef.current.readyState >= 1) {
+        try { refVideoRef.current.currentTime = initialRefIn; } catch (_) {}
+      }
+
       if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+    } else {
+      setRefDuration(0);
+      refDurationRef.current = 0;
+      setRefCurrentTime(0);
+      updateRefProgressBar(0);
+      setRefTimeOffset(0);
+      refTimeOffsetRef.current = 0;
+      isRefSeekingRef.current = false;
+      pendingRefSeekTargetRef.current = null;
+      lastUploadedRefTimeRef.current = -1;
+      refHasTextureRef.current = false;
+      refImageElementRef.current = null;
     }
   }, [refClip, refClipFps, updateRefProgressBar]);
 
@@ -5268,9 +5293,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   const handleRefScrub = useCallback((targetTime, isDragging = false) => {
     const video = refVideoRef.current;
-    if (!video) return;
     const fps = refClipFps || 24;
-    const dur = refDurationRef.current || refDuration || video.duration || 100;
+    const dur = (typeof refDurationRef.current === 'number' && isFinite(refDurationRef.current) && refDurationRef.current > 0)
+      ? refDurationRef.current
+      : (refDuration || (refClip ? parseClipDuration(refClip, fps) : 0) || (video && isFinite(video.duration) && video.duration > 0 ? video.duration : 100));
     const safeT = getSafeRefTargetTime(targetTime, dur, fps);
 
     // Direct, zero-lag visual update for playhead thumb & progress bar
@@ -5288,6 +5314,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setRefTimeOffset(newOffset);
     }
 
+    if (!video) {
+      if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+      return;
+    }
+
+    // If video element is still unready (readyState === 0), store target safely without deadlocking seek lock
+    if (video.readyState < 1) {
+      pendingRefSeekTargetRef.current = safeT;
+      return;
+    }
+
     // Canonical Single In-Flight Seek Pattern for Reference Video:
     // If video is currently seeking, hold safeT as the latest target.
     // As soon as onSeeked fires, it consumes this latest target without backlog!
@@ -5297,7 +5334,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       isRefSeekingRef.current = true;
       try {
         video.currentTime = safeT;
-      } catch (_) {}
+      } catch (_) {
+        isRefSeekingRef.current = false;
+      }
     }
     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
   }, [refClipFps, refDuration, currentTime, refClip, getSafeRefTargetTime, updateRefProgressBar]);
@@ -5451,11 +5490,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   // Force video reload & muted properties when ref video source URL changes
   useEffect(() => {
+    isRefSeekingRef.current = false;
+    pendingRefSeekTargetRef.current = null;
+    lastUploadedRefTimeRef.current = -1;
+    refHasTextureRef.current = false;
+
     const vid = refVideoRef.current;
     if (vid) {
       vid.muted = true;
       vid.volume = 0;
       vid.playsInline = true;
+      vid.loop = true;
       if (refVideoUrl) {
         try { vid.load(); } catch (_) {}
       }
@@ -6821,13 +6866,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const dur = (typeof refDurationRef.current === 'number' && isFinite(refDurationRef.current) && refDurationRef.current > 0)
       ? refDurationRef.current
-      : (refDuration || (refVideoRef.current && refVideoRef.current.duration) || 0);
+      : (refDuration || (refClip ? parseClipDuration(refClip, refClipFps) : 0) || (refVideoRef.current && isFinite(refVideoRef.current.duration) && refVideoRef.current.duration > 0 ? refVideoRef.current.duration : 0) || 0);
     if (dur <= 0) return;
 
     const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const targetTime = pct * dur;
     handleRefScrub(targetTime, true);
-  }, [refDuration, handleRefScrub]);
+  }, [refDuration, refClip, refClipFps, handleRefScrub]);
 
   const handleRefGlobalPointerUp = useCallback((e) => {
     if (!isRefScrubbingRef.current) return;
@@ -6839,7 +6884,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const dur = (typeof refDurationRef.current === 'number' && isFinite(refDurationRef.current) && refDurationRef.current > 0)
       ? refDurationRef.current
-      : (refDuration || (refVideoRef.current && refVideoRef.current.duration) || 0);
+      : (refDuration || (refClip ? parseClipDuration(refClip, refClipFps) : 0) || (refVideoRef.current && isFinite(refVideoRef.current.duration) && refVideoRef.current.duration > 0 ? refVideoRef.current.duration : 0) || 0);
     if (dur <= 0) return;
 
     const rect = refScrubTrackRectRef.current;
@@ -6850,14 +6895,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     handleRefScrub(finalTime, false);
-  }, [refDuration, refCurrentTime, handleRefScrub, handleRefGlobalPointerMove]);
+  }, [refDuration, refClip, refClipFps, refCurrentTime, handleRefScrub, handleRefGlobalPointerMove]);
 
   const handleRefScrubPointerDown = useCallback((e) => {
     if (e.button !== undefined && e.button !== 0) return;
 
     const dur = (typeof refDurationRef.current === 'number' && isFinite(refDurationRef.current) && refDurationRef.current > 0)
       ? refDurationRef.current
-      : (refDuration || (refVideoRef.current && refVideoRef.current.duration) || 0);
+      : (refDuration || (refClip ? parseClipDuration(refClip, refClipFps) : 0) || (refVideoRef.current && isFinite(refVideoRef.current.duration) && refVideoRef.current.duration > 0 ? refVideoRef.current.duration : 0) || 0);
     if (dur <= 0) return;
 
     if (refScrubTrackRef.current) {
@@ -6880,7 +6925,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     window.addEventListener('pointermove', handleRefGlobalPointerMove, { passive: true });
     window.addEventListener('pointerup', handleRefGlobalPointerUp);
     window.addEventListener('pointercancel', handleRefGlobalPointerUp);
-  }, [refDuration, handleShuttlePause, handleRefScrub, handleRefGlobalPointerMove, handleRefGlobalPointerUp]);
+  }, [refDuration, refClip, refClipFps, handleShuttlePause, handleRefScrub, handleRefGlobalPointerMove, handleRefGlobalPointerUp]);
 
   useEffect(() => {
     const handleBlur = () => {
@@ -9143,6 +9188,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               }}>
                 {/* Reference HTML5 Video element for WebGL Realtime Texture Pipeline (Full size in layout for AVPlayerLayer GPU frame decode) */}
                 <video
+                  key={refVideoUrl || 'ref-video-empty'}
                   ref={(el) => {
                     refVideoRef.current = el;
                     if (el) {
@@ -9173,34 +9219,55 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
                   }}
                   onCanPlay={() => {
-                    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
-                  }}
-                  onLoadedMetadata={(e) => {
-                    const dur = e.target.duration;
-                    if (dur && isFinite(dur)) {
-                      setRefDuration(dur);
-                      refDurationRef.current = dur;
-                    }
-                    const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
-                    const fps = refClipFps || 24;
-                    const targetTime = getSafeRefTargetTime(currentPlayhead + (refTimeOffsetRef.current || 0), dur, fps);
-                    try { e.target.currentTime = targetTime; } catch (_) {}
-                    updateRefProgressBar(targetTime);
-                    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
-                  }}
-                  onSeeked={() => {
+                    isRefSeekingRef.current = false;
                     if (pendingRefSeekTargetRef.current !== null) {
                       const nextTarget = pendingRefSeekTargetRef.current;
                       pendingRefSeekTargetRef.current = null;
                       try {
                         if (refVideoRef.current) refVideoRef.current.currentTime = nextTarget;
                       } catch (_) {}
+                    }
+                    if (isPlayingRef.current && refVideoRef.current && refVideoRef.current.paused) {
+                      refVideoRef.current.playbackRate = (shuttleSpeedRef.current && shuttleSpeedRef.current > 0) ? shuttleSpeedRef.current : 1.0;
+                      refVideoRef.current.play().catch(() => {});
+                    }
+                    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+                  }}
+                  onLoadedMetadata={(e) => {
+                    const dur = e.target.duration;
+                    if (dur && isFinite(dur) && dur > 0) {
+                      setRefDuration(dur);
+                      refDurationRef.current = dur;
+                    }
+                    isRefSeekingRef.current = false;
+                    const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
+                    const fps = refClipFps || 24;
+                    const targetTime = (pendingRefSeekTargetRef.current !== null)
+                      ? pendingRefSeekTargetRef.current
+                      : getSafeRefTargetTime(currentPlayhead + (refTimeOffsetRef.current || 0), dur || refDurationRef.current || 100, fps);
+                    pendingRefSeekTargetRef.current = null;
+                    try { e.target.currentTime = targetTime; } catch (_) {}
+                    updateRefProgressBar(targetTime);
+                    if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+                  }}
+                  onSeeked={() => {
+                    isRefSeekingRef.current = false;
+                    if (pendingRefSeekTargetRef.current !== null) {
+                      const nextTarget = pendingRefSeekTargetRef.current;
+                      pendingRefSeekTargetRef.current = null;
+                      isRefSeekingRef.current = true;
+                      try {
+                        if (refVideoRef.current) refVideoRef.current.currentTime = nextTarget;
+                      } catch (_) {
+                        isRefSeekingRef.current = false;
+                      }
                     } else {
-                      isRefSeekingRef.current = false;
                       if (renderRefWebGLRef.current) renderRefWebGLRef.current();
                     }
                   }}
                   onError={(e) => {
+                    isRefSeekingRef.current = false;
+                    pendingRefSeekTargetRef.current = null;
                     console.warn('[RefVideo] Error loading reference video:', e.target.error, refVideoUrl);
                     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
                   }}
@@ -9424,7 +9491,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                             <div
                               ref={refProgressBarFillRef}
                               style={{
-                                width: `${(refDuration && refDuration > 0) ? Math.min(100, Math.max(0, (refCurrentTime / refDuration) * 100)) : 0}%`,
+                                width: `${(effectiveRefDuration > 0) ? Math.min(100, Math.max(0, (refCurrentTime / effectiveRefDuration) * 100)) : 0}%`,
                                 height: '100%',
                                 background: isRefSyncLocked
                                   ? 'linear-gradient(90deg, #059669, #10b981)'
@@ -9436,11 +9503,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                           </div>
 
                           {/* Visual Reference In Point Marker '[' on Track */}
-                          {refDuration > 0 && refMarkIn !== null && refMarkIn >= 0 && refMarkIn <= refDuration && (
+                          {effectiveRefDuration > 0 && refMarkIn !== null && refMarkIn >= 0 && refMarkIn <= effectiveRefDuration && (
                             <div
                               style={{
                                 position: 'absolute',
-                                left: `${(refMarkIn / refDuration) * 100}%`,
+                                left: `${(refMarkIn / effectiveRefDuration) * 100}%`,
                                 top: '-11px',
                                 transform: 'translateX(-50%)',
                                 zIndex: 12,
@@ -9467,7 +9534,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                             ref={refPlayheadThumbRef}
                             style={{
                               position: 'absolute',
-                              left: `${(refDuration && refDuration > 0) ? Math.min(100, Math.max(0, (refCurrentTime / refDuration) * 100)) : 0}%`,
+                              left: `${(effectiveRefDuration > 0) ? Math.min(100, Math.max(0, (refCurrentTime / effectiveRefDuration) * 100)) : 0}%`,
                               top: '50%',
                               transform: 'translate(-50%, -50%)',
                               width: '11px',
@@ -9689,20 +9756,40 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       value={refClip?.id || refClip?.name || ''}
                       onChange={e => {
                         const found = allClips.find(c => (c.id || c.name) === e.target.value);
-                        setRefClip(found || null);
                         setMatchResult(null);
-                        const foundIn = (found?.mark_in !== undefined && found?.mark_in !== null) ? Number(found.mark_in) : 0;
-                        setRefMarkIn((found?.mark_in !== undefined && found?.mark_in !== null) ? Number(found.mark_in) : null);
-                        refMarkInRef.current = (found?.mark_in !== undefined && found?.mark_in !== null) ? Number(found.mark_in) : null;
-                        setRefCurrentTime(foundIn);
-                        if (refVideoRef.current) {
-                          try { refVideoRef.current.currentTime = foundIn; } catch (_) {}
+                        isRefSeekingRef.current = false;
+                        pendingRefSeekTargetRef.current = null;
+                        lastUploadedRefTimeRef.current = -1;
+                        refHasTextureRef.current = false;
+                        refImageElementRef.current = null;
+
+                        setRefClip(found || null);
+                        if (found) {
+                          const fps = parseClipFps(found);
+                          const foundDur = parseClipDuration(found, fps) || 0;
+                          setRefDuration(foundDur);
+                          refDurationRef.current = foundDur;
+
+                          const foundIn = (found.mark_in !== undefined && found.mark_in !== null) ? Number(found.mark_in) : 0;
+                          setRefMarkIn((found.mark_in !== undefined && found.mark_in !== null) ? Number(found.mark_in) : null);
+                          refMarkInRef.current = (found.mark_in !== undefined && found.mark_in !== null) ? Number(found.mark_in) : null;
+                          setRefCurrentTime(foundIn);
+                          updateRefProgressBar(foundIn);
+                          if (refTimecodeDisplayRef.current) {
+                            refTimecodeDisplayRef.current.textContent = formatTimecode(foundIn, found.start_tc, fps);
+                          }
+                          const primaryIn = (markInRef.current !== null && isFinite(markInRef.current)) ? markInRef.current : 0;
+                          const smartOffset = foundIn - primaryIn;
+                          setRefTimeOffset(smartOffset);
+                          refTimeOffsetRef.current = smartOffset;
+                        } else {
+                          setRefDuration(0);
+                          refDurationRef.current = 0;
+                          setRefCurrentTime(0);
+                          updateRefProgressBar(0);
+                          setRefTimeOffset(0);
+                          refTimeOffsetRef.current = 0;
                         }
-                        updateRefProgressBar(foundIn);
-                        const primaryIn = (markInRef.current !== null && isFinite(markInRef.current)) ? markInRef.current : 0;
-                        const smartOffset = foundIn - primaryIn;
-                        setRefTimeOffset(smartOffset);
-                        refTimeOffsetRef.current = smartOffset;
                         if (renderRefWebGLRef.current) renderRefWebGLRef.current();
                       }}
                       style={{
