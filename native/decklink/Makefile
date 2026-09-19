@@ -25,6 +25,7 @@ ifeq ($(UNAME_S),Darwin)
 	cp $(TARGET) ../../target/release/$(TARGET) 2>/dev/null || true
 else
 	cp $(TARGET) ../../src-tauri/bin/$(TARGET)_linux
+	cp $(TARGET) ../../src-tauri/bin/$(TARGET)-x86_64-unknown-linux-gnu
 	cp $(TARGET) ../../src-tauri/bin/$(TARGET)
 	cp $(TARGET) ../../target/debug/$(TARGET) 2>/dev/null || true
 	cp $(TARGET) ../../target/release/$(TARGET) 2>/dev/null || true

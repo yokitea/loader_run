@@ -124,6 +124,7 @@ pub fn get_engine_candidates() -> Vec<PathBuf> {
             candidates.push(exe_dir.join("bin").join("decklink_output_engine"));
             candidates.push(exe_dir.join("bin").join("decklink_output_engine_mac"));
             candidates.push(exe_dir.join("bin").join("decklink_output_engine_linux"));
+            candidates.push(exe_dir.join("bin").join("decklink_output_engine-x86_64-unknown-linux-gnu"));
         }
     }
 
@@ -145,6 +146,8 @@ pub fn get_engine_candidates() -> Vec<PathBuf> {
         workspace_root.join("native").join("decklink").join("decklink_output_engine"),
         workspace_root.join("src-tauri").join("bin").join("decklink_output_engine"),
         workspace_root.join("src-tauri").join("bin").join("decklink_output_engine_mac"),
+        workspace_root.join("src-tauri").join("bin").join("decklink_output_engine_linux"),
+        workspace_root.join("src-tauri").join("bin").join("decklink_output_engine-x86_64-unknown-linux-gnu"),
         // Legacy dev-tree locations (relative only)
         workspace_root.join("native_decklink").join("decklink_output_engine.exe"),
         workspace_root.join("native_decklink").join("decklink_output_engine"),
@@ -153,6 +156,8 @@ pub fn get_engine_candidates() -> Vec<PathBuf> {
         PathBuf::from("src-tauri/bin/decklink_output_engine.exe"),
         PathBuf::from("src-tauri/bin/decklink_output_engine-x86_64-pc-windows-msvc.exe"),
         PathBuf::from("src-tauri/bin/decklink_output_engine"),
+        PathBuf::from("src-tauri/bin/decklink_output_engine_linux"),
+        PathBuf::from("src-tauri/bin/decklink_output_engine-x86_64-unknown-linux-gnu"),
     ]);
 
     candidates
@@ -290,9 +295,9 @@ pub fn stop_playout() -> Result<(), String> {
     if let Some(mut proc) = state.process.take() {
         drop(proc.stdin.take());
 
-        let pid = proc.id();
         #[cfg(unix)]
         {
+            let pid = proc.id();
             let _ = Command::new("kill").arg("-TERM").arg(pid.to_string()).status();
         }
         #[cfg(not(unix))]
@@ -322,6 +327,7 @@ pub fn stop_playout() -> Result<(), String> {
     #[cfg(unix)]
     {
         let _ = Command::new("killall").arg("-TERM").arg("decklink_output_engine").status();
+        let _ = Command::new("pkill").arg("-TERM").arg("-f").arg("decklink_output_engine").status();
     }
     #[cfg(windows)]
     {

@@ -26,7 +26,9 @@ fn get_active_telemetry_frame_command(width: Option<i32>, height: Option<i32>) -
     let w = width.unwrap_or(240).clamp(16, 1920);
     let h = height.unwrap_or(135).clamp(9, 1080);
     let total_bytes = (w * h * 3) as usize;
+    #[allow(unused_mut, unused_variables)]
     let mut buf = vec![0u8; total_bytes];
+    #[allow(unused_mut, unused_variables)]
     let mut frame_idx: u64 = 0;
 
     #[cfg(target_os = "macos")]
@@ -253,6 +255,11 @@ fn ensure_python_backend() {
             .stderr(Stdio::null())
             .status();
     }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("killall").arg("-TERM").arg("decklink_output_engine").status();
+        let _ = Command::new("pkill").arg("-TERM").arg("-f").arg("decklink_output_engine").status();
+    }
 
     let root_dir = resolve_project_root();
     let python = resolve_python(&root_dir);
@@ -361,6 +368,8 @@ fn stop_python_backend() {
                 {
                     // Negative PID targets the process group created by process_group(0).
                     let _ = Command::new("kill").arg("-TERM").arg(format!("-{}", pid)).status();
+                    let _ = Command::new("killall").arg("-TERM").arg("decklink_output_engine").status();
+                    let _ = Command::new("pkill").arg("-TERM").arg("-f").arg("decklink_output_engine").status();
                 }
                 #[cfg(not(unix))]
                 {

@@ -6,10 +6,10 @@
   "scripts": {
     "dev": "cross-env LOADERFLOW_EDITION=STUDIO tauri dev",
     "dev:studio": "cross-env LOADERFLOW_EDITION=STUDIO tauri dev",
-    "dev:pro": "cross-env LOADERFLOW_EDITION=PRO tauri dev",
+    "dev:pro": "cross-env LOADERFLOW_EDITION=PRO tauri dev --config \"{\\\"productName\\\":\\\"LoaderFlow Pro\\\",\\\"identifier\\\":\\\"com.loaderflow.pro\\\"}\"",
     "build": "cross-env LOADERFLOW_EDITION=STUDIO tauri build",
     "build:studio": "cross-env LOADERFLOW_EDITION=STUDIO tauri build",
-    "build:pro": "cross-env LOADERFLOW_EDITION=PRO tauri build",
+    "build:pro": "cross-env LOADERFLOW_EDITION=PRO tauri build --config \"{\\\"productName\\\":\\\"LoaderFlow Pro\\\",\\\"identifier\\\":\\\"com.loaderflow.pro\\\"}\"",
     "build:ui": "npm --prefix frontend run build",
     "test": "cargo test --workspace"
   },

@@ -67,11 +67,21 @@ private:
     std::string ffmpeg_bin;
 
     void find_ffmpeg() {
+        if (const char* env_ffmpeg = std::getenv("LOADERFLOW_FFMPEG")) {
+            if (access(env_ffmpeg, X_OK) == 0) {
+                ffmpeg_bin = env_ffmpeg;
+                return;
+            }
+        }
         std::vector<std::string> candidates = {
+            "./bin/ffmpeg",
+            "../bin/ffmpeg",
+            "../../bin/ffmpeg",
             "./ffmpeg/bin/ffmpeg",
             "../ffmpeg/bin/ffmpeg",
             "../../ffmpeg/bin/ffmpeg",
-            "/run/media/bond/krupuk/loader_run/ffmpeg/bin/ffmpeg",
+            "/usr/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
             "ffmpeg"
         };
         for (const auto& c : candidates) {
