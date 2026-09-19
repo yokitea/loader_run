@@ -1089,7 +1089,7 @@ def main():
         elif sys.platform.startswith("linux"):
             start_kwargs['gui'] = 'gtk'
         else:
-            icon_path = os.path.join(get_base_path(), 'Icon', 'loaderflow_final.ico')
+            icon_path = os.path.join(get_base_path(), 'Icon', 'loaderflow_pro.ico')
             if os.path.exists(icon_path):
                 start_kwargs['icon'] = icon_path
                 

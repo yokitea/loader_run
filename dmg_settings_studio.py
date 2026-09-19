@@ -10,8 +10,8 @@ files = [
     'dist/LoaderFlow_Studio.pkg'
 ]
 
-icon = 'Icon/loaderflow_final.icns'
-badge_icon = 'Icon/loaderflow_final.icns'
+icon = 'Icon/loaderflow_studio.icns'
+badge_icon = 'Icon/loaderflow_studio.icns'
 
 window_rect = ((100, 100), (640, 360))
 

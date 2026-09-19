@@ -32,7 +32,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity='-',
     entitlements_file='/Volumes/krupuk/loader_run/entitlements.plist',
-    icon=['Icon/loaderflow_final.icns'],
+    icon=['Icon/loaderflow_pro.icns'],
 )
 coll = COLLECT(
     exe,
@@ -46,6 +46,6 @@ coll = COLLECT(
 app = BUNDLE(
     coll,
     name='LoaderFlow.app',
-    icon='Icon/loaderflow_final.icns',
+    icon='Icon/loaderflow_pro.icns',
     bundle_identifier=None,
 )
