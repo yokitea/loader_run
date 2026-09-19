@@ -3606,33 +3606,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [refClipDuration]);
 
-  // Synchronize Reference In-Point and park reference playhead
-  useEffect(() => {
-    if (refClip) {
-      const initialRefIn = (refClip.mark_in !== undefined && refClip.mark_in !== null)
-        ? Number(refClip.mark_in)
-        : 0;
-      setRefMarkIn((refClip.mark_in !== undefined && refClip.mark_in !== null) ? Number(refClip.mark_in) : null);
-      refMarkInRef.current = (refClip.mark_in !== undefined && refClip.mark_in !== null) ? Number(refClip.mark_in) : null;
-
-      setRefCurrentTime(initialRefIn);
-      if (refVideoRef.current) {
-        try { refVideoRef.current.currentTime = initialRefIn; } catch (_) {}
-      }
-      updateRefProgressBar(initialRefIn);
-      if (refTimecodeDisplayRef.current) {
-        refTimecodeDisplayRef.current.textContent = formatTimecode(initialRefIn, refClip?.start_tc, refClipFps);
-      }
-
-      const primaryIn = (markInRef.current !== null && isFinite(markInRef.current)) ? markInRef.current : 0;
-      const initialOffset = initialRefIn - primaryIn;
-      setRefTimeOffset(initialOffset);
-      refTimeOffsetRef.current = initialOffset;
-
-      if (renderRefWebGLRef.current) renderRefWebGLRef.current();
-    }
-  }, [refClip, refClipFps, updateRefProgressBar]);
-
   // Zero-lag 60fps direct DOM updater for reference clip scrubber & thumb
   const updateRefProgressBar = useCallback((time) => {
     const dur = (typeof refDurationRef.current === 'number' && isFinite(refDurationRef.current) && refDurationRef.current > 0)
@@ -3664,6 +3637,33 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const safeMax = Math.max(0, effectiveDur - (1.5 / (fps || 24)));
     return Math.max(0, Math.min(safeMax, targetTime));
   }, []);
+
+  // Synchronize Reference In-Point and park reference playhead
+  useEffect(() => {
+    if (refClip) {
+      const initialRefIn = (refClip.mark_in !== undefined && refClip.mark_in !== null)
+        ? Number(refClip.mark_in)
+        : 0;
+      setRefMarkIn((refClip.mark_in !== undefined && refClip.mark_in !== null) ? Number(refClip.mark_in) : null);
+      refMarkInRef.current = (refClip.mark_in !== undefined && refClip.mark_in !== null) ? Number(refClip.mark_in) : null;
+
+      setRefCurrentTime(initialRefIn);
+      if (refVideoRef.current) {
+        try { refVideoRef.current.currentTime = initialRefIn; } catch (_) {}
+      }
+      updateRefProgressBar(initialRefIn);
+      if (refTimecodeDisplayRef.current) {
+        refTimecodeDisplayRef.current.textContent = formatTimecode(initialRefIn, refClip?.start_tc, refClipFps);
+      }
+
+      const primaryIn = (markInRef.current !== null && isFinite(markInRef.current)) ? markInRef.current : 0;
+      const initialOffset = initialRefIn - primaryIn;
+      setRefTimeOffset(initialOffset);
+      refTimeOffsetRef.current = initialOffset;
+
+      if (renderRefWebGLRef.current) renderRefWebGLRef.current();
+    }
+  }, [refClip, refClipFps, updateRefProgressBar]);
 
   // Parse saved session looks for reference clip
   const refSessionLook = useMemo(() => {
