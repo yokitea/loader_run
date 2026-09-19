@@ -5139,7 +5139,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
   }, [currentTime, refDuration, refClip, refClipFps, getSafeRefTargetTime]);
 
-  // ─── Real-Time Playback Synchronization Engine for Reference Video ───
+  // ─── NLE Timeline Conforming Engine (V1 Master Ruler & V2 Slave Track) ───
+  // Master timeline duration and transport are 100% driven by V1 (active live grade clip).
+  // Track V2 rolls forward freely at 1.0x without seeking interruptions or rate jitter.
   const syncRefVideoPlayback = useCallback((primaryTime) => {
     if (!splitScreenModeRef.current || !isRefSyncLockedRef.current) return;
     const refVid = refVideoRef.current;
@@ -5155,41 +5157,51 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
     const safeRefMax = Math.max(0, refMax - (1.5 / fps));
     const rawTarget = primaryTime + (refTimeOffsetRef.current || 0);
-    const refTarget = Math.max(0, Math.min(safeRefMax, rawTarget));
 
     if (isPlayingRef.current) {
-      if (refVid.paused && !refVid.ended) {
-        refVid.playbackRate = 1.0;
-        refVid.play().catch(() => {});
-      }
-      const drift = refVid.currentTime - refTarget;
-      const absDrift = Math.abs(drift);
-
-      if (absDrift < 0.12) {
-        // Within ~3 frames: tight sync, maintain normal speed without touching seek head
-        if (refVid.playbackRate !== 1.0) {
-          refVid.playbackRate = 1.0;
+      // 1. V2 Track End Boundary:
+      // If the V1 sequence playhead has moved past V2's duration:
+      // Track V2 freezes on its last frame cleanly, while Master Track V1 finishes smoothly!
+      if (rawTarget >= safeRefMax) {
+        if (!refVid.paused) {
+          refVid.pause();
         }
-      } else if (absDrift <= 0.6) {
-        // Moderate drift (120ms - 600ms): gentle rate nudge so ref smoothly catches up without hard seeks
-        // drift < 0 means refVid is lagging -> nudge to 1.06
-        // drift > 0 means refVid is ahead -> slow slightly to 0.94
-        refVid.playbackRate = (drift < 0) ? 1.06 : 0.94;
+        if (Math.abs(refVid.currentTime - safeRefMax) > 0.05) {
+          try { refVid.currentTime = safeRefMax; } catch (_) {}
+        }
+      } else if (rawTarget < 0) {
+        // V1 playhead is before V2's in-point: hold V2 on first frame (0s)
+        if (!refVid.paused) {
+          refVid.pause();
+        }
+        if (refVid.currentTime > 0.05) {
+          try { refVid.currentTime = 0; } catch (_) {}
+        }
       } else {
-        // Severe drift (> 600ms): throttled hard seek (at most once every 1200ms)
-        const now = performance.now();
-        if (now - lastRefHardSeekTimeRef.current > 1200) {
-          lastRefHardSeekTimeRef.current = now;
-          refVid.currentTime = refTarget;
+        // V2 is within its active timeline region:
+        // Ensure V2 is rolling freely at exact 1.0x speed.
+        if (refVid.paused && !refVid.ended) {
           refVid.playbackRate = 1.0;
+          refVid.play().catch(() => {});
+        }
+        // Catastrophic desync watchdog only (> 1.5s drift, e.g. after long OS stall/freeze):
+        const drift = Math.abs(refVid.currentTime - rawTarget);
+        if (drift > 1.5) {
+          const now = performance.now();
+          if (now - lastRefHardSeekTimeRef.current > 2000) {
+            lastRefHardSeekTimeRef.current = now;
+            try { refVid.currentTime = rawTarget; } catch (_) {}
+          }
         }
       }
     } else {
+      // Timeline Transport is Paused: Scrubbing / Positioning
+      const refTarget = Math.max(0, Math.min(safeRefMax, rawTarget));
       if (!refVid.paused) {
         refVid.pause();
       }
       if (Math.abs(refVid.currentTime - refTarget) > 0.03) {
-        refVid.currentTime = refTarget;
+        try { refVid.currentTime = refTarget; } catch (_) {}
       }
     }
 
@@ -5203,7 +5215,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     syncRefVideoPlaybackRef.current = syncRefVideoPlayback;
   }, [syncRefVideoPlayback]);
 
-  // Ensure reference video immediately starts/stops in lockstep whenever isPlaying state changes
+  // Ensure reference video immediately starts/stops in lockstep with timeline transport changes
   useEffect(() => {
     if (!splitScreenMode || !refHasVideo) return;
     const refVid = refVideoRef.current;
@@ -5214,20 +5226,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     refVid.playsInline = true;
 
     if (isPlaying && isRefSyncLocked) {
-      if (refVid.paused && !refVid.ended) {
-        const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
-        const fps = refClipFps || 24;
-        const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
-        const safeRefMax = Math.max(0, refMax - (1.5 / fps));
-        const rawTarget = currentPlayhead + (refTimeOffsetRef.current || 0);
-        const refTarget = Math.max(0, Math.min(safeRefMax, rawTarget));
-        if (Math.abs(refVid.currentTime - refTarget) > 0.1) {
+      const currentPlayhead = isNativeActiveRef.current ? (nativeCurrentTimeRef.current ?? 0) : currentTime;
+      const fps = refClipFps || 24;
+      const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
+      const safeRefMax = Math.max(0, refMax - (1.5 / fps));
+      const rawTarget = currentPlayhead + (refTimeOffsetRef.current || 0);
+      const refTarget = Math.max(0, Math.min(safeRefMax, rawTarget));
+
+      if (rawTarget >= 0 && rawTarget < safeRefMax) {
+        if (Math.abs(refVid.currentTime - refTarget) > 0.08) {
           refVid.currentTime = refTarget;
         }
         refVid.playbackRate = 1.0;
         refVid.play().catch(e => {
           if (e.name !== 'AbortError') console.warn('[RefVideo] Play error:', e);
         });
+      } else {
+        refVid.currentTime = (rawTarget < 0) ? 0 : safeRefMax;
+        if (!refVid.paused) refVid.pause();
       }
     } else {
       if (!refVid.paused) {
@@ -6257,7 +6273,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       } catch (err) {}
     }
 
-    // Synchronize Reference Video Seek in Split Screen
+    // Synchronize Reference Video Seek in Split Screen (Timeline Track V2)
     if (splitScreenMode && isRefSyncLockedRef.current && refVideoRef.current) {
       const refVid = refVideoRef.current;
       const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
@@ -6267,6 +6283,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       try {
         refVid.currentTime = refTargetTime;
       } catch (err) {}
+      if (isPlayingRef.current && rawTarget >= 0 && rawTarget < refMax) {
+        refVid.playbackRate = 1.0;
+        refVid.play().catch(() => {});
+      }
       if (renderRefWebGLRef.current) renderRefWebGLRef.current();
       if (refTimecodeDisplayRef.current) {
         refTimecodeDisplayRef.current.textContent = formatTimecode(refTargetTime, refClip?.start_tc, fps);
@@ -6523,7 +6543,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       });
     }
 
-    // Synchronize Reference Video Playback in Split Screen
+    // Synchronize Reference Video Playback in Split Screen (Timeline Track V2)
     if (splitScreenModeRef.current && refVideoRef.current && isRefSyncLockedRef.current) {
       const refVid = refVideoRef.current;
       refVid.muted = true;
@@ -6531,15 +6551,22 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       refVid.playsInline = true;
       const refMax = (typeof refDuration === 'number' && isFinite(refDuration) && refDuration > 0) ? refDuration : 100;
       const fps = refClipFps || 24;
+      const safeRefMax = Math.max(0, refMax - (1.5 / fps));
       const rawTarget = currentPos + (refTimeOffsetRef.current || 0);
-      const refTarget = getSafeRefTargetTime(rawTarget, refMax, fps);
-      if (Math.abs(refVid.currentTime - refTarget) > 0.04) {
-        refVid.currentTime = refTarget;
+
+      if (rawTarget >= 0 && rawTarget < safeRefMax) {
+        const refTarget = Math.max(0, Math.min(safeRefMax, rawTarget));
+        if (Math.abs(refVid.currentTime - refTarget) > 0.05) {
+          refVid.currentTime = refTarget;
+        }
+        refVid.playbackRate = 1.0;
+        refVid.play().catch(e => {
+          if (e.name !== 'AbortError') console.warn('[RefVideo] Play error:', e);
+        });
+      } else {
+        refVid.currentTime = (rawTarget < 0) ? 0 : safeRefMax;
+        if (!refVid.paused) refVid.pause();
       }
-      refVid.playbackRate = 1.0;
-      refVid.play().catch(e => {
-        if (e.name !== 'AbortError') console.warn('[RefVideo] Play error:', e);
-      });
     }
   }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, duration, clipDuration, splitScreenMode, refDuration, refClipFps, getSafeRefTargetTime]);
 
@@ -8861,17 +8888,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     if (renderRefWebGLRef.current) renderRefWebGLRef.current();
                   }}
                   onEnded={() => {
-                    if (isLoopingRef.current && refVideoRef.current) {
-                      refVideoRef.current.currentTime = 0;
-                      if (isPlayingRef.current) {
-                        refVideoRef.current.play().catch(() => {});
-                      }
-                    } else if (refVideoRef.current) {
-                      // Hold the last valid decoded frame instead of WebKit EOF black screen
+                    if (refVideoRef.current) {
+                      // NLE Timeline Behavior: Track V2 holds on its last frame while Master Track V1 finishes
                       const fps = refClipFps || 24;
                       const dur = refDuration || refVideoRef.current.duration || 0;
                       const safeLast = Math.max(0, dur - (1.5 / fps));
                       try { refVideoRef.current.currentTime = safeLast; } catch (_) {}
+                      refVideoRef.current.pause();
                       if (renderRefWebGLRef.current) renderRefWebGLRef.current();
                     }
                   }}
