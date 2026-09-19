@@ -295,6 +295,89 @@ def color_get_formats():
         raise HTTPException(status_code=503, detail="Color Engine module not available")
     return {"formats": get_supported_formats()}
 
+class DetectFormatRequest(BaseModel):
+    file_path: Optional[str] = None
+    clip_name: Optional[str] = None
+    dest_dir: Optional[str] = None
+    clip_id: Optional[str] = None
+
+@app.post("/api/color/detect_format")
+def color_detect_format(body: DetectFormatRequest):
+    """Detect the camera brand, model, and matching log format for a given footage file."""
+    path = body.file_path or ""
+    # If path doesn't exist, try resolving via dest_dir
+    if (not path or not os.path.exists(path)) and body.dest_dir:
+        cand = os.path.join(body.dest_dir, path.lstrip("/\\")) if path else ""
+        if cand and os.path.exists(cand):
+            path = cand
+        elif body.clip_name:
+            for r, _, files in os.walk(os.path.join(body.dest_dir, "ingested_raw")):
+                if body.clip_name in files:
+                    path = os.path.join(r, body.clip_name)
+                    break
+    
+    from cli.ingest import detect_camera_details, get_ffprobe_path
+    
+    # Try with ffprobe data if path exists
+    ff_data = None
+    if path and os.path.exists(path):
+        try:
+            ffprobe = get_ffprobe_path()
+            r = subprocess.run([ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", path], capture_output=True, text=True, timeout=5)
+            if r.stdout:
+                ff_data = json.loads(r.stdout)
+        except Exception:
+            pass
+            
+    brand, profile, model = detect_camera_details(path or body.clip_name or "", ff_data)
+    
+    # Map profile & brand to log_format ID
+    log_format = ""
+    if brand == "SONY" or profile in ["SLOG3", "SLOG2"]:
+        log_format = "sony_slog3"
+    elif brand == "ARRI" or profile in ["LOGC", "LOGC4"]:
+        log_format = "arri_logc4" if (profile == "LOGC4" or "35" in str(model)) else "arri_logc3"
+    elif brand == "RED" or profile == "LOG3G10":
+        log_format = "red_log3g10"
+    elif brand == "BLACKMAGIC" or profile == "BMDFILM":
+        log_format = "bmd_gen5"
+    elif brand == "CANON" or "CLOG" in profile:
+        log_format = "canon_clog3" if "3" in profile else "canon_clog2"
+    elif brand == "PANASONIC" or profile == "VLOG":
+        log_format = "panasonic_vlog"
+    elif brand == "DJI" or "DLOG" in profile:
+        log_format = "dji_dlog_m" if "M" in profile else "dji_dlog"
+    elif brand == "FUJIFILM" or "FLOG" in profile:
+        log_format = "fuji_flog"
+        
+    # If dest_dir and clip_id/clip_name are provided, backfill metadata.json
+    if body.dest_dir and os.path.exists(body.dest_dir) and (body.clip_id or body.clip_name) and brand and brand != "UNKNOWN":
+        try:
+            with metadata_lock:
+                meta = load_metadata_safe(body.dest_dir, "metadata.json")
+                patched = False
+                for c in meta.get("clips", []):
+                    if (body.clip_id and c.get("id") == body.clip_id) or (body.clip_name and c.get("name") == body.clip_name):
+                        if not c.get("camera_brand") or c.get("camera_brand") in ["", "UNKNOWN", "GENERIC"]:
+                            c["camera_brand"] = brand
+                            c["log_profile"] = profile
+                            if model and not c.get("camera_model"):
+                                c["camera_model"] = model
+                            patched = True
+                        break
+                if patched:
+                    save_metadata_atomic(body.dest_dir, meta, "metadata.json")
+        except Exception as e:
+            logger.warning(f"Could not update metadata during detect_format: {e}")
+            
+    return {
+        "ok": True,
+        "log_format": log_format,
+        "camera_brand": brand,
+        "camera_model": model,
+        "log_profile": profile
+    }
+
 @app.post("/api/color/analyze_still")
 async def color_analyze_still(body: AnalyzeStillRequest):
     """
@@ -2876,13 +2959,30 @@ def get_metadata(dest_dir: str):
                 dedup_map[key] = c
                 cleaned_clips.append(c)
                 
-        # Auto-heal thumbnails for all cleaned clips
+        # Auto-heal thumbnails and missing camera metadata for all cleaned clips
         for c in cleaned_clips:
             c_name = c.get("name", "")
             c_card = c.get("card") or os.path.basename(dest_dir)
             stills_card_dir = os.path.join(dest_dir, "stills", c_card)
             base_name_no_ext = os.path.splitext(c_name)[0]
             expected_still = os.path.join(stills_card_dir, f"{base_name_no_ext}_Still.jpg")
+            
+            # Auto-heal missing camera metadata (brand, model, log profile)
+            if not c.get("camera_brand") or c.get("camera_brand") in ["", "UNKNOWN", "GENERIC"]:
+                from cli.ingest import detect_camera_details
+                vid_cand = c.get("ingested_path") or c.get("original_path") or c.get("path") or ""
+                if not vid_cand or not os.path.exists(vid_cand):
+                    cand1 = os.path.join(dest_dir, "ingested_raw", c_card, c_name)
+                    cand2 = os.path.join(dest_dir, "ingested_raw", c_name)
+                    if os.path.exists(cand1): vid_cand = cand1
+                    elif os.path.exists(cand2): vid_cand = cand2
+                b, lp, cm = detect_camera_details(vid_cand or c_name)
+                if b and b != "UNKNOWN":
+                    c["camera_brand"] = b
+                    c["log_profile"] = lp
+                    if cm and not c.get("camera_model"):
+                        c["camera_model"] = cm
+                    patched = True
             
             curr_still = c.get("still_path") or c.get("ingest_still_path")
             if curr_still and os.path.exists(curr_still) and os.path.getsize(curr_still) > 0:

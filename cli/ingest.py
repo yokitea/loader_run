@@ -52,32 +52,117 @@ def calculate_end_tc(start_tc, duration_seconds, fps):
 
 # --- Camera & ffprobe Metadata Extraction ---
 
-def detect_camera_info(file_path, ffprobe_data=None):
-    """Detects camera brand and likely log profile based on path and metadata tags."""
+def _detect_sony_xml_metadata(file_path: str):
+    """Check for Sony sidecar XML file (e.g. C0008M01.XML, C0008.XML) and extract modelName and gamma."""
+    if not file_path:
+        return None, None
+    try:
+        import xml.etree.ElementTree as ET
+        dir_name = os.path.dirname(file_path)
+        base_no_ext = os.path.splitext(os.path.basename(file_path))[0]
+        
+        candidates = [
+            os.path.join(dir_name, f"{base_no_ext}M01.XML"),
+            os.path.join(dir_name, f"{base_no_ext}M01.xml"),
+            os.path.join(dir_name, f"{base_no_ext}.XML"),
+            os.path.join(dir_name, f"{base_no_ext}.xml"),
+        ]
+        
+        for cand in candidates:
+            if os.path.exists(cand):
+                tree = ET.parse(cand)
+                root = tree.getroot()
+                model_name = ""
+                gamma_val = ""
+                
+                for elem in root.iter():
+                    tag_lower = elem.tag.lower()
+                    if "device" in tag_lower:
+                        m_name = elem.attrib.get("modelName") or elem.attrib.get("model_name") or ""
+                        if m_name:
+                            model_name = m_name
+                    if "item" in tag_lower:
+                        name_attr = elem.attrib.get("name", "").lower()
+                        if "capturegammaequation" in name_attr or "gamma" in name_attr:
+                            gamma_val = elem.attrib.get("value", "").lower()
+                            
+                # Map modelName to human-friendly Sony names
+                friendly_model = model_name
+                up_m = model_name.upper()
+                if "FX30" in up_m: friendly_model = "Sony FX30"
+                elif "FX3" in up_m: friendly_model = "Sony FX3"
+                elif "FX6" in up_m: friendly_model = "Sony FX6"
+                elif "FX9" in up_m or "PXW-FX9" in up_m: friendly_model = "Sony FX9"
+                elif "ILCE-7SM3" in up_m or "A7S3" in up_m or "A7SM3" in up_m: friendly_model = "Sony A7S III"
+                elif "ILCE-7M4" in up_m or "A7M4" in up_m or "A74" in up_m: friendly_model = "Sony A7 IV"
+                elif "ILCE-7M3" in up_m or "A7M3" in up_m or "A73" in up_m: friendly_model = "Sony A7 III"
+                elif "ILCE-1" in up_m or "A1" in up_m: friendly_model = "Sony A1"
+                elif "MPC-3610" in up_m: friendly_model = "Sony VENICE"
+                elif "MPC-2610" in up_m: friendly_model = "Sony BURANO"
+                elif model_name: friendly_model = f"Sony {model_name}"
+                
+                # Map Sony gamma equation
+                # user9 = S-Log3, user7 = S-Log2, user8 = Cine4
+                profile = "SLOG3"
+                if "user7" in gamma_val or "slog2" in gamma_val:
+                    profile = "SLOG2"
+                elif "user9" in gamma_val or "slog3" in gamma_val or "s-log3" in gamma_val:
+                    profile = "SLOG3"
+                
+                return friendly_model, profile
+    except Exception:
+        pass
+    return None, None
+
+def detect_camera_details(file_path: str, ffprobe_data=None):
+    """Detects camera brand, log profile, and camera model based on path, XML sidecar, and ffprobe tags."""
     brand = "UNKNOWN"
     log_profile = "UNKNOWN"
+    camera_model = ""
     file_path_upper = file_path.upper()
+
+    # ─── Priority 0: Sony Sidecar XML Check ─────────────────────────────────
+    xml_model, xml_profile = _detect_sony_xml_metadata(file_path)
+    if xml_model:
+        return "SONY", (xml_profile or "SLOG3"), xml_model
 
     # ─── Priority 1: Read from container metadata tags ───────────────────────
     if ffprobe_data:
         format_tags = ffprobe_data.get("format", {}).get("tags", {})
+        streams = ffprobe_data.get("streams", [])
+
+        # Check Sony XAVC Major / Compatible Brands & rtmd stream
+        maj_brand = str(format_tags.get("major_brand", "")).upper()
+        comp_brands = str(format_tags.get("compatible_brands", "")).upper()
+        has_xavc = "XAVC" in maj_brand or "XAVC" in comp_brands
+        has_rtmd = any(s.get("codec_tag_string", "").lower() == "rtmd" for s in streams)
+
+        if has_xavc or has_rtmd:
+            detected_m = "Sony FX3 / Cinema Line" if ("FX3" in file_path_upper or "FX" in file_path_upper) else "Sony Cinema / Alpha"
+            if "FX30" in file_path_upper: detected_m = "Sony FX30"
+            elif "FX3" in file_path_upper: detected_m = "Sony FX3"
+            elif "FX6" in file_path_upper: detected_m = "Sony FX6"
+            elif "FX9" in file_path_upper: detected_m = "Sony FX9"
+            elif "A7S" in file_path_upper: detected_m = "Sony A7S"
+            return "SONY", "SLOG3", detected_m
 
         # MXF / ARRI internal tags
         company_name = format_tags.get("company_name", "").upper()
         product_name = format_tags.get("product_name", "").upper()
         if company_name == "ARRI" or "ALEXA" in product_name:
-            return "ARRI", "LOGC4"
+            c_model = "ARRI Alexa 35" if ("35" in product_name or "35" in all_tags_str if 'all_tags_str' in locals() else False) else "ARRI Alexa"
+            return "ARRI", "LOGC4" if "35" in product_name else "LOGC", c_model
 
         # Apple ProApps manufacturer tag (set by cameras that write MOV/ProRes)
         proapps_mfg = format_tags.get("com.apple.proapps.manufacturer", "").upper()
         if proapps_mfg:
-            if "BLACKMAGIC" in proapps_mfg: return "BLACKMAGIC", "BMDFILM"
-            if "SONY"       in proapps_mfg: return "SONY", "SLOG3"
-            if "ARRI"       in proapps_mfg: return "ARRI", "LOGC"
-            if "CANON"      in proapps_mfg: return "CANON", "CLOG2"
-            if "PANASONIC"  in proapps_mfg: return "PANASONIC", "VLOG"
-            if "NIKON"      in proapps_mfg: return "NIKON", "NLOG"
-            if "FUJIFILM"   in proapps_mfg or "FUJI" in proapps_mfg: return "FUJIFILM", "FLOG2"
+            if "BLACKMAGIC" in proapps_mfg: return "BLACKMAGIC", "BMDFILM", "Blackmagic Design"
+            if "SONY"       in proapps_mfg: return "SONY", "SLOG3", "Sony Cinema Line"
+            if "ARRI"       in proapps_mfg: return "ARRI", "LOGC", "ARRI Alexa"
+            if "CANON"      in proapps_mfg: return "CANON", "CLOG2", "Canon Cinema EOS"
+            if "PANASONIC"  in proapps_mfg: return "PANASONIC", "VLOG", "Panasonic Lumix / VariCam"
+            if "NIKON"      in proapps_mfg: return "NIKON", "NLOG", "Nikon Z"
+            if "FUJIFILM"   in proapps_mfg or "FUJI" in proapps_mfg: return "FUJIFILM", "FLOG2", "Fujifilm"
 
         # QuickTime camera make/model tags (standard for MP4/MOV from most cameras & drones)
         qt_make  = format_tags.get("com.apple.quicktime.make",  "").upper()
@@ -85,70 +170,77 @@ def detect_camera_info(file_path, ffprobe_data=None):
         make_combined = (qt_make + " " + qt_model).strip()
 
         if make_combined:
-            if "DJI"        in make_combined: return "DJI", "DLOG"
-            if "GOPRO"      in make_combined: return "GOPRO", "PROTUNE"
-            if "SONY"       in make_combined: return "SONY", "SLOG3"
-            if "PANASONIC"  in make_combined: return "PANASONIC", "VLOG"
-            if "NIKON"      in make_combined: return "NIKON", "NLOG"
-            if "CANON"      in make_combined: return "CANON", "CLOG2"
-            if "FUJIFILM"   in make_combined or "FUJI" in make_combined: return "FUJIFILM", "FLOG2"
-            if "BLACKMAGIC" in make_combined: return "BLACKMAGIC", "BMDFILM"
-            if "ARRI"       in make_combined: return "ARRI", "LOGC"
-            if "RED"        in make_combined: return "RED", "LOG3G10"
+            if "DJI"        in make_combined: return "DJI", "DLOG", qt_model or "DJI"
+            if "GOPRO"      in make_combined: return "GOPRO", "PROTUNE", qt_model or "GoPro"
+            if "SONY"       in make_combined: return "SONY", "SLOG3", qt_model or "Sony"
+            if "PANASONIC"  in make_combined: return "PANASONIC", "VLOG", qt_model or "Panasonic"
+            if "NIKON"      in make_combined: return "NIKON", "NLOG", qt_model or "Nikon"
+            if "CANON"      in make_combined: return "CANON", "CLOG2", qt_model or "Canon"
+            if "FUJIFILM"   in make_combined or "FUJI" in make_combined: return "FUJIFILM", "FLOG2", qt_model or "Fujifilm"
+            if "BLACKMAGIC" in make_combined: return "BLACKMAGIC", "BMDFILM", qt_model or "Blackmagic Design"
+            if "ARRI"       in make_combined: return "ARRI", "LOGC", qt_model or "ARRI"
+            if "RED"        in make_combined: return "RED", "LOG3G10", qt_model or "RED"
 
         # Check all tags comprehensively for camera brand & model keywords
         all_tags_str = " ".join([str(k) + ":" + str(v) for k, v in format_tags.items()]).upper()
         if "ARRI" in all_tags_str or "ALEXA" in all_tags_str or "AMIRA" in all_tags_str:
-            return "ARRI", "LOGC4" if "35" in all_tags_str or "LOGC4" in all_tags_str else "LOGC"
-        if "SONY" in all_tags_str or "ILCE" in all_tags_str or "VENICE" in all_tags_str or "FX3" in all_tags_str or "FX6" in all_tags_str or "FX9" in all_tags_str:
-            return "SONY", "SLOG3"
+            return "ARRI", ("LOGC4" if "35" in all_tags_str or "LOGC4" in all_tags_str else "LOGC"), "ARRI Alexa"
+        if "SONY" in all_tags_str or "XAVC" in all_tags_str or "ILCE" in all_tags_str or "ILME" in all_tags_str or "VENICE" in all_tags_str or "BURANO" in all_tags_str or "FX3" in all_tags_str or "FX6" in all_tags_str or "FX9" in all_tags_str:
+            s_model = "Sony FX3" if "FX3" in all_tags_str else ("Sony FX6" if "FX6" in all_tags_str else ("Sony FX9" if "FX9" in all_tags_str else "Sony"))
+            return "SONY", "SLOG3", s_model
         if "RED" in all_tags_str or "KOMODO" in all_tags_str or "V-RAPTOR" in all_tags_str or "HELIUM" in all_tags_str:
-            return "RED", "LOG3G10"
+            return "RED", "LOG3G10", "RED Digital Cinema"
         if "CANON" in all_tags_str or "EOS C" in all_tags_str or "C70" in all_tags_str or "C300" in all_tags_str or "C500" in all_tags_str:
-            return "CANON", "CLOG2"
+            return "CANON", "CLOG2", "Canon Cinema EOS"
         if "PANASONIC" in all_tags_str or "LUMIX" in all_tags_str or "VARICAM" in all_tags_str:
-            return "PANASONIC", "VLOG"
+            return "PANASONIC", "VLOG", "Panasonic Lumix"
         if "BLACKMAGIC" in all_tags_str or "URSA" in all_tags_str or "POCKET CINEMA" in all_tags_str or "BMPCC" in all_tags_str:
-            return "BLACKMAGIC", "BMDFILM"
+            return "BLACKMAGIC", "BMDFILM", "Blackmagic Design"
         if "DJI" in all_tags_str or "RONIN 4D" in all_tags_str or "MAVIC" in all_tags_str or "OSMO" in all_tags_str:
-            return "DJI", "DLOG"
+            return "DJI", "DLOG", "DJI"
 
         # Codec-level detection from video stream
-        for stream in ffprobe_data.get("streams", []):
+        for stream in streams:
             if stream.get("codec_type") == "video":
                 codec = stream.get("codec_name", "").lower()
-                if codec == "arriraw":  return "ARRI", "LOGC4"
-                if codec == "braw":     return "BLACKMAGIC", "BMDFILM"
+                if codec == "arriraw":  return "ARRI", "LOGC4", "ARRI Alexa"
+                if codec == "braw":     return "BLACKMAGIC", "BMDFILM", "Blackmagic Design"
 
     # ─── Priority 2: Extension / path pattern ────────────────────────────────
-    if ".BRAW" in file_path_upper: return "BLACKMAGIC", "BMDFILM"
-    if ".R3D"  in file_path_upper: return "RED", "LOG3G10"
-    if ".ARI"  in file_path_upper or ".ARX" in file_path_upper: return "ARRI", "LOGC"
-    if ".CRM"  in file_path_upper: return "CANON", "CLOG2"
-    if "ARRI"  in file_path_upper or "ALEXA" in file_path_upper: return "ARRI", "LOGC"
+    if ".BRAW" in file_path_upper: return "BLACKMAGIC", "BMDFILM", "Blackmagic Design"
+    if ".R3D"  in file_path_upper: return "RED", "LOG3G10", "RED Digital Cinema"
+    if ".ARI"  in file_path_upper or ".ARX" in file_path_upper: return "ARRI", "LOGC", "ARRI Alexa"
+    if ".CRM"  in file_path_upper: return "CANON", "CLOG2", "Canon Cinema EOS"
+    if "ARRI"  in file_path_upper or "ALEXA" in file_path_upper: return "ARRI", "LOGC", "ARRI Alexa"
 
     # Panasonic DCIM path (SD card structure)
-    if "DCIM" in file_path_upper and "PANASONIC" in file_path_upper: return "PANASONIC", "VLOG"
+    if "DCIM" in file_path_upper and "PANASONIC" in file_path_upper: return "PANASONIC", "VLOG", "Panasonic Lumix"
 
     # DJI drone filename patterns (DJI_0001.MP4, MAVIC, PHANTOM, MINI, etc.)
     import re
     base_name = os.path.basename(file_path_upper)
     if re.match(r"^DJI_\d+\.(MP4|MOV)$", base_name) or \
        any(k in file_path_upper for k in ["MAVIC", "PHANTOM", "MINI", "FPV", "AIR2", "AVATA"]):
-        return "DJI", "DLOG"
+        return "DJI", "DLOG", "DJI Drone"
 
     # GoPro (GX010001.MP4, GOPR0001.MP4)
     if re.match(r"^(GX|GH|GP|GOPR)\d+\.(MP4|MOV)$", base_name) or "GOPRO" in file_path_upper:
-        return "GOPRO", "PROTUNE"
+        return "GOPRO", "PROTUNE", "GoPro HERO"
 
     # Sony robust detection via filename pattern + path keywords
-    is_sony_name = re.match(r"^C\d{4}\.MP4$", base_name) or \
+    is_sony_name = re.match(r"^C\d{4,}\.(MP4|MXF)$", base_name) or \
                    re.match(r"^[A-Z]\d{3}C\d{3}_.*\.(MP4|MXF)$", base_name)
     if is_sony_name or any(k in file_path_upper for k in [
-        "PRIVATE/M4ROOT/CLIP", "XDROOT/CLIP", "SONY", "FX3", "FX6", "A7S", "ILME"
+        "PRIVATE/M4ROOT/CLIP", "XDROOT/CLIP", "M4ROOT", "XDROOT", "SONY", "FX3", "FX6", "FX9", "FX30", "A7S", "ILME", "ILCE"
     ]):
-        return "SONY", "SLOG3"
+        s_model = "Sony FX3" if "FX3" in file_path_upper else ("Sony FX6" if "FX6" in file_path_upper else ("Sony FX9" if "FX9" in file_path_upper else "Sony FX3 / Cinema Line"))
+        return "SONY", "SLOG3", s_model
 
+    return brand, log_profile, camera_model
+
+def detect_camera_info(file_path, ffprobe_data=None):
+    """Detects camera brand and likely log profile based on path and metadata tags (backward compatible)."""
+    brand, log_profile, _ = detect_camera_details(file_path, ffprobe_data)
     return brand, log_profile
 
 def get_ffprobe_path():
@@ -334,7 +426,7 @@ def extract_metadata(file_path, ingest_type="camera"):
             start_tc = "00:00:00:00"
 
     # Detect Camera Info
-    camera_brand, log_profile = detect_camera_info(file_path, data)
+    camera_brand, log_profile, camera_model = detect_camera_details(file_path, data)
 
     end_tc = calculate_end_tc(start_tc, duration, fps)
 
@@ -346,6 +438,7 @@ def extract_metadata(file_path, ingest_type="camera"):
         "start_tc": start_tc,
         "end_tc": end_tc,
         "camera_brand": camera_brand,
+        "camera_model": camera_model,
         "log_profile": log_profile
     }
 
@@ -1108,10 +1201,12 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
                         print(f"ARRI Metadata extraction failed: {e}", file=sys.stderr)
                 
                 # Ensure camera_brand and log_profile are set even if ffprobe failed
-                if "camera_brand" not in meta:
-                    brand, profile = detect_camera_info(dest_video_path)
+                if "camera_brand" not in meta or not meta["camera_brand"] or meta["camera_brand"] == "UNKNOWN":
+                    brand, profile, model = detect_camera_details(dest_video_path)
                     meta["camera_brand"] = brand
-                    meta["log_profile"] = profile                
+                    meta["log_profile"] = profile
+                    if model:
+                        meta["camera_model"] = model                
                 if lower_name.endswith('.braw'):
                     try:
                         from cli.transcoders.braw_wrapper import get_braw_info
@@ -1174,6 +1269,9 @@ def scan_and_ingest(src_dir, dest_dirs, progress_callback=None, stills_dir=None,
             "fps_str": meta["fps_str"],
             "start_tc": meta["start_tc"],
             "end_tc": meta["end_tc"],
+            "camera_brand": meta.get("camera_brand", ""),
+            "camera_model": meta.get("camera_model", ""),
+            "log_profile": meta.get("log_profile", ""),
             "card": card_name if card_name else "",
             "scene": "",
             "shot": "",

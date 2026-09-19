@@ -51,23 +51,29 @@ export const findFactoryLutMatch = (fmt, availableLuts = [], clipCam = '') => {
       });
     }
   } else if (f.includes('sony') || f.includes('slog')) {
-    const isCine = f.includes('cine') || f.includes('sgamut3cine') || cam.includes('FX3') || cam.includes('FX6') || cam.includes('FX9') || cam.includes('A7S');
-    if (isCine) {
+    const isSlog2 = f.includes('slog2') || f.includes('s_log2');
+    if (!isSlog2) {
       match = availableLuts.find(l => {
         const nl = l.name.toLowerCase();
-        return nl.endsWith('.cube') && !nl.includes('slog2') && (nl.includes('sony_slog3_sgamut3cine_to_rec709') || nl.includes('lc-709typea'));
+        return nl.endsWith('.cube') && !nl.includes('slog2') && (
+          nl.includes('sony_slog3_sgamut3cine_to_rec709') ||
+          nl.includes('lc-709typea') ||
+          nl.includes('lc-709') ||
+          nl.includes('cine+709') ||
+          nl.includes('cineto') ||
+          (nl.includes('slog3') && (nl.includes('709') || nl.includes('cine') || nl.includes('sgamut3')))
+        );
       });
-    }
-    if (!match) {
-      const isSlog2 = f.includes('slog2') || f.includes('s_log2');
-      if (isSlog2) {
-        match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('slog2') && l.name.toLowerCase().includes('709'));
-      }
+    } else {
+      match = availableLuts.find(l => l.name.toLowerCase().endsWith('.cube') && l.name.toLowerCase().includes('slog2') && l.name.toLowerCase().includes('709'));
     }
     if (!match) {
       match = availableLuts.find(l => {
         const nl = l.name.toLowerCase();
-        return nl.endsWith('.cube') && !nl.includes('slog2') && nl.includes('sony') && (nl.includes('lc-709') || nl.includes('709'));
+        return nl.endsWith('.cube') && !nl.includes('slog2') && (
+          (nl.includes('sony') && (nl.includes('lc-709') || nl.includes('709'))) ||
+          (nl.includes('slog3') && nl.includes('709'))
+        );
       });
     }
   } else if (f.includes('red') || f.includes('log3g10')) {
@@ -4949,6 +4955,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     // 2. Camera log format auto-detection
     const fileName = (clip?.ingested_path || clip?.original_path || clip?.name || '').toLowerCase();
+    const clipBaseName = (clip?.name || fileName.split('/').pop() || '').toUpperCase();
     const ext = fileName.split('.').pop();
     const camStr = `${clip?.camera_brand || ''} ${clip?.camera_model || ''} ${clip?.camera || ''} ${clip?.log_profile || ''} ${clip?.card || ''} ${clip?.name || ''} ${clip?.original_path || ''} ${clip?.ingested_path || ''} ${clip?.lut1_name || ''} ${clip?.lut2_name || ''} ${savedLook.custom_lut_name || ''} ${savedLook.custom_lut_path || ''}`.toUpperCase();
 
@@ -4958,7 +4965,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       else if (ext === 'braw' || camStr.includes('BLACKMAGIC') || camStr.includes('BMD') || camStr.includes('BRAW') || camStr.includes('URSA') || camStr.includes('BMPCC') || camStr.includes('POCKET') || camStr.includes('FILMLOG') || camStr.includes('BMDFILM')) detected = 'bmd_gen5';
       else if (['ari', 'arx'].includes(ext) || camStr.includes('ALEXA 35') || camStr.includes('LOGC4')) detected = 'arri_logc4';
       else if (camStr.includes('ALEXA') || camStr.includes('ARRI') || camStr.includes('LOGC3') || camStr.includes('LOGC')) detected = 'arri_logc3';
-      else if (camStr.includes('SONY') || camStr.includes('FX3') || camStr.includes('FX6') || camStr.includes('FX9') || camStr.includes('A7S') || camStr.includes('VENICE') || camStr.includes('SLOG') || camStr.includes('S-LOG')) detected = 'sony_slog3';
+      else if (
+        camStr.includes('SONY') || camStr.includes('FX3') || camStr.includes('FX6') || camStr.includes('FX9') ||
+        camStr.includes('FX30') || camStr.includes('A7S') || camStr.includes('VENICE') || camStr.includes('BURANO') ||
+        camStr.includes('SLOG') || camStr.includes('S-LOG') || camStr.includes('XAVC') ||
+        /^C\d{4,}\.(MP4|MXF)$/i.test(clipBaseName) || /^[A-Z]\d{3}C\d{3}_/i.test(clipBaseName) ||
+        /(?:m4root|xdroot|xavc|ilme|ilce)/i.test(fileName)
+      ) detected = 'sony_slog3';
       else if (camStr.includes('CANON') || camStr.includes('C300') || camStr.includes('C70') || camStr.includes('C500') || camStr.includes('R5C') || camStr.includes('CLOG') || camStr.includes('C-LOG')) detected = 'canon_clog3';
       else if (camStr.includes('DJI') || camStr.includes('RONIN') || camStr.includes('INSPIRE') || camStr.includes('MAVIC') || camStr.includes('OSMO') || camStr.includes('DLOG') || camStr.includes('D-LOG')) detected = (camStr.includes('D-LOG M') || camStr.includes('DLOG M') || camStr.includes('DLOGM') || camStr.includes('ACTION') || camStr.includes('POCKET') || camStr.includes('AIR')) ? 'dji_dlog_m' : 'dji_dlog';
       else if (camStr.includes('PANASONIC') || camStr.includes('LUMIX') || camStr.includes('GH6') || camStr.includes('GH7') || camStr.includes('S5') || camStr.includes('S1H') || camStr.includes('VLOG') || camStr.includes('V-LOG')) detected = 'panasonic_vlog';
@@ -4971,6 +4984,31 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     } else {
       setLogFormat('');
       setLogFormatDetected(false);
+      // Fallback: Query backend /api/color/detect_format asynchronously
+      const filePath = clip?.ingested_path || clip?.original_path || clip?.path || '';
+      if (filePath || clip?.name) {
+        apiFetch('/api/color/detect_format', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            file_path: filePath,
+            clip_name: clip?.name || '',
+            dest_dir: destDir || '',
+            clip_id: clipId || ''
+          })
+        })
+        .then(r => r.json())
+        .then(data => {
+          if (data.ok && data.log_format) {
+            setLogFormat(data.log_format);
+            setLogFormatDetected(true);
+            if (viewMode === 'false_color') {
+              runAnalysis(data.log_format);
+            }
+          }
+        })
+        .catch(() => {});
+      }
     }
 
     // Auto-bind factory Rec.709 IDT LUT ONLY if:
@@ -7810,9 +7848,35 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // ─── Run EV analysis ───
   const runAnalysis = useCallback(async (forcedLogFormat) => {
     const srcStill = logStillPath || stillPath;
-    const targetFormat = forcedLogFormat || logFormat;
+    let targetFormat = forcedLogFormat || logFormat;
+
+    // If format is missing, try auto-detecting via backend first
+    if (!targetFormat) {
+      setAnalyzing(true);
+      try {
+        const filePath = clip?.ingested_path || clip?.original_path || clip?.path || '';
+        const res = await apiFetch('/api/color/detect_format', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            file_path: filePath,
+            clip_name: clip?.name || '',
+            dest_dir: destDir || '',
+            clip_id: clipId || ''
+          })
+        });
+        const data = await res.json();
+        if (data.ok && data.log_format) {
+          targetFormat = data.log_format;
+          setLogFormat(targetFormat);
+          setLogFormatDetected(true);
+        }
+      } catch (_) {}
+    }
+
     if (!srcStill || !targetFormat) {
       setAnalyzeError(!targetFormat ? 'Please select a Camera Log format.' : 'No still image available for analysis.');
+      setAnalyzing(false);
       return;
     }
     setAnalyzing(true);
@@ -7831,7 +7895,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     } finally {
       setAnalyzing(false);
     }
-  }, [logFormat, clip]);
+  }, [logFormat, clip, logStillPath, stillPath, destDir, clipId]);
 
   useEffect(() => {
     if (viewMode === 'false_color' && logFormat && !analysis && !analyzing) {
@@ -10478,7 +10542,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 )}
                 <button
                   onClick={() => runAnalysis(logFormat)}
-                  disabled={!logFormat || analyzing}
+                  disabled={analyzing}
+                  title={!logFormat ? "Click to auto-detect Camera Log format & analyze" : "Run EV exposure analysis"}
                   style={{
                     padding: '3px 10px',
                     fontSize: '0.72rem',
@@ -10487,8 +10552,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     border: analyzing ? '1px solid #38bdf8' : '1px solid #334155',
                     background: analyzing ? 'rgba(56, 189, 248, 0.2)' : '#161b22',
                     color: analyzing ? '#38bdf8' : '#e2e8f0',
-                    cursor: (!logFormat || analyzing) ? 'not-allowed' : 'pointer',
-                    opacity: (!logFormat || analyzing) ? 0.5 : 1,
+                    cursor: analyzing ? 'not-allowed' : 'pointer',
+                    opacity: analyzing ? 0.5 : 1,
                     transition: 'all 0.15s ease'
                   }}
                 >
