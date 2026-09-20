@@ -6485,7 +6485,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             updateProgressBar(mediaTime);
           }
 
-          // Mark In/Out Boundary Check
+          // Mark In/Out & End-of-Media Loop / Stop Boundary Check
           const activeMarkOut = markOutRef.current;
           const activeMarkIn = markInRef.current;
           const maxDur = (typeof durationRef.current === 'number' && isFinite(durationRef.current) && durationRef.current > 0)
@@ -6494,30 +6494,38 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           const effectiveIn = (activeMarkIn !== null) ? activeMarkIn : 0;
           const effectiveOut = (activeMarkOut !== null) ? activeMarkOut : maxDur;
 
-          if (mediaTime >= (effectiveOut - 0.03)) {
+          if (mediaTime >= (effectiveOut - 0.04)) {
             if (isLoopingRef.current) {
-              if (!isLoopResettingRef.current) {
-                isLoopResettingRef.current = true;
-                video.currentTime = effectiveIn;
-                seekTo(effectiveIn, false);
-                if (video.paused && shuttleSpeedRef.current >= 0) {
-                  video.play().catch(() => {});
+              video.currentTime = effectiveIn;
+              vDirtyRef.current = true;
+              if (video.paused && shuttleSpeedRef.current >= 0) {
+                video.play().catch(() => {});
+              }
+              if (isRefSyncLockedRef.current && splitScreenModeRef.current && refClipRef.current) {
+                syncRefPlayback(effectiveIn, true);
+                if (refVid && refVid.paused) {
+                  refVid.play().catch(() => {});
                 }
-                if (isRefSyncLockedRef.current && splitScreenModeRef.current && refClipRef.current) {
-                  syncRefPlayback(effectiveIn, true);
-                  if (refVid && refVid.paused) {
-                    refVid.play().catch(() => {});
-                  }
-                }
+              }
+              if (nativeStreamRef.current) {
+                nativeStreamRef.current.sendPlay(true, effectiveIn, shuttleSpeedRef.current || 1.0, activeMarkIn, activeMarkOut);
+              }
+              if (isNativeActiveRef.current) {
+                apiFetch('/api/decklink/play', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ time: effectiveIn, speed: shuttleSpeedRef.current || 1.0, video_path: videoPath, loop: true, mark_in: activeMarkIn, mark_out: activeMarkOut })
+                }).catch(() => {});
+              }
+              updateProgressBar(effectiveIn);
+              if (timecodeDisplayRef.current) {
+                timecodeDisplayRef.current.textContent = formatTimecode(effectiveIn, curClip?.start_tc, curFps);
               }
             } else {
               handleShuttlePause();
               video.currentTime = effectiveOut;
               seekTo(effectiveOut, false);
             }
-          }
-          if (isLoopResettingRef.current && mediaTime < effectiveOut - 0.5) {
-            isLoopResettingRef.current = false;
           }
         }
       }
@@ -7863,7 +7871,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         } else {
           handleShuttleForward();
         }
-      } else if (!e.shiftKey && !e.altKey && (((e.metaKey || e.ctrlKey) && (e.key === 'l' || e.key === 'L')) || e.key === '/')) {
+      } else if (
+        (e.key.toLowerCase() === 'l' && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) ||
+        ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'l')) ||
+        e.key === '/' || e.key === '\\'
+      ) {
         e.preventDefault();
         setIsLooping(prev => {
           const next = !prev;
@@ -8304,7 +8316,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           crossOrigin="anonymous"
           playsInline
           muted
-          loop={false}
+          loop={Boolean(isLooping && markIn === null && markOut === null)}
           onLoadedData={() => {
             vDirtyRef.current = true;
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
@@ -8500,10 +8512,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               startRVFCRef.current();
             }
           }}
-          onPause={() => {
-            vDirtyRef.current = true;
-            if (isLoopResettingRef.current) return;
+          onPause={(e) => {
+            const vid = e.target;
+            // If paused due to reaching ended while loop is ON, preserve isPlaying for seamless onEnded restart
+            if (vid && vid.ended && isLoopingRef.current) {
+              return;
+            }
             if (shuttleSpeedRef.current < 0 || isReversingRef.current) return;
+            vDirtyRef.current = true;
             isPlayingRef.current = false;
             setIsPlaying(false);
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
@@ -8514,8 +8530,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }}
           onEnded={() => {
             if (isLiveMode) return;
-            // ONLY loop & play if playback was actively running! If user scrubbed to end while paused, DO NOT auto-play!
-            if (isPlayingRef.current && isLoopingRef.current) {
+            // Loop & play if looping is enabled
+            if (isLoopingRef.current) {
               const activeMarkIn = markInRef.current;
               const targetIn = activeMarkIn !== null ? activeMarkIn : 0;
               const vid = videoRef.current;
