@@ -8593,7 +8593,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       {hasVideo && (
         <video
           ref={videoRef}
-          src={isLiveMode ? undefined : (videoUrl || undefined)}
+          src={isNativeActive ? undefined : (isLiveMode ? undefined : (videoUrl || undefined))}
           autoPlay={isLiveMode}
           preload="auto"
           crossOrigin="anonymous"
