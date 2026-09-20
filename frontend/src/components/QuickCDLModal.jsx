@@ -3231,12 +3231,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         timecodeDisplayRef.current.textContent = formatTimecode(newTime, safeClip?.start_tc, clipFps);
       }
 
-      // GUI Video Sync: Only sync HTML5 <video> when native CAMetalLayer is NOT active
+      // GUI Video Sync: Smooth rate-nudging without destructive seeking during active playback
       if (vid && isPlayingRef.current && !isNativeViewportActiveRef.current) {
         const drift = vid.currentTime - newTime;
-        if (Math.abs(drift) > 0.08) {
+        if (Math.abs(drift) > 0.75) {
+          // Only hard seek if massive desync (> 750ms)
           vid.currentTime = newTime;
-        } else if (Math.abs(drift) > 0.02) {
+        } else if (Math.abs(drift) > 0.03) {
+          // Smooth micro rate-nudge without seek thrashing
           vid.playbackRate = (drift < 0) ? 1.05 : 0.95;
         } else {
           vid.playbackRate = 1.0;

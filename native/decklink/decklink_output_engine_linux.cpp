@@ -65,6 +65,7 @@ private:
     int target_height = 1080;
     double fps = 25.0;
     std::string ffmpeg_bin;
+    bool loop_enabled = false;
 
     void find_ffmpeg() {
         if (const char* env_ffmpeg = std::getenv("LOADERFLOW_FFMPEG")) {
@@ -103,6 +104,16 @@ public:
 
     ~VideoDecoder() {
         close();
+    }
+
+    void setLoop(bool enable) {
+        if (loop_enabled != enable) {
+            loop_enabled = enable;
+            if (ffmpeg_pipe) {
+                pclose(ffmpeg_pipe);
+                ffmpeg_pipe = nullptr;
+            }
+        }
     }
 
     void close() {
@@ -180,13 +191,20 @@ public:
 
         if (!ffmpeg_pipe) {
             std::ostringstream cmd;
-            cmd << ffmpeg_bin << " -hide_banner -loglevel error -threads 0 "
-                << "-ss " << std::fixed << std::setprecision(3) << current_pts_sec << " -accurate_seek "
+            cmd << ffmpeg_bin << " -hide_banner -loglevel error -threads 0 ";
+            if (loop_enabled) {
+                cmd << "-stream_loop -1 ";
+            }
+            cmd << "-ss " << std::fixed << std::setprecision(3) << current_pts_sec << " -accurate_seek "
                 << "-i \"" << opened_path << "\" "
                 << "-vf \"scale=" << target_width << ":" << target_height << ":force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=" << target_width << ":" << target_height << ":(ow-iw)/2:(oh-ih)/2:color=black\" "
                 << "-f rawvideo -pix_fmt bgra - 2>/dev/null";
             ffmpeg_pipe = popen(cmd.str().c_str(), "r");
             if (!ffmpeg_pipe) return false;
+#if defined(__linux__)
+            fcntl(fileno(ffmpeg_pipe), F_SETPIPE_SZ, 1048576);
+            setvbuf(ffmpeg_pipe, nullptr, _IOFBF, 1048576);
+#endif
         }
 
         size_t frameSize = (size_t)target_width * target_height * 4;
@@ -202,6 +220,9 @@ public:
         }
 
         current_pts_sec += 1.0 / fps;
+        if (loop_enabled && duration_sec > 0.0 && current_pts_sec >= duration_sec) {
+            current_pts_sec = std::fmod(current_pts_sec, duration_sec);
+        }
         return true;
     }
 
@@ -1091,8 +1112,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         return 1;
     }
 
-    // ─── Pre-allocate responsive low-latency 8-buffer pool (butter-smooth broadcast playback) ───
-    constexpr int NUM_BUFFERS = 8;
+    // ─── Pre-allocate responsive low-latency 16-buffer pool (butter-smooth broadcast playback) ───
+    constexpr int NUM_BUFFERS = 16;
     IDeckLinkMutableVideoFrame_v14_2_1* videoFrames[NUM_BUFFERS] = {nullptr};
     uint8_t* frameDataPtrs[NUM_BUFFERS] = {nullptr};
     const size_t frameSize = width * height * 4;
@@ -1125,6 +1146,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<double> playbackSpeed{1.0};
     double slotPts[NUM_BUFFERS] = {0.0};
     std::atomic<int64_t> lastFramePtsSentMs{-1};
+    std::atomic<int64_t> lastTimeUpdateSentEpochMs{0};
     ix::WebSocketServer* pWsServer = nullptr;
 
     auto PrepareWsFrame = [&](int slot, const uint8_t* frameBuf, double playbackTime) {
@@ -1168,16 +1190,22 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::function<void(int)> frameScheduledHandler = [&](int slot) {
         if (slot >= 0 && slot < NUM_BUFFERS) {
             if (isPlaying.load(std::memory_order_relaxed)) {
-                // Hardware VSync Timeline Sync: Dispatch timeupdate JSON to GUI on every hardware frame
+                // Hardware VSync Timeline Sync: Dispatch timeupdate JSON to GUI at smooth 10Hz intervals (100ms)
                 if (pWsServer && wsClientCount.load(std::memory_order_relaxed) > 0) {
-                    double t = slotPts[slot];
-                    int64_t ptsMs = (int64_t)(t * 1000.0);
-                    if (ptsMs != lastFramePtsSentMs.load(std::memory_order_relaxed)) {
-                        lastFramePtsSentMs.store(ptsMs, std::memory_order_relaxed);
-                        std::string tuMsg = "{\"event\":\"timeupdate\",\"time\":" + std::to_string(t) + "}";
-                        for (auto client : pWsServer->getClients()) {
-                            if (client->getReadyState() == ix::ReadyState::Open) {
-                                client->sendUtf8Text(tuMsg);
+                    auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()
+                    ).count();
+                    if (nowMs - lastTimeUpdateSentEpochMs.load(std::memory_order_relaxed) >= 100) {
+                        lastTimeUpdateSentEpochMs.store(nowMs, std::memory_order_relaxed);
+                        double t = slotPts[slot];
+                        int64_t ptsMs = (int64_t)(t * 1000.0);
+                        if (ptsMs != lastFramePtsSentMs.load(std::memory_order_relaxed)) {
+                            lastFramePtsSentMs.store(ptsMs, std::memory_order_relaxed);
+                            std::string tuMsg = "{\"event\":\"timeupdate\",\"time\":" + std::to_string(t) + "}";
+                            for (auto client : pWsServer->getClients()) {
+                                if (client->getReadyState() == ix::ReadyState::Open) {
+                                    client->sendUtf8Text(tuMsg);
+                                }
                             }
                         }
                     }
@@ -1271,13 +1299,16 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 }
             }
 
-            // 4. Schedule next frame
+            // 4. Schedule next frame with hardware runway clamping (butter-smooth broadcast parity)
             if (slotToDisplay >= 0) {
                 BMDTimeValue streamTime = 0;
                 if (output->GetScheduledStreamTime(ts, &streamTime, nullptr) == S_OK) {
+                    int64_t sTime = (int64_t)streamTime;
                     int64_t curNext = nextTime->load(std::memory_order_relaxed);
-                    if (curNext <= (int64_t)streamTime) {
-                        nextTime->store((int64_t)streamTime + 2 * (int64_t)fd, std::memory_order_relaxed);
+                    int64_t minRunway = sTime + (int64_t)fd;
+                    int64_t maxRunway = sTime + 4 * (int64_t)fd;
+                    if (curNext < minRunway || curNext > maxRunway) {
+                        nextTime->store(sTime + 2 * (int64_t)fd, std::memory_order_relaxed);
                     }
                 }
                 int64_t t = nextTime->fetch_add((int64_t)fd, std::memory_order_relaxed);
@@ -1291,12 +1322,20 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             return S_OK;
         }
 
+        std::atomic<bool> isRestartingPlayout{false};
+
         HRESULT ScheduledPlaybackHasStopped() override {
             if (!active->load(std::memory_order_relaxed)) return S_OK;
+            if (isRestartingPlayout.exchange(true, std::memory_order_acq_rel)) {
+                return S_OK;
+            }
             std::cerr << "[DeckLink Engine] Warning: Scheduled playback stopped. Restarting scheduled playout..." << std::endl;
             std::thread([this]() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
-                if (!active->load(std::memory_order_relaxed)) return;
+                if (!active->load(std::memory_order_relaxed)) {
+                    isRestartingPlayout.store(false, std::memory_order_release);
+                    return;
+                }
                 int held = displayedIdx->load(std::memory_order_relaxed);
                 if (held < 0 || held >= numBufs) held = 0;
                 {
@@ -1310,6 +1349,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 }
                 nextTime->store(t, std::memory_order_relaxed);
                 output->StartScheduledPlayback(0, ts, 1.0);
+                isRestartingPlayout.store(false, std::memory_order_release);
             }).detach();
             return S_OK;
         }
@@ -1413,6 +1453,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         std::lock_guard<std::mutex> lk(decoderMutex);
         if (videoDecoder.open(activeVideoPath, width, height)) {
             hasDecoderVideo.store(true, std::memory_order_release);
+            videoDecoder.setLoop(isLooping.load(std::memory_order_relaxed));
             if (initialTime > 0.0) {
                 videoDecoder.seek(initialTime);
             }
@@ -1499,6 +1540,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     loopVal = false;
                 }
                 isLooping.store(loopVal, std::memory_order_release);
+                {
+                    std::lock_guard<std::mutex> lk(decoderMutex);
+                    videoDecoder.setLoop(loopVal);
+                }
                 size_t pSpd = text.find("\"speed\"");
                 if (pSpd != std::string::npos) {
                     size_t colon = text.find(":", pSpd);
@@ -1677,6 +1722,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                     if (videoDecoder.open(vPath, width, height)) {
                                         activeVideoPath = vPath;
                                         hasDecoderVideo.store(true, std::memory_order_release);
+                                        videoDecoder.setLoop(isLooping.load(std::memory_order_relaxed));
                                         flushHardwareQueue();
                                         std::cerr << "[DeckLink Engine Linux] Switched video via UDP to: " << vPath << std::endl;
                                     }
@@ -1726,6 +1772,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         loopVal = false;
                     }
                     isLooping.store(loopVal, std::memory_order_release);
+                    {
+                        std::lock_guard<std::mutex> lk(decoderMutex);
+                        videoDecoder.setLoop(loopVal);
+                    }
 
                     size_t pSpd = jsonStr.find("\"speed\"");
                     if (pSpd != std::string::npos) {
@@ -1975,12 +2025,12 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             }
 
             // 3. Acquire Free Hardware Buffer Slot (Hardware Backpressure Pacing)
-            // Maintains a solid 3-4 frame runway ahead of the DeckLink SDI VSync clock
+            // Maintains a solid 5-6 frame runway ahead of the DeckLink SDI VSync clock
             int writeSlot = -1;
             {
                 std::unique_lock<std::mutex> lock(queueMutex);
                 queueCv.wait(lock, [&]() {
-                    return !g_running || (!freeSlots.empty() && readyQueue.size() < 4) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                    return !g_running || (!freeSlots.empty() && readyQueue.size() < 6) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
                 });
                 if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) continue;
                 if (!freeSlots.empty()) {
@@ -2063,6 +2113,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     std::lock_guard<std::mutex> lk(decoderMutex);
                     videoDecoder.seek(0.0);
                     mediaFrameAccumulator = 0.0;
+                    if (videoDecoder.decodeNextFrame(rawVideoBuf.data())) {
+                        gotFrame = true;
+                    }
                 } else {
                     isPlaying.store(false, std::memory_order_release);
                     mediaFrameAccumulator = 0.0;
@@ -2076,11 +2129,34 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
                 }
 
-                // Recycle writeSlot
-                {
-                    std::lock_guard<std::mutex> lock(queueMutex);
-                    freeSlots.push(writeSlot);
-                    queueCv.notify_all();
+                if (gotFrame) {
+                    {
+                        std::lock_guard<std::mutex> hlk(heldRawMutex);
+                        std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
+                        hasHeldRawFrame.store(true, std::memory_order_release);
+                    }
+
+                    ColorParams activeParams;
+                    {
+                        std::lock_guard<std::mutex> plk(paramsMutex);
+                        activeParams = currentParams;
+                    }
+
+                    RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+                    slotPts[writeSlot] = videoDecoder.current_pts_sec;
+
+                    {
+                        std::lock_guard<std::mutex> lock(queueMutex);
+                        readyQueue.push(writeSlot);
+                        queueCv.notify_all();
+                    }
+                } else {
+                    // Recycle writeSlot
+                    {
+                        std::lock_guard<std::mutex> lock(queueMutex);
+                        freeSlots.push(writeSlot);
+                        queueCv.notify_all();
+                    }
                 }
             }
         }
