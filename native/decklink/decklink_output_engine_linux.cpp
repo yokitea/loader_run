@@ -216,7 +216,7 @@ struct VideoDecoder {
             sws_ctx = sws_getContext(
                 f->width, f->height, (AVPixelFormat)f->format,
                 target_width, target_height, AV_PIX_FMT_BGRA,
-                SWS_BILINEAR, nullptr, nullptr, nullptr
+                SWS_FAST_BILINEAR, nullptr, nullptr, nullptr
             );
             if (sws_ctx) {
                 int in_full = (codec_ctx && codec_ctx->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
@@ -2081,7 +2081,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         bool isSpeedAction = (jsonStr.find("\"action\":\"speed\"") != std::string::npos ||
                               jsonStr.find("\"action\": \"speed\"") != std::string::npos ||
                               jsonStr.find("\"cmd\":\"speed\"") != std::string::npos ||
-                              jsonStr.find("\"cmd\": \"speed\"") != std::string::npos);
+                              jsonStr.find("\"cmd\": \"speed\"") != std::string::npos ||
+                              jsonStr.find("\"action\":\"transport\"") != std::string::npos ||
+                              jsonStr.find("\"action\": \"transport\"") != std::string::npos);
 
         double spd = extract_double("speed", 1.0);
 
@@ -2133,19 +2135,28 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
 
         if (isPlayAction) {
+            bool wasPlaying = isPlaying.load(std::memory_order_relaxed);
+            double curSpd = playbackSpeed.load(std::memory_order_relaxed);
             playbackSpeed.store(spd, std::memory_order_release);
             isPlaying.store(true, std::memory_order_release);
-            if (seekT >= 0.0) {
-                targetSeekTime.store(seekT, std::memory_order_release);
-                shouldSeek.store(true, std::memory_order_release);
+
+            // Guard against redundant play commands (e.g. duplicate WebSocket + UDP signals) wiping pre-buffered runway
+            bool isRedundant = wasPlaying && (std::abs(curSpd - spd) < 0.001) &&
+                               (seekT < 0.0 || (activeDecoder && std::abs(seekT - activeDecoder->current_pts_sec) < 0.2));
+
+            if (!isRedundant) {
+                if (seekT >= 0.0) {
+                    targetSeekTime.store(seekT, std::memory_order_release);
+                    shouldSeek.store(true, std::memory_order_release);
+                }
+                if (spd < 0.0 && !activeVideoPath.empty()) {
+                    double curT = (seekT >= 0.0) ? seekT : (activeDecoder ? activeDecoder->current_pts_sec : 0.0);
+                    double fFps = activeDecoder ? activeDecoder->getFramerate() : 25.0;
+                    uint64_t curGen = playoutGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+                    launchReversePreCache(activeVideoPath, curT, width, height, fFps, curGen);
+                }
+                flushHardwareQueue();
             }
-            if (spd < 0.0 && !activeVideoPath.empty()) {
-                double curT = (seekT >= 0.0) ? seekT : (activeDecoder ? activeDecoder->current_pts_sec : 0.0);
-                double fFps = activeDecoder ? activeDecoder->getFramerate() : 25.0;
-                uint64_t curGen = playoutGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
-                launchReversePreCache(activeVideoPath, curT, width, height, fFps, curGen);
-            }
-            flushHardwareQueue();
             playbackCv.notify_all();
             queueCv.notify_all();
             return;
@@ -2154,10 +2165,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         if (isPauseAction) {
             playbackSpeed.store(0.0, std::memory_order_release);
             isPlaying.store(false, std::memory_order_release);
+            flushHardwareQueue();
             if (seekT >= 0.0) {
                 targetSeekTime.store(seekT, std::memory_order_release);
                 shouldSeek.store(true, std::memory_order_release);
-                flushHardwareQueue();
             }
             playbackCv.notify_all();
             queueCv.notify_all();
@@ -2572,11 +2583,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 continue;
             }
 
-            // 3. Hardware Backpressure Pacing: wait if readyQueue has >= 4 frames or no free slots
+            // 3. Hardware Backpressure Pacing: wait if readyQueue has >= 10 frames or no free slots
             {
                 std::unique_lock<std::mutex> lock(queueMutex);
                 queueCv.wait(lock, [&]() {
-                    return !g_running || (hasFreeSlot() && readyQueue.size() < 4) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                    return !g_running || (hasFreeSlot() && readyQueue.size() < 10) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
                 });
             }
             if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) continue;

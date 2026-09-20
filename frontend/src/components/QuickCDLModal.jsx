@@ -6109,7 +6109,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
     if (customLutEnabled && glLutTextureRef.current) {
       gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, glLutTextureRef.current);
+      gl.bindTexture(gl.TEXTURE_3D, glLutTextureRef.current);
     }
     if (glCurveTextureRef.current) {
       gl.activeTexture(gl.TEXTURE2);
