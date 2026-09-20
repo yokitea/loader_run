@@ -75,8 +75,6 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
       if (cancelled) return;
       const ws = new WebSocket(wsUrl);
 
-      ws.binaryType = 'arraybuffer';
-
       ws.onopen = () => {
         if (cancelled) return;
         wsRef.current = ws;
@@ -84,23 +82,7 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
       };
 
       ws.onmessage = (event) => {
-        // Binary frame: 24-byte header + raw BGRA pixels from C++ DeckLink engine
-        if (event.data instanceof ArrayBuffer) {
-          const buf = event.data;
-          if (buf.byteLength < 24) return;
-          const view = new DataView(buf);
-          const time      = view.getFloat64(0, true);  // little-endian
-          const w         = view.getUint32(8, true);
-          const h         = view.getUint32(12, true);
-          const format    = view.getUint32(16, true);   // 0 = BGRA
-          const frameIdx  = view.getUint32(20, true);
-          const pixels    = new Uint8Array(buf, 24);
-          window.dispatchEvent(new CustomEvent('decklink_binary_frame', {
-            detail: { time, width: w, height: h, format, frameIndex: frameIdx, pixels }
-          }));
-          return;
-        }
-        // JSON text messages (timeupdate, seek_ack, ended)
+        // JSON text messages (timeupdate, seek_ack, ended, paused)
         if (typeof event.data !== 'string') return;
         try {
           const data = JSON.parse(event.data);

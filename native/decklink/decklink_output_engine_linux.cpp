@@ -1498,8 +1498,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
     }
 
-    // ─── WebSocket Frame Streaming Buffers (GUI Viewport Triple-Buffering) ──
-    std::string wsDownscaledBuf[NUM_BUFFERS];
+    // ─── WebSocket Telemetry & Transport (Lightweight JSON on port 8765) ───
+    std::string wsDownscaledBuf[NUM_BUFFERS]; // retained dummy for signature compatibility
     std::mutex wsMutex;
     std::deque<std::string> wsFrameQueue;
     std::condition_variable wsCv;
@@ -1516,51 +1516,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<int64_t> lastTimeUpdateSentEpochMs{0};
     ix::WebSocketServer* pWsServer = nullptr;
 
-    auto PrepareWsFrame = [&](int slot, const uint8_t* frameBuf, double playbackTime) {
-        if (wsClientCount.load(std::memory_order_relaxed) <= 0) return;
-        if (slot < 0 || slot >= NUM_BUFFERS || !frameBuf) return;
-
-        // 24-byte binary header: [playback_time(8)] [width(4)] [height(4)] [format(4)] [frame_index(4)]
-        // Followed by raw BGRA pixels (zero CPU downscale, zero swizzle — GPU handles it)
-        constexpr size_t headerSize = 24;
-        size_t pixelSize = (size_t)width * height * 4;
-        size_t totalSize = headerSize + pixelSize;
-
-        if (wsDownscaledBuf[slot].size() != totalSize) {
-            wsDownscaledBuf[slot].resize(totalSize);
-        }
-
-        char* outPtr = wsDownscaledBuf[slot].data();
-        uint32_t fmt = 0; // 0 = BGRA (swizzle in GPU fragment shader)
-        uint32_t frameIdx = (uint32_t)slot;
-        std::memcpy(outPtr,      &playbackTime, 8); // bytes 0-7:  playback PTS (seconds)
-        std::memcpy(outPtr + 8,  &width,        4); // bytes 8-11: source width
-        std::memcpy(outPtr + 12, &height,       4); // bytes 12-15: source height
-        std::memcpy(outPtr + 16, &fmt,          4); // bytes 16-19: pixel format (0=BGRA)
-        std::memcpy(outPtr + 20, &frameIdx,     4); // bytes 20-23: frame/slot index
-
-        // Direct memcpy — no downscale, no channel swizzle. GPU shader does BGRA→RGBA.
-        std::memcpy(outPtr + headerSize, frameBuf, pixelSize);
-    };
+    auto PrepareWsFrame = [&](int, const uint8_t*, double) {};
 
     std::function<void(int)> frameScheduledHandler = [&](int slot) {
         if (slot >= 0 && slot < NUM_BUFFERS) {
-            // Always prepare binary frame for WebSocket broadcast (scrub, play, reverse)
-            if (!wsDownscaledBuf[slot].empty() && pWsServer && wsClientCount.load(std::memory_order_relaxed) > 0) {
-                std::lock_guard<std::mutex> lock(wsMutex);
-                if (isPlaying.load(std::memory_order_relaxed)) {
-                    // During playback: FIFO queue bounded to prevent latency drift and backlog
-                    while (wsFrameQueue.size() >= 2) {
-                        wsFrameQueue.pop_front();
-                    }
-                    wsFrameQueue.push_back(wsDownscaledBuf[slot]);
-                } else {
-                    // When paused/scrubbing: latest-wins (clear stale frames)
-                    wsFrameQueue.clear();
-                    wsFrameQueue.push_back(wsDownscaledBuf[slot]);
-                }
-                wsCv.notify_one();
-            }
 
             if (isPlaying.load(std::memory_order_relaxed)) {
                 // Hardware VSync Timeline Sync: Dispatch timeupdate JSON to GUI at smooth 10Hz intervals (100ms)
@@ -1953,36 +1912,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::unique_ptr<ix::WebSocketServer> wsServer = std::make_unique<ix::WebSocketServer>(8765, "0.0.0.0");
     pWsServer = wsServer.get();
 
-    std::thread wsBroadcastThread([&]() {
-        while (g_running) {
-            std::string frameToSend;
-            {
-                std::unique_lock<std::mutex> lock(wsMutex);
-                wsCv.wait(lock, [&]() { return !wsFrameQueue.empty() || !g_running; });
-                if (!g_running) break;
-                frameToSend = std::move(wsFrameQueue.front());
-                wsFrameQueue.pop_front();
-            }
-            if (wsServer) {
-                bool playing = isPlaying.load(std::memory_order_relaxed);
-                for (auto client : wsServer->getClients()) {
-                    if (client->getReadyState() != ix::ReadyState::Open) continue;
-                    if (client->bufferedAmount() > 20000000) {
-                        continue;
-                    }
-                    client->sendBinary(frameToSend);
+    auto BroadcastFrameToWS = [&](const uint8_t*, double playbackTime, int = 0) {
+        if (pWsServer && wsClientCount.load(std::memory_order_relaxed) > 0) {
+            std::string timeJson = "{\"event\":\"timeupdate\",\"time\":" + std::to_string(playbackTime) + "}";
+            for (auto client : pWsServer->getClients()) {
+                if (client->getReadyState() == ix::ReadyState::Open) {
+                    client->sendText(timeJson);
                 }
             }
-        }
-    });
-
-    auto BroadcastFrameToWS = [&](const uint8_t* frameBuf, double playbackTime, int slot = 0) {
-        if (slot >= 0 && slot < NUM_BUFFERS) {
-            PrepareWsFrame(slot, frameBuf, playbackTime);
-            frameScheduledHandler(slot);
-        } else {
-            PrepareWsFrame(0, frameBuf, playbackTime);
-            frameScheduledHandler(0);
         }
     };
 
@@ -3156,9 +3093,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     // ─── Cleanup ───────────────────────────────────────────────────────────
     g_running = false;
     queueCv.notify_all();
-    wsCv.notify_all();
     playbackCv.notify_all();
-    if (wsBroadcastThread.joinable()) wsBroadcastThread.join();
     if (wsServer) wsServer->stop();
     if (videoPlaybackThread.joinable()) videoPlaybackThread.join();
     if (udpThread.joinable()) udpThread.join();
