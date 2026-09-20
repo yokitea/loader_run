@@ -1527,7 +1527,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now().time_since_epoch()
                     ).count();
-                    int minIntervalMs = 25;
+                    int minIntervalMs = 15;
                     if (nowMs - lastTimeUpdateSentEpochMs.load(std::memory_order_relaxed) >= minIntervalMs) {
                         lastTimeUpdateSentEpochMs.store(nowMs, std::memory_order_relaxed);
                         double t = slotPts[slot];

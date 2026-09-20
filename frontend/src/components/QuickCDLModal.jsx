@@ -2752,6 +2752,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const glLutTextureRef = useRef(null);
   const cachedLutDataRef = useRef(null);
   const glCurveTextureRef = useRef(null);
+  const vaoRef = useRef(null);
+  const lastSeekStartTimeRef = useRef(0);
 
   // ─── Canvas Test Chart Pattern Accessor ───
   const getTestChartCanvas = useCallback(() => {
@@ -3216,12 +3218,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       if (vid && (isPlayingRef.current || isReversingRef.current) && !isNativeViewportActiveRef.current) {
         if (shuttleSpeedRef.current < 0 || isReversingRef.current) {
-          // Reverse shuttle: DeckLink drives SDI playhead — update video position to match.
-          // Use canonical single in-flight seek pattern so GStreamer decoder can finish each frame cleanly!
-          if (vid.seeking || isSeekingRef.current) {
-            pendingSeekTargetRef.current = newTime;
-          } else {
+          // Reverse shuttle: DeckLink SDI is playing backward smoothly via C++ ramCache.
+          // In GUI, onSeeked drives smooth consecutive frame stepping without skipping frames!
+          // We only trigger initial seek if video is currently idle/not seeking:
+          if (!vid.seeking && !isSeekingRef.current && pendingSeekTargetRef.current === null) {
             isSeekingRef.current = true;
+            lastSeekStartTimeRef.current = performance.now();
             if (seekingTimeoutRef.current) clearTimeout(seekingTimeoutRef.current);
             seekingTimeoutRef.current = setTimeout(() => {
               isSeekingRef.current = false;
@@ -3235,7 +3237,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           const drift = Math.abs(vid.currentTime - newTime);
           if (drift > 1.5) {
             vid.currentTime = newTime;
-            vid.playbackRate = 1.0;
+            vid.playbackRate = shuttleSpeedRef.current > 0 ? shuttleSpeedRef.current : 1.0;
           }
         }
       }
@@ -5189,6 +5191,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     gl.useProgram(program);
     glProgramRef.current = program;
 
+    // Fast GPU Vertex Array Object (VAO) to eliminate per-frame driver state parsing
+    let vao = null;
+    if (gl.createVertexArray) {
+      vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      vaoRef.current = vao;
+    }
+
     const positionBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
@@ -5220,6 +5230,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const aTex = gl.getAttribLocation(program, 'a_texCoord');
     gl.enableVertexAttribArray(aTex);
     gl.vertexAttribPointer(aTex, 2, gl.FLOAT, false, 0, 0);
+
+    if (vao && gl.bindVertexArray) {
+      gl.bindVertexArray(null);
+    }
 
     // Texture Unit 0: Video/Still Frame
     const texture = gl.createTexture();
@@ -5999,17 +6013,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       gl.uniform1i(locs.bypass, bypass ? 1 : 0);
     }
 
-    if (posBufferRef.current) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, posBufferRef.current);
-      const aPos = uniformLocsRef.current?.aPos ?? gl.getAttribLocation(program, 'a_position');
-      gl.enableVertexAttribArray(aPos);
-      gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
-    }
-    if (texBufferRef.current) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, texBufferRef.current);
-      const aTex = uniformLocsRef.current?.aTex ?? gl.getAttribLocation(program, 'a_texCoord');
-      gl.enableVertexAttribArray(aTex);
-      gl.vertexAttribPointer(aTex, 2, gl.FLOAT, false, 0, 0);
+    if (vaoRef.current && gl.bindVertexArray) {
+      gl.bindVertexArray(vaoRef.current);
+    } else {
+      if (posBufferRef.current) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, posBufferRef.current);
+        const aPos = uniformLocsRef.current?.aPos ?? gl.getAttribLocation(program, 'a_position');
+        gl.enableVertexAttribArray(aPos);
+        gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+      }
+      if (texBufferRef.current) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, texBufferRef.current);
+        const aTex = uniformLocsRef.current?.aTex ?? gl.getAttribLocation(program, 'a_texCoord');
+        gl.enableVertexAttribArray(aTex);
+        gl.vertexAttribPointer(aTex, 2, gl.FLOAT, false, 0, 0);
+      }
     }
 
     if (uniformsDirtyRef.current) {
@@ -6519,7 +6537,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
 
       const hasRVFC = Boolean(vid && 'requestVideoFrameCallback' in vid);
-      const isVideoPlaying = Boolean(vid && !vid.paused && !vid.ended);
+      const isVideoPlaying = Boolean(vid && !vid.paused && !vid.ended && !isReversingRef.current && shuttleSpeedRef.current >= 0);
 
       // Watchdog check: only trigger texture upload in renderLoop if:
       // 1. Browser has NO rVFC support, OR
@@ -7435,6 +7453,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         const vid = videoRef.current;
         if (vid) {
           isSeekingRef.current = true;
+          lastSeekStartTimeRef.current = performance.now();
           try {
             vid.currentTime = targetNext;
           } catch (_) {}
@@ -8446,14 +8465,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               renderWebGL(true);
             }
 
-            // 2. SECOND: Standalone Reverse Playback Step Chaining
+            // 2. SECOND: Reverse Playback Step Chaining (Consecutive Frame-by-Frame Stepping)
             const isDeckLinkDriving = Boolean(
               isNativeActiveRef.current ||
               (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') ||
               isNativeViewportActiveRef.current
             );
 
-            if (isReversingRef.current && !isDeckLinkDriving) {
+            if (isReversingRef.current || shuttleSpeedRef.current < 0) {
               const fps = clipFps || 24;
               const absSpeed = Math.abs(shuttleSpeedRef.current || 1);
               const frameInterval = (1.0 / fps) * absSpeed;
@@ -8466,6 +8485,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               const effectiveOut = (activeMarkOut !== null) ? activeMarkOut : maxDur;
 
               let nextTarget = cur - frameInterval;
+
+              // If DeckLink is driving, check if GUI video has fallen drastically behind (drift > 1.2s)
+              if (isDeckLinkDriving) {
+                const dlTime = nativeCurrentTimeRef.current;
+                if (typeof dlTime === 'number' && isFinite(dlTime)) {
+                  const drift = cur - dlTime;
+                  if (drift > 1.2) {
+                    nextTarget = cur - (frameInterval * 2);
+                  } else if (drift < -1.2) {
+                    nextTarget = dlTime;
+                  }
+                }
+              }
+
               if (nextTarget <= effectiveIn) {
                 if (isLoopingRef.current) {
                   nextTarget = effectiveOut - 0.04;
@@ -8477,21 +8510,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 }
               }
 
-              nativeCurrentTimeRef.current = nextTarget;
-              if (scrubberInputRef.current && !isScrubbingRef.current) {
-                scrubberInputRef.current.value = nextTarget;
-              }
-              updateProgressBar(nextTarget);
-              if (timecodeDisplayRef.current) {
-                timecodeDisplayRef.current.textContent = formatTimecode(nextTarget, safeClip?.start_tc, fps);
+              // In standalone mode, update progress bar & timecode on each step
+              if (!isDeckLinkDriving) {
+                nativeCurrentTimeRef.current = nextTarget;
+                if (scrubberInputRef.current && !isScrubbingRef.current) {
+                  scrubberInputRef.current.value = nextTarget;
+                }
+                updateProgressBar(nextTarget);
+                if (timecodeDisplayRef.current) {
+                  timecodeDisplayRef.current.textContent = formatTimecode(nextTarget, safeClip?.start_tc, fps);
+                }
               }
 
               // Cadence delay: pace 1x reverse at video frame rate (~40ms); for 2x/4x/8x shuttle, step immediately
-              const delayMs = absSpeed === 1 ? Math.max(0, Math.round(1000 / fps) - 22) : 0;
+              const targetFrameTimeMs = (1000.0 / fps) / absSpeed;
+              const decodeDurationMs = performance.now() - (lastSeekStartTimeRef.current || performance.now());
+              const delayMs = absSpeed === 1 ? Math.max(0, Math.round(targetFrameTimeMs - decodeDurationMs)) : 0;
+
               if (reverseStepTimeoutRef.current) clearTimeout(reverseStepTimeoutRef.current);
               reverseStepTimeoutRef.current = setTimeout(() => {
-                if (isReversingRef.current && videoRef.current) {
+                if ((isReversingRef.current || shuttleSpeedRef.current < 0) && videoRef.current) {
                   isSeekingRef.current = true;
+                  lastSeekStartTimeRef.current = performance.now();
                   if (seekingTimeoutRef.current) clearTimeout(seekingTimeoutRef.current);
                   seekingTimeoutRef.current = setTimeout(() => {
                     isSeekingRef.current = false;
@@ -8505,6 +8545,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               const nextTarget = pendingSeekTargetRef.current;
               pendingSeekTargetRef.current = null;
               isSeekingRef.current = true;
+              lastSeekStartTimeRef.current = performance.now();
               if (seekingTimeoutRef.current) clearTimeout(seekingTimeoutRef.current);
               seekingTimeoutRef.current = setTimeout(() => {
                 isSeekingRef.current = false;

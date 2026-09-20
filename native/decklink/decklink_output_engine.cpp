@@ -5705,7 +5705,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         static std::chrono::steady_clock::time_point lastTimeupdateSent{};
                         auto now = std::chrono::steady_clock::now();
                         auto msSinceLast = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTimeupdateSent).count();
-                        if (msSinceLast >= 35 && wsServer) {
+                        if (msSinceLast >= 15 && wsServer) {
                             lastTimeupdateSent = now;
                             std::string tuMsg = "{\"event\":\"timeupdate\",\"time\":" + std::to_string(framePts) + "}";
                             for (auto client : wsServer->getClients()) {
