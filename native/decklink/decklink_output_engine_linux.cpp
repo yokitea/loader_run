@@ -1546,7 +1546,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             if (!wsDownscaledBuf[slot].empty() && pWsServer && wsClientCount.load(std::memory_order_relaxed) > 0) {
                 std::lock_guard<std::mutex> lock(wsMutex);
                 if (isPlaying.load(std::memory_order_relaxed)) {
-                    // During playback: FIFO queue (don't clear — broadcast thread handles backpressure)
+                    // During playback: FIFO queue bounded to prevent latency drift and backlog
+                    while (wsFrameQueue.size() >= 2) {
+                        wsFrameQueue.pop_front();
+                    }
                     wsFrameQueue.push_back(wsDownscaledBuf[slot]);
                 } else {
                     // When paused/scrubbing: latest-wins (clear stale frames)
@@ -1959,14 +1962,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 bool playing = isPlaying.load(std::memory_order_relaxed);
                 for (auto client : wsServer->getClients()) {
                     if (client->getReadyState() != ix::ReadyState::Open) continue;
-                    if (playing) {
-                        if (client->bufferedAmount() > 10000000) {
-                            continue;
-                        }
-                    } else {
-                        if (client->bufferedAmount() > 1500000) {
-                            continue;
-                        }
+                    if (client->bufferedAmount() > 20000000) {
+                        continue;
                     }
                     client->sendBinary(frameToSend);
                 }

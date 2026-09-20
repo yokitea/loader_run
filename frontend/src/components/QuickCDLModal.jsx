@@ -577,9 +577,11 @@ vec3 getFalseColor(float ev) {
 void main() {
     vec2 flipped_uv = vec2(v_texCoord.x, 1.0 - v_texCoord.y);
     vec4 color = texture(u_image, flipped_uv);
-    // GPU-side BGRA→RGBA swizzle: C++ DeckLink engine sends raw BGRA (zero CPU transform)
+    // GPU-side BGRA→RGBA passthrough: C++ DeckLink engine sends final rendered BGRA
+    // (CDL, Curves, LUT, and ViewMode like False Color / Zebra / Mono are already baked in C++ for SDI)
     if (u_isBGRA == 1) {
-        color = vec4(color.b, color.g, color.r, color.a);
+        fragColor = vec4(color.b, color.g, color.r, 1.0);
+        return;
     }
     vec3 cdl = color.rgb;
 
@@ -3006,6 +3008,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const deckLinkPboBuf1Ref = useRef(null);
   const pbo0Ref = useRef(null);
   const pbo1Ref = useRef(null);
+  const deckLinkUnpackPbo0Ref = useRef(null);
+  const deckLinkUnpackPbo1Ref = useRef(null);
   const pboFlipRef = useRef(false);
   const pboReadyRef = useRef(false);
   // Track whether current WebGL texture contains BGRA data from DeckLink binary frames.
@@ -3247,9 +3251,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       nativeCurrentTimeRef.current = newTime;
 
-      // Update GUI progress bar from DeckLink time when paused, or always during reverse shuttle.
-      // During reverse, DeckLink drives the playhead — GUI must track it. During forward, let rVFC own it.
-      if (!isPlayingRef.current || !hasVideo || shuttleSpeedRef.current < 0 || isReversingRef.current) {
+      // Update GUI progress bar from DeckLink time when paused or stopped.
+      // During active playback/shuttle, renderPBOFrame owns the progress bar and timecode on every frame.
+      if ((!isPlayingRef.current && !isReversingRef.current) || !hasVideo) {
         if (scrubberInputRef.current && !isScrubbingRef.current) {
           scrubberInputRef.current.value = newTime;
         }
@@ -3260,12 +3264,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
 
       // GUI Video Sync: Track DeckLink playhead position on the HTML5 <video> element.
-      // When DeckLink is active, both DeckLink SDI and HTML5 video run on their own hardware-timed clocks.
-      // NEVER micro-seek (drift < 1.5s) or rate-nudge during 1.0x forward playback!
-      // Micro-seeking forces GStreamer to constantly flush its decode pipeline and re-sync timestamps,
-      // which causes the video to rapidly jump back and forth ("parkinson tremor").
-      // Only hard-resync if there is massive drift (e.g. system stall > 1.5s).
-      if (vid && (isPlayingRef.current || isReversingRef.current) && !isNativeViewportActiveRef.current) {
+      // When native engine is active, the HTML5 <video> is decoupled and paused. NEVER seek it!
+      if (vid && (isPlayingRef.current || isReversingRef.current) && !isNativeActiveRef.current && !isNativeViewportActiveRef.current) {
         if (shuttleSpeedRef.current < 0 || isReversingRef.current) {
           // Reverse shuttle: DeckLink drives SDI playhead — update video position to match.
           // Use canonical single in-flight seek pattern so GStreamer decoder can finish each frame cleanly!
@@ -5336,12 +5336,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const pbo0 = gl.createBuffer();
       gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo0);
       gl.bufferData(gl.PIXEL_UNPACK_BUFFER, pboSize, gl.STREAM_DRAW);
-      pbo0Ref.current = pbo0;
+      deckLinkUnpackPbo0Ref.current = pbo0;
 
       const pbo1 = gl.createBuffer();
       gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo1);
       gl.bufferData(gl.PIXEL_UNPACK_BUFFER, pboSize, gl.STREAM_DRAW);
-      pbo1Ref.current = pbo1;
+      deckLinkUnpackPbo1Ref.current = pbo1;
 
       gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
     }
@@ -6235,43 +6235,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!gl || !program || !texture || !isWebGL2Ref.current) return;
     if (!(gl instanceof WebGL2RenderingContext)) return;
 
-    const isPlaying = isPlayingRef.current;
-    const uploadPbo = pboIndexRef.current === 0 ? pbo1Ref.current : pbo0Ref.current;
+    // Alternate unpack PBO buffer so glBufferSubData never stalls on the buffer in-use by GPU
+    const uploadPbo = pboIndexRef.current === 0 ? deckLinkUnpackPbo0Ref.current : deckLinkUnpackPbo1Ref.current;
+    pboIndexRef.current = pboIndexRef.current === 0 ? 1 : 0;
 
-    if (!isPlaying) {
-      // Direct 0-latency upload when paused or scrubbing:
-      // Put pixels into uploadPbo and immediately DMA transfer to texture in the same tick!
-      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, uploadPbo);
-      gl.bufferSubData(gl.PIXEL_UNPACK_BUFFER, 0, pixels);
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      if (glTextureWidthRef.current !== width || glTextureHeightRef.current !== height) {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-        glTextureWidthRef.current = width;
-        glTextureHeightRef.current = height;
-      }
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
-    } else {
-      // Async Dual-PBO Ping-Pong during continuous 60fps playback
-      const renderPbo = pboIndexRef.current === 0 ? pbo0Ref.current : pbo1Ref.current;
-      pboIndexRef.current = pboIndexRef.current === 0 ? 1 : 0;
+    if (!uploadPbo) return;
 
-      // 1. DMA transfer previous PBO → GPU texture (async, non-blocking)
-      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, renderPbo);
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      if (glTextureWidthRef.current !== width || glTextureHeightRef.current !== height) {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-        glTextureWidthRef.current = width;
-        glTextureHeightRef.current = height;
-      }
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
-
-      // 2. Upload new frame into the other PBO (CPU → staging buffer, next DMA picks it up)
-      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, uploadPbo);
-      gl.bufferSubData(gl.PIXEL_UNPACK_BUFFER, 0, pixels);
-      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+    // Direct 0-latency upload: transfer current frame directly to texture for immediate presentation (0-frame lag)
+    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, uploadPbo);
+    gl.bufferSubData(gl.PIXEL_UNPACK_BUFFER, 0, pixels);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    if (glTextureWidthRef.current !== width || glTextureHeightRef.current !== height) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      glTextureWidthRef.current = width;
+      glTextureHeightRef.current = height;
     }
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
 
     // 3. Render with BGRA swizzle flag set to 1 (C++ sends raw BGRA)
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
