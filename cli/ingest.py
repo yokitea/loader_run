@@ -245,9 +245,9 @@ def detect_camera_info(file_path, ffprobe_data=None):
 
 def get_ffprobe_path():
     try:
-        from api.config_manager import get_ffprobe_path as _cfg_get_ffprobe
+        from api.config_manager import get_ffprobe_path as _cfg_get_ffprobe, _is_runnable_binary
         p = _cfg_get_ffprobe()
-        if p and os.path.exists(p):
+        if p and _is_runnable_binary(p):
             return p
     except Exception:
         pass
@@ -258,18 +258,6 @@ def get_ffprobe_path():
     base_dir = Path(__file__).parent.parent
     exe_suffix = ".exe" if sys.platform.startswith("win") else ""
     exe = f"ffprobe{exe_suffix}"
-    candidates = [
-        str(base_dir / "ffmpeg" / "bin" / exe),
-        str(base_dir / "ffmpeg" / exe),
-        f"/usr/local/bin/{exe}",
-        f"/opt/homebrew/bin/{exe}",
-        f"/usr/local/Cellar/ffmpeg/8.1.2_1/bin/{exe}",
-        f"/usr/local/Cellar/ffmpeg@7/7.1.5_1/bin/{exe}",
-    ]
-    for c in candidates:
-        if os.path.exists(c):
-            return c
-
     which_p = shutil.which(exe)
     if which_p and os.path.exists(which_p):
         return which_p

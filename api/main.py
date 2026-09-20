@@ -6659,6 +6659,9 @@ def is_video_browser_compatible(fpath: str) -> bool:
         _browser_compatibility_cache[cache_key] = True
         return True
     except Exception:
+        if not sys.platform.startswith("darwin") and ext in ('.mov', '.mxf'):
+            _browser_compatibility_cache[cache_key] = False
+            return False
         _browser_compatibility_cache[cache_key] = True
         return True
 
@@ -6711,12 +6714,8 @@ def get_cached_web_compatible_video(fpath: str) -> str:
 def get_web_video(path: str, dest_dir: Optional[str] = None):
     """Serve a 100% browser-playable MP4 for any video file, transcoding on demand if needed."""
     from fastapi.responses import FileResponse
-    target_path = path
-    if not os.path.exists(target_path) and dest_dir:
-        cleaned_rel = path.replace("\\", "/").lstrip("/")
-        cand = os.path.join(dest_dir, cleaned_rel)
-        if os.path.exists(cand):
-            target_path = cand
+    from api.config_manager import resolve_project_file_path
+    target_path = resolve_project_file_path(path, dest_dir) or path
     if not os.path.exists(target_path):
         raise HTTPException(status_code=404, detail="File not found")
 
@@ -6733,27 +6732,24 @@ def get_web_video(path: str, dest_dir: Optional[str] = None):
 def resolve_playable_video(path: str, dest_dir: Optional[str] = None):
     """Returns whether a file is browser compatible, and if not, provides the local transcoded MP4 path and web streaming URL."""
     import urllib.parse
-    target_path = path
-    if not os.path.exists(target_path) and dest_dir:
-        cleaned_rel = path.replace("\\", "/").lstrip("/")
-        cand = os.path.join(dest_dir, cleaned_rel)
-        if os.path.exists(cand):
-            target_path = cand
+    from api.config_manager import resolve_project_file_path
+    target_path = resolve_project_file_path(path, dest_dir) or path
     if not os.path.exists(target_path):
         raise HTTPException(status_code=404, detail="File not found")
 
+    dest_param = f"&dest_dir={urllib.parse.quote(dest_dir)}" if dest_dir else ""
     if is_video_browser_compatible(target_path):
         return {
             "compatible": True,
             "local_path": target_path,
-            "web_url": f"http://127.0.0.1:8000/api/file?path={urllib.parse.quote(target_path)}"
+            "web_url": f"http://127.0.0.1:8000/api/file?path={urllib.parse.quote(target_path)}{dest_param}"
         }
 
     cached_mp4 = get_cached_web_compatible_video(target_path)
     return {
         "compatible": False,
         "local_path": cached_mp4,
-        "web_url": f"http://127.0.0.1:8000/api/file/web_video?path={urllib.parse.quote(target_path)}"
+        "web_url": f"http://127.0.0.1:8000/api/file/web_video?path={urllib.parse.quote(target_path)}{dest_param}"
     }
 
 
@@ -6761,6 +6757,7 @@ def resolve_playable_video(path: str, dest_dir: Optional[str] = None):
 def get_file(path: str, dest_dir: Optional[str] = None):
     from fastapi.responses import FileResponse
     from cli.exporters import resolve_still
+    from api.config_manager import resolve_project_file_path
 
     def make_file_response(fpath: str):
         ext = os.path.splitext(fpath)[1].lower()
@@ -6789,28 +6786,20 @@ def get_file(path: str, dest_dir: Optional[str] = None):
             }
         )
     
-    # 1. Direct path check
-    if os.path.exists(path):
-        ext = os.path.splitext(path)[1].lower()
+    # 1. Resolve path using universal volume-agnostic / cross-drive resolver
+    target_path = resolve_project_file_path(path, dest_dir)
+    if target_path and os.path.exists(target_path):
+        ext = os.path.splitext(target_path)[1].lower()
         if ext in ('.mov', '.mxf', '.mkv', '.avi', '.ts'):
-            if not is_video_browser_compatible(path):
+            if not is_video_browser_compatible(target_path):
                 try:
-                    cached_mp4 = get_cached_web_compatible_video(path)
+                    cached_mp4 = get_cached_web_compatible_video(target_path)
                     return make_file_response(cached_mp4)
                 except Exception as e:
-                    logger.warning(f"[API] Web proxy transcode fallback failed for {path}: {e}")
+                    logger.warning(f"[API] Web proxy transcode fallback failed for {target_path}: {e}")
                     if not sys.platform.startswith("darwin"):
-                        return stream_prores_on_the_fly(path)
-        return make_file_response(path)
-        
-    # 2. Check if dest_dir is provided or can resolve relative to dest_dir
-    if dest_dir:
-        cleaned_rel = path.replace("\\", "/").lstrip("/")
-        cand_dest = os.path.join(dest_dir, cleaned_rel)
-        if os.path.exists(cand_dest):
-            if not sys.platform.startswith("darwin") and cand_dest.lower().endswith(('.mov', '.mxf')):
-                return stream_prores_on_the_fly(cand_dest)
-            return make_file_response(cand_dest)
+                        return stream_prores_on_the_fly(target_path)
+        return make_file_response(target_path)
 
     # 3. Automatic fallback for still images (relative or migrated)
     if path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp')):

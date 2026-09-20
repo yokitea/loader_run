@@ -1635,6 +1635,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
             int slotToDisplay = -1;
             bool isNewSlot = false;
+            int completedSlot = -1;
 
             {
                 std::lock_guard<std::mutex> lock(*qMutex);
@@ -1643,6 +1644,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 if (completedFrame) {
                     for (int i = 0; i < numBufs; ++i) {
                         if (frames[i] == completedFrame) {
+                            completedSlot = i;
                             if (inFlightArr[i] > 0) inFlightArr[i]--;
                             break;
                         }
@@ -1688,8 +1690,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 output->ScheduleVideoFrame(frames[slotToDisplay], (BMDTimeValue)t, fd, ts);
 
                 // Hardware Clock Pacing: Dispatch frame to GUI WebSocket at exact DeckLink VSync tick!
-                if (isNewSlot && onFrameScheduled && *onFrameScheduled) {
-                    (*onFrameScheduled)(slotToDisplay);
+                // Report the completedSlot (physically displayed on SDI) to eliminate hardware buffer lead!
+                if (onFrameScheduled && *onFrameScheduled) {
+                    int slotToReport = (completedSlot >= 0) ? completedSlot : slotToDisplay;
+                    (*onFrameScheduled)(slotToReport);
                 }
             }
             return S_OK;

@@ -30,6 +30,32 @@ def get_bundled_transcoder(name):
             return p
     return None
 
+def _is_runnable_binary(path: str) -> bool:
+    """Validate that a candidate binary exists, is executable, and matches current OS architecture."""
+    if not path or not os.path.exists(path) or os.path.isdir(path):
+        return False
+    if not os.access(path, os.X_OK):
+        return False
+    if sys.platform.startswith("linux"):
+        try:
+            with open(path, "rb") as f:
+                header = f.read(4)
+                return header == b"\x7fELF"
+        except Exception:
+            return False
+    elif sys.platform.startswith("darwin"):
+        try:
+            with open(path, "rb") as f:
+                header = f.read(4)
+                return header in (
+                    b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+                    b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+                    b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"
+                )
+        except Exception:
+            return False
+    return True
+
 def get_ffmpeg_path() -> str:
     """
     Resolve the ffmpeg binary path.
@@ -42,7 +68,7 @@ def get_ffmpeg_path() -> str:
     # 1. User config (engines.ffmpeg key in config.json)
     config = get_config()
     user_path = config.get("engines", {}).get("ffmpeg")
-    if user_path and os.path.exists(user_path):
+    if user_path and _is_runnable_binary(user_path):
         return user_path
 
     # 2. Bundled ffmpeg next to app base (works frozen + dev)
@@ -58,14 +84,15 @@ def get_ffmpeg_path() -> str:
         f"/opt/homebrew/bin/{exe}",
         f"/usr/local/Cellar/ffmpeg/8.1.2_1/bin/{exe}",
         f"/usr/local/Cellar/ffmpeg@7/7.1.5_1/bin/{exe}",
+        f"/usr/bin/{exe}",
     ]
     for c in candidates:
-        if os.path.exists(c):
+        if _is_runnable_binary(c):
             return c
 
     # 3. System PATH (last resort)
     which_p = shutil.which(exe)
-    if which_p and os.path.exists(which_p):
+    if which_p and _is_runnable_binary(which_p):
         return which_p
     return exe  # 'ffmpeg' or 'ffmpeg.exe'
 
@@ -80,7 +107,7 @@ def get_ffprobe_path() -> str:
     """
     config = get_config()
     user_path = config.get("engines", {}).get("ffprobe")
-    if user_path and os.path.exists(user_path):
+    if user_path and _is_runnable_binary(user_path):
         return user_path
 
     base = get_base_path()
@@ -94,15 +121,81 @@ def get_ffprobe_path() -> str:
         f"/opt/homebrew/bin/{exe}",
         f"/usr/local/Cellar/ffmpeg/8.1.2_1/bin/{exe}",
         f"/usr/local/Cellar/ffmpeg@7/7.1.5_1/bin/{exe}",
+        f"/usr/bin/{exe}",
     ]
     for c in candidates:
-        if os.path.exists(c):
+        if _is_runnable_binary(c):
             return c
 
     which_p = shutil.which(exe)
-    if which_p and os.path.exists(which_p):
+    if which_p and _is_runnable_binary(which_p):
         return which_p
     return exe
+
+def resolve_project_file_path(path: Optional[str], dest_dir: Optional[str] = None) -> Optional[str]:
+    r"""
+    Universal Volume-Agnostic & Cross-Drive Media Path Resolver.
+    Resolves any media file (master RAW, proxy video, still image, audio)
+    even when projects are moved between macOS (/Volumes/...) and Linux/Windows (/run/media/..., D:\...).
+    """
+    if not path or not isinstance(path, str):
+        return None
+    clean_p = path.strip()
+    if not clean_p:
+        return None
+
+    # 1. Direct path check
+    if os.path.exists(clean_p):
+        return os.path.abspath(clean_p)
+
+    # 2. Re-anchor relative to dest_dir
+    if dest_dir:
+        dest_clean = os.path.abspath(dest_dir)
+        norm_p = clean_p.replace("\\", "/")
+
+        # 2a. Direct relative join
+        cand_direct = os.path.join(dest_clean, norm_p.lstrip("/"))
+        if os.path.exists(cand_direct):
+            return os.path.abspath(cand_direct)
+
+        # 2b. Canonical folder markers
+        known_markers = [
+            "/proxies/",
+            "/stills/",
+            "/ingested_raw/",
+            "/ingested_audio/",
+            "/reports/",
+            "/session_looks/",
+            "/transcoded/"
+        ]
+        for marker in known_markers:
+            if marker in norm_p:
+                rel_part = norm_p.split(marker)[-1]
+                folder_name = marker.strip("/")
+                cand_marker = os.path.join(dest_clean, folder_name, rel_part.lstrip("/"))
+                if os.path.exists(cand_marker):
+                    return os.path.abspath(cand_marker)
+
+        # 2c. Subfolder recursive search by filename
+        fname = os.path.basename(norm_p)
+        for sub in ("proxies", "stills", "ingested_raw", "ingested_audio", "reports"):
+            sub_dir = os.path.join(dest_clean, sub)
+            if os.path.exists(sub_dir):
+                for root, _, files in os.walk(sub_dir):
+                    if fname in files:
+                        return os.path.abspath(os.path.join(root, fname))
+
+    # 3. Fallback for stills using resolve_still if available
+    try:
+        if clean_p.lower().endswith(('.jpg', '.jpeg', '.png', '.webp')):
+            from cli.exporters import resolve_still
+            res = resolve_still(clean_p, project_dir=dest_dir)
+            if res and os.path.exists(res):
+                return os.path.abspath(res)
+    except Exception:
+        pass
+
+    return None
 
 def get_app_dir():
     if sys.platform.startswith("win"):

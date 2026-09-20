@@ -555,7 +555,7 @@ def resolve_decklink_media_path(path: Optional[str], dest_dir: Optional[str] = N
     """
     Resolve still image or video path to an absolute path.
     Supports absolute paths, relative paths (e.g. 'stills/...', 'ingested_raw/...', 'proxies/...'),
-    and resolving via cli.exporters.resolve_still.
+    and resolving via universal volume-agnostic resolve_project_file_path.
     """
     if not path or not isinstance(path, str):
         return None
@@ -564,27 +564,16 @@ def resolve_decklink_media_path(path: Optional[str], dest_dir: Optional[str] = N
     if not clean_path:
         return None
         
+    try:
+        from api.config_manager import resolve_project_file_path
+        resolved = resolve_project_file_path(clean_path, dest_dir)
+        if resolved and os.path.exists(resolved):
+            return os.path.abspath(resolved)
+    except Exception as e:
+        logger.debug(f"[DeckLink] resolve_project_file_path failed: {e}")
+        
     if os.path.exists(clean_path):
         return os.path.abspath(clean_path)
-        
-    if dest_dir and os.path.exists(os.path.join(dest_dir, clean_path)):
-        return os.path.abspath(os.path.join(dest_dir, clean_path))
-        
-    try:
-        from cli.exporters import resolve_still
-        path_fwd = clean_path.replace("\\", "/")
-        project_dir = dest_dir
-        if not project_dir:
-            for marker in ["/stills/", "/ingested_raw/", "/proxies/", "/ingested_audio/"]:
-                if marker in path_fwd:
-                    project_dir = clean_path[:path_fwd.index(marker)]
-                    break
-        if project_dir and os.path.exists(project_dir):
-            resolved = resolve_still(clean_path, project_dir)
-            if resolved and os.path.exists(resolved):
-                return os.path.abspath(resolved)
-    except Exception as e:
-        logger.debug(f"[DeckLink] resolve_still fallback failed: {e}")
         
     return clean_path
 

@@ -3003,10 +3003,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   // ─── NLE J - K - L Shuttle Playback State ───
   const shuttleSpeedRef = useRef(0);
+  const isReversingRef = useRef(false);
   const reverseShuttleTimerRef = useRef(null);
   const isKPressedRef = useRef(false);
 
   const stopReverseShuttle = useCallback(() => {
+    isReversingRef.current = false;
     if (reverseShuttleTimerRef.current) {
       clearInterval(reverseShuttleTimerRef.current);
       reverseShuttleTimerRef.current = null;
@@ -3225,7 +3227,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       // Update GUI progress bar from DeckLink time when paused, or always during reverse shuttle.
       // During reverse, DeckLink drives the playhead — GUI must track it. During forward, let rVFC own it.
-      if (!isPlayingRef.current || !hasVideo || shuttleSpeedRef.current < 0) {
+      if (!isPlayingRef.current || !hasVideo || shuttleSpeedRef.current < 0 || isReversingRef.current) {
         if (scrubberInputRef.current && !isScrubbingRef.current) {
           scrubberInputRef.current.value = newTime;
         }
@@ -3236,14 +3238,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
 
       // GUI Video Sync: Responsive hardware tracking & dynamic proportional rate-nudging
-      if (vid && isPlayingRef.current && !isNativeViewportActiveRef.current) {
-        if (shuttleSpeedRef.current < 0) {
-          // Reverse shuttle: DeckLink drives SDI playhead — update paused video position & repaint WebGL canvas
+      if (vid && (isPlayingRef.current || isReversingRef.current) && !isNativeViewportActiveRef.current) {
+        if (shuttleSpeedRef.current < 0 || isReversingRef.current) {
+          // Reverse shuttle: DeckLink drives SDI playhead — update paused video position
           vid.currentTime = newTime;
-          if (glContextRef.current && glTextureRef.current) {
-            uploadSourceTexture(glContextRef.current, vid, false);
-            renderWebGL(true);
-          }
         } else {
           const drift = vid.currentTime - newTime;
           if (Math.abs(drift) > 0.35) {
@@ -3696,14 +3694,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const abs = resolveAbsPath(target);
     if (!abs) return;
     let cancelled = false;
-    resolvePlayableMedia(abs).then(res => {
+    resolvePlayableMedia(abs, destDir).then(res => {
       if (cancelled) return;
       if (res.isFallback && res.url) {
         setRefPlayableOverrideUrl(res.url);
       }
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [refClip?.id, refClip?.name, refClip?.proxy_path, resolveAbsPath]);
+  }, [refClip?.id, refClip?.name, refClip?.proxy_path, resolveAbsPath, destDir]);
 
   const activeRefCandidate = refVideoCandidates[refCandidateIdx] || null;
   const refVideoPath = activeRefCandidate?.path || null;
@@ -4104,7 +4102,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         const destParam = destDir ? `&dest_dir=${encodeURIComponent(destDir)}` : '';
         url = `http://127.0.0.1:8000/api/file/web_video?path=${encodeURIComponent(abs)}${destParam}`;
       } else {
-        url = videoFileUrl(abs);
+        url = videoFileUrl(abs, '', destDir);
       }
       list.push({ path: abs, url, isWeb, label });
     };
@@ -6439,7 +6437,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 isLoopResettingRef.current = true;
                 vid.currentTime = effectiveIn;
                 seekTo(effectiveIn, false);
-                if (vid.paused) {
+                if (vid.paused && shuttleSpeedRef.current >= 0) {
                   vid.play().catch(() => {});
                 }
                 if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
@@ -7318,6 +7316,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         refVideoRef.current.pause();
       }
       stopReverseShuttle();
+      isReversingRef.current = true;
 
       isPlayingRef.current = true;
       setIsPlaying(true);
@@ -7391,10 +7390,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         });
       }
 
-      // Browser/WebGL fallback: Run reverse simulation only when no native engine is active at all.
-      // On Linux with DeckLink, isNativeActive is true but isNativeViewportActive is false (Mac-only).
-      // The old guard allowed the 33ms setInterval to run alongside DeckLink, causing GStreamer seek thrash.
-      if (!isNativeViewportActiveRef.current && !isNativeActiveRef.current) {
+      // Browser/WebGL fallback: Run reverse simulation when no macOS native Metal viewport is active.
+      // On Linux and Windows, the WebGL canvas needs active frame stepping during reverse shuttle.
+      if (!isNativeViewportActiveRef.current) {
         const fps = clipFps || 24;
         const absSpeed = Math.abs(newSpeed);
         const intervalMs = 33;
@@ -8422,7 +8420,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             // a paused video, it can emit a spurious 'play' event. Re-enforce pause state.
             if (!isPlayingRef.current && !vid.paused) {
               try { vid.pause(); } catch (_) {}
-            } else if (isPlayingRef.current && vid.paused && !isScrubbingRef.current && shuttleSpeedRef.current >= 0) {
+            } else if (isPlayingRef.current && vid.paused && !isScrubbingRef.current && shuttleSpeedRef.current >= 0 && !isReversingRef.current) {
               vid.play().catch(() => {});
             }
 
@@ -8452,9 +8450,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }}
           onPlay={(e) => {
             const vid = e.target;
-            // Intercept spurious WebKit 'play' events fired during scrub or when
+            // Intercept spurious WebKit 'play' events fired during scrub, reverse shuttle, or when
             // the player intentionally is paused. This is the final defense gate.
-            if (isScrubbingRef.current || !isPlayingRef.current) {
+            if (isScrubbingRef.current || !isPlayingRef.current || shuttleSpeedRef.current < 0 || isReversingRef.current) {
               try { vid.pause(); } catch (_) {}
               return;
             }
@@ -8466,6 +8464,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }}
           onPause={() => {
             if (isLoopResettingRef.current) return;
+            if (shuttleSpeedRef.current < 0 || isReversingRef.current) return;
             isPlayingRef.current = false;
             setIsPlaying(false);
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
