@@ -2886,6 +2886,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   useEffect(() => { deckLinkModeRef.current = deckLinkMode; }, [deckLinkMode]);
   const pendingSeekTargetRef = useRef(null);
   const isSeekingRef = useRef(false);
+  const seekingTimeoutRef = useRef(null);
   const currentScrubTimeRef = useRef(0);
   const lastDeckLinkScrubSeekRef = useRef(0);
   const [duration, setDuration] = useState(isLiveMode ? 0 : clipDuration);
@@ -3012,6 +3013,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (reverseShuttleTimerRef.current) {
       clearInterval(reverseShuttleTimerRef.current);
       reverseShuttleTimerRef.current = null;
+    }
+    pendingSeekTargetRef.current = null;
+    isSeekingRef.current = false;
+    if (seekingTimeoutRef.current) {
+      clearTimeout(seekingTimeoutRef.current);
+      seekingTimeoutRef.current = null;
     }
   }, []);
 
@@ -3245,8 +3252,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       // Only hard-resync if there is massive drift (e.g. system stall > 1.5s).
       if (vid && (isPlayingRef.current || isReversingRef.current) && !isNativeViewportActiveRef.current) {
         if (shuttleSpeedRef.current < 0 || isReversingRef.current) {
-          // Reverse shuttle: DeckLink drives SDI playhead — update video position to match
-          vid.currentTime = newTime;
+          // Reverse shuttle: DeckLink drives SDI playhead — update video position to match.
+          // Use canonical single in-flight seek pattern so GStreamer decoder can finish each frame cleanly!
+          if (vid.seeking || isSeekingRef.current) {
+            pendingSeekTargetRef.current = newTime;
+          } else {
+            isSeekingRef.current = true;
+            if (seekingTimeoutRef.current) clearTimeout(seekingTimeoutRef.current);
+            seekingTimeoutRef.current = setTimeout(() => {
+              isSeekingRef.current = false;
+            }, 300);
+            try {
+              vid.currentTime = newTime;
+            } catch (err) {}
+          }
         } else {
           // Forward playback: Both engines run freely at native speed with zero pipeline flushes
           const drift = Math.abs(vid.currentTime - newTime);
@@ -6781,6 +6800,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       pendingSeekTargetRef.current = safeTime;
     } else {
       isSeekingRef.current = true;
+      if (seekingTimeoutRef.current) clearTimeout(seekingTimeoutRef.current);
+      seekingTimeoutRef.current = setTimeout(() => {
+        isSeekingRef.current = false;
+      }, 300);
       try {
         video.currentTime = safeTime;
       } catch (err) {}
@@ -7407,17 +7430,26 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         });
       }
 
-      // Browser/WebGL fallback: Run reverse simulation when no macOS native Metal viewport is active.
-      // On Linux and Windows, the WebGL canvas needs active frame stepping during reverse shuttle.
-      if (!isNativeViewportActiveRef.current) {
+      // Browser/WebGL fallback: Run reverse simulation when no macOS native Metal viewport is active
+      // AND DeckLink is NOT driving the timeline.
+      // If DeckLink or native stream is active, DeckLink SDI's hardware clock drives time updates
+      // via handleDeckLinkTime (decklink_timeupdate event), so starting a software timer here would
+      // cause a catastrophic dual-seek collision that chokes GStreamer and freezes the GUI!
+      const isDeckLinkOrNativeDriving = Boolean(
+        isNativeActiveRef.current ||
+        (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') ||
+        isNativeViewportActiveRef.current
+      );
+
+      if (!isDeckLinkOrNativeDriving) {
         const fps = clipFps || 24;
-        const absSpeed = Math.abs(newSpeed);
-        const intervalMs = 33;
-        const stepSeconds = (absSpeed * (intervalMs / 1000));
+        const intervalMs = Math.round(1000 / fps);
         let simulatedTime = startPos;
 
         reverseShuttleTimerRef.current = setInterval(() => {
           const vid = videoRef.current;
+          const absSpeed = Math.abs(shuttleSpeedRef.current || 1);
+          const stepSeconds = (absSpeed * (intervalMs / 1000));
           simulatedTime -= stepSeconds;
 
           if (simulatedTime <= effectiveIn) {
@@ -7432,21 +7464,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             }
           }
 
-          if (vid) {
-            vid.currentTime = simulatedTime;
-          }
           nativeCurrentTimeRef.current = simulatedTime;
-          setCurrentTime(simulatedTime);
+          if (scrubberInputRef.current && !isScrubbingRef.current) {
+            scrubberInputRef.current.value = simulatedTime;
+          }
           updateProgressBar(simulatedTime);
           if (timecodeDisplayRef.current) {
             timecodeDisplayRef.current.textContent = formatTimecode(simulatedTime, safeClip?.start_tc, fps);
           }
 
-          const gl = glContextRef.current;
-          if (gl && glTextureRef.current && vid) {
-            uploadSourceTexture(gl, vid, true);
-            if (renderWebGLRef.current) renderWebGLRef.current(true);
-            setScopeTrigger(prev => prev + 1);
+          if (vid) {
+            if (vid.seeking || isSeekingRef.current) {
+              pendingSeekTargetRef.current = simulatedTime;
+            } else {
+              isSeekingRef.current = true;
+              if (seekingTimeoutRef.current) clearTimeout(seekingTimeoutRef.current);
+              seekingTimeoutRef.current = setTimeout(() => {
+                isSeekingRef.current = false;
+              }, 300);
+              try {
+                vid.currentTime = simulatedTime;
+              } catch (_) {}
+            }
           }
         }, intervalMs);
       }
@@ -8435,16 +8474,36 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             // ── WebKit Defense: Spurious play-after-seek prevention ──
             // WebKit (pywebview) has a known bug: after setting video.currentTime on
             // a paused video, it can emit a spurious 'play' event. Re-enforce pause state.
-            if (!isPlayingRef.current && !vid.paused) {
+            if ((!isPlayingRef.current || isReversingRef.current || shuttleSpeedRef.current < 0) && !vid.paused) {
               try { vid.pause(); } catch (_) {}
             } else if (isPlayingRef.current && vid.paused && !isScrubbingRef.current && shuttleSpeedRef.current >= 0 && !isReversingRef.current) {
               vid.play().catch(() => {});
             }
 
-            // Single in-flight seek queue drain
+            if (seekingTimeoutRef.current) {
+              clearTimeout(seekingTimeoutRef.current);
+              seekingTimeoutRef.current = null;
+            }
+
+            // 1. FIRST: Upload freshly decoded frame to WebGL and render immediately!
+            // Crucial: We MUST upload and render this frame BEFORE setting vid.currentTime
+            // for any subsequent queued seek. Setting vid.currentTime resets vid.seeking to true
+            // and invalidates the video frame buffer in WebKitGTK / GStreamer!
+            const gl = glContextRef.current;
+            if (gl && glTextureRef.current) {
+              uploadSourceTexture(gl, vid, false);
+              renderWebGL(true);
+            }
+
+            // 2. SECOND: Consume the next queued seek target if one arrived while this seek was in flight.
             if (pendingSeekTargetRef.current !== null) {
               const nextTarget = pendingSeekTargetRef.current;
               pendingSeekTargetRef.current = null;
+              isSeekingRef.current = true;
+              if (seekingTimeoutRef.current) clearTimeout(seekingTimeoutRef.current);
+              seekingTimeoutRef.current = setTimeout(() => {
+                isSeekingRef.current = false;
+              }, 300);
               try {
                 vid.currentTime = nextTarget;
               } catch (err) {}
@@ -8452,13 +8511,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               isSeekingRef.current = false;
             }
 
-            if (glContextRef.current && glTextureRef.current) {
-              uploadSourceTexture(glContextRef.current, vid, false);
-              renderWebGL();
-            }
-
-            // Heavy operations (Scopes & DeckLink 8MB readback) are ONLY executed when NOT actively dragging!
-            if (!isScrubbingRef.current) {
+            // Heavy operations (Scopes & DeckLink 8MB readback) are ONLY executed when NOT actively scrubbing or reversing!
+            if (!isScrubbingRef.current && !isReversingRef.current && shuttleSpeedRef.current >= 0) {
               setScopeTrigger(prev => prev + 1);
               if (deckLinkActive && !isPlaying && deckLinkModeRef.current !== 'ffmpeg_native') {
                 pushVideoFrameToDeckLink();
