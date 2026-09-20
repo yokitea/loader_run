@@ -4125,8 +4125,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const lower = master.toLowerCase();
       // Only push master if it is a standard natively-decodable web container
       if (['.mp4', '.m4v', '.mov', '.webm'].some(ext => lower.endsWith(ext))) {
-        pushCand(master, false, 'Master Video');
-        pushCand(master, true, 'Web Master (H.264)');
+        if (!isMac) {
+          pushCand(master, true, 'Web Master (H.264)');
+          pushCand(master, false, 'Master Video');
+        } else {
+          pushCand(master, false, 'Master Video');
+          pushCand(master, true, 'Web Master (H.264)');
+        }
       }
     }
 
@@ -4136,13 +4141,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     return list;
   }, [proxyGenerated, safeClip, resolveAbsPath, isLiveMode, isMac, destDir]);
 
+  // Reset candidate index strictly when clip identity changes
+  useEffect(() => {
+    setMainCandidateIdx(0);
+    setMainPlayableOverrideUrl(null);
+  }, [safeClip?.id, safeClip?.name]);
+
   const activeMainCandidate = mainVideoCandidates[mainCandidateIdx] || null;
   const rawVideoPath = activeMainCandidate?.path || getVideoPath();
 
   useEffect(() => {
-    setMainCandidateIdx(0);
-    setMainPlayableOverrideUrl(null);
-    if (!rawVideoPath || isLiveMode) return;
+    if (!rawVideoPath || isLiveMode || activeMainCandidate?.isWeb) {
+      setMainPlayableOverrideUrl(null);
+      return;
+    }
     let cancelled = false;
     resolvePlayableMedia(rawVideoPath, destDir).then(res => {
       if (cancelled) return;
@@ -4151,7 +4163,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [safeClip?.id, safeClip?.name, safeClip?.proxy_path, rawVideoPath, isLiveMode, destDir]);
+  }, [rawVideoPath, activeMainCandidate?.isWeb, isLiveMode, destDir]);
 
   const videoPath = rawVideoPath;
   const hasVideo = isLiveMode || Boolean(videoPath);
@@ -7065,6 +7077,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         isPlayingRef.current = false;
         setIsPlaying(false);
         if (e.name === 'AbortError') return;
+        if (e.name === 'NotSupportedError' || e.message?.toLowerCase().includes('not supported')) {
+          console.warn('[QuickCDL] video.play() NotSupportedError on candidate', mainCandidateIdx, ':', activeMainCandidate?.label, '— advancing candidate');
+          if (mainCandidateIdx < mainVideoCandidates.length - 1) {
+            setMainCandidateIdx(prev => prev + 1);
+            return;
+          }
+        }
         setPlaybackToast(`⚠️ Video play error: ${e.message}`);
         setTimeout(() => setPlaybackToast(null), 3000);
       });

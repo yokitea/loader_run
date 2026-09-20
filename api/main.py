@@ -2993,28 +2993,35 @@ def get_metadata(dest_dir: str):
                 c["ingest_still_path"] = expected_still
                 patched = True
             else:
-                vid_path = c.get("ingested_path") or c.get("original_path")
-                if not vid_path or not os.path.exists(vid_path):
-                    cand1 = os.path.join(dest_dir, "ingested_raw", c_card, c_name)
-                    cand2 = os.path.join(dest_dir, "ingested_raw", c_name)
-                    if os.path.exists(cand1):
-                        vid_path = cand1
-                        c["ingested_path"] = cand1
-                        patched = True
-                    elif os.path.exists(cand2):
-                        vid_path = cand2
-                        c["ingested_path"] = cand2
-                        patched = True
-                if vid_path and os.path.exists(vid_path):
-                    try:
-                        os.makedirs(stills_card_dir, exist_ok=True)
-                        extract_quick_thumbnail(vid_path, expected_still, c.get("duration_seconds", 0.0), camera_brand=c.get("camera_brand"))
-                        if os.path.exists(expected_still) and os.path.getsize(expected_still) > 0:
-                            c["still_path"] = expected_still
-                            c["ingest_still_path"] = expected_still
+                # Check _inbox path where ingest parks stills before scene confirmation
+                inbox_still = os.path.join(stills_card_dir, "_inbox", f"{base_name_no_ext}_RawThumb.jpg")
+                if os.path.exists(inbox_still) and os.path.getsize(inbox_still) > 0:
+                    c["still_path"] = inbox_still
+                    c["ingest_still_path"] = inbox_still
+                    patched = True
+                else:
+                    vid_path = c.get("ingested_path") or c.get("original_path")
+                    if not vid_path or not os.path.exists(vid_path):
+                        cand1 = os.path.join(dest_dir, "ingested_raw", c_card, c_name)
+                        cand2 = os.path.join(dest_dir, "ingested_raw", c_name)
+                        if os.path.exists(cand1):
+                            vid_path = cand1
+                            c["ingested_path"] = cand1
                             patched = True
-                    except Exception:
-                        pass
+                        elif os.path.exists(cand2):
+                            vid_path = cand2
+                            c["ingested_path"] = cand2
+                            patched = True
+                    if vid_path and os.path.exists(vid_path):
+                        try:
+                            os.makedirs(stills_card_dir, exist_ok=True)
+                            extract_quick_thumbnail(vid_path, expected_still, c.get("duration_seconds", 0.0), camera_brand=c.get("camera_brand"))
+                            if os.path.exists(expected_still) and os.path.getsize(expected_still) > 0:
+                                c["still_path"] = expected_still
+                                c["ingest_still_path"] = expected_still
+                                patched = True
+                        except Exception:
+                            pass
                         
         if len(cleaned_clips) != len(data["clips"]):
             patched = True
@@ -6634,8 +6641,6 @@ def is_video_browser_compatible(fpath: str) -> bool:
         return False
     if ext in ('.mxf', '.mkv', '.avi', '.ts'):
         return False
-    if ext in ('.mp4', '.m4v'):
-        return True
 
     mtime = os.path.getmtime(fpath)
     cache_key = (fpath, mtime)
@@ -6647,19 +6652,39 @@ def is_video_browser_compatible(fpath: str) -> bool:
         ffprobe = get_ffprobe_path()
         r = subprocess.run(
             [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", fpath],
-            capture_output=True, text=True, timeout=2
+            capture_output=True, text=True, timeout=3
         )
         codec = r.stdout.strip().lower()
-        if 'dnxhd' in codec or 'dnxhr' in codec:
+        if not codec:
             _browser_compatibility_cache[cache_key] = False
             return False
-        if not sys.platform.startswith("darwin") and 'prores' in codec:
+
+        # Formats that browsers cannot decode
+        if any(unsupported in codec for unsupported in ('dnxhd', 'dnxhr', 'rawvideo', 'v210', 'cfhd')):
             _browser_compatibility_cache[cache_key] = False
             return False
-        _browser_compatibility_cache[cache_key] = True
-        return True
-    except Exception:
-        if not sys.platform.startswith("darwin") and ext in ('.mov', '.mxf'):
+
+        # HEVC / H.265 and ProRes are not supported by Chromium / WebKit on Linux or Windows HTML5 video
+        if not sys.platform.startswith("darwin"):
+            if 'hevc' in codec or 'h265' in codec or 'prores' in codec:
+                _browser_compatibility_cache[cache_key] = False
+                return False
+        else:
+            if 'prores' not in codec and 'h264' not in codec and 'hevc' not in codec and 'avc' not in codec:
+                _browser_compatibility_cache[cache_key] = False
+                return False
+
+        # Standard H.264 / AVC or VP8/VP9/AV1
+        if any(c in codec for c in ('h264', 'avc', 'vp8', 'vp9', 'av01', 'av1')):
+            _browser_compatibility_cache[cache_key] = True
+            return True
+
+        res = (ext in ('.mp4', '.m4v') and sys.platform.startswith("darwin"))
+        _browser_compatibility_cache[cache_key] = res
+        return res
+    except Exception as e:
+        logger.warning(f"[is_video_browser_compatible] ffprobe check fallback for {fpath}: {e}")
+        if not sys.platform.startswith("darwin") and ext in ('.mov', '.mxf', '.mp4', '.m4v'):
             _browser_compatibility_cache[cache_key] = False
             return False
         _browser_compatibility_cache[cache_key] = True
@@ -6669,7 +6694,7 @@ def is_video_browser_compatible(fpath: str) -> bool:
 _web_video_cache_lock = threading.Lock()
 
 def get_cached_web_compatible_video(fpath: str) -> str:
-    """Fast-transcodes unplayable video (DNxHD, ProRes on non-macOS, MXF, etc.) to a web-compatible H.264 MP4 with faststart."""
+    """Fast-transcodes unplayable video (DNxHD, ProRes, HEVC on non-macOS, MXF, etc.) to a web-compatible H.264 MP4 with faststart."""
     import hashlib
     import tempfile
     import uuid
@@ -6691,12 +6716,13 @@ def get_cached_web_compatible_video(fpath: str) -> str:
             "-vf", "scale='min(1920,iw)':-2",
             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "26",
             "-c:a", "aac", "-b:a", "128k",
+            "-dn", "-sn",
             "-movflags", "+faststart",
             tmp_mp4
         ]
         try:
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            if os.path.exists(tmp_mp4):
+            if os.path.exists(tmp_mp4) and os.path.getsize(tmp_mp4) > 1024:
                 if os.path.exists(out_mp4):
                     try: os.remove(out_mp4)
                     except: pass

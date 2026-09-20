@@ -872,14 +872,20 @@ def extract_quick_thumbnail(video_path, still_path, duration_seconds, camera_bra
             info = get_r3d_info(video_path)
             mid_frame = int(info['frame_count'] / 2)
             extract_single_frame(video_path, still_path, mid_frame)
-            return True
+            if os.path.exists(still_path) and os.path.getsize(still_path) > 0:
+                return True
+            print(f"[ingest] RED still extraction produced no file: {still_path}")
+            return False
             
         elif lower_path.endswith('.braw'):
             from cli.transcoders.braw_wrapper import get_braw_info, extract_single_frame
             info = get_braw_info(video_path)
             mid_frame = int(info['frame_count'] / 2)
             extract_single_frame(video_path, still_path, mid_frame, auto_cst=False)
-            return True
+            if os.path.exists(still_path) and os.path.getsize(still_path) > 0:
+                return True
+            print(f"[ingest] BRAW still extraction produced no file: {still_path}")
+            return False
             
         elif is_arri:
             info = get_arri_info(video_path)
