@@ -591,14 +591,14 @@ struct VideoDecoder {
     }
 
     static inline double snapStandardFps(double fps) {
-        if (std::fabs(fps - 25.0) < 0.1) return 25.0;
-        if (std::fabs(fps - 24.0) < 0.1) return 24.0;
-        if (std::fabs(fps - (24000.0 / 1001.0)) < 0.05) return 24000.0 / 1001.0;
-        if (std::fabs(fps - (30000.0 / 1001.0)) < 0.05) return 30000.0 / 1001.0;
-        if (std::fabs(fps - 30.0) < 0.1) return 30.0;
-        if (std::fabs(fps - 50.0) < 0.1) return 50.0;
-        if (std::fabs(fps - (60000.0 / 1001.0)) < 0.05) return 60000.0 / 1001.0;
-        if (std::fabs(fps - 60.0) < 0.1) return 60.0;
+        if (std::fabs(fps - (24000.0 / 1001.0)) < 0.03) return 24000.0 / 1001.0;
+        if (std::fabs(fps - 24.0) < 0.03) return 24.0;
+        if (std::fabs(fps - 25.0) < 0.05) return 25.0;
+        if (std::fabs(fps - (30000.0 / 1001.0)) < 0.03) return 30000.0 / 1001.0;
+        if (std::fabs(fps - 30.0) < 0.03) return 30.0;
+        if (std::fabs(fps - 50.0) < 0.05) return 50.0;
+        if (std::fabs(fps - (60000.0 / 1001.0)) < 0.03) return 60000.0 / 1001.0;
+        if (std::fabs(fps - 60.0) < 0.03) return 60.0;
         return fps;
     }
 

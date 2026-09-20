@@ -3235,18 +3235,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       }
 
-      // GUI Video Sync: Smooth, gentle rate-nudging without seek thrashing or GStreamer clock jitter.
-      // Skip during reverse shuttle — DeckLink drives the playhead, rate-nudging causes GStreamer pipeline thrash.
-      if (vid && isPlayingRef.current && !isNativeViewportActiveRef.current && shuttleSpeedRef.current >= 0) {
-        const drift = vid.currentTime - newTime;
-        if (Math.abs(drift) > 1.0) {
-          // Hard seek only if severe desync (> 1 second)
+      // GUI Video Sync: Responsive hardware tracking & dynamic proportional rate-nudging
+      if (vid && isPlayingRef.current && !isNativeViewportActiveRef.current) {
+        if (shuttleSpeedRef.current < 0) {
+          // Reverse shuttle: DeckLink drives SDI playhead — update paused video position & repaint WebGL canvas
           vid.currentTime = newTime;
-        } else if (Math.abs(drift) > 0.15) {
-          // Gentle micro-nudge (2%) without visual stutter or GStreamer clock jitter
-          vid.playbackRate = (drift < 0) ? 1.02 : 0.98;
+          if (glContextRef.current && glTextureRef.current) {
+            uploadSourceTexture(glContextRef.current, vid, false);
+            renderWebGL(true);
+          }
         } else {
-          vid.playbackRate = 1.0;
+          const drift = vid.currentTime - newTime;
+          if (Math.abs(drift) > 0.35) {
+            // Hard snap if drift is > 350ms to eliminate start lag without waiting
+            vid.currentTime = newTime;
+            vid.playbackRate = 1.0;
+          } else if (Math.abs(drift) > 0.06) {
+            // Dynamic proportional nudge up to ±12% based on drift magnitude
+            const nudge = Math.max(-0.12, Math.min(0.12, -drift * 0.5));
+            vid.playbackRate = 1.0 + nudge;
+          } else {
+            vid.playbackRate = 1.0;
+          }
         }
       }
 
@@ -3589,8 +3599,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // ─── Absolute path resolution helper ───
   const resolveAbsPath = useCallback((p) => {
     if (!p) return null;
-    if (p.startsWith('/') || p.startsWith('\\') || (p.length > 2 && p[1] === ':')) return p;
-    return destDir ? `${destDir}/${p}`.replace(/\\/g, '/') : p;
+    let clean = String(p).replace(/\\/g, '/');
+    if (destDir) {
+      const cleanDest = String(destDir).replace(/\\/g, '/').replace(/\/$/, '');
+      if (!clean.startsWith('/') && !clean.match(/^[a-zA-Z]:/)) {
+        clean = `${cleanDest}/${clean.replace(/^\//, '')}`;
+      } else if (!clean.startsWith(cleanDest)) {
+        const knownFolders = ['/stills/', '/proxies/', '/ingested_raw/', '/ingested_audio/', '/reports/', '/session_looks/', '/transcoded/'];
+        for (const folder of knownFolders) {
+          const idx = clean.lastIndexOf(folder);
+          if (idx !== -1) {
+            clean = `${cleanDest}/${clean.substring(idx + 1)}`;
+            break;
+          }
+        }
+      }
+    }
+    return clean;
   }, [destDir]);
 
   // Load project session looks for reference playback and matching
@@ -4076,7 +4101,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       let url;
       if (isWeb) {
-        url = `http://127.0.0.1:8000/api/file/web_video?path=${encodeURIComponent(abs)}`;
+        const destParam = destDir ? `&dest_dir=${encodeURIComponent(destDir)}` : '';
+        url = `http://127.0.0.1:8000/api/file/web_video?path=${encodeURIComponent(abs)}${destParam}`;
       } else {
         url = videoFileUrl(abs);
       }
@@ -4099,19 +4125,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const master = safeClip.ingested_path || safeClip.path || '';
     if (master) {
       const lower = master.toLowerCase();
+      // Only push master if it is a standard natively-decodable web container
       if (['.mp4', '.m4v', '.mov', '.webm'].some(ext => lower.endsWith(ext))) {
         pushCand(master, false, 'Master Video');
+        pushCand(master, true, 'Web Master (H.264)');
       }
     }
 
     if (primaryProxy) {
       pushCand(primaryProxy, true, 'Web Proxy (H.264)');
     }
-    if (master) {
-      pushCand(master, true, 'Web Master (H.264)');
-    }
     return list;
-  }, [proxyGenerated, safeClip, resolveAbsPath, isLiveMode, isMac]);
+  }, [proxyGenerated, safeClip, resolveAbsPath, isLiveMode, isMac, destDir]);
 
   const activeMainCandidate = mainVideoCandidates[mainCandidateIdx] || null;
   const rawVideoPath = activeMainCandidate?.path || getVideoPath();
@@ -4121,14 +4146,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setMainPlayableOverrideUrl(null);
     if (!rawVideoPath || isLiveMode) return;
     let cancelled = false;
-    resolvePlayableMedia(rawVideoPath).then(res => {
+    resolvePlayableMedia(rawVideoPath, destDir).then(res => {
       if (cancelled) return;
       if (res.isFallback && res.url) {
         setMainPlayableOverrideUrl(res.url);
       }
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [safeClip?.id, safeClip?.name, safeClip?.proxy_path, rawVideoPath, isLiveMode]);
+  }, [safeClip?.id, safeClip?.name, safeClip?.proxy_path, rawVideoPath, isLiveMode, destDir]);
 
   const videoPath = rawVideoPath;
   const hasVideo = isLiveMode || Boolean(videoPath);
@@ -4136,7 +4161,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   const stillPath = useMemo(() => {
     if (isLiveMode) return null;
-    const p = (safeClip.still_paths && (safeClip.still_paths.log || safeClip.still_paths.lut1 || safeClip.still_paths.lut2)) ||
+    const p = safeClip.proxy_still_path ||
+      safeClip.still_path ||
+      safeClip.thumbnail_path ||
+      safeClip.thumbnail ||
+      (safeClip.still_paths && (safeClip.still_paths.log || safeClip.still_paths.lut1 || safeClip.still_paths.lut2)) ||
       (safeClip.preview_still_paths && (safeClip.preview_still_paths.log || safeClip.preview_still_paths.lut1 || safeClip.preview_still_paths.lut2)) ||
       safeClip.log_still ||
       safeClip.preview_still_path ||
@@ -4151,7 +4180,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const p = (safeClip.still_paths && safeClip.still_paths.log) ||
       (safeClip.preview_still_paths && safeClip.preview_still_paths.log) ||
       safeClip.log_still ||
-      (safeClip.stills && safeClip.stills.log);
+      (safeClip.stills && safeClip.stills.log) ||
+      safeClip.ingest_still_path ||
+      safeClip.still_path;
     return p ? resolveAbsPath(p) : stillPath;
   }, [safeClip, resolveAbsPath, stillPath, isLiveMode]);
 
@@ -4161,13 +4192,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   const getDisplayStillUrl = useCallback(() => {
     if (!activeStillPath) return null;
-    return fileUrl(activeStillPath, `dest_dir=${encodeURIComponent(destDir || '')}`);
+    return fileUrl(activeStillPath, '', destDir);
   }, [activeStillPath, destDir]);
 
   // Stable memoized URL used directly as useEffect dependency (Never reload image on viewMode toggle!)
   const displayStillUrl = useMemo(() => {
     if (!activeStillPath) return null;
-    return fileUrl(activeStillPath, `dest_dir=${encodeURIComponent(destDir || '')}`);
+    return fileUrl(activeStillPath, '', destDir);
   }, [activeStillPath, destDir]);
 
   const clipId = safeClip.id || safeClip.name;
@@ -7281,6 +7312,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       // Initiating reverse playback from current playhead position
       if (video && !video.paused) {
         video.pause();
+        video.playbackRate = 1.0;
       }
       if (refVideoRef.current && !refVideoRef.current.paused) {
         refVideoRef.current.pause();
@@ -8390,7 +8422,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             // a paused video, it can emit a spurious 'play' event. Re-enforce pause state.
             if (!isPlayingRef.current && !vid.paused) {
               try { vid.pause(); } catch (_) {}
-            } else if (isPlayingRef.current && vid.paused && !isScrubbingRef.current) {
+            } else if (isPlayingRef.current && vid.paused && !isScrubbingRef.current && shuttleSpeedRef.current >= 0) {
               vid.play().catch(() => {});
             }
 

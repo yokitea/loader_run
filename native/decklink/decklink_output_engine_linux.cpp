@@ -379,14 +379,14 @@ struct VideoDecoder {
     }
 
     static inline double snapStandardFps(double fps) {
-        if (std::fabs(fps - 25.0) < 0.1) return 25.0;
-        if (std::fabs(fps - 24.0) < 0.1) return 24.0;
-        if (std::fabs(fps - (24000.0 / 1001.0)) < 0.05) return 24000.0 / 1001.0;
-        if (std::fabs(fps - (30000.0 / 1001.0)) < 0.05) return 30000.0 / 1001.0;
-        if (std::fabs(fps - 30.0) < 0.1) return 30.0;
-        if (std::fabs(fps - 50.0) < 0.1) return 50.0;
-        if (std::fabs(fps - (60000.0 / 1001.0)) < 0.05) return 60000.0 / 1001.0;
-        if (std::fabs(fps - 60.0) < 0.1) return 60.0;
+        if (std::fabs(fps - (24000.0 / 1001.0)) < 0.03) return 24000.0 / 1001.0;
+        if (std::fabs(fps - 24.0) < 0.03) return 24.0;
+        if (std::fabs(fps - 25.0) < 0.05) return 25.0;
+        if (std::fabs(fps - (30000.0 / 1001.0)) < 0.03) return 30000.0 / 1001.0;
+        if (std::fabs(fps - 30.0) < 0.03) return 30.0;
+        if (std::fabs(fps - 50.0) < 0.05) return 50.0;
+        if (std::fabs(fps - (60000.0 / 1001.0)) < 0.03) return 60000.0 / 1001.0;
+        if (std::fabs(fps - 60.0) < 0.03) return 60.0;
         return fps;
     }
 
@@ -2134,6 +2134,12 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             if (seekT >= 0.0) {
                 targetSeekTime.store(seekT, std::memory_order_release);
                 shouldSeek.store(true, std::memory_order_release);
+            }
+            if (spd < 0.0 && !activeVideoPath.empty()) {
+                double curT = (seekT >= 0.0) ? seekT : (activeDecoder ? activeDecoder->current_pts_sec : 0.0);
+                double fFps = activeDecoder ? activeDecoder->getFramerate() : 25.0;
+                uint64_t curGen = playoutGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+                launchReversePreCache(activeVideoPath, curT, width, height, fFps, curGen);
             }
             flushHardwareQueue();
             playbackCv.notify_all();

@@ -664,11 +664,12 @@ export function videoFileUrl(filePath, extraParams, destDir) {
  * Probes whether a video is browser-compatible (not unplayable Avid DNxHD/MXF/ProRes on Windows)
  * and resolves either the native zero-copy local path or the ultrafast transcoded web MP4 path.
  */
-export async function resolvePlayableMedia(filePath) {
+export async function resolvePlayableMedia(filePath, destDir) {
   if (!filePath) return { url: '', localPath: '', isFallback: false };
   try {
     const cleanPath = String(filePath).replace(/\\/g, '/');
-    const res = await apiFetch(`/api/video/resolve_playable?path=${encodeURIComponent(cleanPath)}`);
+    const destParam = destDir ? `&dest_dir=${encodeURIComponent(destDir)}` : '';
+    const res = await apiFetch(`/api/video/resolve_playable?path=${encodeURIComponent(cleanPath)}${destParam}`);
     if (res.ok) {
       const data = await res.json();
       if (data.compatible) {
@@ -676,7 +677,7 @@ export async function resolvePlayableMedia(filePath) {
       } else {
         const fallbackUrl = (data.local_path && isTauri())
           ? videoFileUrl(data.local_path)
-          : (data.web_url || `http://127.0.0.1:8000/api/file/web_video?path=${encodeURIComponent(cleanPath)}`);
+          : (data.web_url || `http://127.0.0.1:8000/api/file/web_video?path=${encodeURIComponent(cleanPath)}${destParam}`);
         return {
           url: fallbackUrl,
           localPath: data.local_path || filePath,
@@ -712,7 +713,7 @@ export function fileUrl(filePath, extraParams, destDir) {
     if (!cleanPath.startsWith('/') && !cleanPath.match(/^[a-zA-Z]:/)) {
       cleanPath = `${cleanDest}/${cleanPath.replace(/^\//, '')}`;
     } else if (!cleanPath.startsWith(cleanDest)) {
-      const knownFolders = ['/stills/', '/proxies/', '/ingested_raw/', '/ingested_audio/', '/reports/', '/session_looks/'];
+      const knownFolders = ['/stills/', '/proxies/', '/ingested_raw/', '/ingested_audio/', '/reports/', '/session_looks/', '/transcoded/'];
       for (const folder of knownFolders) {
         const idx = cleanPath.lastIndexOf(folder);
         if (idx !== -1) {
@@ -728,7 +729,11 @@ export function fileUrl(filePath, extraParams, destDir) {
     const fn = _convertFileSrc || window.__TAURI_INTERNALS__?.convertFileSrc;
     if (typeof fn === 'function') {
       const base = fn(cleanPath);
-      return extraParams ? `${base}?${extraParams}` : base;
+      // For local asset URLs in Tauri, do NOT append query parameters that cause file lookup failures
+      const sanitizedParams = (extraParams && typeof extraParams === 'string' && !extraParams.startsWith('dest_dir='))
+        ? extraParams.replace(/[?&]?dest_dir=[^&]*/g, '').replace(/^[?&]/, '')
+        : '';
+      return sanitizedParams ? `${base}?${sanitizedParams}` : base;
     }
   }
 

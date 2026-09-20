@@ -3025,7 +3025,7 @@ function App() {
     if (!systemEdition?.is_studio) return;
     
     const clipKey = clip.id || clip.name;
-    const hasProxy = Boolean(clip.proxy_path || clip.proxy_path_symlink);
+    const hasProxy = Boolean(clip.proxy_path || clip.proxy_path_symlink || clip.proxy_video_path);
     const isNativeVideo = clip.ingested_path && ['.mp4', '.mov', '.m4v'].some(ext => clip.ingested_path.toLowerCase().endsWith(ext));
     
     if (!hasProxy && !isNativeVideo) {
