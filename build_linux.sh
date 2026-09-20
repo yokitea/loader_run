@@ -225,14 +225,23 @@ fi
 # ------------------------------------------------------------------------------
 echo -e "\n${BOLD}[4/7] Setting up Python Environment (.venv_linux)...${NC}"
 
-if [ ! -d ".venv_linux" ]; then
-    echo "  -> Creating isolated virtual environment .venv_linux..."
-    python3 -m venv .venv_linux
+VENV_PATH=".venv_linux"
+if [ ! -d "$VENV_PATH" ]; then
+    if python3 -m venv .venv_linux 2>/dev/null; then
+        VENV_PATH=".venv_linux"
+    else
+        VENV_PATH="$HOME/.local/share/loaderflow/venv_linux"
+        mkdir -p "$HOME/.local/share/loaderflow"
+        if [ ! -d "$VENV_PATH" ]; then
+            echo "  -> Creating virtual environment at $VENV_PATH..."
+            python3 -m venv "$VENV_PATH"
+        fi
+    fi
 fi
 
 # Activate environment
 # shellcheck disable=SC1091
-source .venv_linux/bin/activate
+source "$VENV_PATH/bin/activate"
 pip install --upgrade pip --quiet
 
 if [ -f requirements.txt ]; then

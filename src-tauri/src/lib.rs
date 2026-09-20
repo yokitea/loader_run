@@ -207,18 +207,41 @@ fn resolve_python(root_dir: &Path) -> String {
         }
     }
 
+    #[cfg(target_os = "windows")]
     let venvs = [
         ".venv/Scripts/python.exe",
         ".venv_win/Scripts/python.exe",
         ".venv/python.exe",
-        ".venv/bin/python3",
-        ".venv_mac/bin/python3",
-        ".venv_linux/bin/python3",
     ];
-    for venv in venvs {
+
+    #[cfg(target_os = "macos")]
+    let venvs = [
+        ".venv_mac/bin/python3",
+        ".venv/bin/python3",
+    ];
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let venvs = [
+        ".venv_linux/bin/python3",
+        ".venv/bin/python3",
+    ];
+
+    for venv in &venvs {
         let candidate = root_dir.join(venv);
         if candidate.is_file() {
             return candidate.to_string_lossy().to_string();
+        }
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        let home_venvs = [
+            home.join(".local").join("share").join("loaderflow").join("venv_linux").join("bin").join("python3"),
+            home.join(".loaderflow_venv").join("bin").join("python3"),
+        ];
+        for candidate in &home_venvs {
+            if candidate.is_file() {
+                return candidate.to_string_lossy().to_string();
+            }
         }
     }
 
@@ -483,13 +506,13 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_process::init())
-        .setup(|app| {
+        .setup(|_app| {
             ensure_python_backend();
 
             #[cfg(target_os = "macos")]
             {
                 use tauri::Manager;
-                if let Some(window) = app.get_webview_window("main") {
+                if let Some(window) = _app.get_webview_window("main") {
                     if let Ok(ns_win) = window.ns_window() {
                         unsafe {
                             init_native_viewport(ns_win);
