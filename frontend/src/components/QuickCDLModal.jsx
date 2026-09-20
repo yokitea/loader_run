@@ -3945,12 +3945,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, []);
 
-  // ─── Dimension-Aware Direct WebGL Texture Uploader (with WebKit 2D Canvas Bridge Fallback) ───
+  // ─── Dimension-Aware Direct WebGL Texture Uploader (SpeedFlow Zero-Copy texImage2D Pattern) ───
   const uploadSourceTexture = useCallback((gl, source, isPlayback = false, targetTex = null) => {
     const tex = targetTex || glTextureRef.current;
     if (!gl || !source || !tex) return false;
     try {
-      if (source.tagName === 'VIDEO' && source.readyState < 2) return false;
+      if (source.tagName === 'VIDEO' && source.readyState < 2 && source.videoWidth <= 0) return false;
       if (source.tagName === 'IMG' && source.naturalWidth === 0 && source.width === 0) return false;
       const w = source.videoWidth || source.naturalWidth || source.width || 0;
       const h = source.videoHeight || source.naturalHeight || source.height || 0;
@@ -3961,61 +3961,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (!targetTex) {
         isCurrentTextureBGRA.current = false;
       }
-      if (source.tagName === 'VIDEO') {
-        let uploadedDirect = false;
-        const canSubImage = !targetTex && glTextureWidthRef.current === w && glTextureHeightRef.current === h;
-        try {
-          if (canSubImage) {
-            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
-          } else {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-            if (!targetTex) {
-              glTextureWidthRef.current = w;
-              glTextureHeightRef.current = h;
-            }
-          }
-          uploadedDirect = true;
-        } catch (directErr) {
-          // Fallback to 2D canvas bridge if direct upload fails
-        }
-        if (!uploadedDirect) {
-          try {
-            if (!ref2DCanvasRef.current) {
-              ref2DCanvasRef.current = document.createElement('canvas');
-            }
-            const offCanvas = ref2DCanvasRef.current;
-            if (offCanvas.width !== w || offCanvas.height !== h) {
-              offCanvas.width = w;
-              offCanvas.height = h;
-            }
-            const offCtx = offCanvas.getContext('2d', { willReadFrequently: false });
-            offCtx.drawImage(source, 0, 0, w, h);
-            if (canSubImage) {
-              gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, offCanvas);
-            } else {
-              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, offCanvas);
-              if (!targetTex) {
-                glTextureWidthRef.current = w;
-                glTextureHeightRef.current = h;
-              }
-            }
-            uploadedDirect = true;
-          } catch (bridgeErr) {
-            console.warn('[uploadSourceTexture] 2D bridge fallback error:', bridgeErr);
-            return false;
-          }
-        }
-        if (!uploadedDirect) return false;
-      } else {
-        if (!targetTex && glTextureWidthRef.current === w && glTextureHeightRef.current === h) {
-          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
-        } else {
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-          if (!targetTex) {
-            glTextureWidthRef.current = w;
-            glTextureHeightRef.current = h;
-          }
-        }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      if (!targetTex) {
+        glTextureWidthRef.current = w;
+        glTextureHeightRef.current = h;
       }
       return true;
     } catch (err) {
@@ -5753,79 +5702,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [refVideoUrl]);
 
-  // ─── Real-Time WebGL 60fps Rendering Loop for Reference Video in Split Screen ───
-  useEffect(() => {
-    if (!splitScreenMode || !refClip || !refHasVideo) return;
-    let active = true;
-    let animId = null;
-    let rvfcId = null;
-    let lastRenderedTime = -1;
-
-    const onRefVideoFrame = () => {
-      if (!active) return;
-      if (renderRefWebGLRef.current) {
-        renderRefWebGLRef.current();
-      }
-      const vid = refVideoRef.current;
-      if (vid) {
-        updateRefProgressBar(vid.currentTime);
-        if (refTimecodeDisplayRef.current) {
-          refTimecodeDisplayRef.current.textContent = formatTimecode(vid.currentTime, refClip?.start_tc, refClipFps);
-        }
-        if (!vid.paused && !vid.ended && 'requestVideoFrameCallback' in vid) {
-          rvfcId = vid.requestVideoFrameCallback(onRefVideoFrame);
-        } else {
-          rvfcId = null;
-        }
-      }
-    };
-
-    const startRefRVFC = () => {
-      if (!active) return;
-      const v = refVideoRef.current;
-      if (!v || !('requestVideoFrameCallback' in v)) return;
-      if (rvfcId && 'cancelVideoFrameCallback' in v) {
-        try { v.cancelVideoFrameCallback(rvfcId); } catch (_) {}
-      }
-      rvfcId = v.requestVideoFrameCallback(onRefVideoFrame);
-    };
-
-    const refRenderLoop = () => {
-      if (!active) return;
-      const v = refVideoRef.current;
-      if (v) {
-        const hasRVFC = Boolean('requestVideoFrameCallback' in v);
-        const cur = v.currentTime;
-        const timeChanged = Math.abs(cur - lastRenderedTime) > 0.005;
-        if (timeChanged || (!hasRVFC && !v.paused && !v.ended)) {
-          lastRenderedTime = cur;
-          if (renderRefWebGLRef.current) {
-            renderRefWebGLRef.current();
-          }
-          if (refTimecodeDisplayRef.current) {
-            refTimecodeDisplayRef.current.textContent = formatTimecode(cur, refClip?.start_tc, refClipFps);
-          }
-          updateRefProgressBar(cur);
-        }
-      }
-      animId = requestAnimationFrame(refRenderLoop);
-    };
-
-    const vid = refVideoRef.current;
-    if (vid && 'requestVideoFrameCallback' in vid && !vid.paused) {
-      startRefRVFC();
-    }
-    animId = requestAnimationFrame(refRenderLoop);
-
-    return () => {
-      active = false;
-      if (vid && 'cancelVideoFrameCallback' in vid && rvfcId) {
-        try { vid.cancelVideoFrameCallback(rvfcId); } catch (_) {}
-        rvfcId = null;
-      }
-      if (animId) cancelAnimationFrame(animId);
-    };
-  }, [splitScreenMode, refClip, refHasVideo, isRefPlaying, refClipFps]);
+  // Reference clip playback handled seamlessly by unified render loop
 
   // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor (Dual Engine) ───
   // - Still Frame (forceSync=true): Direct synchronous gl.readPixels for 0ms instant display on open / grade change
@@ -6346,7 +6223,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     img.src = displayStillUrl;
   }, [displayStillUrl, initWebGL, renderWebGL, hasVideo, uploadSourceTexture]);
 
-  // ─── High-Performance Live Video Texture Loop (Silverstack-Style Hardware Synced) ───
+  // ─── SpeedFlow Single Master WebGL Render Loop Architecture ───
   const initialVideoFramePaintedRef = useRef(false);
   const lastRenderedVideoTimeRef = useRef(-1);
   const lastRenderedFrameNumRef = useRef(-1);
@@ -6354,6 +6231,54 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   useEffect(() => {
     renderWebGLRef.current = renderWebGL;
   }, [renderWebGL]);
+
+  // Persistent refs for render loop — eliminates tearing down rAF loop on state changes
+  const vDirtyRef = useRef(true);
+  const lastUploadedVideoTimeRef = useRef(-1);
+  const lastUploadedVideoSrcRef = useRef('');
+  const hasUploadedVideoRef = useRef(false);
+  const lastRvfcVideoElementRef = useRef(null);
+
+  const refVDirtyRef = useRef(true);
+  const lastUploadedRefVideoTimeRef = useRef(-1);
+  const lastUploadedRefVideoSrcRef = useRef('');
+  const hasUploadedRefVideoRef = useRef(false);
+  const lastRvfcRefVideoElementRef = useRef(null);
+
+  const clipFpsRef = useRef(clipFps);
+  clipFpsRef.current = clipFps;
+  const safeClipRef = useRef(safeClip || clip);
+  safeClipRef.current = safeClip || clip;
+  const durationRef = useRef(duration);
+  durationRef.current = duration;
+  const isLiveModeRef = useRef(isLiveMode);
+  isLiveModeRef.current = isLiveMode;
+  const selectedInputDeviceIdRef = useRef(selectedInputDeviceId);
+  selectedInputDeviceIdRef.current = selectedInputDeviceId;
+  const deckLinkActiveRef = useRef(deckLinkActive);
+  deckLinkActiveRef.current = deckLinkActive;
+  splitScreenModeRef.current = splitScreenMode;
+  const refClipRef = useRef(refClip);
+  refClipRef.current = refClip;
+  const refClipFpsRef = useRef(refClipFps);
+  refClipFpsRef.current = refClipFps;
+  isRefSyncLockedRef.current = isRefSyncLocked;
+
+  useEffect(() => {
+    hasUploadedVideoRef.current = false;
+    lastUploadedVideoTimeRef.current = -1;
+    lastUploadedVideoSrcRef.current = '';
+    vDirtyRef.current = true;
+    lastRvfcVideoElementRef.current = null;
+  }, [videoUrl, videoPath]);
+
+  useEffect(() => {
+    hasUploadedRefVideoRef.current = false;
+    lastUploadedRefVideoTimeRef.current = -1;
+    lastUploadedRefVideoSrcRef.current = '';
+    refVDirtyRef.current = true;
+    lastRvfcRefVideoElementRef.current = null;
+  }, [refVideoUrl]);
 
   const updateScopesRef = useRef(null);
 
@@ -6384,7 +6309,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!video) return;
 
     const handleStopOrSeek = () => {
-      // Paksa update scopes 1 frame saat video pause / stop / seek
+      vDirtyRef.current = true;
       requestAnimationFrame(() => {
         if (typeof updateScopesImmediate === 'function') {
           updateScopesImmediate();
@@ -6404,220 +6329,211 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [hasVideo, videoUrl, updateScopesImmediate]);
 
   useEffect(() => {
-    let active = true;
+    let isRunning = true;
     let animId = null;
-    let rvfcId = null;
     let lastTimecodeUpdate = 0;
-    let lastScrubberUpdate = 0;
-    const lastRvfcDeliveredTimeRef = { current: performance.now() };
+    let lastRefTimecodeUpdate = 0;
 
-    // ─── Direct Hardware-Paced Frame Presentation (1:1 with Video Decoder) ───
-    const onVideoFrame = (now, metadata) => {
-      if (!active) return;
-      lastRvfcDeliveredTimeRef.current = performance.now();
-      const vid = videoRef.current;
+    const hookVideoRVFC = (video) => {
+      if (!video || typeof video.requestVideoFrameCallback !== 'function') return;
+      if (lastRvfcVideoElementRef.current === video) return;
+      lastRvfcVideoElementRef.current = video;
+
+      const onFrame = () => {
+        vDirtyRef.current = true;
+        if (lastRvfcVideoElementRef.current === video && typeof video.requestVideoFrameCallback === 'function') {
+          video.requestVideoFrameCallback(onFrame);
+        }
+      };
+      video.requestVideoFrameCallback(onFrame);
+    };
+
+    const hookRefVideoRVFC = (refVid) => {
+      if (!refVid || typeof refVid.requestVideoFrameCallback !== 'function') return;
+      if (lastRvfcRefVideoElementRef.current === refVid) return;
+      lastRvfcRefVideoElementRef.current = refVid;
+
+      const onRefFrame = () => {
+        refVDirtyRef.current = true;
+        if (lastRvfcRefVideoElementRef.current === refVid && typeof refVid.requestVideoFrameCallback === 'function') {
+          refVid.requestVideoFrameCallback(onRefFrame);
+        }
+      };
+      refVid.requestVideoFrameCallback(onRefFrame);
+    };
+
+    const render = () => {
+      if (!isRunning) return;
+
       let gl = glContextRef.current;
       if (!gl) {
         initWebGL();
         gl = glContextRef.current;
       }
 
-      if (vid && gl && glTextureRef.current) {
-        const hasMetadataFrames = metadata && typeof metadata.presentedFrames === 'number';
-        const isNewFrame = hasMetadataFrames
-          ? (metadata.presentedFrames !== lastRenderedFrameNumRef.current)
-          : true;
+      const video = videoRef.current;
+      const refVid = refVideoRef.current;
+      const isLive = isLiveModeRef.current;
+      const curFps = clipFpsRef.current || 24.0;
+      const curClip = safeClipRef.current;
 
-        if (isNewFrame || !initialVideoFramePaintedRef.current) {
-          const mediaTime = (metadata && typeof metadata.mediaTime === 'number') ? metadata.mediaTime : vid.currentTime;
-          if (hasMetadataFrames) {
-            lastRenderedFrameNumRef.current = metadata.presentedFrames;
-          }
-          lastRenderedVideoTimeRef.current = mediaTime;
-          currentMediaTimeRef.current = mediaTime;
-          nativeCurrentTimeRef.current = mediaTime;
+      if (video && typeof video.requestVideoFrameCallback === 'function') {
+        hookVideoRVFC(video);
+      }
+      if (refVid && typeof refVid.requestVideoFrameCallback === 'function' && splitScreenModeRef.current) {
+        hookRefVideoRVFC(refVid);
+      }
+
+      // ─── Primary Video Texture Upload (SpeedFlow Zero-Copy texImage2D Pattern) ───
+      const currentSrc = (video?.src || video?.currentSrc || '');
+      const hasMedia = Boolean(video && (video.videoWidth > 0 || video.readyState >= 1) && currentSrc);
+      const isSrcChanged = currentSrc !== lastUploadedVideoSrcRef.current;
+      const canUpload = hasMedia && (video.readyState >= 2 || (video.readyState >= 1 && video.videoWidth > 0));
+      const isPausedOrSeeking = Boolean(video?.paused || video?.seeking || isSeekingRef.current || isReversingRef.current);
+      const isTimeChanged = video ? (
+        (isPausedOrSeeking && Math.abs(video.currentTime - lastUploadedVideoTimeRef.current) > 0.001) ||
+        (Math.abs(video.currentTime - lastUploadedVideoTimeRef.current) >= (0.15 / curFps))
+      ) : false;
+      const shouldUpload = canUpload && (vDirtyRef.current || isTimeChanged || isSrcChanged || !hasUploadedVideoRef.current);
+
+      if (gl && glTextureRef.current) {
+        if (shouldUpload) {
+          uploadSourceTexture(gl, video, true);
+          lastUploadedVideoSrcRef.current = currentSrc;
+          lastUploadedVideoTimeRef.current = video.currentTime;
+          hasUploadedVideoRef.current = true;
+          vDirtyRef.current = false;
           initialVideoFramePaintedRef.current = true;
+          lastRenderedVideoTimeRef.current = video.currentTime;
+          nativeCurrentTimeRef.current = video.currentTime;
+          currentMediaTimeRef.current = video.currentTime;
 
-          uploadSourceTexture(gl, vid, true);
           if (renderWebGLRef.current) renderWebGLRef.current(true);
 
-          // Dual Playback Reference Clip Sync during HTML5 video playback
-          if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
-            syncRefPlayback(mediaTime, false);
+          if (isRefSyncLockedRef.current && splitScreenModeRef.current && refClipRef.current) {
+            syncRefPlayback(video.currentTime, false);
+          }
+        } else if (isLive) {
+          try {
+            const devId = selectedInputDeviceIdRef.current;
+            if (String(devId).startsWith('ip_camera_dahua') && ipCamImgRef.current && (ipCamImgRef.current.naturalWidth > 0 || ipCamImgRef.current.width > 0)) {
+              uploadSourceTexture(gl, ipCamImgRef.current);
+              if (renderWebGLRef.current) renderWebGLRef.current(true);
+              if (deckLinkActiveRef.current && deckLinkModeRef.current !== 'ffmpeg_native') {
+                pushFrameToDeckLink();
+              }
+            } else {
+              const tcCanvas = getTestChartCanvas();
+              if (tcCanvas) {
+                gl.activeTexture(gl.TEXTURE0);
+                gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
+                if (renderWebGLRef.current) renderWebGLRef.current(true);
+                if (deckLinkActiveRef.current && deckLinkModeRef.current !== 'ffmpeg_native') {
+                  pushFrameToDeckLink();
+                }
+              }
+            }
+          } catch (_) {}
+        }
+
+        // ─── Reference Video Texture Upload (Split Screen) ───
+        if (splitScreenModeRef.current && refVid && refGlTextureRef.current) {
+          const curRefSrc = (refVid?.src || refVid?.currentSrc || '');
+          const hasRefMedia = Boolean(refVid && (refVid.videoWidth > 0 || refVid.readyState >= 1) && curRefSrc);
+          const isRefSrcChanged = curRefSrc !== lastUploadedRefVideoSrcRef.current;
+          const canUploadRef = hasRefMedia && (refVid.readyState >= 2 || (refVid.readyState >= 1 && refVid.videoWidth > 0));
+          const isRefPausedOrSeeking = Boolean(refVid?.paused || refVid?.seeking);
+          const refFps = refClipFpsRef.current || 24.0;
+          const isRefTimeChanged = refVid ? (
+            (isRefPausedOrSeeking && Math.abs(refVid.currentTime - lastUploadedRefVideoTimeRef.current) > 0.001) ||
+            (Math.abs(refVid.currentTime - lastUploadedRefVideoTimeRef.current) >= (0.15 / refFps))
+          ) : false;
+          const shouldUploadRef = canUploadRef && (refVDirtyRef.current || isRefTimeChanged || isRefSrcChanged || !hasUploadedRefVideoRef.current);
+
+          if (shouldUploadRef) {
+            uploadSourceTexture(refGlContextRef.current || gl, refVid, true, refGlTextureRef.current);
+            lastUploadedRefVideoSrcRef.current = curRefSrc;
+            lastUploadedRefVideoTimeRef.current = refVid.currentTime;
+            hasUploadedRefVideoRef.current = true;
+            refVDirtyRef.current = false;
+            if (renderRefWebGLRef.current) renderRefWebGLRef.current();
           }
 
-          // Zero-IPC Timecode & Scrubber UI Update directly from rVFC decoder metadata
-          const nowMs = performance.now();
+          if (refVid && !refVid.paused && isPlayingRef.current) {
+            const nowMs = performance.now();
+            if (nowMs - lastRefTimecodeUpdate > 30) {
+              lastRefTimecodeUpdate = nowMs;
+              if (refTimecodeDisplayRef.current) {
+                refTimecodeDisplayRef.current.textContent = formatTimecode(refVid.currentTime, refClipRef.current?.start_tc, refFps);
+              }
+              updateRefProgressBar(refVid.currentTime);
+            }
+          }
+        }
+
+        // ─── Direct High-Performance DOM Playhead / Scrubber Updates ───
+        const isVideoActive = Boolean(video && !video.paused && !video.ended && isPlayingRef.current);
+        const nowMs = performance.now();
+        if (isVideoActive && video) {
+          const mediaTime = video.currentTime;
           if (nowMs - lastTimecodeUpdate > 30) {
             lastTimecodeUpdate = nowMs;
             if (timecodeDisplayRef.current) {
-              timecodeDisplayRef.current.textContent = formatTimecode(mediaTime, clip?.start_tc, clipFps);
+              timecodeDisplayRef.current.textContent = formatTimecode(mediaTime, curClip?.start_tc, curFps);
             }
             updateProgressBar(mediaTime);
           }
 
-          // Mark In/Out Playback Boundary Check
+          // Mark In/Out Boundary Check
           const activeMarkOut = markOutRef.current;
           const activeMarkIn = markInRef.current;
-          const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
+          const maxDur = (typeof durationRef.current === 'number' && isFinite(durationRef.current) && durationRef.current > 0)
+            ? durationRef.current
+            : (clipDuration || 100);
           const effectiveIn = (activeMarkIn !== null) ? activeMarkIn : 0;
           const effectiveOut = (activeMarkOut !== null) ? activeMarkOut : maxDur;
 
-          if (isPlayingRef.current && mediaTime >= (effectiveOut - 0.03)) {
+          if (mediaTime >= (effectiveOut - 0.03)) {
             if (isLoopingRef.current) {
               if (!isLoopResettingRef.current) {
                 isLoopResettingRef.current = true;
-                vid.currentTime = effectiveIn;
+                video.currentTime = effectiveIn;
                 seekTo(effectiveIn, false);
-                if (vid.paused && shuttleSpeedRef.current >= 0) {
-                  vid.play().catch(() => {});
+                if (video.paused && shuttleSpeedRef.current >= 0) {
+                  video.play().catch(() => {});
                 }
-                if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
+                if (isRefSyncLockedRef.current && splitScreenModeRef.current && refClipRef.current) {
                   syncRefPlayback(effectiveIn, true);
-                  if (refVideoRef.current && refVideoRef.current.paused) {
-                    refVideoRef.current.play().catch(() => {});
+                  if (refVid && refVid.paused) {
+                    refVid.play().catch(() => {});
                   }
                 }
               }
             } else {
-              // Loop OFF: Stop precisely at effectiveOut
               handleShuttlePause();
-              vid.currentTime = effectiveOut;
+              video.currentTime = effectiveOut;
               seekTo(effectiveOut, false);
-              return;
             }
           }
           if (isLoopResettingRef.current && mediaTime < effectiveOut - 0.5) {
             isLoopResettingRef.current = false;
           }
-
-          // Native Loop Wrap-Around Sync for DeckLink SDI
-          if (isLoopingRef.current && isPlayingRef.current && activeMarkOut === null) {
-            const prevTime = lastReportedTimeRef.current;
-            if (prevTime > 2.0 && mediaTime < 0.5) {
-              if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                apiFetch('/api/decklink/play', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ time: effectiveIn, speed: 1.0, video_path: videoPath, loop: true })
-                }).catch(() => {});
-              }
-            }
-          }
-          lastReportedTimeRef.current = mediaTime;
         }
       }
 
-      if (vid && !vid.paused && !vid.ended && 'requestVideoFrameCallback' in vid) {
-        rvfcId = vid.requestVideoFrameCallback(onVideoFrame);
-      } else {
-        rvfcId = null;
-      }
+      animId = requestAnimationFrame(render);
     };
 
-    const startRVFC = () => {
-      if (!active) return;
-      const v = videoRef.current;
-      if (!v || !('requestVideoFrameCallback' in v)) return;
-      if (rvfcId && 'cancelVideoFrameCallback' in v) {
-        try { v.cancelVideoFrameCallback(rvfcId); } catch (_) {}
-      }
-      rvfcId = v.requestVideoFrameCallback(onVideoFrame);
-    };
-    startRVFCRef.current = startRVFC;
-
-    const renderLoop = () => {
-      if (!active) return;
-      const vid = videoRef.current;
-      let gl = glContextRef.current;
-
-      if (!gl) {
-        initWebGL();
-        gl = glContextRef.current;
-      }
-
-      const hasRVFC = Boolean(vid && 'requestVideoFrameCallback' in vid);
-      const isVideoPlaying = Boolean(vid && !vid.paused && !vid.ended && !isReversingRef.current && shuttleSpeedRef.current >= 0);
-
-      // Watchdog check: only trigger texture upload in renderLoop if:
-      // 1. Browser has NO rVFC support, OR
-      // 2. rVFC has stalled / ceased delivering frames for > 150ms while video is actively playing
-      const now = performance.now();
-      const timeSinceLastRvfc = now - lastRvfcDeliveredTimeRef.current;
-      const isRvfcStalled = hasRVFC && isVideoPlaying && (timeSinceLastRvfc > 150);
-
-      if ((!hasRVFC || isRvfcStalled) && isVideoPlaying && gl && glTextureRef.current) {
-        const currTime = vid.currentTime;
-        const timeDelta = Math.abs(currTime - lastRenderedVideoTimeRef.current);
-        const frameThreshold = 0.5 / (clipFps || 25);
-
-        if (timeDelta >= frameThreshold || !initialVideoFramePaintedRef.current) {
-          lastRenderedVideoTimeRef.current = currTime;
-          nativeCurrentTimeRef.current = currTime;
-          initialVideoFramePaintedRef.current = true;
-          uploadSourceTexture(gl, vid, true);
-          if (renderWebGLRef.current) renderWebGLRef.current(true);
-
-          // Dual Playback Reference Clip Sync during HTML5 video playback fallback loop
-          if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
-            syncRefPlayback(currTime, false);
-          }
-
-          if (now - lastTimecodeUpdate > 30) {
-            lastTimecodeUpdate = now;
-            if (timecodeDisplayRef.current) {
-              timecodeDisplayRef.current.textContent = formatTimecode(currTime, clip?.start_tc, clipFps);
-            }
-            updateProgressBar(currTime);
-          }
-
-          // Watchdog: If rVFC stalled while playing, re-arm the callback chain
-          if (isRvfcStalled && startRVFCRef.current) {
-            startRVFCRef.current();
-          }
-        }
-      } else if (isLiveMode && gl && glTextureRef.current) {
-        try {
-          if (String(selectedInputDeviceId).startsWith('ip_camera_dahua') && ipCamImgRef.current && (ipCamImgRef.current.naturalWidth > 0 || ipCamImgRef.current.width > 0)) {
-            uploadSourceTexture(gl, ipCamImgRef.current);
-            if (renderWebGLRef.current) renderWebGLRef.current(true);
-            if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
-              pushFrameToDeckLink();
-            }
-          } else {
-            const tcCanvas = getTestChartCanvas();
-            if (tcCanvas) {
-              gl.activeTexture(gl.TEXTURE0);
-              gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
-              if (renderWebGLRef.current) renderWebGLRef.current(true);
-              if (deckLinkActive && deckLinkModeRef.current !== 'ffmpeg_native') {
-                pushFrameToDeckLink();
-              }
-            }
-          }
-        } catch (err) {}
-      }
-
-      animId = requestAnimationFrame(renderLoop);
-    };
-
-    const vid = videoRef.current;
-    if (vid && 'requestVideoFrameCallback' in vid && !vid.paused) {
-      startRVFC();
-    }
-    animId = requestAnimationFrame(renderLoop);
+    animId = requestAnimationFrame(render);
 
     return () => {
-      active = false;
-      startRVFCRef.current = null;
-      if (vid && 'cancelVideoFrameCallback' in vid && rvfcId) {
-        try { vid.cancelVideoFrameCallback(rvfcId); } catch (e) {}
-        rvfcId = null;
-      }
+      isRunning = false;
       if (animId) cancelAnimationFrame(animId);
+      lastRvfcVideoElementRef.current = null;
+      lastRvfcRefVideoElementRef.current = null;
     };
-  }, [initWebGL, isPlaying, markIn, markOut, clip?.start_tc, clipFps, isLiveMode, slateCam, slateScene, slateShot, slateTake, uploadSourceTexture, hasVideo, selectedInputDeviceId, deckLinkActive, pushFrameToDeckLink]);
+  }, []); // Run continuously on mount without re-mounting on every tick
 
   useEffect(() => {
     uniformsDirtyRef.current = true;
@@ -8390,6 +8306,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           muted
           loop={false}
           onLoadedData={() => {
+            vDirtyRef.current = true;
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
               uploadSourceTexture(glContextRef.current, videoRef.current, false);
               renderWebGL();
@@ -8397,6 +8314,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             setScopeTrigger(prev => prev + 1);
           }}
           onCanPlay={() => {
+            vDirtyRef.current = true;
             if (!isLiveMode && videoRef.current && (!duration || isNaN(duration) || duration <= 0)) {
               const vDur = videoRef.current.duration;
               if (typeof vDur === 'number' && isFinite(vDur) && !isNaN(vDur) && vDur > 0) {
@@ -8413,6 +8331,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             setScopeTrigger(prev => prev + 1);
           }}
           onLoadedMetadata={e => {
+            vDirtyRef.current = true;
             if (!isLiveMode) {
               const v = e.target;
               const vDur = v.duration;
@@ -8440,6 +8359,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           onSeeked={() => {
             const vid = videoRef.current;
             if (!vid) return;
+            vDirtyRef.current = true;
 
             // ── WebKit Defense: Spurious play-after-seek prevention ──
             // WebKit (pywebview) has a known bug: after setting video.currentTime on
@@ -8567,6 +8487,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }}
           onPlay={(e) => {
             const vid = e.target;
+            vDirtyRef.current = true;
             // Intercept spurious WebKit 'play' events fired during scrub, reverse shuttle, or when
             // the player intentionally is paused. This is the final defense gate.
             if (isScrubbingRef.current || !isPlayingRef.current || shuttleSpeedRef.current < 0 || isReversingRef.current) {
@@ -8580,6 +8501,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             }
           }}
           onPause={() => {
+            vDirtyRef.current = true;
             if (isLoopResettingRef.current) return;
             if (shuttleSpeedRef.current < 0 || isReversingRef.current) return;
             isPlayingRef.current = false;
