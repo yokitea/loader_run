@@ -2998,6 +2998,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const shuttleSpeedRef = useRef(0);
   const isReversingRef = useRef(false);
   const reverseShuttleTimerRef = useRef(null);
+  const reverseStepTimeoutRef = useRef(null);
   const isKPressedRef = useRef(false);
 
   const stopReverseShuttle = useCallback(() => {
@@ -3005,6 +3006,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (reverseShuttleTimerRef.current) {
       clearInterval(reverseShuttleTimerRef.current);
       reverseShuttleTimerRef.current = null;
+    }
+    if (reverseStepTimeoutRef.current) {
+      clearTimeout(reverseStepTimeoutRef.current);
+      reverseStepTimeoutRef.current = null;
     }
     pendingSeekTargetRef.current = null;
     isSeekingRef.current = false;
@@ -7422,51 +7427,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       if (!isDeckLinkOrNativeDriving) {
         const fps = clipFps || 24;
-        const intervalMs = Math.round(1000 / fps);
-        let simulatedTime = startPos;
+        const absSpeed = Math.abs(shuttleSpeedRef.current || 1);
+        const frameInterval = (1.0 / fps) * absSpeed;
+        const targetNext = Math.max(effectiveIn, startPos - frameInterval);
 
-        reverseShuttleTimerRef.current = setInterval(() => {
-          const vid = videoRef.current;
-          const absSpeed = Math.abs(shuttleSpeedRef.current || 1);
-          const stepSeconds = (absSpeed * (intervalMs / 1000));
-          simulatedTime -= stepSeconds;
-
-          if (simulatedTime <= effectiveIn) {
-            if (isLoopingRef.current) {
-              simulatedTime = effectiveOut - 0.04;
-            } else {
-              simulatedTime = effectiveIn;
-              handleShuttlePause();
-              if (vid) vid.currentTime = effectiveIn;
-              seekTo(effectiveIn, false);
-              return;
-            }
-          }
-
-          nativeCurrentTimeRef.current = simulatedTime;
-          if (scrubberInputRef.current && !isScrubbingRef.current) {
-            scrubberInputRef.current.value = simulatedTime;
-          }
-          updateProgressBar(simulatedTime);
-          if (timecodeDisplayRef.current) {
-            timecodeDisplayRef.current.textContent = formatTimecode(simulatedTime, safeClip?.start_tc, fps);
-          }
-
-          if (vid) {
-            if (vid.seeking || isSeekingRef.current) {
-              pendingSeekTargetRef.current = simulatedTime;
-            } else {
-              isSeekingRef.current = true;
-              if (seekingTimeoutRef.current) clearTimeout(seekingTimeoutRef.current);
-              seekingTimeoutRef.current = setTimeout(() => {
-                isSeekingRef.current = false;
-              }, 300);
-              try {
-                vid.currentTime = simulatedTime;
-              } catch (_) {}
-            }
-          }
-        }, intervalMs);
+        if (reverseStepTimeoutRef.current) clearTimeout(reverseStepTimeoutRef.current);
+        const vid = videoRef.current;
+        if (vid) {
+          isSeekingRef.current = true;
+          try {
+            vid.currentTime = targetNext;
+          } catch (_) {}
+        }
       }
     }
 
@@ -8474,8 +8446,62 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               renderWebGL(true);
             }
 
-            // 2. SECOND: Consume the next queued seek target if one arrived while this seek was in flight.
-            if (pendingSeekTargetRef.current !== null) {
+            // 2. SECOND: Standalone Reverse Playback Step Chaining
+            const isDeckLinkDriving = Boolean(
+              isNativeActiveRef.current ||
+              (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') ||
+              isNativeViewportActiveRef.current
+            );
+
+            if (isReversingRef.current && !isDeckLinkDriving) {
+              const fps = clipFps || 24;
+              const absSpeed = Math.abs(shuttleSpeedRef.current || 1);
+              const frameInterval = (1.0 / fps) * absSpeed;
+              const cur = (typeof vid.currentTime === 'number') ? vid.currentTime : (nativeCurrentTimeRef.current || 0);
+
+              const activeMarkIn = markInRef.current;
+              const activeMarkOut = markOutRef.current;
+              const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
+              const effectiveIn = (activeMarkIn !== null) ? activeMarkIn : 0;
+              const effectiveOut = (activeMarkOut !== null) ? activeMarkOut : maxDur;
+
+              let nextTarget = cur - frameInterval;
+              if (nextTarget <= effectiveIn) {
+                if (isLoopingRef.current) {
+                  nextTarget = effectiveOut - 0.04;
+                } else {
+                  nextTarget = effectiveIn;
+                  handleShuttlePause();
+                  seekTo(effectiveIn, false);
+                  return;
+                }
+              }
+
+              nativeCurrentTimeRef.current = nextTarget;
+              if (scrubberInputRef.current && !isScrubbingRef.current) {
+                scrubberInputRef.current.value = nextTarget;
+              }
+              updateProgressBar(nextTarget);
+              if (timecodeDisplayRef.current) {
+                timecodeDisplayRef.current.textContent = formatTimecode(nextTarget, safeClip?.start_tc, fps);
+              }
+
+              // Cadence delay: pace 1x reverse at video frame rate (~40ms); for 2x/4x/8x shuttle, step immediately
+              const delayMs = absSpeed === 1 ? Math.max(0, Math.round(1000 / fps) - 22) : 0;
+              if (reverseStepTimeoutRef.current) clearTimeout(reverseStepTimeoutRef.current);
+              reverseStepTimeoutRef.current = setTimeout(() => {
+                if (isReversingRef.current && videoRef.current) {
+                  isSeekingRef.current = true;
+                  if (seekingTimeoutRef.current) clearTimeout(seekingTimeoutRef.current);
+                  seekingTimeoutRef.current = setTimeout(() => {
+                    isSeekingRef.current = false;
+                  }, 300);
+                  try {
+                    videoRef.current.currentTime = nextTarget;
+                  } catch (_) {}
+                }
+              }, delayMs);
+            } else if (pendingSeekTargetRef.current !== null) {
               const nextTarget = pendingSeekTargetRef.current;
               pendingSeekTargetRef.current = null;
               isSeekingRef.current = true;

@@ -1522,12 +1522,13 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         if (slot >= 0 && slot < NUM_BUFFERS) {
 
             if (isPlaying.load(std::memory_order_relaxed)) {
-                // Hardware VSync Timeline Sync: Dispatch timeupdate JSON to GUI at smooth 10Hz intervals (100ms)
+                // Hardware VSync Timeline Sync: Dispatch timeupdate JSON to GUI at smooth frame-accurate cadence
                 if (pWsServer && wsClientCount.load(std::memory_order_relaxed) > 0) {
                     auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now().time_since_epoch()
                     ).count();
-                    if (nowMs - lastTimeUpdateSentEpochMs.load(std::memory_order_relaxed) >= 100) {
+                    int minIntervalMs = 25;
+                    if (nowMs - lastTimeUpdateSentEpochMs.load(std::memory_order_relaxed) >= minIntervalMs) {
                         lastTimeUpdateSentEpochMs.store(nowMs, std::memory_order_relaxed);
                         double t = slotPts[slot];
                         int64_t ptsMs = (int64_t)(t * 1000.0);
