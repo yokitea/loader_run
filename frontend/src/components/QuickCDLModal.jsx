@@ -1141,7 +1141,7 @@ function VideoScopes({ renderSource, fallbackSource, canvasElement, isLiveMode, 
 
       const canvas = scopeCanvasRef.current;
       if (!canvas) return;
-    const ctx = canvas.getContext('2d', { desynchronized: true }) || canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { desynchronized: false }) || canvas.getContext('2d');
     const cW = canvas.width;
     const cH = canvas.height;
 
@@ -3237,22 +3237,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       }
 
-      // GUI Video Sync: Responsive hardware tracking & dynamic proportional rate-nudging
+      // GUI Video Sync: Track DeckLink playhead position on the HTML5 <video> element.
+      // When DeckLink is active, both DeckLink SDI and HTML5 video run on their own hardware-timed clocks.
+      // NEVER micro-seek (drift < 1.5s) or rate-nudge during 1.0x forward playback!
+      // Micro-seeking forces GStreamer to constantly flush its decode pipeline and re-sync timestamps,
+      // which causes the video to rapidly jump back and forth ("parkinson tremor").
+      // Only hard-resync if there is massive drift (e.g. system stall > 1.5s).
       if (vid && (isPlayingRef.current || isReversingRef.current) && !isNativeViewportActiveRef.current) {
         if (shuttleSpeedRef.current < 0 || isReversingRef.current) {
-          // Reverse shuttle: DeckLink drives SDI playhead — update paused video position
+          // Reverse shuttle: DeckLink drives SDI playhead — update video position to match
           vid.currentTime = newTime;
         } else {
-          const drift = vid.currentTime - newTime;
-          if (Math.abs(drift) > 0.35) {
-            // Hard snap if drift is > 350ms to eliminate start lag without waiting
+          // Forward playback: Both engines run freely at native speed with zero pipeline flushes
+          const drift = Math.abs(vid.currentTime - newTime);
+          if (drift > 1.5) {
             vid.currentTime = newTime;
-            vid.playbackRate = 1.0;
-          } else if (Math.abs(drift) > 0.06) {
-            // Dynamic proportional nudge up to ±12% based on drift magnitude
-            const nudge = Math.max(-0.12, Math.min(0.12, -drift * 0.5));
-            vid.playbackRate = 1.0 + nudge;
-          } else {
             vid.playbackRate = 1.0;
           }
         }
@@ -5145,7 +5144,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const glAttribs = {
       preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
-      desynchronized: true,
+      desynchronized: false,
       alpha: false,
       antialias: false,
       depth: false,
@@ -5299,7 +5298,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const glAttribs = {
       preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
-      desynchronized: true,
+      desynchronized: false,
       alpha: false,
       antialias: false,
       depth: false,
