@@ -3975,12 +3975,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
       if (source.tagName === 'VIDEO') {
+        const isLinux = typeof navigator !== 'undefined' && (
+          navigator.userAgent.includes('Linux') || 
+          navigator.platform?.toLowerCase().includes('linux') ||
+          !navigator.userAgent.includes('Macintosh')
+        );
         let uploadedDirect = false;
-        try {
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-          uploadedDirect = true;
-        } catch (directErr) {
-          // WebKit fallback: Draw video to intermediate 2D canvas buffer if direct texImage2D encounters CORS or AVPlayerLayer anomaly
+        // On macOS / Windows, direct texImage2D with HTMLVideoElement leverages native Metal/D3D texture sharing
+        if (!isLinux) {
+          try {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+            uploadedDirect = true;
+          } catch (directErr) {
+            // Fallback below
+          }
+        }
+        if (!uploadedDirect) {
+          // WebKitGTK / Linux: Direct texImage2D with HTMLVideoElement binds raw NV12/YUV dmabuf bytes
+          // without YUV->RGBA color conversion, causing 2x3 tiling when paused and purple/magenta scanlines during playback.
+          // Drawing through 2D canvas buffer forces GStreamer/Cairo to perform full hardware YUV->RGBA conversion cleanly.
           try {
             if (!ref2DCanvasRef.current) {
               ref2DCanvasRef.current = document.createElement('canvas');
@@ -3990,7 +4003,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               offCanvas.width = w;
               offCanvas.height = h;
             }
-            const offCtx = offCanvas.getContext('2d');
+            const offCtx = offCanvas.getContext('2d', { willReadFrequently: false });
             offCtx.drawImage(source, 0, 0, w, h);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, offCanvas);
             uploadedDirect = true;
@@ -6057,8 +6070,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         gl.uniform1f(locs.zebraMax, zMax);
       } else {
         gl.uniform1i(gl.getUniformLocation(program, 'u_image'), 0);
-        gl.uniform1i(gl.getUniformLocation(program, 'u_lutTexture'), 1);
-        gl.uniform1f(gl.getUniformLocation(program, 'u_lutSize'), customLutSize);
+        gl.uniform1i(gl.getUniformLocation(program, 'u_lut3D'), 1);
         gl.uniform1i(gl.getUniformLocation(program, 'u_lutEnabled'), (customLutEnabled && customLutSize > 1) ? 1 : 0);
         gl.uniform1f(gl.getUniformLocation(program, 'u_lutMix'), customLutMix);
 
@@ -6947,9 +6959,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const gl = glContextRef.current;
     if (gl && glTextureRef.current) {
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      uploadSourceTexture(gl, video, true);
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
     }

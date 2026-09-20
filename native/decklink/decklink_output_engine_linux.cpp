@@ -295,8 +295,8 @@ struct VideoDecoder {
             return false;
         }
 
-        // Multi-threaded decoding: Enable all available CPU cores for maximum decoding throughput
-        codec_ctx->thread_count = 0;
+        // Multi-threaded decoding: 4 threads is the optimal sweet spot for 1080p ProRes/AVC without thread thrashing
+        codec_ctx->thread_count = 4;
         if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
             codec_ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
         } else if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
@@ -581,43 +581,76 @@ void signal_handler(int signum) {
     g_running = false;
 }
 
-static BMDDisplayMode GetDisplayModeFromString(const std::string& modeStr, int& outWidth, int& outHeight,
+static BMDDisplayMode GetDisplayModeFromString(const std::string& rawModeStr, int& outWidth, int& outHeight,
                                                 BMDTimeValue& outFrameDuration, BMDTimeScale& outTimeScale) {
     outWidth = 1920;
     outHeight = 1080;
 
+    std::string modeStr;
+    for (char c : rawModeStr) {
+        if (c != ' ' && c != '_' && c != '-' && c != '\t' && c != '\r' && c != '\n') {
+            modeStr += (char)std::tolower(c);
+        }
+    }
+    if (modeStr.size() > 3 && modeStr.rfind("fps") == modeStr.size() - 3) {
+        modeStr = modeStr.substr(0, modeStr.size() - 3);
+    }
+
     // 720p Progressive
-    if (modeStr == "720p50") {
+    if (modeStr == "720p50" || modeStr == "72050") {
         outWidth = 1280; outHeight = 720;
-        outFrameDuration = 1000; outTimeScale = 50000; return bmdModeHD720p50;
-    } else if (modeStr == "720p5994" || modeStr == "720p59.94") {
+        outFrameDuration = 1000; outTimeScale = 50000;
+        std::cerr << "[DeckLink Engine] Negotiated display mode: '" << rawModeStr << "' -> 720p50 (1280x720 @ 50.0 fps)" << std::endl;
+        return bmdModeHD720p50;
+    } else if (modeStr == "720p5994" || modeStr == "720p59.94" || modeStr == "7205994") {
         outWidth = 1280; outHeight = 720;
-        outFrameDuration = 1001; outTimeScale = 60000; return bmdModeHD720p5994;
-    } else if (modeStr == "720p60") {
+        outFrameDuration = 1001; outTimeScale = 60000;
+        std::cerr << "[DeckLink Engine] Negotiated display mode: '" << rawModeStr << "' -> 720p59.94 (1280x720 @ 59.94 fps)" << std::endl;
+        return bmdModeHD720p5994;
+    } else if (modeStr == "720p60" || modeStr == "72060") {
         outWidth = 1280; outHeight = 720;
-        outFrameDuration = 1000; outTimeScale = 60000; return bmdModeHD720p60;
+        outFrameDuration = 1000; outTimeScale = 60000;
+        std::cerr << "[DeckLink Engine] Negotiated display mode: '" << rawModeStr << "' -> 720p60 (1280x720 @ 60.0 fps)" << std::endl;
+        return bmdModeHD720p60;
     }
     // 1080p Progressive
-    else if (modeStr == "1080p2398" || modeStr == "1080p23.98" || modeStr == "23.98" || modeStr == "23.976") {
-        outFrameDuration = 1001; outTimeScale = 24000; return bmdModeHD1080p2398;
-    } else if (modeStr == "1080p24" || modeStr == "24") {
-        outFrameDuration = 1000; outTimeScale = 24000; return bmdModeHD1080p24;
-    } else if (modeStr == "1080p25" || modeStr == "25") {
-        outFrameDuration = 1000; outTimeScale = 25000; return bmdModeHD1080p25;
-    } else if (modeStr == "1080p2997" || modeStr == "1080p29.97" || modeStr == "29.97") {
-        outFrameDuration = 1001; outTimeScale = 30000; return bmdModeHD1080p2997;
-    } else if (modeStr == "1080p30" || modeStr == "30") {
-        outFrameDuration = 1000; outTimeScale = 30000; return bmdModeHD1080p30;
-    } else if (modeStr == "1080p50" || modeStr == "50") {
-        outFrameDuration = 1000; outTimeScale = 50000; return bmdModeHD1080p50;
-    } else if (modeStr == "1080p5994" || modeStr == "1080p59.94" || modeStr == "59.94") {
-        outFrameDuration = 1001; outTimeScale = 60000; return bmdModeHD1080p5994;
-    } else if (modeStr == "1080p60" || modeStr == "60") {
-        outFrameDuration = 1000; outTimeScale = 60000; return bmdModeHD1080p6000;
+    else if (modeStr == "1080p2398" || modeStr == "1080p23.98" || modeStr == "23.98" || modeStr == "23.976" || modeStr == "10802398") {
+        outFrameDuration = 1001; outTimeScale = 24000;
+        std::cerr << "[DeckLink Engine] Negotiated display mode: '" << rawModeStr << "' -> 1080p23.98 (1920x1080 @ 23.976 fps)" << std::endl;
+        return bmdModeHD1080p2398;
+    } else if (modeStr == "1080p24" || modeStr == "24" || modeStr == "108024") {
+        outFrameDuration = 1000; outTimeScale = 24000;
+        std::cerr << "[DeckLink Engine] Negotiated display mode: '" << rawModeStr << "' -> 1080p24 (1920x1080 @ 24.0 fps)" << std::endl;
+        return bmdModeHD1080p24;
+    } else if (modeStr == "1080p25" || modeStr == "25" || modeStr == "108025") {
+        outFrameDuration = 1000; outTimeScale = 25000;
+        std::cerr << "[DeckLink Engine] Negotiated display mode: '" << rawModeStr << "' -> 1080p25 (1920x1080 @ 25.0 fps)" << std::endl;
+        return bmdModeHD1080p25;
+    } else if (modeStr == "1080p2997" || modeStr == "1080p29.97" || modeStr == "29.97" || modeStr == "10802997") {
+        outFrameDuration = 1001; outTimeScale = 30000;
+        std::cerr << "[DeckLink Engine] Negotiated display mode: '" << rawModeStr << "' -> 1080p29.97 (1920x1080 @ 29.97 fps)" << std::endl;
+        return bmdModeHD1080p2997;
+    } else if (modeStr == "1080p30" || modeStr == "30" || modeStr == "108030") {
+        outFrameDuration = 1000; outTimeScale = 30000;
+        std::cerr << "[DeckLink Engine] Negotiated display mode: '" << rawModeStr << "' -> 1080p30 (1920x1080 @ 30.0 fps)" << std::endl;
+        return bmdModeHD1080p30;
+    } else if (modeStr == "1080p50" || modeStr == "50" || modeStr == "108050") {
+        outFrameDuration = 1000; outTimeScale = 50000;
+        std::cerr << "[DeckLink Engine] Negotiated display mode: '" << rawModeStr << "' -> 1080p50 (1920x1080 @ 50.0 fps)" << std::endl;
+        return bmdModeHD1080p50;
+    } else if (modeStr == "1080p5994" || modeStr == "1080p59.94" || modeStr == "59.94" || modeStr == "10805994") {
+        outFrameDuration = 1001; outTimeScale = 60000;
+        std::cerr << "[DeckLink Engine] Negotiated display mode: '" << rawModeStr << "' -> 1080p59.94 (1920x1080 @ 59.94 fps)" << std::endl;
+        return bmdModeHD1080p5994;
+    } else if (modeStr == "1080p60" || modeStr == "60" || modeStr == "108060" || modeStr == "1080p6000") {
+        outFrameDuration = 1000; outTimeScale = 60000;
+        std::cerr << "[DeckLink Engine] Negotiated display mode: '" << rawModeStr << "' -> 1080p60 (1920x1080 @ 60.0 fps)" << std::endl;
+        return bmdModeHD1080p6000;
     }
     // Default 1080p25
     outFrameDuration = 1000;
     outTimeScale = 25000;
+    std::cerr << "[DeckLink Engine] Negotiated display mode: '" << rawModeStr << "' unrecognized, defaulting to 1080p25 (1920x1080 @ 25.0 fps)" << std::endl;
     return bmdModeHD1080p25;
 }
 
@@ -639,7 +672,7 @@ public:
         if (threads == 0) {
             threads = std::thread::hardware_concurrency();
             if (threads < 2) threads = 2;
-            if (threads > 16) threads = 16;
+            if (threads > 8) threads = 8; // Cap at 8 threads to prevent thread contention with decoder and WebKit
         }
         num_threads = threads;
         for (size_t i = 0; i < num_threads; ++i) {
@@ -791,43 +824,36 @@ struct LUTCube {
         float dg = g - g0;
         float db = b - b0;
 
-        auto get_rgb = [&](int ir, int ig, int ib, float& cr, float& cg, float& cb) {
-            int idx = (ib * size * size + ig * size + ir) * 3;
-            cr = table[idx + 0];
-            cg = table[idx + 1];
-            cb = table[idx + 2];
-        };
+        const float* const tbl = table.data();
+        const int sizeSq = size * size;
+        const float* b0_plane = tbl + (b0 * sizeSq) * 3;
+        const float* b1_plane = tbl + (b1 * sizeSq) * 3;
 
-        float c000_r, c000_g, c000_b, c100_r, c100_g, c100_b;
-        float c010_r, c010_g, c010_b, c110_r, c110_g, c110_b;
-        float c001_r, c001_g, c001_b, c101_r, c101_g, c101_b;
-        float c011_r, c011_g, c011_b, c111_r, c111_g, c111_b;
+        const float* p00 = b0_plane + (g0 * size + r0) * 3;
+        const float* p10 = b0_plane + (g0 * size + r1) * 3;
+        const float* p01 = b0_plane + (g1 * size + r0) * 3;
+        const float* p11 = b0_plane + (g1 * size + r1) * 3;
 
-        get_rgb(r0, g0, b0, c000_r, c000_g, c000_b);
-        get_rgb(r1, g0, b0, c100_r, c100_g, c100_b);
-        get_rgb(r0, g1, b0, c010_r, c010_g, c010_b);
-        get_rgb(r1, g1, b0, c110_r, c110_g, c110_b);
-        get_rgb(r0, g0, b1, c001_r, c001_g, c001_b);
-        get_rgb(r1, g0, b1, c101_r, c101_g, c101_b);
-        get_rgb(r0, g1, b1, c011_r, c011_g, c011_b);
-        get_rgb(r1, g1, b1, c111_r, c111_g, c111_b);
+        const float* q00 = b1_plane + (g0 * size + r0) * 3;
+        const float* q10 = b1_plane + (g0 * size + r1) * 3;
+        const float* q01 = b1_plane + (g1 * size + r0) * 3;
+        const float* q11 = b1_plane + (g1 * size + r1) * 3;
 
-        // Trilinear interpolation
-        float c00_r = c000_r * (1.0f - dr) + c100_r * dr;
-        float c00_g = c000_g * (1.0f - dr) + c100_g * dr;
-        float c00_b = c000_b * (1.0f - dr) + c100_b * dr;
+        float c00_r = p00[0] * (1.0f - dr) + p10[0] * dr;
+        float c00_g = p00[1] * (1.0f - dr) + p10[1] * dr;
+        float c00_b = p00[2] * (1.0f - dr) + p10[2] * dr;
 
-        float c01_r = c001_r * (1.0f - dr) + c101_r * dr;
-        float c01_g = c001_g * (1.0f - dr) + c101_g * dr;
-        float c01_b = c001_b * (1.0f - dr) + c101_b * dr;
+        float c01_r = q00[0] * (1.0f - dr) + q10[0] * dr;
+        float c01_g = q00[1] * (1.0f - dr) + q10[1] * dr;
+        float c01_b = q00[2] * (1.0f - dr) + q10[2] * dr;
 
-        float c10_r = c010_r * (1.0f - dr) + c110_r * dr;
-        float c10_g = c010_g * (1.0f - dr) + c110_g * dr;
-        float c10_b = c010_b * (1.0f - dr) + c110_b * dr;
+        float c10_r = p01[0] * (1.0f - dr) + p11[0] * dr;
+        float c10_g = p01[1] * (1.0f - dr) + p11[1] * dr;
+        float c10_b = p01[2] * (1.0f - dr) + p11[2] * dr;
 
-        float c11_r = c011_r * (1.0f - dr) + c111_r * dr;
-        float c11_g = c011_g * (1.0f - dr) + c111_g * dr;
-        float c11_b = c011_b * (1.0f - dr) + c111_b * dr;
+        float c11_r = q01[0] * (1.0f - dr) + q11[0] * dr;
+        float c11_g = q01[1] * (1.0f - dr) + q11[1] * dr;
+        float c11_b = q01[2] * (1.0f - dr) + q11[2] * dr;
 
         float c0_r = c00_r * (1.0f - dg) + c10_r * dg;
         float c0_g = c00_g * (1.0f - dg) + c10_g * dg;
@@ -1067,42 +1093,35 @@ static void ProcessFrameSlice(const uint8_t* __restrict src, uint8_t* __restrict
                     float dg = lg - g0;
                     float db = lb - b0;
 
-                    auto get_c = [&](int ir, int ig, int ib, float& cr, float& cg, float& cb) {
-                        int idx = (ib * lutSize * lutSize + ig * lutSize + ir) * 3;
-                        cr = lutData[idx + 0];
-                        cg = lutData[idx + 1];
-                        cb = lutData[idx + 2];
-                    };
+                    const int lutSizeSq = lutSize * lutSize;
+                    const float* b0_plane = lutData + (b0 * lutSizeSq) * 3;
+                    const float* b1_plane = lutData + (b1 * lutSizeSq) * 3;
 
-                    float c000_r, c000_g, c000_b, c100_r, c100_g, c100_b;
-                    float c010_r, c010_g, c010_b, c110_r, c110_g, c110_b;
-                    float c001_r, c001_g, c001_b, c101_r, c101_g, c101_b;
-                    float c011_r, c011_g, c011_b, c111_r, c111_g, c111_b;
+                    const float* p00 = b0_plane + (g0 * lutSize + r0) * 3;
+                    const float* p10 = b0_plane + (g0 * lutSize + r1) * 3;
+                    const float* p01 = b0_plane + (g1 * lutSize + r0) * 3;
+                    const float* p11 = b0_plane + (g1 * lutSize + r1) * 3;
 
-                    get_c(r0, g0, b0, c000_r, c000_g, c000_b);
-                    get_c(r1, g0, b0, c100_r, c100_g, c100_b);
-                    get_c(r0, g1, b0, c010_r, c010_g, c010_b);
-                    get_c(r1, g1, b0, c110_r, c110_g, c110_b);
-                    get_c(r0, g0, b1, c001_r, c001_g, c001_b);
-                    get_c(r1, g0, b1, c101_r, c101_g, c101_b);
-                    get_c(r0, g1, b1, c011_r, c011_g, c011_b);
-                    get_c(r1, g1, b1, c111_r, c111_g, c111_b);
+                    const float* q00 = b1_plane + (g0 * lutSize + r0) * 3;
+                    const float* q10 = b1_plane + (g0 * lutSize + r1) * 3;
+                    const float* q01 = b1_plane + (g1 * lutSize + r0) * 3;
+                    const float* q11 = b1_plane + (g1 * lutSize + r1) * 3;
 
-                    float c00_r = c000_r * (1.0f - dr) + c100_r * dr;
-                    float c00_g = c000_g * (1.0f - dr) + c100_g * dr;
-                    float c00_b = c000_b * (1.0f - dr) + c100_b * dr;
+                    float c00_r = p00[0] * (1.0f - dr) + p10[0] * dr;
+                    float c00_g = p00[1] * (1.0f - dr) + p10[1] * dr;
+                    float c00_b = p00[2] * (1.0f - dr) + p10[2] * dr;
 
-                    float c01_r = c001_r * (1.0f - dr) + c101_r * dr;
-                    float c01_g = c001_g * (1.0f - dr) + c101_g * dr;
-                    float c01_b = c001_b * (1.0f - dr) + c101_b * dr;
+                    float c01_r = q00[0] * (1.0f - dr) + q10[0] * dr;
+                    float c01_g = q00[1] * (1.0f - dr) + q10[1] * dr;
+                    float c01_b = q00[2] * (1.0f - dr) + q10[2] * dr;
 
-                    float c10_r = c010_r * (1.0f - dr) + c110_r * dr;
-                    float c10_g = c010_g * (1.0f - dr) + c110_g * dr;
-                    float c10_b = c010_b * (1.0f - dr) + c110_b * dr;
+                    float c10_r = p01[0] * (1.0f - dr) + p11[0] * dr;
+                    float c10_g = p01[1] * (1.0f - dr) + p11[1] * dr;
+                    float c10_b = p01[2] * (1.0f - dr) + p11[2] * dr;
 
-                    float c11_r = c011_r * (1.0f - dr) + c111_r * dr;
-                    float c11_g = c011_g * (1.0f - dr) + c111_g * dr;
-                    float c11_b = c011_b * (1.0f - dr) + c111_b * dr;
+                    float c11_r = q01[0] * (1.0f - dr) + q11[0] * dr;
+                    float c11_g = q01[1] * (1.0f - dr) + q11[1] * dr;
+                    float c11_b = q01[2] * (1.0f - dr) + q11[2] * dr;
 
                     float c0_r = c00_r * (1.0f - dg) + c10_r * dg;
                     float c0_g = c00_g * (1.0f - dg) + c10_g * dg;
@@ -1613,6 +1632,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
     };
 
+    std::atomic<int64_t> hardwarePlayoutTicks{0};
+
     struct ScheduledCallback : IDeckLinkVideoOutputCallback_v14_2_1 {
         IDeckLinkOutput_v14_2_1*             output       = nullptr;
         IDeckLinkMutableVideoFrame_v14_2_1** frames       = nullptr;
@@ -1625,6 +1646,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         std::atomic<bool>*                   active       = nullptr;
         std::atomic<int64_t>*                nextTime     = nullptr;
         std::function<void(int)>*            onFrameScheduled = nullptr;
+        std::atomic<int64_t>*                hardwareTicks = nullptr;
         BMDTimeValue                         fd           = 0;
         BMDTimeScale                         ts           = 0;
         int                                  numBufs      = 0;
@@ -1632,6 +1654,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         HRESULT ScheduledFrameCompleted(IDeckLinkVideoFrame_v14_2_1* completedFrame,
                                          BMDOutputFrameCompletionResult) override {
             if (!active->load(std::memory_order_relaxed)) return S_OK;
+            if (hardwareTicks) hardwareTicks->fetch_add(1, std::memory_order_relaxed);
 
             int slotToDisplay = -1;
             bool isNewSlot = false;
@@ -1749,6 +1772,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     callback.ts          = timeScale;
     callback.numBufs     = NUM_BUFFERS;
     callback.onFrameScheduled = &frameScheduledHandler;
+    callback.hardwareTicks = &hardwarePlayoutTicks;
 
     deckLinkOutput->SetScheduledFrameCompletionCallback(&callback);
 
@@ -1817,6 +1841,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
     std::vector<uint8_t> cmdRawBuf(frameSize, 0);
     std::atomic<uint64_t> playoutGeneration{0};
+    std::atomic<int64_t> playStartHardwareTick{0};
+    std::atomic<double> playStartMediaPts{0.0};
+    std::atomic<bool> playTrackingActive{false};
 
     // Dedicated background thread for pre-filling ramCache with GOPs below current reverse position
     std::atomic<uint64_t> reversePreCacheGen{0};
@@ -2145,6 +2172,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                (seekT < 0.0 || (activeDecoder && std::abs(seekT - activeDecoder->current_pts_sec) < 0.2));
 
             if (!isRedundant) {
+                playTrackingActive.store(false, std::memory_order_release);
                 if (seekT >= 0.0) {
                     targetSeekTime.store(seekT, std::memory_order_release);
                     shouldSeek.store(true, std::memory_order_release);
@@ -2165,6 +2193,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         if (isPauseAction) {
             playbackSpeed.store(0.0, std::memory_order_release);
             isPlaying.store(false, std::memory_order_release);
+            playTrackingActive.store(false, std::memory_order_release);
             flushHardwareQueue();
             if (seekT >= 0.0) {
                 targetSeekTime.store(seekT, std::memory_order_release);
@@ -2179,6 +2208,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             playbackSpeed.store(0.0, std::memory_order_release);
             isPlaying.store(false, std::memory_order_release);
             shouldSeek.store(false, std::memory_order_release);
+            playTrackingActive.store(false, std::memory_order_release);
 
             playoutGeneration.fetch_add(1, std::memory_order_acq_rel);
             mediaFrameAccumulator = 0.0;
@@ -2444,6 +2474,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 uint64_t curGen = playoutGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
                 mediaFrameAccumulator.store(0.0);
                 reverseFrameAccumulator.store(0.0);
+                playTrackingActive.store(false, std::memory_order_release);
 
                 std::lock_guard<std::mutex> lk(decoderMutex);
                 if (hasDecoderVideo.load(std::memory_order_acquire) && activeDecoder) {
@@ -2576,6 +2607,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             if (!isPlaying.load(std::memory_order_acquire) || !hasDecoderVideo.load(std::memory_order_acquire)) {
                 mediaFrameAccumulator.store(0.0);
                 reverseFrameAccumulator.store(0.0);
+                playTrackingActive.store(false, std::memory_order_release);
                 std::unique_lock<std::mutex> lk(playbackCvMutex);
                 playbackCv.wait_for(lk, std::chrono::milliseconds(20), [&]() {
                     return !g_running || isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
@@ -2583,11 +2615,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 continue;
             }
 
-            // 3. Hardware Backpressure Pacing: wait if readyQueue has >= 10 frames or no free slots
+            // 3. Hardware Backpressure Pacing: wait if readyQueue has >= 8 frames or no free slots
             {
                 std::unique_lock<std::mutex> lock(queueMutex);
                 queueCv.wait(lock, [&]() {
-                    return !g_running || (hasFreeSlot() && readyQueue.size() < 10) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                    return !g_running || (hasFreeSlot() && readyQueue.size() < 8) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
                 });
             }
             if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) continue;
@@ -2683,39 +2715,57 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         gotFrame = true;
                     }
                 } else {
-                    // ─── Real-Time Timeline-Conformed Forward Decoding (L key / Play) ───
-                    double mAcc = mediaFrameAccumulator.load(std::memory_order_relaxed);
-                    mAcc += (fileFps / outputFps) * curSpd;
-                    if (mAcc >= 1.0) {
-                        int toDecode = (int)mAcc;
-                        mAcc -= (double)toDecode;
-                        mediaFrameAccumulator.store(mAcc, std::memory_order_relaxed);
+                    // ─── Real-Time Broadcast Timeline-Conformed Forward Decoding (1.0x, 2.0x) ───
+                    if (!playTrackingActive.load(std::memory_order_relaxed)) {
+                        playStartHardwareTick.store(hardwarePlayoutTicks.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                        playStartMediaPts.store(activeDecoder->current_pts_sec, std::memory_order_relaxed);
+                        playTrackingActive.store(true, std::memory_order_release);
+                    }
 
-                        for (int k = 0; k < toDecode; ++k) {
-                            if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
-                                gotFrame = false;
-                                break;
+                    int64_t curHwTick = hardwarePlayoutTicks.load(std::memory_order_relaxed);
+                    int64_t elapsedHwTicks = curHwTick - playStartHardwareTick.load(std::memory_order_relaxed);
+                    if (elapsedHwTicks < 0) elapsedHwTicks = 0;
+                    double targetMediaPts = playStartMediaPts.load(std::memory_order_relaxed) + ((double)elapsedHwTicks / outputFps) * curSpd;
+
+                    // Clock-lock catchup: if decoder has fallen behind the hardware playout tick (underflow)
+                    double ptsLag = targetMediaPts - activeDecoder->current_pts_sec;
+                    if (ptsLag > (1.5 / fileFps)) {
+                        int lagFrames = (int)(ptsLag * fileFps);
+                        if (lagFrames > 1 && lagFrames < (int)(fileFps * 2.0)) {
+                            // Fast catch-up: step decoder forward without executing expensive color grading
+                            for (int skip = 0; skip < lagFrames - 1; ++skip) {
+                                if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) break;
                             }
-                            gotFrame = true;
+                        } else if (lagFrames >= (int)(fileFps * 2.0)) {
+                            // Large stall/gap: re-anchor master clock to current PTS
+                            playStartHardwareTick.store(curHwTick, std::memory_order_relaxed);
+                            playStartMediaPts.store(activeDecoder->current_pts_sec, std::memory_order_relaxed);
                         }
+                    }
 
-                        if (!gotFrame && hasHeldRawFrame.load(std::memory_order_acquire)) {
-                            std::lock_guard<std::mutex> hlk(heldRawMutex);
-                            std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
-                            gotFrame = true;
-                        }
-
-                        if (gotFrame) {
-                            int64_t cIdx = (int64_t)std::round(activeDecoder->current_pts_sec * fileFps);
-                            ramCache.put(activeVideoPath, cIdx, activeDecoder->current_pts_sec, rawVideoBuf.data());
+                    // Decode active display frame
+                    if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                        if (isLooping.load(std::memory_order_relaxed)) {
+                            activeDecoder->seek(0.0);
+                            playStartHardwareTick.store(hardwarePlayoutTicks.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                            playStartMediaPts.store(0.0, std::memory_order_relaxed);
+                            gotFrame = activeDecoder->decodeNextFrame(rawVideoBuf.data());
+                        } else {
+                            gotFrame = false;
                         }
                     } else {
-                        mediaFrameAccumulator.store(mAcc, std::memory_order_relaxed);
-                        if (hasHeldRawFrame.load(std::memory_order_acquire)) {
-                            std::lock_guard<std::mutex> hlk(heldRawMutex);
-                            std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
-                            gotFrame = true;
-                        }
+                        gotFrame = true;
+                    }
+
+                    if (!gotFrame && hasHeldRawFrame.load(std::memory_order_acquire)) {
+                        std::lock_guard<std::mutex> hlk(heldRawMutex);
+                        std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
+                        gotFrame = true;
+                    }
+
+                    if (gotFrame) {
+                        int64_t cIdx = (int64_t)std::round(activeDecoder->current_pts_sec * fileFps);
+                        ramCache.put(activeVideoPath, cIdx, activeDecoder->current_pts_sec, rawVideoBuf.data());
                     }
                 }
                 framePts = activeDecoder->current_pts_sec;

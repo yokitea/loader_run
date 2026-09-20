@@ -445,6 +445,9 @@ def _get_ffmpeg() -> str:
 
 def _display_mode_to_fps(mode: str) -> str:
     """Map display mode string ke ffmpeg framerate."""
+    clean_mode = mode.replace(" ", "").replace("_", "").replace("-", "").lower() if mode else ""
+    if clean_mode.endswith("fps"):
+        clean_mode = clean_mode[:-3]
     mapping = {
         "720p50": "50",
         "720p5994": "60000/1001",
@@ -469,7 +472,7 @@ def _display_mode_to_fps(mode: str) -> str:
         "2160p5994": "60000/1001",
         "2160p60": "60",
     }
-    return mapping.get(mode, "25")
+    return mapping.get(clean_mode, mapping.get(mode, "25"))
 
 def _display_mode_to_fps_float(mode: str) -> float:
     """Convert display mode to float numeric fps."""
@@ -1014,6 +1017,12 @@ def start_decklink_output(req: StartDeckLinkRequest):
         req.video_path = resolve_decklink_media_path(req.video_path)
         req.split_left_path = resolve_decklink_media_path(req.split_left_path)
         req.split_right_path = resolve_decklink_media_path(req.split_right_path)
+
+        if req.display_mode:
+            clean_dm = req.display_mode.replace(" ", "").replace("_", "").replace("-", "").lower()
+            if clean_dm.endswith("fps"):
+                clean_dm = clean_dm[:-3]
+            req.display_mode = clean_dm
 
         # Native direct C++ in-memory engine with WebSocket 8765 streaming (macOS & Linux parity)
         is_ffmpeg_native = bool(
