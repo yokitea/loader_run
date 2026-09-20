@@ -14,7 +14,7 @@ function isTauri() {
   return window.__TAURI_INTERNALS__ !== undefined;
 }
 
-export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false, targetType = '' }) {
+export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false, targetType = '', promptTitle = '' }) {
   const [currentPath, setCurrentPath] = useState('');
   const [parentPath, setParentPath] = useState('');
   const [items, setItems] = useState([]);
@@ -56,11 +56,11 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
   if (!isOpen) return null;
 
   return (
-    <div className="modal-overlay" style={{ zIndex: 9999 }}>
+    <div className="modal-overlay" style={{ zIndex: 10005 }}>
       <div className="modal-content" style={{ maxWidth: '640px', width: '92%' }}>
         <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#f3f4f6', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span>{pickFile ? '📄 Select File' : '📁 Open Project / Folder'}</span>
+            <span>{promptTitle || (pickFile ? '📄 Select File / SDK Archive' : '📁 Open Project / Folder')}</span>
             {isTauri() && <span style={{ fontSize: '0.6rem', background: '#22c55e', color: '#fff', padding: '1px 5px', borderRadius: '3px' }}>TAURI</span>}
           </h3>
           <button className="btn btn-secondary" onClick={onClose} style={{ padding: '0.25rem 0.65rem', lineHeight: 1 }}>✕</button>
@@ -148,6 +148,8 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
               {items.map((item, idx) => {
                 const isProj = !!item.project_info;
                 const pInfo = item.project_info || {};
+                const nameLower = (item.name || '').toLowerCase();
+                const isArchive = nameLower.endsWith('.zip') || nameLower.endsWith('.tar.gz') || nameLower.endsWith('.tgz') || nameLower.endsWith('.tar') || nameLower.endsWith('.7z') || nameLower.endsWith('.gz');
 
                 return (
                   <li
@@ -164,8 +166,8 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
                       padding: isProj ? '0.75rem 0.9rem' : '0.5rem 0.75rem',
                       marginBottom: isProj ? '0.4rem' : '0.15rem',
                       borderRadius: '4px',
-                      background: isProj ? 'rgba(232, 106, 37, 0.08)' : 'rgba(255, 255, 255, 0.02)',
-                      border: isProj ? '1px solid rgba(232, 106, 37, 0.35)' : '1px solid transparent',
+                      background: isArchive ? 'rgba(59, 130, 246, 0.1)' : isProj ? 'rgba(232, 106, 37, 0.08)' : 'rgba(255, 255, 255, 0.02)',
+                      border: isArchive ? '1px solid rgba(59, 130, 246, 0.4)' : isProj ? '1px solid rgba(232, 106, 37, 0.35)' : '1px solid transparent',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
@@ -174,8 +176,8 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
-                      <span className="fs-icon" style={{ fontSize: isProj ? '1.25rem' : '1rem' }}>
-                        {isProj ? '🎬' : item.is_dir ? '📁' : '📄'}
+                      <span className="fs-icon" style={{ fontSize: isProj ? '1.25rem' : '1.1rem' }}>
+                        {isProj ? '🎬' : item.is_dir ? '📁' : isArchive ? '📦' : '📄'}
                       </span>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         {isProj ? (
@@ -193,7 +195,7 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
                             </div>
                           </>
                         ) : (
-                          <div style={{ fontSize: '0.85rem', color: item.is_dir ? '#e5e7eb' : '#9ca3af', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          <div style={{ fontSize: '0.85rem', color: isArchive ? '#60a5fa' : item.is_dir ? '#e5e7eb' : '#9ca3af', fontWeight: isArchive ? 600 : 400, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                             {item.name}
                           </div>
                         )}
@@ -220,6 +222,29 @@ export default function FilePicker({ isOpen, onClose, onSelect, pickFile = false
                         }}
                       >
                         OPEN ➔
+                      </button>
+                    )}
+
+                    {pickFile && !item.is_dir && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelect(item.path);
+                        }}
+                        style={{
+                          marginLeft: '10px',
+                          padding: '0.3rem 0.75rem',
+                          fontSize: '0.75rem',
+                          fontWeight: 700,
+                          background: isArchive ? '#2563eb' : '#3f3f46',
+                          color: '#fff',
+                          border: 'none',
+                          borderRadius: '4px',
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap'
+                        }}
+                      >
+                        Select
                       </button>
                     )}
                   </li>

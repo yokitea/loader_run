@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { apiFetch } from '../services/tauriBridge';
+import FilePicker from './FilePicker';
 
 export default function Settings({ onClose, lang, toggleLanguage, destDir, currentTheme, setCurrentTheme, themesList, isStudio }) {
   const [engines, setEngines] = useState(null);
@@ -8,6 +9,8 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
   const fileInputRef = useRef(null);
   const [activeUploadEngine, setActiveUploadEngine] = useState(null);
   const [showQuickGuide, setShowQuickGuide] = useState(false);
+  const [filePickerOpen, setFilePickerOpen] = useState(false);
+  const [activePickerEngine, setActivePickerEngine] = useState(null);
 
   const [lutStatus, setLutStatus] = useState(null);
   
@@ -119,20 +122,18 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
     }
   };
 
-  const triggerFileUpload = async (engineName) => {
+  const installEngineFromPath = async (engineName, selectedPath) => {
+    if (!selectedPath) return;
     setActiveUploadEngine(engineName);
     setInstalling(engineName);
     setError(null);
     try {
-      const res = await apiFetch(`/api/engines/pick_and_install?engine_name=${engineName}`, {
+      const res = await apiFetch(`/api/engines/pick_and_install?engine_name=${engineName}&file_path=${encodeURIComponent(selectedPath)}`, {
         method: 'POST'
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.detail || "Failed to install engine from file");
-      }
-      if (data.status === "cancelled") {
-        return;
       }
       await fetchEngines();
     } catch (err) {
@@ -142,6 +143,11 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
       setInstalling(null);
       setActiveUploadEngine(null);
     }
+  };
+
+  const triggerFileUpload = async (engineName) => {
+    setActivePickerEngine(engineName);
+    setFilePickerOpen(true);
   };
 
   const handleAutoDetect = async (engineName) => {
@@ -595,6 +601,25 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
             </div>
           </div>
         </div>
+      )}
+      {filePickerOpen && (
+        <FilePicker
+          isOpen={filePickerOpen}
+          pickFile={true}
+          promptTitle={`Select ${activePickerEngine ? activePickerEngine.toUpperCase() : ''} SDK Archive (.zip, .tar.gz) or Executable`}
+          onClose={() => {
+            setFilePickerOpen(false);
+            setActivePickerEngine(null);
+          }}
+          onSelect={(selectedPath) => {
+            setFilePickerOpen(false);
+            if (activePickerEngine) {
+              const eng = activePickerEngine;
+              setActivePickerEngine(null);
+              installEngineFromPath(eng, selectedPath);
+            }
+          }}
+        />
       )}
     </div>
   );

@@ -103,10 +103,20 @@ pub fn list_directory(path: String) -> Result<ListResult, String> {
         if !home.is_empty() && Path::new(&home).exists() {
             items.push(FsItem {
                 name: "Home Folder".to_string(),
-                path: home,
+                path: home.clone(),
                 is_dir: true,
                 project_info: None,
             });
+
+            let downloads = Path::new(&home).join("Downloads");
+            if downloads.exists() {
+                items.push(FsItem {
+                    name: "Downloads".to_string(),
+                    path: downloads.to_string_lossy().to_string(),
+                    is_dir: true,
+                    project_info: None,
+                });
+            }
         }
         if Path::new("/").exists() {
             items.push(FsItem {
@@ -136,6 +146,25 @@ pub fn list_directory(path: String) -> Result<ListResult, String> {
                 is_dir: true,
                 project_info: None,
             });
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if Path::new("/run/media").exists() {
+                items.push(FsItem {
+                    name: "External Drives (/run/media)".to_string(),
+                    path: "/run/media".to_string(),
+                    is_dir: true,
+                    project_info: None,
+                });
+            }
+            if Path::new("/media").exists() {
+                items.push(FsItem {
+                    name: "Media (/media)".to_string(),
+                    path: "/media".to_string(),
+                    is_dir: true,
+                    project_info: None,
+                });
+            }
         }
 
         return Ok(ListResult {

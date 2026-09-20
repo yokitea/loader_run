@@ -5,6 +5,7 @@ import uuid
 import shutil
 import zipfile
 import subprocess
+from typing import Optional
 from fastapi import APIRouter, UploadFile, File, HTTPException
 
 router = APIRouter()
@@ -553,16 +554,18 @@ def _process_extracted_engine(engine_name: str, engine_dir: str):
     return {"status": "success", "engine": engine_name, "path": target_bin}
 
 @router.post("/api/engines/pick_and_install")
-def pick_and_install_engine(engine_name: str):
-    from cli.utils import native_choose_file
-    
+def pick_and_install_engine(engine_name: str, file_path: Optional[str] = None):
     if engine_name not in ["arri", "red", "braw"]:
         raise HTTPException(status_code=400, detail="Unknown engine")
         
-    zip_path = native_choose_file(
-        prompt=f"Select {engine_name.upper()} SDK Archive, App, or Executable",
-        allowed_extensions=["zip", "tar.gz", "tgz", "tar", "app", "exe", "dll", "dylib", "so", "bin", "gz", "7z"]
-    )
+    if file_path and os.path.exists(file_path):
+        zip_path = file_path
+    else:
+        from cli.utils import native_choose_file
+        zip_path = native_choose_file(
+            prompt=f"Select {engine_name.upper()} SDK Archive, App, or Executable",
+            allowed_extensions=["zip", "tar.gz", "tgz", "tar", "app", "exe", "dll", "dylib", "so", "bin", "gz", "7z"]
+        )
     
     if not zip_path or zip_path == "CANCELLED":
         return {"status": "cancelled", "message": "No file selected"}
