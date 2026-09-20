@@ -482,6 +482,9 @@ uniform sampler3D u_lut3D;
 uniform int u_lutEnabled;
 uniform float u_lutMix;
 
+// BGRA input flag: when 1, swizzle B↔R channels from C++ DeckLink engine raw BGRA frames
+uniform int u_isBGRA;
+
 // 1D Curves Texture Layer
 uniform sampler2D u_curveTexture;
 uniform int u_curveEnabled;
@@ -574,6 +577,10 @@ vec3 getFalseColor(float ev) {
 void main() {
     vec2 flipped_uv = vec2(v_texCoord.x, 1.0 - v_texCoord.y);
     vec4 color = texture(u_image, flipped_uv);
+    // GPU-side BGRA→RGBA swizzle: C++ DeckLink engine sends raw BGRA (zero CPU transform)
+    if (u_isBGRA == 1) {
+        color = vec4(color.b, color.g, color.r, color.a);
+    }
     vec3 cdl = color.rgb;
 
     if (u_bypass == 0 && u_viewMode != 1) {
@@ -2752,6 +2759,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const cachedLutDataRef = useRef(null);
   const glCurveTextureRef = useRef(null);
 
+  // ─── WebGL2 Dual-PBO Async DMA Refs (Zero-Copy DeckLink Frame Viewport) ───
+  // pbo0Ref, pbo1Ref are declared near other DeckLink refs (line ~3008)
+  const pboIndexRef = useRef(0);  // ping-pong index: 0 or 1
+  const isWebGL2Ref = useRef(false);
+
   // ─── Canvas Test Chart Pattern Accessor ───
   const getTestChartCanvas = useCallback(() => {
     if (typeof document === 'undefined') return null;
@@ -2996,6 +3008,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const pbo1Ref = useRef(null);
   const pboFlipRef = useRef(false);
   const pboReadyRef = useRef(false);
+  // Track whether current WebGL texture contains BGRA data from DeckLink binary frames.
+  // When true, renderWebGL() must NOT reset u_isBGRA to 0 (which would break passthrough).
+  const isCurrentTextureBGRA = useRef(false);
   const gradeDebounceRef = useRef(null);
   const ipCamImgRef = useRef(null);
   // Proxy transcode polling is owned by refs so it can be torn down on unmount.
@@ -3370,6 +3385,26 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   useEffect(() => {
     if (isNativeActive) {
       nativeStreamRef.current?.sendCommand({ cmd: 'request_frame' });
+    }
+  }, [isNativeActive]);
+
+  // Decouple HTML5 <video> when DeckLink binary frame engine is active.
+  // When isNativeActive=true, the C++ engine sends binary frames via WebSocket
+  // which are rendered via WebGL2 Dual-PBO. The <video> element must be paused
+  // to prevent rVFC from overwriting the WebGL texture and causing "parkinson" jitter.
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (isNativeActive) {
+      // Pause video to stop rVFC callbacks and prevent texture overwrites
+      if (!vid.paused) {
+        vid.pause().catch(() => {});
+      }
+    } else {
+      // Resume video if we were playing before DeckLink took over
+      if (isPlayingRef.current && vid.paused && !isScrubbingRef.current) {
+        vid.play().catch(() => {});
+      }
     }
   }, [isNativeActive]);
 
@@ -3992,6 +4027,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
+      if (!targetTex) {
+        isCurrentTextureBGRA.current = false;
+      }
       if (source.tagName === 'VIDEO') {
         let uploadedDirect = false;
         const canSubImage = !targetTex && glTextureWidthRef.current === w && glTextureHeightRef.current === h;
@@ -5291,6 +5329,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     uploadCurveTexture(gl, curvesRef.current);
     gl.activeTexture(gl.TEXTURE0);
 
+    // ─── WebGL2 Dual-PBO Setup (Async GPU DMA for DeckLink binary frames) ───
+    isWebGL2Ref.current = (gl instanceof WebGL2RenderingContext);
+    if (isWebGL2Ref.current) {
+      const pboSize = 1920 * 1080 * 4; // max frame size (BGRA)
+      const pbo0 = gl.createBuffer();
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo0);
+      gl.bufferData(gl.PIXEL_UNPACK_BUFFER, pboSize, gl.STREAM_DRAW);
+      pbo0Ref.current = pbo0;
+
+      const pbo1 = gl.createBuffer();
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo1);
+      gl.bufferData(gl.PIXEL_UNPACK_BUFFER, pboSize, gl.STREAM_DRAW);
+      pbo1Ref.current = pbo1;
+
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+    }
+
     // Cache all uniform locations once on compile (eliminates 1500 driver string lookups/sec at 60fps)
     uniformLocsRef.current = {
       image: gl.getUniformLocation(program, 'u_image'),
@@ -5315,6 +5370,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       bypass: gl.getUniformLocation(program, 'u_bypass'),
       zebraMin: gl.getUniformLocation(program, 'u_zebraMin'),
       zebraMax: gl.getUniformLocation(program, 'u_zebraMax'),
+      isBGRA: gl.getUniformLocation(program, 'u_isBGRA'),
       aPos: aPos,
       aTex: aTex
     };
@@ -6010,9 +6066,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           const tcCanvas = getTestChartCanvas();
           if (tcCanvas) uploadSourceTexture(gl, tcCanvas);
         }
-      } else if (isVideoReady) {
+      } else if (isVideoReady && !isNativeActiveRef.current) {
         uploadSourceTexture(gl, video);
-      } else if (loadedImageElement) {
+      } else if (loadedImageElement && !isCurrentTextureBGRA.current) {
         uploadSourceTexture(gl, loadedImageElement);
       } else if (isLiveMode) {
         try {
@@ -6022,10 +6078,26 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }
         } catch (err) {}
       }
+      if (!isNativeActiveRef.current) {
+        // Normal RGBA source uploaded — texture is no longer DeckLink BGRA
+        isCurrentTextureBGRA.current = false;
+      }
     }
 
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
     gl.useProgram(program);
+
+    const locs = uniformLocsRef.current;
+    // Always keep u_isBGRA and u_bypass strictly in sync with the current texture content
+    if (locs) {
+      if (isCurrentTextureBGRA.current) {
+        gl.uniform1i(locs.isBGRA, 1);
+        gl.uniform1i(locs.bypass, 1); // Passthrough: C++ DeckLink engine already applied CDL + LUT
+      } else {
+        gl.uniform1i(locs.isBGRA, 0);
+        gl.uniform1i(locs.bypass, bypass ? 1 : 0);
+      }
+    }
 
     if (posBufferRef.current) {
       gl.bindBuffer(gl.ARRAY_BUFFER, posBufferRef.current);
@@ -6041,7 +6113,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     if (uniformsDirtyRef.current) {
-      const locs = uniformLocsRef.current;
       if (locs) {
         gl.uniform1i(locs.image, 0);
         gl.uniform1i(locs.lut3D, 1);
@@ -6078,7 +6149,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
         gl.uniform1i(locs.viewMode, modeCode);
         gl.uniform1i(locs.logFormat, LOG_FORMAT_INDEX[logFormat] ?? 3);
-        gl.uniform1i(locs.bypass, bypass ? 1 : 0);
 
         let zMin = 0.95, zMax = 1.05;
         if (zebraMode === 'skin') {
@@ -6093,6 +6163,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         gl.uniform1i(gl.getUniformLocation(program, 'u_lut3D'), 1);
         gl.uniform1i(gl.getUniformLocation(program, 'u_lutEnabled'), (customLutEnabled && customLutSize > 1) ? 1 : 0);
         gl.uniform1f(gl.getUniformLocation(program, 'u_lutMix'), customLutMix);
+
+        gl.uniform1i(gl.getUniformLocation(program, 'u_isBGRA'), isCurrentTextureBGRA.current ? 1 : 0);
+        gl.uniform1i(gl.getUniformLocation(program, 'u_bypass'), isCurrentTextureBGRA.current ? 1 : (bypass ? 1 : 0));
 
         gl.uniform1i(gl.getUniformLocation(program, 'u_curveTexture'), 2);
         const isCurveActive = hasActiveCurves(curvesRef.current || curves);
@@ -6123,7 +6196,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
         gl.uniform1i(gl.getUniformLocation(program, 'u_viewMode'), modeCode);
         gl.uniform1i(gl.getUniformLocation(program, 'u_logFormat'), LOG_FORMAT_INDEX[logFormat] ?? 3);
-        gl.uniform1i(gl.getUniformLocation(program, 'u_bypass'), bypass ? 1 : 0);
 
         let zMin = 0.95, zMax = 1.05;
         if (zebraMode === 'skin') {
@@ -6154,6 +6226,116 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       renderRefWebGLRef.current();
     }
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, curves, viewMode, zebraMode, logFormat, bypass, customLutEnabled, customLutSize, customLutMix, splitScreenMode]);
+
+  // ─── WebGL2 Dual-PBO Async DMA: Receive raw BGRA frames from C++ DeckLink engine ───
+  const renderPBOFrame = useCallback((time, width, height, format, pixels) => {
+    const gl = glContextRef.current;
+    const program = glProgramRef.current;
+    const texture = glTextureRef.current;
+    if (!gl || !program || !texture || !isWebGL2Ref.current) return;
+    if (!(gl instanceof WebGL2RenderingContext)) return;
+
+    const isPlaying = isPlayingRef.current;
+    const uploadPbo = pboIndexRef.current === 0 ? pbo1Ref.current : pbo0Ref.current;
+
+    if (!isPlaying) {
+      // Direct 0-latency upload when paused or scrubbing:
+      // Put pixels into uploadPbo and immediately DMA transfer to texture in the same tick!
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, uploadPbo);
+      gl.bufferSubData(gl.PIXEL_UNPACK_BUFFER, 0, pixels);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      if (glTextureWidthRef.current !== width || glTextureHeightRef.current !== height) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        glTextureWidthRef.current = width;
+        glTextureHeightRef.current = height;
+      }
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+    } else {
+      // Async Dual-PBO Ping-Pong during continuous 60fps playback
+      const renderPbo = pboIndexRef.current === 0 ? pbo0Ref.current : pbo1Ref.current;
+      pboIndexRef.current = pboIndexRef.current === 0 ? 1 : 0;
+
+      // 1. DMA transfer previous PBO → GPU texture (async, non-blocking)
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, renderPbo);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      if (glTextureWidthRef.current !== width || glTextureHeightRef.current !== height) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        glTextureWidthRef.current = width;
+        glTextureHeightRef.current = height;
+      }
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+
+      // 2. Upload new frame into the other PBO (CPU → staging buffer, next DMA picks it up)
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, uploadPbo);
+      gl.bufferSubData(gl.PIXEL_UNPACK_BUFFER, 0, pixels);
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+    }
+
+    // 3. Render with BGRA swizzle flag set to 1 (C++ sends raw BGRA)
+    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+    gl.useProgram(program);
+
+    const locs = uniformLocsRef.current;
+    if (locs) {
+      gl.uniform1i(locs.isBGRA, 1); // C++ sends raw BGRA — GPU swizzles B↔R
+      gl.uniform1i(locs.bypass, 1); // Passthrough: skip all grading (SOP, curves, LUT, WB, exposure, etc.)
+      // Frame from DeckLink is already graded on C++ side — display bit-for-bit identical to SDI output
+    }
+    isCurrentTextureBGRA.current = true; // Track texture format so renderWebGL() doesn't reset u_isBGRA
+
+    if (posBufferRef.current) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, posBufferRef.current);
+      const aPos = locs?.aPos ?? gl.getAttribLocation(program, 'a_position');
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+    }
+    if (texBufferRef.current) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, texBufferRef.current);
+      const aTex = locs?.aTex ?? gl.getAttribLocation(program, 'a_texCoord');
+      gl.enableVertexAttribArray(aTex);
+      gl.vertexAttribPointer(aTex, 2, gl.FLOAT, false, 0, 0);
+    }
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    if (customLutEnabled && glLutTextureRef.current) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_3D, glLutTextureRef.current);
+    }
+    if (glCurveTextureRef.current) {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, glCurveTextureRef.current);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+    if (splitScreenMode && renderRefWebGLRef.current) {
+      renderRefWebGLRef.current();
+    }
+
+    // 4. Update nativeCurrentTimeRef and progress bar from binary frame PTS
+    nativeCurrentTimeRef.current = time;
+    if (scrubberInputRef.current && !isScrubbingRef.current) {
+      scrubberInputRef.current.value = time;
+    }
+    updateProgressBar(time);
+    if (timecodeDisplayRef.current) {
+      timecodeDisplayRef.current.textContent = formatTimecode(time, safeClip?.start_tc, clipFps);
+    }
+  }, [customLutEnabled, clipFps, safeClip?.start_tc, updateProgressBar, splitScreenMode]);
+
+  // ─── Listen for decklink_binary_frame events from useDeckLinkCanvasStream ───
+  useEffect(() => {
+    if (!isNativeActive) return;
+    const handleBinaryFrame = (e) => {
+      const { time, width, height, format, pixels } = e.detail;
+      renderPBOFrame(time, width, height, format, pixels);
+    };
+    window.addEventListener('decklink_binary_frame', handleBinaryFrame);
+    return () => window.removeEventListener('decklink_binary_frame', handleBinaryFrame);
+  }, [isNativeActive, renderPBOFrame]);
 
   // Kirim still frame awal secara instan saat modal dibuka / clip berganti & DeckLink aktif
   useEffect(() => {
@@ -6371,7 +6553,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   const updateScopesImmediate = useCallback(() => {
     const vid = videoRef.current;
-    if (vid && glContextRef.current && glTextureRef.current) {
+    if (!isNativeActiveRef.current && vid && glContextRef.current && glTextureRef.current) {
       uploadSourceTexture(glContextRef.current, vid, false);
       if (renderWebGLRef.current) renderWebGLRef.current(true);
     }
@@ -6426,6 +6608,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // ─── Direct Hardware-Paced Frame Presentation (1:1 with Video Decoder) ───
     const onVideoFrame = (now, metadata) => {
       if (!active) return;
+      if (isNativeActiveRef.current) return; // DeckLink binary frames drive GUI — stop rVFC
       lastRvfcDeliveredTimeRef.current = performance.now();
       const vid = videoRef.current;
       let gl = glContextRef.current;
@@ -6540,6 +6723,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const renderLoop = () => {
       if (!active) return;
+      if (isNativeActiveRef.current) return; // DeckLink binary frames drive GUI — skip fallback loop
       const vid = videoRef.current;
       let gl = glContextRef.current;
 
@@ -6982,7 +7166,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     const gl = glContextRef.current;
-    if (gl && glTextureRef.current) {
+    if (!isNativeActiveRef.current && gl && glTextureRef.current) {
       uploadSourceTexture(gl, video, true);
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
@@ -7097,7 +7281,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
     }
 
-    if (!isNativeViewportActiveRef.current && video) {
+    if (!isNativeActiveRef.current && !isNativeViewportActiveRef.current && video) {
       video.play().then(() => {
         if (video.paused) {
           isPlayingRef.current = false;
@@ -7121,6 +7305,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setPlaybackToast(`⚠️ Video play error: ${e.message}`);
         setTimeout(() => setPlaybackToast(null), 3000);
       });
+    } else if (isNativeActiveRef.current && video) {
+      if (!video.paused) {
+        try { video.pause(); } catch (_) {}
+      }
     }
   }, [hasVideo, customLutEnabled, customLutPath, resolveAbsPath, deckLinkActive, videoPath, viewMode, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, duration, clipDuration, splitScreenMode, refClip, refDuration, refClipFps]);
 
@@ -7709,7 +7897,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     // 5. Force WebGL redraw on seeked or immediately
     const gl = glContextRef.current;
-    if (gl && vid && glTextureRef.current) {
+    if (!isNativeActiveRef.current && gl && vid && glTextureRef.current) {
       uploadSourceTexture(gl, vid, true);
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
@@ -7760,7 +7948,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     // 5. Force WebGL redraw on seeked or immediately
     const gl = glContextRef.current;
-    if (gl && vid && glTextureRef.current) {
+    if (!isNativeActiveRef.current && gl && vid && glTextureRef.current) {
       uploadSourceTexture(gl, vid, true);
       renderWebGL();
       setScopeTrigger(prev => prev + 1);
@@ -8433,7 +8621,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           muted
           loop={false}
           onLoadedData={() => {
-            if (videoRef.current && glContextRef.current && glTextureRef.current) {
+            if (!isNativeActiveRef.current && videoRef.current && glContextRef.current && glTextureRef.current) {
               uploadSourceTexture(glContextRef.current, videoRef.current, false);
               renderWebGL();
             }
@@ -8449,7 +8637,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 if (fallbackDur > 0) setDuration(fallbackDur);
               }
             }
-            if (videoRef.current && glContextRef.current && glTextureRef.current) {
+            if (!isNativeActiveRef.current && videoRef.current && glContextRef.current && glTextureRef.current) {
               uploadSourceTexture(glContextRef.current, videoRef.current, false);
               renderWebGL();
             }
@@ -8503,7 +8691,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             // for any subsequent queued seek. Setting vid.currentTime resets vid.seeking to true
             // and invalidates the video frame buffer in WebKitGTK / GStreamer!
             const gl = glContextRef.current;
-            if (gl && glTextureRef.current) {
+            if (!isNativeActiveRef.current && gl && glTextureRef.current) {
               uploadSourceTexture(gl, vid, false);
               renderWebGL(true);
             }
@@ -8551,7 +8739,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             if (shuttleSpeedRef.current < 0 || isReversingRef.current) return;
             isPlayingRef.current = false;
             setIsPlaying(false);
-            if (videoRef.current && glContextRef.current && glTextureRef.current) {
+            if (!isNativeActiveRef.current && videoRef.current && glContextRef.current && glTextureRef.current) {
               uploadSourceTexture(glContextRef.current, videoRef.current, false);
               renderWebGL();
             }

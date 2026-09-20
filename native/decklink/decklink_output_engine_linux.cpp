@@ -1516,43 +1516,46 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     auto PrepareWsFrame = [&](int slot, const uint8_t* frameBuf, double playbackTime) {
         if (wsClientCount.load(std::memory_order_relaxed) <= 0) return;
         if (slot < 0 || slot >= NUM_BUFFERS || !frameBuf) return;
-        // Don't waste CPU downscaling binary video frames during active continuous playback
-        if (isPlaying.load(std::memory_order_relaxed)) return;
 
-        double t0_engine = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::system_clock::now().time_since_epoch()
-        ).count() / 1000000.0; // epoch in ms
+        // 24-byte binary header: [playback_time(8)] [width(4)] [height(4)] [format(4)] [frame_index(4)]
+        // Followed by raw BGRA pixels (zero CPU downscale, zero swizzle — GPU handles it)
+        constexpr size_t headerSize = 24;
+        size_t pixelSize = (size_t)width * height * 4;
+        size_t totalSize = headerSize + pixelSize;
 
-        int outWidth = width / 2;
-        int outHeight = height / 2;
-        size_t outFrameSize = outWidth * outHeight * 4;
-
-        if (wsDownscaledBuf[slot].size() != outFrameSize + 24) {
-            wsDownscaledBuf[slot].resize(outFrameSize + 24);
+        if (wsDownscaledBuf[slot].size() != totalSize) {
+            wsDownscaledBuf[slot].resize(totalSize);
         }
-        
+
         char* outPtr = wsDownscaledBuf[slot].data();
-        std::memcpy(outPtr, &t0_engine, 8);
-        std::memcpy(outPtr + 8, &outWidth, 4);
-        std::memcpy(outPtr + 12, &outHeight, 4);
-        std::memcpy(outPtr + 16, &playbackTime, 8);
-        
-        uint32_t* dst32 = reinterpret_cast<uint32_t*>(outPtr + 24);
-        const uint32_t* src32 = reinterpret_cast<const uint32_t*>(frameBuf);
-        
-        for (int y = 0; y < outHeight; ++y) {
-            int srcY = y * 2;
-            for (int x = 0; x < outWidth; ++x) {
-                int srcX = x * 2;
-                uint32_t p = src32[srcY * width + srcX];
-                // BGRA -> RGBA Swizzling C++ (Force Alpha=255/0xFF)
-                dst32[y * outWidth + x] = 0xFF000000 | (p & 0x0000FF00) | ((p & 0x00FF0000) >> 16) | ((p & 0x000000FF) << 16);
-            }
-        }
+        uint32_t fmt = 0; // 0 = BGRA (swizzle in GPU fragment shader)
+        uint32_t frameIdx = (uint32_t)slot;
+        std::memcpy(outPtr,      &playbackTime, 8); // bytes 0-7:  playback PTS (seconds)
+        std::memcpy(outPtr + 8,  &width,        4); // bytes 8-11: source width
+        std::memcpy(outPtr + 12, &height,       4); // bytes 12-15: source height
+        std::memcpy(outPtr + 16, &fmt,          4); // bytes 16-19: pixel format (0=BGRA)
+        std::memcpy(outPtr + 20, &frameIdx,     4); // bytes 20-23: frame/slot index
+
+        // Direct memcpy — no downscale, no channel swizzle. GPU shader does BGRA→RGBA.
+        std::memcpy(outPtr + headerSize, frameBuf, pixelSize);
     };
 
     std::function<void(int)> frameScheduledHandler = [&](int slot) {
         if (slot >= 0 && slot < NUM_BUFFERS) {
+            // Always prepare binary frame for WebSocket broadcast (scrub, play, reverse)
+            if (!wsDownscaledBuf[slot].empty() && pWsServer && wsClientCount.load(std::memory_order_relaxed) > 0) {
+                std::lock_guard<std::mutex> lock(wsMutex);
+                if (isPlaying.load(std::memory_order_relaxed)) {
+                    // During playback: FIFO queue (don't clear — broadcast thread handles backpressure)
+                    wsFrameQueue.push_back(wsDownscaledBuf[slot]);
+                } else {
+                    // When paused/scrubbing: latest-wins (clear stale frames)
+                    wsFrameQueue.clear();
+                    wsFrameQueue.push_back(wsDownscaledBuf[slot]);
+                }
+                wsCv.notify_one();
+            }
+
             if (isPlaying.load(std::memory_order_relaxed)) {
                 // Hardware VSync Timeline Sync: Dispatch timeupdate JSON to GUI at smooth 10Hz intervals (100ms)
                 if (pWsServer && wsClientCount.load(std::memory_order_relaxed) > 0) {
@@ -1574,12 +1577,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         }
                     }
                 }
-            } else if (!wsDownscaledBuf[slot].empty()) {
-                // When paused or scrubbing: KEEP ONLY THE SINGLE NEWEST FRAME!
-                std::lock_guard<std::mutex> lock(wsMutex);
-                wsFrameQueue.clear();
-                wsFrameQueue.push_back(wsDownscaledBuf[slot]);
-                wsCv.notify_one();
             }
         }
     };
@@ -2173,16 +2170,89 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
             if (!isRedundant) {
                 playTrackingActive.store(false, std::memory_order_release);
-                if (seekT >= 0.0) {
-                    targetSeekTime.store(seekT, std::memory_order_release);
-                    shouldSeek.store(true, std::memory_order_release);
-                }
+                playoutGeneration.fetch_add(1, std::memory_order_acq_rel);
+                mediaFrameAccumulator = 0.0;
+                reverseFrameAccumulator = 0.0;
+
                 if (spd < 0.0 && !activeVideoPath.empty()) {
                     double curT = (seekT >= 0.0) ? seekT : (activeDecoder ? activeDecoder->current_pts_sec : 0.0);
                     double fFps = activeDecoder ? activeDecoder->getFramerate() : 25.0;
                     uint64_t curGen = playoutGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
                     launchReversePreCache(activeVideoPath, curT, width, height, fFps, curGen);
                 }
+
+                // Synchronous seek-then-play: decode the first frame inline to eliminate scrub lag.
+                // Instead of setting shouldSeek flag and waiting for videoPlaybackThread to wake up
+                // (20ms CV wait + decoder I/O + context switch), we decode directly here under
+                // decoderMutex and push the frame to hardware. seek_ack is delivered in <2ms.
+                if (seekT >= 0.0) {
+                    {
+                        std::lock_guard<std::mutex> lock(wsMutex);
+                        wsFrameQueue.clear();
+                    }
+                    flushHardwareQueue();
+
+                    bool gotSeekFrame = false;
+                    double actualPts = seekT;
+
+                    {
+                        std::lock_guard<std::mutex> dlk(decoderMutex);
+                        if (activeDecoder) {
+                            activeDecoder->seek(seekT, nullptr);
+                            if (activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                                gotSeekFrame = true;
+                                actualPts = activeDecoder->current_pts_sec;
+                                double fFps = activeDecoder->getFramerate();
+                                if (fFps > 1.0 && !std::isnan(fFps)) {
+                                    int64_t idx = (int64_t)std::round(actualPts * fFps);
+                                    ramCache.put(activeVideoPath, idx, actualPts, rawVideoBuf.data());
+                                }
+                            }
+                        }
+                    }
+
+                    if (gotSeekFrame) {
+                        {
+                            std::lock_guard<std::mutex> hlk(heldRawMutex);
+                            std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
+                            hasHeldRawFrame.store(true, std::memory_order_release);
+                        }
+                        int writeSlot = -1;
+                        {
+                            std::lock_guard<std::mutex> qlk(queueMutex);
+                            writeSlot = acquireFreeSlot();
+                            if (writeSlot < 0) {
+                                int held = displayedIndex.load(std::memory_order_relaxed);
+                                if (held >= 0 && held < NUM_BUFFERS) writeSlot = held;
+                            }
+                        }
+                        if (writeSlot >= 0) {
+                            ColorParams activeParams;
+                            {
+                                std::lock_guard<std::mutex> plk(paramsMutex);
+                                activeParams = currentParams;
+                            }
+                            RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+                            slotPts[writeSlot] = actualPts;
+                            PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], actualPts);
+                            displayedIndex.store(writeSlot, std::memory_order_release);
+                            frameScheduledHandler(writeSlot);
+                            {
+                                std::lock_guard<std::mutex> qlk(queueMutex);
+                                isWriting[writeSlot] = false;
+                                isQueued[writeSlot] = true;
+                                readyQueue.push(writeSlot);
+                                queueCv.notify_all();
+                            }
+                        }
+                    }
+
+                    // Anchor playback clock to the decoded PTS so playback starts seamlessly
+                    playStartHardwareTick.store(hardwarePlayoutTicks.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                    playStartMediaPts.store(actualPts, std::memory_order_relaxed);
+                    playTrackingActive.store(true, std::memory_order_release);
+                }
+
                 flushHardwareQueue();
             }
             playbackCv.notify_all();
@@ -2196,8 +2266,79 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             playTrackingActive.store(false, std::memory_order_release);
             flushHardwareQueue();
             if (seekT >= 0.0) {
-                targetSeekTime.store(seekT, std::memory_order_release);
-                shouldSeek.store(true, std::memory_order_release);
+                // Synchronous pause+seek: decode inline instead of setting shouldSeek flag
+                playoutGeneration.fetch_add(1, std::memory_order_acq_rel);
+                mediaFrameAccumulator = 0.0;
+                reverseFrameAccumulator = 0.0;
+
+                {
+                    std::lock_guard<std::mutex> lock(wsMutex);
+                    wsFrameQueue.clear();
+                }
+
+                bool gotSeekFrame = false;
+                double actualPts = seekT;
+
+                {
+                    std::lock_guard<std::mutex> dlk(decoderMutex);
+                    if (activeDecoder) {
+                        activeDecoder->seek(seekT, nullptr);
+                        if (activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                            gotSeekFrame = true;
+                            actualPts = activeDecoder->current_pts_sec;
+                            double fFps = activeDecoder->getFramerate();
+                            if (fFps > 1.0 && !std::isnan(fFps)) {
+                                int64_t idx = (int64_t)std::round(actualPts * fFps);
+                                ramCache.put(activeVideoPath, idx, actualPts, rawVideoBuf.data());
+                            }
+                        }
+                    }
+                }
+
+                if (gotSeekFrame) {
+                    {
+                        std::lock_guard<std::mutex> hlk(heldRawMutex);
+                        std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
+                        hasHeldRawFrame.store(true, std::memory_order_release);
+                    }
+                    int writeSlot = -1;
+                    {
+                        std::lock_guard<std::mutex> qlk(queueMutex);
+                        writeSlot = acquireFreeSlot();
+                        if (writeSlot < 0) {
+                            int held = displayedIndex.load(std::memory_order_relaxed);
+                            if (held >= 0 && held < NUM_BUFFERS) writeSlot = held;
+                        }
+                    }
+                    if (writeSlot >= 0) {
+                        ColorParams activeParams;
+                        {
+                            std::lock_guard<std::mutex> plk(paramsMutex);
+                            activeParams = currentParams;
+                        }
+                        RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+                        slotPts[writeSlot] = actualPts;
+                        PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], actualPts);
+                        displayedIndex.store(writeSlot, std::memory_order_release);
+                        frameScheduledHandler(writeSlot);
+                        {
+                            std::lock_guard<std::mutex> qlk(queueMutex);
+                            isWriting[writeSlot] = false;
+                            isQueued[writeSlot] = true;
+                            readyQueue.push(writeSlot);
+                            queueCv.notify_all();
+                        }
+                    }
+                }
+
+                if (wsServer) {
+                    std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(actualPts) + "}";
+                    for (auto client : wsServer->getClients()) {
+                        if (client->getReadyState() == ix::ReadyState::Open) {
+                            client->sendUtf8Text(ackMsg);
+                        }
+                    }
+                }
             }
             playbackCv.notify_all();
             queueCv.notify_all();
@@ -2725,7 +2866,13 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     int64_t curHwTick = hardwarePlayoutTicks.load(std::memory_order_relaxed);
                     int64_t elapsedHwTicks = curHwTick - playStartHardwareTick.load(std::memory_order_relaxed);
                     if (elapsedHwTicks < 0) elapsedHwTicks = 0;
-                    double targetMediaPts = playStartMediaPts.load(std::memory_order_relaxed) + ((double)elapsedHwTicks / outputFps) * curSpd;
+                    // Use fileFps (source rate) instead of outputFps (hardware rate) for clock equation.
+                    // When BRAW is 23.976fps but DeckLink mode is 1080p24 (24.0Hz), using outputFps
+                    // causes the target to advance too fast, leading to periodic frame-skip stutters.
+                    // Using fileFps ensures target PTS matches source decode rate; DeckLink hardware
+                    // handles frame repetition/skip for the rate conversion transparently.
+                    double clockFps = (std::fabs(fileFps - outputFps) > 0.01) ? fileFps : outputFps;
+                    double targetMediaPts = playStartMediaPts.load(std::memory_order_relaxed) + ((double)elapsedHwTicks / clockFps) * curSpd;
 
                     // Clock-lock catchup: if decoder has fallen behind the hardware playout tick (underflow)
                     double ptsLag = targetMediaPts - activeDecoder->current_pts_sec;
@@ -2795,6 +2942,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
                     slotPts[writeSlot] = framePts;
 
+                    // Broadcast binary frame to WebSocket clients for WebGL2 Dual-PBO rendering
+                    PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], framePts);
+                    frameScheduledHandler(writeSlot);
+
                     {
                         std::lock_guard<std::mutex> lock(queueMutex);
                         isWriting[writeSlot] = false;
@@ -2824,9 +2975,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                     std::lock_guard<std::mutex> plk(paramsMutex);
                                     activeParams = currentParams;
                                 }
-                                RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
-                                slotPts[writeSlot] = activeDecoder->current_pts_sec;
-                                {
+RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+                                 slotPts[writeSlot] = activeDecoder->current_pts_sec;
+
+                                 // Broadcast binary frame to WebSocket clients for WebGL2 Dual-PBO rendering
+                                 PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], activeDecoder->current_pts_sec);
+                                 frameScheduledHandler(writeSlot);
+
+                                 {
                                     std::lock_guard<std::mutex> lock(queueMutex);
                                     isWriting[writeSlot] = false;
                                     isQueued[writeSlot] = true;
