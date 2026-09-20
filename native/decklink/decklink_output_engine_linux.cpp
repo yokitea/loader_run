@@ -2942,9 +2942,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
                     slotPts[writeSlot] = framePts;
 
-                    // Broadcast binary frame to WebSocket clients for WebGL2 Dual-PBO rendering
+                    // Prepare binary frame in buffer for WebSocket broadcast (dispatched by onFrameScheduled at exact SDI hardware VSync)
                     PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], framePts);
-                    frameScheduledHandler(writeSlot);
 
                     {
                         std::lock_guard<std::mutex> lock(queueMutex);
@@ -2975,14 +2974,13 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                     std::lock_guard<std::mutex> plk(paramsMutex);
                                     activeParams = currentParams;
                                 }
-RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
-                                 slotPts[writeSlot] = activeDecoder->current_pts_sec;
+                                RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+                                slotPts[writeSlot] = activeDecoder->current_pts_sec;
 
-                                 // Broadcast binary frame to WebSocket clients for WebGL2 Dual-PBO rendering
-                                 PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], activeDecoder->current_pts_sec);
-                                 frameScheduledHandler(writeSlot);
+                                // Prepare binary frame in buffer for WebSocket broadcast (dispatched by onFrameScheduled at exact SDI hardware VSync)
+                                PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], activeDecoder->current_pts_sec);
 
-                                 {
+                                {
                                     std::lock_guard<std::mutex> lock(queueMutex);
                                     isWriting[writeSlot] = false;
                                     isQueued[writeSlot] = true;
