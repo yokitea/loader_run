@@ -97,7 +97,7 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
             isSeekInFlightRef.current = false;
             window.dispatchEvent(new CustomEvent('decklink_seek_ack', { detail: data.time }));
 
-            if (pendingScrubFrameRef.current !== null) {
+            if (pendingScrubRef.current !== null) {
               flushScrub();
             }
           }

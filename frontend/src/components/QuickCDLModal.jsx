@@ -3223,23 +3223,27 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       nativeCurrentTimeRef.current = newTime;
 
-      if (scrubberInputRef.current && !isScrubbingRef.current) {
-        scrubberInputRef.current.value = newTime;
-      }
-      updateProgressBar(newTime);
-      if (timecodeDisplayRef.current) {
-        timecodeDisplayRef.current.textContent = formatTimecode(newTime, safeClip?.start_tc, clipFps);
+      // Only update GUI progress bar from DeckLink time if paused / not actively playing video
+      // This prevents DeckLink 10Hz updates from fighting with HTML5 rVFC 60Hz canvas updates!
+      if (!isPlayingRef.current || !hasVideo) {
+        if (scrubberInputRef.current && !isScrubbingRef.current) {
+          scrubberInputRef.current.value = newTime;
+        }
+        updateProgressBar(newTime);
+        if (timecodeDisplayRef.current) {
+          timecodeDisplayRef.current.textContent = formatTimecode(newTime, safeClip?.start_tc, clipFps);
+        }
       }
 
-      // GUI Video Sync: Smooth rate-nudging without destructive seeking during active playback
+      // GUI Video Sync: Smooth, gentle rate-nudging without seek thrashing or GStreamer clock jitter
       if (vid && isPlayingRef.current && !isNativeViewportActiveRef.current) {
         const drift = vid.currentTime - newTime;
-        if (Math.abs(drift) > 0.75) {
-          // Only hard seek if massive desync (> 750ms)
+        if (Math.abs(drift) > 1.0) {
+          // Hard seek only if severe desync (> 1 second)
           vid.currentTime = newTime;
-        } else if (Math.abs(drift) > 0.03) {
-          // Smooth micro rate-nudge without seek thrashing
-          vid.playbackRate = (drift < 0) ? 1.05 : 0.95;
+        } else if (Math.abs(drift) > 0.15) {
+          // Gentle micro-nudge (2%) without visual stutter or GStreamer clock jitter
+          vid.playbackRate = (drift < 0) ? 1.02 : 0.98;
         } else {
           vid.playbackRate = 1.0;
         }
@@ -6703,11 +6707,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
 
     // DeckLink SDI Hardware Playout Sync on Seek/Scrub:
-    // When dragging, throttle to 50ms intervals (~20fps) for fluid responsive scrubbing on the broadcast monitor.
-    // On release / final seek, send immediately with full precision.
-    if (isNativeActiveRef.current && (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native')) {
+    // When native WebSocket stream is NOT available, fallback to throttled HTTP POST to Python.
+    // When nativeStreamRef is active, it handles 100% of scrubbing with zero-latency WebSocket leaky-bucket.
+    if (!isNativeActiveRef.current && (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native')) {
       const now = performance.now();
-      if (!isDragging || (now - lastDeckLinkScrubSeekRef.current > 50)) {
+      if (!isDragging || (now - lastDeckLinkScrubSeekRef.current > 80)) {
         lastDeckLinkScrubSeekRef.current = now;
         apiFetch('/api/decklink/seek', {
           method: 'POST',

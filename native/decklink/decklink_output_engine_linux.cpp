@@ -191,7 +191,7 @@ public:
 
         if (!ffmpeg_pipe) {
             std::ostringstream cmd;
-            cmd << ffmpeg_bin << " -hide_banner -loglevel error -threads 0 ";
+            cmd << ffmpeg_bin << " -hide_banner -loglevel error -threads 4 ";
             if (loop_enabled) {
                 cmd << "-stream_loop -1 ";
             }
@@ -1588,29 +1588,29 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             } else if (text.find("\"cmd\":\"scrub\"") != std::string::npos || text.find("\"cmd\": \"scrub\"") != std::string::npos ||
                        text.find("\"cmd\":\"seek\"") != std::string::npos || text.find("\"cmd\": \"seek\"") != std::string::npos) {
                 double targetTime = -1.0;
-                size_t pFrame = text.find("\"frame\"");
-                if (pFrame != std::string::npos) {
-                    size_t colon = text.find(":", pFrame);
+                size_t pTime = text.find("\"time\"");
+                if (pTime != std::string::npos) {
+                    size_t colon = text.find(":", pTime);
                     if (colon != std::string::npos) {
                         try {
-                            int scrubFrame = std::stoi(text.substr(colon + 1));
-                            double fFps = 25.0;
-                            {
-                                std::lock_guard<std::mutex> lk(decoderMutex);
-                                fFps = videoDecoder.getFramerate();
-                            }
-                            if (fFps <= 1.0 || std::isnan(fFps)) fFps = 25.0;
-                            targetTime = (scrubFrame <= 0) ? 0.0 : (scrubFrame / fFps);
+                            targetTime = std::stod(text.substr(colon + 1));
                         } catch (...) {}
                     }
                 }
                 if (targetTime < 0.0) {
-                    size_t pTime = text.find("\"time\"");
-                    if (pTime != std::string::npos) {
-                        size_t colon = text.find(":", pTime);
+                    size_t pFrame = text.find("\"frame\"");
+                    if (pFrame != std::string::npos) {
+                        size_t colon = text.find(":", pFrame);
                         if (colon != std::string::npos) {
                             try {
-                                targetTime = std::stod(text.substr(colon + 1));
+                                int scrubFrame = std::stoi(text.substr(colon + 1));
+                                double fFps = 25.0;
+                                {
+                                    std::lock_guard<std::mutex> lk(decoderMutex);
+                                    fFps = videoDecoder.getFramerate();
+                                }
+                                if (fFps <= 1.0 || std::isnan(fFps)) fFps = 25.0;
+                                targetTime = (scrubFrame <= 0) ? 0.0 : (scrubFrame / fFps);
                             } catch (...) {}
                         }
                     }
@@ -1939,18 +1939,38 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         double mediaFrameAccumulator = 0.0;
 
         while (g_running) {
-            // 1. Check if seeking requested
+            // 1. Check if seeking requested (Coalesce rapid scrub inputs so decoder never lags behind cursor)
             if (shouldSeek.exchange(false, std::memory_order_acq_rel)) {
                 double sTime = targetSeekTime.load(std::memory_order_acquire);
+                while (shouldSeek.exchange(false, std::memory_order_acq_rel)) {
+                    sTime = targetSeekTime.load(std::memory_order_acquire);
+                }
                 std::lock_guard<std::mutex> lk(decoderMutex);
                 if (hasDecoderVideo.load(std::memory_order_acquire)) {
                     videoDecoder.seek(sTime);
                     mediaFrameAccumulator = 0.0;
                     if (shouldSeek.load(std::memory_order_relaxed)) {
+                        // Immediately ack so frontend leaky bucket never waits for stale frame
+                        if (wsServer) {
+                            std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(sTime) + "}";
+                            for (auto client : wsServer->getClients()) {
+                                if (client->getReadyState() == ix::ReadyState::Open) {
+                                    client->sendUtf8Text(ackMsg);
+                                }
+                            }
+                        }
                         continue;
                     }
                     if (videoDecoder.decodeNextFrame(rawVideoBuf.data())) {
                         if (shouldSeek.load(std::memory_order_relaxed)) {
+                            if (wsServer) {
+                                std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(videoDecoder.current_pts_sec) + "}";
+                                for (auto client : wsServer->getClients()) {
+                                    if (client->getReadyState() == ix::ReadyState::Open) {
+                                        client->sendUtf8Text(ackMsg);
+                                    }
+                                }
+                            }
                             continue;
                         }
                         {
@@ -2008,6 +2028,26 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                 std::lock_guard<std::mutex> qlk(queueMutex);
                                 readyQueue.push(writeSlot);
                                 queueCv.notify_all();
+                            }
+                        } else {
+                            // Fallback ack even if writeSlot not acquired
+                            if (wsServer) {
+                                std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(videoDecoder.current_pts_sec) + "}";
+                                for (auto client : wsServer->getClients()) {
+                                    if (client->getReadyState() == ix::ReadyState::Open) {
+                                        client->sendUtf8Text(ackMsg);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // Fallback ack even if decodeNextFrame failed
+                        if (wsServer) {
+                            std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(sTime) + "}";
+                            for (auto client : wsServer->getClients()) {
+                                if (client->getReadyState() == ix::ReadyState::Open) {
+                                    client->sendUtf8Text(ackMsg);
+                                }
                             }
                         }
                     }
