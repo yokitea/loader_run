@@ -2746,6 +2746,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const glTextureRef = useRef(null);
   const glTextureWidthRef = useRef(0);
   const glTextureHeightRef = useRef(0);
+  const isCurrentTextureBGRA = useRef(false);
   const posBufferRef = useRef(null);
   const texBufferRef = useRef(null);
   const glLutTextureRef = useRef(null);
@@ -2986,6 +2987,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const pbo0Ref = useRef(null);
   const pbo1Ref = useRef(null);
   const pboFlipRef = useRef(false);
+  const pboReadyRef = useRef(false);
   const gradeDebounceRef = useRef(null);
   const ipCamImgRef = useRef(null);
   // Proxy transcode polling is owned by refs so it can be torn down on unmount.
