@@ -3223,9 +3223,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       nativeCurrentTimeRef.current = newTime;
 
-      // Only update GUI progress bar from DeckLink time if paused / not actively playing video
-      // This prevents DeckLink 10Hz updates from fighting with HTML5 rVFC 60Hz canvas updates!
-      if (!isPlayingRef.current || !hasVideo) {
+      // Update GUI progress bar from DeckLink time when paused, or always during reverse shuttle.
+      // During reverse, DeckLink drives the playhead — GUI must track it. During forward, let rVFC own it.
+      if (!isPlayingRef.current || !hasVideo || shuttleSpeedRef.current < 0) {
         if (scrubberInputRef.current && !isScrubbingRef.current) {
           scrubberInputRef.current.value = newTime;
         }
@@ -3235,8 +3235,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       }
 
-      // GUI Video Sync: Smooth, gentle rate-nudging without seek thrashing or GStreamer clock jitter
-      if (vid && isPlayingRef.current && !isNativeViewportActiveRef.current) {
+      // GUI Video Sync: Smooth, gentle rate-nudging without seek thrashing or GStreamer clock jitter.
+      // Skip during reverse shuttle — DeckLink drives the playhead, rate-nudging causes GStreamer pipeline thrash.
+      if (vid && isPlayingRef.current && !isNativeViewportActiveRef.current && shuttleSpeedRef.current >= 0) {
         const drift = vid.currentTime - newTime;
         if (Math.abs(drift) > 1.0) {
           // Hard seek only if severe desync (> 1 second)
@@ -5937,6 +5938,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       } else if (isVideoReady) {
         uploadSourceTexture(gl, video);
+      } else if (loadedImageElement) {
+        uploadSourceTexture(gl, loadedImageElement);
       } else if (isLiveMode) {
         try {
           const tcCanvas = getTestChartCanvas();
@@ -7356,8 +7359,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         });
       }
 
-      // Browser/WebGL fallback: Run reverse simulation when native Metal viewport is NOT active!
-      if (!isNativeViewportActiveRef.current) {
+      // Browser/WebGL fallback: Run reverse simulation only when no native engine is active at all.
+      // On Linux with DeckLink, isNativeActive is true but isNativeViewportActive is false (Mac-only).
+      // The old guard allowed the 33ms setInterval to run alongside DeckLink, causing GStreamer seek thrash.
+      if (!isNativeViewportActiveRef.current && !isNativeActiveRef.current) {
         const fps = clipFps || 24;
         const absSpeed = Math.abs(newSpeed);
         const intervalMs = 33;

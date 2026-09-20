@@ -55,179 +55,522 @@
 #include "include_linux/DeckLinkAPIVideoOutput_v14_2_1.h"
 #include "include_linux/DeckLinkAPIVideoInput_v14_2_1.h"
 
-// ─── Direct In-Memory Video Decoder (Bundled High-Performance FFmpeg Backend) ───
+extern "C" {
+#include <libavformat/avformat.h>
+#include <libavcodec/avcodec.h>
+#include <libswscale/swscale.h>
+#include <libavutil/opt.h>
+#include <libavutil/imgutils.h>
+#include <libavutil/pixdesc.h>
+}
 
-class VideoDecoder {
+// ─── Flame-Style In-Memory LRU Frame Cache ───────────────────────────────────
+
+struct RamCachedFrame {
+    std::string key;
+    std::vector<uint8_t> bgra;
+    double pts = 0.0;
+    int64_t frameIndex = 0;
+};
+
+class RamFrameCache {
 private:
-    std::string opened_path;
-    FILE* ffmpeg_pipe = nullptr;
-    int target_width = 1920;
-    int target_height = 1080;
-    double fps = 25.0;
-    std::string ffmpeg_bin;
-    bool loop_enabled = false;
-
-    void find_ffmpeg() {
-        if (const char* env_ffmpeg = std::getenv("LOADERFLOW_FFMPEG")) {
-            if (access(env_ffmpeg, X_OK) == 0) {
-                ffmpeg_bin = env_ffmpeg;
-                return;
-            }
-        }
-        std::vector<std::string> candidates = {
-            "./bin/ffmpeg",
-            "../bin/ffmpeg",
-            "../../bin/ffmpeg",
-            "./ffmpeg/bin/ffmpeg",
-            "../ffmpeg/bin/ffmpeg",
-            "../../ffmpeg/bin/ffmpeg",
-            "/usr/bin/ffmpeg",
-            "/usr/local/bin/ffmpeg",
-            "ffmpeg"
-        };
-        for (const auto& c : candidates) {
-            if (access(c.c_str(), X_OK) == 0) {
-                ffmpeg_bin = c;
-                return;
-            }
-        }
-        ffmpeg_bin = "ffmpeg";
-    }
+    std::mutex mtx;
+    size_t maxFrames;
+    size_t frameByteSize;
+    std::list<RamCachedFrame> lruList;
+    std::unordered_map<std::string, std::list<RamCachedFrame>::iterator> indexMap;
 
 public:
-    double current_pts_sec = 0.0;
-    double duration_sec = 0.0;
+    RamFrameCache(size_t maxCount = 600, size_t fSize = 1920 * 1080 * 4)
+        : maxFrames(maxCount), frameByteSize(fSize) {}
 
-    VideoDecoder() {
-        find_ffmpeg();
+    static std::string makeKey(const std::string& path, int64_t frameIdx) {
+        return path + "#" + std::to_string(frameIdx);
+    }
+
+    bool get(const std::string& path, int64_t frameIdx, uint8_t* dstBgra, double* outPts = nullptr) {
+        if (!dstBgra || path.empty() || frameIdx < 0) return false;
+        std::lock_guard<std::mutex> lock(mtx);
+        std::string k = makeKey(path, frameIdx);
+        auto it = indexMap.find(k);
+        if (it == indexMap.end()) return false;
+
+        lruList.splice(lruList.begin(), lruList, it->second);
+        std::memcpy(dstBgra, it->second->bgra.data(), frameByteSize);
+        if (outPts) *outPts = it->second->pts;
+        return true;
+    }
+
+    bool getClosest(const std::string& path, int64_t frameIdx, int tolerance, uint8_t* dstBgra, double* outPts = nullptr, int64_t* outActualIdx = nullptr, bool allowFuture = true) {
+        if (!dstBgra || path.empty() || frameIdx < 0) return false;
+        std::lock_guard<std::mutex> lock(mtx);
+        for (int d = 0; d <= tolerance; ++d) {
+            int64_t candidates[2];
+            int candidateCount = 0;
+            if (d == 0) {
+                candidates[candidateCount++] = frameIdx;
+            } else {
+                candidates[candidateCount++] = frameIdx - d;
+                if (allowFuture) {
+                    candidates[candidateCount++] = frameIdx + d;
+                }
+            }
+            for (int c = 0; c < candidateCount; ++c) {
+                int64_t target = candidates[c];
+                if (target < 0) continue;
+                std::string k = makeKey(path, target);
+                auto it = indexMap.find(k);
+                if (it != indexMap.end()) {
+                    lruList.splice(lruList.begin(), lruList, it->second);
+                    std::memcpy(dstBgra, it->second->bgra.data(), frameByteSize);
+                    if (outPts) *outPts = it->second->pts;
+                    if (outActualIdx) *outActualIdx = target;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void put(const std::string& path, int64_t frameIdx, double pts, const uint8_t* srcBgra) {
+        if (!srcBgra || path.empty() || frameIdx < 0) return;
+        std::lock_guard<std::mutex> lock(mtx);
+        std::string k = makeKey(path, frameIdx);
+        auto it = indexMap.find(k);
+        if (it != indexMap.end()) {
+            std::memcpy(it->second->bgra.data(), srcBgra, frameByteSize);
+            it->second->pts = pts;
+            lruList.splice(lruList.begin(), lruList, it->second);
+            return;
+        }
+
+        if (lruList.size() >= maxFrames) {
+            auto last = std::prev(lruList.end());
+            indexMap.erase(last->key);
+            last->key = k;
+            last->frameIndex = frameIdx;
+            last->pts = pts;
+            if (last->bgra.size() != frameByteSize) last->bgra.resize(frameByteSize);
+            std::memcpy(last->bgra.data(), srcBgra, frameByteSize);
+            lruList.splice(lruList.begin(), lruList, last);
+            indexMap[k] = lruList.begin();
+            return;
+        }
+
+        lruList.emplace_front();
+        auto& entry = lruList.front();
+        entry.key = k;
+        entry.frameIndex = frameIdx;
+        entry.pts = pts;
+        entry.bgra.resize(frameByteSize);
+        std::memcpy(entry.bgra.data(), srcBgra, frameByteSize);
+        indexMap[k] = lruList.begin();
+    }
+
+    bool has(const std::string& path, int64_t frameIdx) {
+        if (path.empty() || frameIdx < 0) return false;
+        std::lock_guard<std::mutex> lock(mtx);
+        return indexMap.find(makeKey(path, frameIdx)) != indexMap.end();
+    }
+
+    size_t size() {
+        std::lock_guard<std::mutex> lock(mtx);
+        return lruList.size();
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mtx);
+        indexMap.clear();
+        lruList.clear();
+    }
+};
+
+// ─── Direct In-Memory Video Decoder (FFmpeg C API) ──────────────────────────
+
+struct VideoDecoder {
+    mutable std::recursive_mutex opMutex;
+    AVFormatContext* fmt_ctx = nullptr;
+    AVCodecContext* codec_ctx = nullptr;
+    AVStream* stream = nullptr;
+    SwsContext* sws_ctx = nullptr;
+    int video_stream_index = -1;
+    AVPacket* packet = nullptr;
+    AVFrame* raw_frame = nullptr;
+    int target_width = 1920;
+    int target_height = 1080;
+    std::string opened_path = "";
+    double duration_sec = 0.0;
+    double current_pts_sec = 0.0;
+    bool has_cached_frame = false;
+    int cur_in_w = 0;
+    int cur_in_h = 0;
+    int cur_in_fmt = -1;
+
+    void scaleFrameToBgra(AVFrame* in_frame, uint8_t* dst_bgra) {
+        if (!in_frame || !dst_bgra) return;
+        AVFrame* f = in_frame;
+
+        if (!sws_ctx || cur_in_w != f->width || cur_in_h != f->height || cur_in_fmt != f->format) {
+            if (sws_ctx) sws_freeContext(sws_ctx);
+            sws_ctx = sws_getContext(
+                f->width, f->height, (AVPixelFormat)f->format,
+                target_width, target_height, AV_PIX_FMT_BGRA,
+                SWS_BILINEAR, nullptr, nullptr, nullptr
+            );
+            if (sws_ctx) {
+                int in_full = (codec_ctx && codec_ctx->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
+                int out_full = 1;
+                int brightness = 0, contrast = 1 << 16, saturation = 1 << 16;
+                bool isBt709 = (codec_ctx && (codec_ctx->colorspace == AVCOL_SPC_BT709 || codec_ctx->height >= 720));
+                const int* inv_table = sws_getCoefficients(isBt709 ? SWS_CS_ITU709 : SWS_CS_ITU601);
+                const int* table = sws_getCoefficients(SWS_CS_DEFAULT);
+                sws_setColorspaceDetails(sws_ctx, inv_table, in_full, table, out_full, brightness, contrast, saturation);
+            }
+            cur_in_w = f->width;
+            cur_in_h = f->height;
+            cur_in_fmt = f->format;
+        }
+
+        if (sws_ctx) {
+            uint8_t* dst_data[4] = { dst_bgra, nullptr, nullptr, nullptr };
+            int dst_linesize[4] = { target_width * 4, 0, 0, 0 };
+            sws_scale(sws_ctx, f->data, f->linesize, 0, f->height, dst_data, dst_linesize);
+        }
+    }
+
+    bool open(const std::string& path, int outW = 1920, int outH = 1080) {
+        std::lock_guard<std::recursive_mutex> lk(opMutex);
+        if (path.empty()) return false;
+        if (opened_path == path && fmt_ctx != nullptr) return true;
+        close();
+
+        target_width = outW;
+        target_height = outH;
+
+        AVDictionary* opts = nullptr;
+        if (path.rfind("rtsp://", 0) == 0 || path.rfind("http://", 0) == 0) {
+            av_dict_set(&opts, "rtsp_transport", "tcp", 0);
+            av_dict_set(&opts, "stimeout", "3000000", 0);
+            av_dict_set(&opts, "max_delay", "500000", 0);
+            av_dict_set(&opts, "fflags", "nobuffer", 0);
+        }
+
+        if (avformat_open_input(&fmt_ctx, path.c_str(), nullptr, &opts) < 0) {
+            if (opts) av_dict_free(&opts);
+            std::cerr << "[VideoDecoder Linux] Failed to open: " << path << std::endl;
+            return false;
+        }
+        if (opts) av_dict_free(&opts);
+
+        if (avformat_find_stream_info(fmt_ctx, nullptr) < 0) {
+            std::cerr << "[VideoDecoder Linux] Failed to find stream info: " << path << std::endl;
+            close();
+            return false;
+        }
+
+        video_stream_index = av_find_best_stream(fmt_ctx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+        if (video_stream_index < 0) {
+            std::cerr << "[VideoDecoder Linux] No video stream found: " << path << std::endl;
+            close();
+            return false;
+        }
+
+        stream = fmt_ctx->streams[video_stream_index];
+        const AVCodec* codec = avcodec_find_decoder(stream->codecpar->codec_id);
+        if (!codec) {
+            std::cerr << "[VideoDecoder Linux] Decoder not found for codec ID " << stream->codecpar->codec_id << std::endl;
+            close();
+            return false;
+        }
+
+        codec_ctx = avcodec_alloc_context3(codec);
+        if (!codec_ctx) {
+            close();
+            return false;
+        }
+
+        if (avcodec_parameters_to_context(codec_ctx, stream->codecpar) < 0) {
+            close();
+            return false;
+        }
+
+        // Multi-threaded decoding: Enable all available CPU cores for maximum decoding throughput
+        codec_ctx->thread_count = 0;
+        if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
+            codec_ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+        } else if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
+            codec_ctx->thread_type = FF_THREAD_SLICE;
+        }
+
+        if (avcodec_open2(codec_ctx, codec, nullptr) < 0) {
+            std::cerr << "[VideoDecoder Linux] Failed to open codec: " << codec->name << std::endl;
+            close();
+            return false;
+        }
+
+        packet = av_packet_alloc();
+        raw_frame = av_frame_alloc();
+        opened_path = path;
+
+        if (target_width <= 0 && codec_ctx) target_width = codec_ctx->width;
+        if (target_height <= 0 && codec_ctx) target_height = codec_ctx->height;
+
+        if (fmt_ctx->duration > 0) {
+            duration_sec = (double)fmt_ctx->duration / (double)AV_TIME_BASE;
+        } else if (stream->duration > 0) {
+            duration_sec = (double)stream->duration * av_q2d(stream->time_base);
+        } else {
+            duration_sec = 0.0;
+        }
+
+        std::cerr << "[VideoDecoder Linux] Opened " << path << " (" << codec_ctx->width << "x" << codec_ctx->height 
+                  << " -> " << target_width << "x" << target_height << " BGRA, dur=" << duration_sec << "s, Multi-Threaded CPU)" << std::endl;
+        return true;
+    }
+
+    bool decodeNextFrame(uint8_t* dst_bgra) {
+        std::lock_guard<std::recursive_mutex> lk(opMutex);
+        if (!fmt_ctx || !codec_ctx || !raw_frame || !packet || !dst_bgra) return false;
+
+        if (has_cached_frame) {
+            has_cached_frame = false;
+            scaleFrameToBgra(raw_frame, dst_bgra);
+            return true;
+        }
+
+        while (true) {
+            int ret = avcodec_receive_frame(codec_ctx, raw_frame);
+            if (ret == 0) {
+                scaleFrameToBgra(raw_frame, dst_bgra);
+                if (raw_frame->best_effort_timestamp != AV_NOPTS_VALUE && stream) {
+                    current_pts_sec = (double)raw_frame->best_effort_timestamp * av_q2d(stream->time_base);
+                } else {
+                    double fps = getFramerate();
+                    current_pts_sec += (fps > 1.0 ? 1.0 / fps : 0.04);
+                }
+                return true;
+            } else if (ret == AVERROR_EOF) {
+                return false;
+            }
+
+            int r = av_read_frame(fmt_ctx, packet);
+            if (r < 0) {
+                avcodec_send_packet(codec_ctx, nullptr);
+                ret = avcodec_receive_frame(codec_ctx, raw_frame);
+                if (ret == 0) {
+                    scaleFrameToBgra(raw_frame, dst_bgra);
+                    if (raw_frame->best_effort_timestamp != AV_NOPTS_VALUE && stream) {
+                        current_pts_sec = (double)raw_frame->best_effort_timestamp * av_q2d(stream->time_base);
+                    } else {
+                        double fps = getFramerate();
+                        current_pts_sec += (fps > 1.0 ? 1.0 / fps : 0.04);
+                    }
+                    return true;
+                }
+                return false;
+            }
+
+            if (packet->stream_index == video_stream_index) {
+                avcodec_send_packet(codec_ctx, packet);
+            }
+            av_packet_unref(packet);
+        }
+    }
+
+    static inline double snapStandardFps(double fps) {
+        if (std::fabs(fps - 25.0) < 0.1) return 25.0;
+        if (std::fabs(fps - 24.0) < 0.1) return 24.0;
+        if (std::fabs(fps - (24000.0 / 1001.0)) < 0.05) return 24000.0 / 1001.0;
+        if (std::fabs(fps - (30000.0 / 1001.0)) < 0.05) return 30000.0 / 1001.0;
+        if (std::fabs(fps - 30.0) < 0.1) return 30.0;
+        if (std::fabs(fps - 50.0) < 0.1) return 50.0;
+        if (std::fabs(fps - (60000.0 / 1001.0)) < 0.05) return 60000.0 / 1001.0;
+        if (std::fabs(fps - 60.0) < 0.1) return 60.0;
+        return fps;
+    }
+
+    double getFramerate() const {
+        std::lock_guard<std::recursive_mutex> lk(opMutex);
+        if (stream) {
+            if (stream->r_frame_rate.num > 0 && stream->r_frame_rate.den > 0) {
+                double fps = av_q2d(stream->r_frame_rate);
+                if (fps > 1.0 && fps < 240.0) return snapStandardFps(fps);
+            }
+            if (stream->avg_frame_rate.num > 0 && stream->avg_frame_rate.den > 0) {
+                double fps = av_q2d(stream->avg_frame_rate);
+                if (fps > 1.0 && fps < 240.0) return snapStandardFps(fps);
+            }
+        }
+        return 25.0;
+    }
+
+    void seekKeyframeOnly(double seconds) {
+        std::lock_guard<std::recursive_mutex> lk(opMutex);
+        if (!fmt_ctx || video_stream_index < 0) return;
+        int64_t target_ts = 0;
+        double tb = (stream) ? av_q2d(stream->time_base) : (1.0 / AV_TIME_BASE);
+        if (stream) {
+            target_ts = (int64_t)(seconds / tb);
+        } else {
+            target_ts = (int64_t)(seconds * AV_TIME_BASE);
+        }
+
+        if (seconds <= 0.001) {
+            avformat_seek_file(fmt_ctx, video_stream_index, INT64_MIN, 0, 0, 0);
+        } else {
+            if (av_seek_frame(fmt_ctx, video_stream_index, target_ts, AVSEEK_FLAG_BACKWARD) < 0) {
+                avformat_seek_file(fmt_ctx, video_stream_index, INT64_MIN, target_ts, target_ts, 0);
+            }
+        }
+        if (codec_ctx) {
+            avcodec_flush_buffers(codec_ctx);
+        }
+
+        current_pts_sec = seconds;
+        has_cached_frame = false;
+    }
+
+    void seek(double seconds, const std::atomic<bool>* abortFlag = nullptr) {
+        std::lock_guard<std::recursive_mutex> lk(opMutex);
+        if (!fmt_ctx || video_stream_index < 0) return;
+        int64_t target_ts = 0;
+        double tb = (stream) ? av_q2d(stream->time_base) : (1.0 / AV_TIME_BASE);
+        if (stream) {
+            target_ts = (int64_t)(seconds / tb);
+        } else {
+            target_ts = (int64_t)(seconds * AV_TIME_BASE);
+        }
+
+        if (seconds <= 0.001) {
+            avformat_seek_file(fmt_ctx, video_stream_index, INT64_MIN, 0, 0, 0);
+        } else {
+            av_seek_frame(fmt_ctx, video_stream_index, target_ts, AVSEEK_FLAG_BACKWARD);
+        }
+        if (codec_ctx) {
+            avcodec_flush_buffers(codec_ctx);
+        }
+
+        current_pts_sec = seconds;
+        has_cached_frame = false;
+
+        // Fast frame-accurate GOP preroll: decode forward to target PTS
+        double fps = getFramerate();
+        double frame_dur = (fps > 1.0) ? (1.0 / fps) : 0.04;
+        double target_threshold = std::max(0.0, seconds - (frame_dur * 0.5));
+
+        while (true) {
+            if (abortFlag && abortFlag->load(std::memory_order_relaxed)) {
+                break;
+            }
+
+            int ret = avcodec_receive_frame(codec_ctx, raw_frame);
+            if (ret == 0) {
+                double pts = 0.0;
+                if (raw_frame->best_effort_timestamp != AV_NOPTS_VALUE && stream) {
+                    pts = (double)raw_frame->best_effort_timestamp * tb;
+                } else {
+                    pts = current_pts_sec;
+                }
+                if (pts >= target_threshold || seconds <= 0.001) {
+                    current_pts_sec = (seconds <= 0.001) ? 0.0 : pts;
+                    has_cached_frame = true;
+                    break;
+                }
+                continue;
+            } else if (ret == AVERROR_EOF) {
+                break;
+            }
+
+            int r = av_read_frame(fmt_ctx, packet);
+            if (r < 0) {
+                avcodec_send_packet(codec_ctx, nullptr);
+                ret = avcodec_receive_frame(codec_ctx, raw_frame);
+                if (ret == 0) {
+                    has_cached_frame = true;
+                }
+                break;
+            }
+
+            if (packet->stream_index == video_stream_index) {
+                avcodec_send_packet(codec_ctx, packet);
+            }
+            av_packet_unref(packet);
+        }
+    }
+
+    void setLoop(bool /*enable*/) {
+        // Handled in playout loop via seek(0.0)
+    }
+
+    void close() {
+        std::lock_guard<std::recursive_mutex> lk(opMutex);
+        if (raw_frame) { av_frame_free(&raw_frame); raw_frame = nullptr; }
+        if (packet)    { av_packet_free(&packet); packet = nullptr; }
+        if (sws_ctx)   { sws_freeContext(sws_ctx); sws_ctx = nullptr; }
+        if (codec_ctx) { avcodec_free_context(&codec_ctx); codec_ctx = nullptr; }
+        if (fmt_ctx)   { avformat_close_input(&fmt_ctx); fmt_ctx = nullptr; }
+        video_stream_index = -1;
+        stream = nullptr;
+        opened_path = "";
+        duration_sec = 0.0;
+        current_pts_sec = 0.0;
+        has_cached_frame = false;
+        cur_in_w = 0;
+        cur_in_h = 0;
+        cur_in_fmt = -1;
     }
 
     ~VideoDecoder() {
         close();
     }
+};
 
-    void setLoop(bool enable) {
-        if (loop_enabled != enable) {
-            loop_enabled = enable;
-            if (ffmpeg_pipe) {
-                pclose(ffmpeg_pipe);
-                ffmpeg_pipe = nullptr;
-            }
+// ─── Thread-Safe LRU Video Decoder Cache ─────────────────────────────────────
+
+class DecoderCache {
+private:
+    std::mutex cacheMutex;
+    struct Entry {
+        std::string path;
+        std::shared_ptr<VideoDecoder> decoder;
+    };
+    std::list<Entry> lruList;
+    std::unordered_map<std::string, std::list<Entry>::iterator> cacheMap;
+    size_t maxCapacity;
+
+public:
+    DecoderCache(size_t capacity = 12) : maxCapacity(capacity) {}
+
+    std::shared_ptr<VideoDecoder> getOrOpen(const std::string& path, int outW, int outH) {
+        if (path.empty()) return nullptr;
+        std::lock_guard<std::mutex> lk(cacheMutex);
+        auto it = cacheMap.find(path);
+        if (it != cacheMap.end()) {
+            lruList.splice(lruList.begin(), lruList, it->second);
+            return it->second->decoder;
         }
+
+        auto dec = std::make_shared<VideoDecoder>();
+        if (!dec->open(path, outW, outH)) {
+            return nullptr;
+        }
+
+        if (lruList.size() >= maxCapacity) {
+            auto oldest = std::prev(lruList.end());
+            cacheMap.erase(oldest->path);
+            lruList.pop_back();
+        }
+
+        lruList.push_front({path, dec});
+        cacheMap[path] = lruList.begin();
+        return dec;
     }
 
-    void close() {
-        if (ffmpeg_pipe) {
-            pclose(ffmpeg_pipe);
-            ffmpeg_pipe = nullptr;
-        }
-        opened_path.clear();
-        current_pts_sec = 0.0;
-        duration_sec = 0.0;
-    }
-
-    bool open(const std::string& path, int outW = 1920, int outH = 1080) {
-        if (path.empty()) return false;
-        close();
-        find_ffmpeg();
-        opened_path = path;
-        target_width = outW;
-        target_height = outH;
-        current_pts_sec = 0.0;
-        fps = 25.0;
-
-        // Static metadata cache so repeated opening across timeline cuts/loops is 0.0ms
-        static std::unordered_map<std::string, std::pair<double, double>> s_metaCache;
-        auto it = s_metaCache.find(path);
-        if (it != s_metaCache.end()) {
-            fps = it->second.first;
-            duration_sec = it->second.second;
-        } else {
-            std::string probe_cmd = ffmpeg_bin + " -hide_banner -i \"" + path + "\" 2>&1";
-            FILE* fp = popen(probe_cmd.c_str(), "r");
-            if (fp) {
-                char buf[512];
-                while (fgets(buf, sizeof(buf), fp)) {
-                    std::string line(buf);
-                    size_t p = line.find(" fps");
-                    if (p != std::string::npos) {
-                        size_t sp = line.rfind(" ", p - 1);
-                        if (sp != std::string::npos) {
-                            try {
-                                double f = std::stod(line.substr(sp + 1, p - sp - 1));
-                                if (f > 1.0 && f < 240.0) fps = f;
-                            } catch (...) {}
-                        }
-                    }
-                    size_t dur_pos = line.find("Duration: ");
-                    if (dur_pos != std::string::npos) {
-                        int h = 0, m = 0;
-                        double s = 0;
-                        if (sscanf(line.c_str() + dur_pos + 10, "%d:%d:%lf", &h, &m, &s) == 3) {
-                            duration_sec = h * 3600.0 + m * 60.0 + s;
-                        }
-                    }
-                }
-                pclose(fp);
-            }
-            s_metaCache[path] = { fps, duration_sec };
-        }
-        std::cerr << "[VideoDecoder Linux] Opened " << path << " (FPS: " << fps << ", Dur: " << duration_sec << "s)" << std::endl;
-        return true;
-    }
-
-    bool seek(double targetTimeSec) {
-        if (opened_path.empty()) return false;
-        if (ffmpeg_pipe) {
-            pclose(ffmpeg_pipe);
-            ffmpeg_pipe = nullptr;
-        }
-        current_pts_sec = std::max(0.0, targetTimeSec);
-        return true;
-    }
-
-    bool decodeNextFrame(uint8_t* outBuf) {
-        if (opened_path.empty() || !outBuf) return false;
-
-        if (!ffmpeg_pipe) {
-            std::ostringstream cmd;
-            cmd << ffmpeg_bin << " -hide_banner -loglevel error -threads 4 ";
-            if (loop_enabled) {
-                cmd << "-stream_loop -1 ";
-            }
-            cmd << "-ss " << std::fixed << std::setprecision(3) << current_pts_sec << " -accurate_seek "
-                << "-i \"" << opened_path << "\" "
-                << "-vf \"scale=" << target_width << ":" << target_height << ":force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=" << target_width << ":" << target_height << ":(ow-iw)/2:(oh-ih)/2:color=black\" "
-                << "-f rawvideo -pix_fmt bgra - 2>/dev/null";
-            ffmpeg_pipe = popen(cmd.str().c_str(), "r");
-            if (!ffmpeg_pipe) return false;
-#if defined(__linux__)
-            fcntl(fileno(ffmpeg_pipe), F_SETPIPE_SZ, 1048576);
-            setvbuf(ffmpeg_pipe, nullptr, _IOFBF, 1048576);
-#endif
-        }
-
-        size_t frameSize = (size_t)target_width * target_height * 4;
-        size_t totalRead = 0;
-        while (totalRead < frameSize) {
-            size_t n = fread(outBuf + totalRead, 1, frameSize - totalRead, ffmpeg_pipe);
-            if (n == 0) {
-                pclose(ffmpeg_pipe);
-                ffmpeg_pipe = nullptr;
-                return false;
-            }
-            totalRead += n;
-        }
-
-        current_pts_sec += 1.0 / fps;
-        if (loop_enabled && duration_sec > 0.0 && current_pts_sec >= duration_sec) {
-            current_pts_sec = std::fmod(current_pts_sec, duration_sec);
-        }
-        return true;
-    }
-
-    double getFramerate() const {
-        return fps;
+    void clear() {
+        std::lock_guard<std::mutex> lk(cacheMutex);
+        cacheMap.clear();
+        lruList.clear();
     }
 };
 
@@ -1144,6 +1487,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<int> wsClientCount{0};
     std::atomic<bool> isPlaying{false};
     std::atomic<double> playbackSpeed{1.0};
+    std::atomic<double> mediaFrameAccumulator{0.0};
+    std::atomic<double> reverseFrameAccumulator{0.0};
     double slotPts[NUM_BUFFERS] = {0.0};
     std::atomic<int64_t> lastFramePtsSentMs{-1};
     std::atomic<int64_t> lastTimeUpdateSentEpochMs{0};
@@ -1224,17 +1569,49 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::mutex queueMutex;
     std::condition_variable queueCv;
     std::queue<int> readyQueue;       // slots containing freshly rendered frames ready to output
-    std::queue<int> freeSlots;        // slots available for writing
+    bool isQueued[NUM_BUFFERS] = {false};
+    bool isWriting[NUM_BUFFERS] = {false};
     int inFlight[NUM_BUFFERS] = {0};
 
     // Pre-roll: slot 0 is scheduled 4 times for instant startup
     inFlight[0] = 4;
-    for (int i = 1; i < NUM_BUFFERS; ++i) {
-        freeSlots.push(i);
-    }
     std::atomic<int>     displayedIndex{0}; // currently/most recently displayed slot (for hold/pause)
     std::atomic<bool>    callbackActive{true};
     std::atomic<int64_t> nextScheduleTime{0};
+
+    auto acquireFreeSlot = [&]() -> int {
+        int held = displayedIndex.load(std::memory_order_relaxed);
+        for (int i = 0; i < NUM_BUFFERS; ++i) {
+            if (inFlight[i] == 0 && !isQueued[i] && !isWriting[i] && i != held) {
+                isWriting[i] = true;
+                return i;
+            }
+        }
+        for (int i = 0; i < NUM_BUFFERS; ++i) {
+            if (inFlight[i] == 0 && !isQueued[i] && !isWriting[i]) {
+                isWriting[i] = true;
+                return i;
+            }
+        }
+        return -1;
+    };
+
+    auto hasFreeSlot = [&]() -> bool {
+        for (int i = 0; i < NUM_BUFFERS; ++i) {
+            if (inFlight[i] == 0 && !isQueued[i] && !isWriting[i]) return true;
+        }
+        return false;
+    };
+
+    auto drainReadyQueue = [&]() {
+        while (!readyQueue.empty()) {
+            int s = readyQueue.front();
+            readyQueue.pop();
+            if (s >= 0 && s < NUM_BUFFERS) {
+                isQueued[s] = false;
+            }
+        }
+    };
 
     struct ScheduledCallback : IDeckLinkVideoOutputCallback_v14_2_1 {
         IDeckLinkOutput_v14_2_1*             output       = nullptr;
@@ -1242,7 +1619,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         std::mutex*                          qMutex       = nullptr;
         std::condition_variable*             qCv          = nullptr;
         std::queue<int>*                     readyQ       = nullptr;
-        std::queue<int>*                     freeQ        = nullptr;
+        bool*                                isQueuedArr  = nullptr;
         int*                                 inFlightArr  = nullptr;
         std::atomic<int>*                    displayedIdx = nullptr;
         std::atomic<bool>*                   active       = nullptr;
@@ -1267,14 +1644,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     for (int i = 0; i < numBufs; ++i) {
                         if (frames[i] == completedFrame) {
                             if (inFlightArr[i] > 0) inFlightArr[i]--;
-                            int held = displayedIdx->load(std::memory_order_relaxed);
-                            if (inFlightArr[i] == 0 && i != held) {
-                                freeQ->push(i);
-                                qCv->notify_all();
-                            }
                             break;
                         }
                     }
+                } else if (!output) {
+                    for (int i = 0; i < numBufs; ++i) inFlightArr[i] = 0;
                 }
 
                 // 2. Select next slot to display (moving video or paused/still held frame)
@@ -1282,21 +1656,20 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 if (!readyQ->empty()) {
                     slotToDisplay = readyQ->front();
                     readyQ->pop();
+                    if (slotToDisplay >= 0 && slotToDisplay < numBufs) {
+                        isQueuedArr[slotToDisplay] = false;
+                    }
                     displayedIdx->store(slotToDisplay, std::memory_order_release);
                     isNewSlot = true;
-                    // If previously held frame now has 0 in-flight and is not the current slot, recycle it!
-                    if (prevHeld >= 0 && prevHeld != slotToDisplay && inFlightArr[prevHeld] == 0) {
-                        freeQ->push(prevHeld);
-                    }
-                    qCv->notify_all();
                 } else {
                     slotToDisplay = prevHeld;
                 }
 
                 // 3. Mark newly scheduled slot as in-flight
-                if (slotToDisplay >= 0 && slotToDisplay < numBufs) {
+                if (output && slotToDisplay >= 0 && slotToDisplay < numBufs) {
                     inFlightArr[slotToDisplay]++;
                 }
+                qCv->notify_all();
             }
 
             // 4. Schedule next frame with hardware runway clamping (butter-smooth broadcast parity)
@@ -1363,7 +1736,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     callback.qMutex      = &queueMutex;
     callback.qCv         = &queueCv;
     callback.readyQ      = &readyQueue;
-    callback.freeQ       = &freeSlots;
+    callback.isQueuedArr = isQueued;
     callback.inFlightArr = inFlight;
     callback.displayedIdx= &displayedIndex;
     callback.active      = &callbackActive;
@@ -1432,9 +1805,70 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         });
     };
 
-    // ─── Video Decoder Transport State (The Bridge 2.0) ───────────────────
+    // ─── Video Decoder Transport State (The Bridge 3.0) ───────────────────
     std::mutex decoderMutex;
-    VideoDecoder videoDecoder;
+    DecoderCache decoderCache(12);
+    std::shared_ptr<VideoDecoder> activeDecoder = nullptr;
+    RamFrameCache ramCache(600, frameSize); // Flame-Style In-Memory LRU Frame Store (~4.9 GB in 1080p BGRA)
+
+    std::vector<uint8_t> cmdRawBuf(frameSize, 0);
+    std::atomic<uint64_t> playoutGeneration{0};
+
+    // Dedicated background thread for pre-filling ramCache with GOPs below current reverse position
+    std::atomic<uint64_t> reversePreCacheGen{0};
+    std::thread reversePreCacheThread;
+
+    auto launchReversePreCache = [&](const std::string& filePath, double targetT,
+                                     int outW, int outH, double fileFps,
+                                     uint64_t curGen) {
+        reversePreCacheGen.store(curGen, std::memory_order_release);
+
+        if (reversePreCacheThread.joinable())
+            reversePreCacheThread.detach();
+
+        reversePreCacheThread = std::thread([&, filePath, targetT, outW, outH, fileFps, curGen]() {
+            auto bgDecoder = std::make_shared<VideoDecoder>();
+            if (!bgDecoder->open(filePath, outW, outH)) return;
+
+            std::vector<uint8_t> bgBuf(outW * outH * 4, 0);
+            double segEnd = targetT;
+
+            while (segEnd > 0.001) {
+                if (reversePreCacheGen.load(std::memory_order_acquire) != curGen ||
+                    playoutGeneration.load(std::memory_order_acquire) != curGen) {
+                    return;
+                }
+
+                bgDecoder->seekKeyframeOnly(segEnd);
+
+                if (reversePreCacheGen.load(std::memory_order_acquire) != curGen ||
+                    playoutGeneration.load(std::memory_order_acquire) != curGen) return;
+
+                if (!bgDecoder->decodeNextFrame(bgBuf.data())) break;
+                double gopStart = bgDecoder->current_pts_sec;
+
+                {
+                    int64_t kfIdx = (int64_t)std::round(gopStart * fileFps);
+                    ramCache.put(filePath, kfIdx, gopStart, bgBuf.data());
+                }
+
+                while (true) {
+                    if (reversePreCacheGen.load(std::memory_order_acquire) != curGen ||
+                        playoutGeneration.load(std::memory_order_acquire) != curGen) {
+                        return;
+                    }
+                    if (!bgDecoder->decodeNextFrame(bgBuf.data())) break;
+                    int64_t idx = (int64_t)std::round(bgDecoder->current_pts_sec * fileFps);
+                    ramCache.put(filePath, idx, bgDecoder->current_pts_sec, bgBuf.data());
+                    if (bgDecoder->current_pts_sec >= segEnd) break;
+                }
+
+                if (gopStart <= 0.001) break;
+                segEnd = gopStart - (1.0 / fileFps);
+            }
+        });
+    };
+
     std::atomic<bool> isLooping{false};
     std::atomic<bool> shouldSeek{false};
     std::atomic<double> targetSeekTime{0.0};
@@ -1449,22 +1883,30 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     // Buffer for reading raw frames
     std::vector<uint8_t> rawVideoBuf(frameSize, 0);
 
+    auto flushHardwareQueue = [&]() {
+        std::lock_guard<std::mutex> lock(queueMutex);
+        drainReadyQueue();
+        queueCv.notify_all();
+    };
+
     if (!activeVideoPath.empty()) {
         std::lock_guard<std::mutex> lk(decoderMutex);
-        if (videoDecoder.open(activeVideoPath, width, height)) {
+        activeDecoder = decoderCache.getOrOpen(activeVideoPath, width, height);
+        if (activeDecoder) {
             hasDecoderVideo.store(true, std::memory_order_release);
-            videoDecoder.setLoop(isLooping.load(std::memory_order_relaxed));
             if (initialTime > 0.0) {
-                videoDecoder.seek(initialTime);
+                activeDecoder->seek(initialTime, nullptr);
             }
-            if (videoDecoder.decodeNextFrame(rawVideoBuf.data())) {
+            if (activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
                 std::lock_guard<std::mutex> hlk(heldRawMutex);
                 std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
                 hasHeldRawFrame.store(true, std::memory_order_release);
                 for (int i = 0; i < NUM_BUFFERS; ++i) {
                     RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[i], currentParams);
-                    PrepareWsFrame(i, frameDataPtrs[i], videoDecoder.current_pts_sec);
+                    PrepareWsFrame(i, frameDataPtrs[i], activeDecoder->current_pts_sec);
                 }
+                int64_t idx = (int64_t)std::round(activeDecoder->current_pts_sec * activeDecoder->getFramerate());
+                ramCache.put(activeVideoPath, idx, activeDecoder->current_pts_sec, rawVideoBuf.data());
                 std::cerr << "[DeckLink Engine Linux] Initial frame decoded and rendered to SDI output at t=" << initialTime << "s" << std::endl;
             }
         }
@@ -1514,14 +1956,346 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
     };
 
-    wsServer->setOnClientMessageCallback([&](std::shared_ptr<ix::ConnectionState>, ix::WebSocket&, const ix::WebSocketMessagePtr& msg) {
+    // ─── Unified JSON Command Handler (for both WebSocket and UDP) ─────────
+    auto handleCommandJson = [&](const std::string& jsonStr) {
+        auto extract_string = [&](const std::string& key, const std::string& defVal = "") -> std::string {
+            std::string pattern = "\"" + key + "\"";
+            size_t pos = jsonStr.find(pattern);
+            if (pos == std::string::npos) return defVal;
+            size_t colon = jsonStr.find(":", pos + pattern.length());
+            if (colon == std::string::npos) return defVal;
+            size_t q1 = jsonStr.find("\"", colon);
+            if (q1 == std::string::npos) return defVal;
+            size_t q2 = jsonStr.find("\"", q1 + 1);
+            if (q2 == std::string::npos) return defVal;
+            return jsonStr.substr(q1 + 1, q2 - q1 - 1);
+        };
+
+        auto extract_double = [&](const std::string& key, double defVal = 0.0) -> double {
+            std::string pattern = "\"" + key + "\"";
+            size_t pos = jsonStr.find(pattern);
+            if (pos == std::string::npos) return defVal;
+            size_t colon = jsonStr.find(":", pos + pattern.length());
+            if (colon == std::string::npos) return defVal;
+            size_t start = jsonStr.find_first_not_of(" \t\r\n", colon + 1);
+            if (start == std::string::npos) return defVal;
+            try {
+                return std::stod(jsonStr.substr(start));
+            } catch (...) {
+                return defVal;
+            }
+        };
+
+        auto extract_bool = [&](const std::string& key, bool defVal = false) -> bool {
+            std::string pattern = "\"" + key + "\"";
+            size_t pos = jsonStr.find(pattern);
+            if (pos == std::string::npos) return defVal;
+            size_t colon = jsonStr.find(":", pos + pattern.length());
+            if (colon == std::string::npos) return defVal;
+            size_t start = jsonStr.find_first_not_of(" \t\r\n", colon + 1);
+            if (start == std::string::npos) return defVal;
+            if (jsonStr.compare(start, 4, "true") == 0) return true;
+            if (jsonStr.compare(start, 5, "false") == 0) return false;
+            return defVal;
+        };
+
+        if (jsonStr.find("\"action\":\"flush_pipe\"") != std::string::npos ||
+            jsonStr.find("\"action\": \"flush_pipe\"") != std::string::npos) {
+            flushHardwareQueue();
+            return;
+        }
+
+        // Live Calibration Offset: "sync_offset_frames"
+        if (jsonStr.find("\"sync_offset_frames\"") != std::string::npos) {
+            double offVal = extract_double("sync_offset_frames", 1.0);
+            syncOffsetFrames.store(offVal, std::memory_order_release);
+        }
+
+        // Dynamic Video Path switching
+        std::string newVPath = extract_string("video_path");
+        if (!newVPath.empty() && newVPath != activeVideoPath) {
+            std::lock_guard<std::mutex> lk(decoderMutex);
+            auto dec = decoderCache.getOrOpen(newVPath, width, height);
+            if (dec) {
+                activeDecoder = dec;
+                activeVideoPath = newVPath;
+                hasDecoderVideo.store(true, std::memory_order_release);
+                flushHardwareQueue();
+                std::cerr << "[DeckLink Engine Linux] Switched video to: " << newVPath << std::endl;
+            }
+        }
+
+        // Periodic Master Clock Synchronization
+        if (jsonStr.find("\"action\":\"sync_time\"") != std::string::npos || jsonStr.find("\"action\": \"sync_time\"") != std::string::npos) {
+            double syncTime = extract_double("time", -1.0);
+            if (syncTime >= 0.0) {
+                double curPts = 0.0;
+                {
+                    std::lock_guard<std::mutex> lk(decoderMutex);
+                    if (activeDecoder) curPts = activeDecoder->current_pts_sec;
+                }
+                double drift = std::abs(curPts - syncTime);
+                if (drift > 0.15) {
+                    targetSeekTime.store(syncTime, std::memory_order_release);
+                    shouldSeek.store(true, std::memory_order_release);
+                    flushHardwareQueue();
+                    playbackCv.notify_all();
+                    queueCv.notify_all();
+                }
+            }
+            return;
+        }
+
+        // Loop setting
+        if (jsonStr.find("\"loop\"") != std::string::npos) {
+            bool loopVal = extract_bool("loop", isLooping.load(std::memory_order_relaxed));
+            isLooping.store(loopVal, std::memory_order_release);
+        }
+
+        bool isPlayAction = (jsonStr.find("\"action\":\"play\"") != std::string::npos ||
+                             jsonStr.find("\"action\": \"play\"") != std::string::npos ||
+                             jsonStr.find("\"cmd\":\"play\"") != std::string::npos ||
+                             jsonStr.find("\"cmd\": \"play\"") != std::string::npos);
+
+        bool isPauseAction = (jsonStr.find("\"action\":\"pause\"") != std::string::npos ||
+                              jsonStr.find("\"action\": \"pause\"") != std::string::npos ||
+                              jsonStr.find("\"cmd\":\"pause\"") != std::string::npos ||
+                              jsonStr.find("\"cmd\": \"pause\"") != std::string::npos);
+
+        bool isSeekAction = (jsonStr.find("\"action\":\"seek\"") != std::string::npos ||
+                             jsonStr.find("\"action\": \"seek\"") != std::string::npos ||
+                             jsonStr.find("\"action\":\"scrub\"") != std::string::npos ||
+                             jsonStr.find("\"action\": \"scrub\"") != std::string::npos ||
+                             jsonStr.find("\"cmd\":\"seek\"") != std::string::npos ||
+                             jsonStr.find("\"cmd\": \"seek\"") != std::string::npos ||
+                             jsonStr.find("\"cmd\":\"scrub\"") != std::string::npos ||
+                             jsonStr.find("\"cmd\": \"scrub\"") != std::string::npos);
+
+        bool isReqFrame = (jsonStr.find("\"cmd\":\"request_frame\"") != std::string::npos ||
+                           jsonStr.find("\"cmd\": \"request_frame\"") != std::string::npos);
+
+        bool isSpeedAction = (jsonStr.find("\"action\":\"speed\"") != std::string::npos ||
+                              jsonStr.find("\"action\": \"speed\"") != std::string::npos ||
+                              jsonStr.find("\"cmd\":\"speed\"") != std::string::npos ||
+                              jsonStr.find("\"cmd\": \"speed\"") != std::string::npos);
+
+        double spd = extract_double("speed", 1.0);
+
+        if (isSpeedAction) {
+            double prevS = playbackSpeed.load(std::memory_order_relaxed);
+            playbackSpeed.store(spd, std::memory_order_release);
+            if (spd < 0.0 && activeDecoder) {
+                uint64_t curGen = playoutGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+                double curT = activeDecoder->current_pts_sec;
+                launchReversePreCache(activeVideoPath, curT, width, height, activeDecoder->getFramerate(), curGen);
+            }
+            return;
+        }
+
+        // Color Grading / LUT Updates
+        bool hasColorUpdates = (jsonStr.find("\"lut_path\"") != std::string::npos ||
+                                jsonStr.find("\"view_mode\"") != std::string::npos ||
+                                jsonStr.find("\"exposure\"") != std::string::npos ||
+                                jsonStr.find("\"contrast\"") != std::string::npos ||
+                                jsonStr.find("\"temperature\"") != std::string::npos);
+        if (hasColorUpdates) {
+            ColorParams newParams;
+            std::string newLutPath;
+            {
+                std::lock_guard<std::mutex> lock(paramsMutex);
+                newParams = currentParams;
+                newLutPath = currentParams.lut_path;
+                ParseJSONColorPayload(jsonStr, newParams, newLutPath);
+                currentParams = newParams;
+            }
+            if (jsonStr.find("\"lut_path\"") != std::string::npos && !newLutPath.empty()) {
+                std::lock_guard<std::mutex> lock(lutMutex);
+                currentLUT.load(newLutPath);
+            }
+        }
+
+        double seekT = -1.0;
+        if (jsonStr.find("\"time\"") != std::string::npos) {
+            seekT = extract_double("time", -1.0);
+        }
+        if (seekT < 0.0 && jsonStr.find("\"frame\"") != std::string::npos) {
+            double fNum = extract_double("frame", -1.0);
+            if (fNum >= 0.0) {
+                double fFps = 25.0;
+                if (activeDecoder) fFps = activeDecoder->getFramerate();
+                if (fFps <= 1.0 || std::isnan(fFps)) fFps = 25.0;
+                seekT = fNum / fFps;
+            }
+        }
+
+        if (isPlayAction) {
+            playbackSpeed.store(spd, std::memory_order_release);
+            isPlaying.store(true, std::memory_order_release);
+            if (seekT >= 0.0) {
+                targetSeekTime.store(seekT, std::memory_order_release);
+                shouldSeek.store(true, std::memory_order_release);
+            }
+            flushHardwareQueue();
+            playbackCv.notify_all();
+            queueCv.notify_all();
+            return;
+        }
+
+        if (isPauseAction) {
+            playbackSpeed.store(0.0, std::memory_order_release);
+            isPlaying.store(false, std::memory_order_release);
+            if (seekT >= 0.0) {
+                targetSeekTime.store(seekT, std::memory_order_release);
+                shouldSeek.store(true, std::memory_order_release);
+                flushHardwareQueue();
+            }
+            playbackCv.notify_all();
+            queueCv.notify_all();
+            return;
+        }
+
+        if (isSeekAction && seekT >= 0.0) {
+            playbackSpeed.store(0.0, std::memory_order_release);
+            isPlaying.store(false, std::memory_order_release);
+            shouldSeek.store(false, std::memory_order_release);
+
+            playoutGeneration.fetch_add(1, std::memory_order_acq_rel);
+            mediaFrameAccumulator = 0.0;
+            reverseFrameAccumulator = 0.0;
+
+            {
+                std::lock_guard<std::mutex> lock(wsMutex);
+                wsFrameQueue.clear();
+            }
+
+            flushHardwareQueue();
+
+            bool gotSeekFrame = false;
+            double actualPts = seekT;
+
+            {
+                std::lock_guard<std::mutex> dlk(decoderMutex);
+                if (activeDecoder) {
+                    double fileFps = activeDecoder->getFramerate();
+                    if (fileFps <= 1.0 || std::isnan(fileFps)) fileFps = 25.0;
+
+                    activeDecoder->seek(seekT, nullptr);
+
+                    if (activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                        gotSeekFrame = true;
+                        actualPts = activeDecoder->current_pts_sec;
+                        int64_t targetFrameIdx = (int64_t)std::round(activeDecoder->current_pts_sec * fileFps);
+                        ramCache.put(activeVideoPath, targetFrameIdx, activeDecoder->current_pts_sec, rawVideoBuf.data());
+                    }
+                }
+            }
+
+            if (gotSeekFrame) {
+                {
+                    std::lock_guard<std::mutex> hlk(heldRawMutex);
+                    std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
+                    hasHeldRawFrame.store(true, std::memory_order_release);
+                }
+
+                int writeSlot = -1;
+                {
+                    std::lock_guard<std::mutex> qlk(queueMutex);
+                    writeSlot = acquireFreeSlot();
+                    if (writeSlot < 0) {
+                        int held = displayedIndex.load(std::memory_order_relaxed);
+                        if (held >= 0 && held < NUM_BUFFERS) writeSlot = held;
+                    }
+                }
+
+                if (writeSlot >= 0) {
+                    ColorParams activeParams;
+                    {
+                        std::lock_guard<std::mutex> plk(paramsMutex);
+                        activeParams = currentParams;
+                    }
+                    RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+                    slotPts[writeSlot] = actualPts;
+
+                    PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], actualPts);
+                    displayedIndex.store(writeSlot, std::memory_order_release);
+                    frameScheduledHandler(writeSlot);
+
+                    {
+                        std::lock_guard<std::mutex> qlk(queueMutex);
+                        isWriting[writeSlot] = false;
+                        isQueued[writeSlot] = true;
+                        readyQueue.push(writeSlot);
+                        queueCv.notify_all();
+                    }
+                }
+            }
+
+            if (wsServer) {
+                std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(actualPts) + "}";
+                for (auto client : wsServer->getClients()) {
+                    if (client->getReadyState() == ix::ReadyState::Open) {
+                        client->sendUtf8Text(ackMsg);
+                    }
+                }
+            }
+            playbackCv.notify_all();
+            queueCv.notify_all();
+            return;
+        }
+
+        if (isReqFrame) {
+            int held = displayedIndex.load(std::memory_order_relaxed);
+            if (held < 0 || held >= NUM_BUFFERS) held = 0;
+            if (frameDataPtrs[held]) {
+                double pts = activeDecoder ? activeDecoder->current_pts_sec : 0.0;
+                PrepareWsFrame(held, frameDataPtrs[held], pts);
+                if (!wsDownscaledBuf[held].empty()) {
+                    std::lock_guard<std::mutex> lock(wsMutex);
+                    wsFrameQueue.clear();
+                    wsFrameQueue.push_back(wsDownscaledBuf[held]);
+                    wsCv.notify_one();
+                }
+            }
+            return;
+        }
+
+        // Re-render instant frame if stream is PAUSED and color grading changed
+        if (!isPlaying.load(std::memory_order_acquire) && hasHeldRawFrame.load(std::memory_order_acquire)) {
+            int writeSlot = -1;
+            {
+                std::unique_lock<std::mutex> lock(queueMutex);
+                int held = displayedIndex.load(std::memory_order_relaxed);
+                if (held >= 0 && held < NUM_BUFFERS) writeSlot = held;
+            }
+            if (writeSlot >= 0) {
+                ColorParams actParams;
+                {
+                    std::lock_guard<std::mutex> lk(paramsMutex);
+                    actParams = currentParams;
+                }
+                {
+                    std::lock_guard<std::mutex> lk(heldRawMutex);
+                    RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[writeSlot], actParams);
+                }
+                double pts = activeDecoder ? activeDecoder->current_pts_sec : 0.0;
+                PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], pts);
+                frameScheduledHandler(writeSlot);
+            }
+        }
+    };
+
+    wsServer->setOnClientMessageCallback([&](std::shared_ptr<ix::ConnectionState>, ix::WebSocket& clientWs, const ix::WebSocketMessagePtr& msg) {
         if (msg->type == ix::WebSocketMessageType::Open) {
             wsClientCount.fetch_add(1, std::memory_order_relaxed);
             std::cout << "[DeckLink Engine] WebSocket GUI Client connected on 8765." << std::endl;
             int held = displayedIndex.load(std::memory_order_relaxed);
             if (held < 0 || held >= NUM_BUFFERS) held = 0;
+            double curTime = slotPts[held];
+            if (curTime <= 0.0 && activeDecoder) curTime = activeDecoder->current_pts_sec;
+            std::string initStream = "{\"event\":\"timeupdate\",\"type\":\"timeupdate\",\"time\":" + std::to_string(curTime) + "}";
+            clientWs.sendUtf8Text(initStream);
             if (frameDataPtrs[held]) {
-                PrepareWsFrame(held, frameDataPtrs[held], videoDecoder.current_pts_sec);
+                PrepareWsFrame(held, frameDataPtrs[held], curTime);
                 if (!wsDownscaledBuf[held].empty()) {
                     std::lock_guard<std::mutex> lock(wsMutex);
                     wsFrameQueue.clear();
@@ -1533,103 +2307,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             int prev = wsClientCount.fetch_sub(1, std::memory_order_relaxed);
             if (prev < 1) wsClientCount.store(0, std::memory_order_relaxed);
         } else if (msg->type == ix::WebSocketMessageType::Message) {
-            std::string text = msg->str;
-            if (text.find("\"cmd\":\"play\"") != std::string::npos || text.find("\"cmd\": \"play\"") != std::string::npos) {
-                bool loopVal = true;
-                if (text.find("\"loop\":false") != std::string::npos || text.find("\"loop\": false") != std::string::npos) {
-                    loopVal = false;
-                }
-                isLooping.store(loopVal, std::memory_order_release);
-                {
-                    std::lock_guard<std::mutex> lk(decoderMutex);
-                    videoDecoder.setLoop(loopVal);
-                }
-                size_t pSpd = text.find("\"speed\"");
-                if (pSpd != std::string::npos) {
-                    size_t colon = text.find(":", pSpd);
-                    if (colon != std::string::npos) {
-                        try {
-                            double spd = std::stod(text.substr(colon + 1));
-                            playbackSpeed.store(spd, std::memory_order_release);
-                        } catch (...) {}
-                    }
-                }
-                isPlaying.store(true, std::memory_order_release);
-                playbackCv.notify_all();
-                queueCv.notify_all();
-            } else if (text.find("\"cmd\":\"pause\"") != std::string::npos || text.find("\"cmd\": \"pause\"") != std::string::npos) {
-                isPlaying.store(false, std::memory_order_release);
-                playbackSpeed.store(0.0, std::memory_order_release);
-                playbackCv.notify_all();
-                queueCv.notify_all();
-            } else if (text.find("\"cmd\":\"speed\"") != std::string::npos || text.find("\"cmd\": \"speed\"") != std::string::npos) {
-                size_t pSpd = text.find("\"speed\"");
-                if (pSpd != std::string::npos) {
-                    size_t colon = text.find(":", pSpd);
-                    if (colon != std::string::npos) {
-                        try {
-                            double spd = std::stod(text.substr(colon + 1));
-                            playbackSpeed.store(spd, std::memory_order_release);
-                        } catch (...) {}
-                    }
-                }
-            } else if (text.find("\"cmd\":\"request_frame\"") != std::string::npos || text.find("\"cmd\": \"request_frame\"") != std::string::npos) {
-                int held = displayedIndex.load(std::memory_order_relaxed);
-                if (held < 0 || held >= NUM_BUFFERS) held = 0;
-                if (frameDataPtrs[held]) {
-                    PrepareWsFrame(held, frameDataPtrs[held], videoDecoder.current_pts_sec);
-                    if (!wsDownscaledBuf[held].empty()) {
-                        std::lock_guard<std::mutex> lock(wsMutex);
-                        wsFrameQueue.clear();
-                        wsFrameQueue.push_back(wsDownscaledBuf[held]);
-                        wsCv.notify_one();
-                    }
-                }
-            } else if (text.find("\"cmd\":\"scrub\"") != std::string::npos || text.find("\"cmd\": \"scrub\"") != std::string::npos ||
-                       text.find("\"cmd\":\"seek\"") != std::string::npos || text.find("\"cmd\": \"seek\"") != std::string::npos) {
-                double targetTime = -1.0;
-                size_t pTime = text.find("\"time\"");
-                if (pTime != std::string::npos) {
-                    size_t colon = text.find(":", pTime);
-                    if (colon != std::string::npos) {
-                        try {
-                            targetTime = std::stod(text.substr(colon + 1));
-                        } catch (...) {}
-                    }
-                }
-                if (targetTime < 0.0) {
-                    size_t pFrame = text.find("\"frame\"");
-                    if (pFrame != std::string::npos) {
-                        size_t colon = text.find(":", pFrame);
-                        if (colon != std::string::npos) {
-                            try {
-                                int scrubFrame = std::stoi(text.substr(colon + 1));
-                                double fFps = 25.0;
-                                {
-                                    std::lock_guard<std::mutex> lk(decoderMutex);
-                                    fFps = videoDecoder.getFramerate();
-                                }
-                                if (fFps <= 1.0 || std::isnan(fFps)) fFps = 25.0;
-                                targetTime = (scrubFrame <= 0) ? 0.0 : (scrubFrame / fFps);
-                            } catch (...) {}
-                        }
-                    }
-                }
-
-                if (targetTime >= 0.0) {
-                    isPlaying.store(false, std::memory_order_release);
-                    targetSeekTime.store(targetTime, std::memory_order_release);
-                    shouldSeek.store(true, std::memory_order_release);
-
-                    {
-                        std::lock_guard<std::mutex> lock(wsMutex);
-                        wsFrameQueue.clear();
-                    }
-
-                    playbackCv.notify_all();
-                    queueCv.notify_all();
-                }
-            }
+            handleCommandJson(msg->str);
         }
     });
 
@@ -1671,18 +2349,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::thread udpThread([&]() {
         if (udpSock < 0) return;
         char rxBuf[8192];
-        auto flushHardwareQueue = [&]() {
-            std::lock_guard<std::mutex> lock(queueMutex);
-            int held = displayedIndex.load(std::memory_order_relaxed);
-            while (!readyQueue.empty()) {
-                int s = readyQueue.front();
-                readyQueue.pop();
-                if (s >= 0 && s != held && inFlight[s] == 0) {
-                    freeSlots.push(s);
-                }
-            }
-            queueCv.notify_all();
-        };
 
         while (g_running) {
             ssize_t n = recvfrom(udpSock, rxBuf, sizeof(rxBuf) - 1, 0, nullptr, nullptr);
@@ -1690,254 +2356,62 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 rxBuf[n] = '\0';
                 std::string jsonStr(rxBuf);
 
-                if (jsonStr.find("\"action\":\"flush_pipe\"") != std::string::npos ||
-                    jsonStr.find("\"action\": \"flush_pipe\"") != std::string::npos) {
-                    flushHardwareQueue();
-                    continue;
-                }
-
-                if (jsonStr.find("\"sync_offset_frames\"") != std::string::npos) {
-                    size_t pos = jsonStr.find("\"sync_offset_frames\"");
-                    size_t colon = jsonStr.find(":", pos);
-                    if (colon != std::string::npos) {
-                        try {
-                            double offVal = std::stod(jsonStr.substr(colon + 1));
-                            syncOffsetFrames.store(offVal, std::memory_order_release);
-                        } catch (...) {}
-                    }
-                }
-
-                // Dynamic Video Path switching via UDP
-                size_t pVid = jsonStr.find("\"video_path\"");
-                if (pVid != std::string::npos) {
-                    size_t colon = jsonStr.find(":", pVid);
-                    if (colon != std::string::npos) {
-                        size_t q1 = jsonStr.find("\"", colon);
-                        if (q1 != std::string::npos) {
-                            size_t q2 = jsonStr.find("\"", q1 + 1);
-                            if (q2 != std::string::npos) {
-                                std::string vPath = jsonStr.substr(q1 + 1, q2 - q1 - 1);
-                                if (!vPath.empty() && vPath != activeVideoPath) {
-                                    std::lock_guard<std::mutex> lk(decoderMutex);
-                                    if (videoDecoder.open(vPath, width, height)) {
-                                        activeVideoPath = vPath;
-                                        hasDecoderVideo.store(true, std::memory_order_release);
-                                        videoDecoder.setLoop(isLooping.load(std::memory_order_relaxed));
-                                        flushHardwareQueue();
-                                        std::cerr << "[DeckLink Engine Linux] Switched video via UDP to: " << vPath << std::endl;
-                                    }
-                                }
-                            }
+                // Drain and coalesce rapid seek requests
+                if (jsonStr.find("\"action\":\"seek\"") != std::string::npos ||
+                    jsonStr.find("\"action\": \"seek\"") != std::string::npos) {
+                    char peekBuf[8192];
+                    while (true) {
+                        ssize_t m = recvfrom(udpSock, peekBuf, sizeof(peekBuf) - 1, MSG_PEEK | MSG_DONTWAIT, nullptr, nullptr);
+                        if (m <= 0) break;
+                        peekBuf[m] = '\0';
+                        std::string peekStr(peekBuf);
+                        if (peekStr.find("\"action\":\"seek\"") != std::string::npos ||
+                            peekStr.find("\"action\": \"seek\"") != std::string::npos) {
+                            recvfrom(udpSock, peekBuf, sizeof(peekBuf) - 1, MSG_DONTWAIT, nullptr, nullptr);
+                            jsonStr = std::move(peekStr);
+                        } else {
+                            break;
                         }
                     }
                 }
 
-                if (jsonStr.find("\"action\":\"seek\"") != std::string::npos || jsonStr.find("\"action\": \"seek\"") != std::string::npos) {
-                    size_t pTime = jsonStr.find("\"time\"");
-                    if (pTime != std::string::npos) {
-                        size_t colon = jsonStr.find(":", pTime);
-                        if (colon != std::string::npos) {
-                            try {
-                                double seekVal = std::stod(jsonStr.substr(colon + 1));
-                                targetSeekTime.store(seekVal, std::memory_order_release);
-                                shouldSeek.store(true, std::memory_order_release);
-                                flushHardwareQueue();
-                                playbackCv.notify_all();
-                                queueCv.notify_all();
-                            } catch (...) {}
-                        }
-                    }
-                    continue;
-                }
-
-                if (jsonStr.find("\"action\":\"speed\"") != std::string::npos || jsonStr.find("\"action\": \"speed\"") != std::string::npos) {
-                    size_t pSpd = jsonStr.find("\"speed\"");
-                    if (pSpd != std::string::npos) {
-                        size_t colon = jsonStr.find(":", pSpd);
-                        if (colon != std::string::npos) {
-                            try {
-                                double spd = std::stod(jsonStr.substr(colon + 1));
-                                playbackSpeed.store(spd, std::memory_order_release);
-                            } catch (...) {}
-                        }
-                    }
-                    continue;
-                }
-
-                if (jsonStr.find("\"action\":\"play\"") != std::string::npos || jsonStr.find("\"action\": \"play\"") != std::string::npos) {
-                    bool loopVal = isLooping.load(std::memory_order_relaxed);
-                    if (jsonStr.find("\"loop\":true") != std::string::npos || jsonStr.find("\"loop\": true") != std::string::npos) {
-                        loopVal = true;
-                    } else if (jsonStr.find("\"loop\":false") != std::string::npos || jsonStr.find("\"loop\": false") != std::string::npos) {
-                        loopVal = false;
-                    }
-                    isLooping.store(loopVal, std::memory_order_release);
-                    {
-                        std::lock_guard<std::mutex> lk(decoderMutex);
-                        videoDecoder.setLoop(loopVal);
-                    }
-
-                    size_t pSpd = jsonStr.find("\"speed\"");
-                    if (pSpd != std::string::npos) {
-                        size_t colon = jsonStr.find(":", pSpd);
-                        if (colon != std::string::npos) {
-                            try {
-                                double spd = std::stod(jsonStr.substr(colon + 1));
-                                playbackSpeed.store(spd, std::memory_order_release);
-                            } catch (...) {}
-                        }
-                    }
-
-                    size_t pTime = jsonStr.find("\"time\"");
-                    if (pTime != std::string::npos) {
-                        size_t colon = jsonStr.find(":", pTime);
-                        if (colon != std::string::npos) {
-                            try {
-                                double playTime = std::stod(jsonStr.substr(colon + 1));
-                                targetSeekTime.store(playTime, std::memory_order_release);
-                                shouldSeek.store(true, std::memory_order_release);
-                            } catch (...) {}
-                        }
-                    }
-
-                    flushHardwareQueue();
-                    isPlaying.store(true, std::memory_order_release);
-                    playbackCv.notify_all();
-                    queueCv.notify_all();
-                    continue;
-                }
-
-                // Periodic Master Clock Synchronization: Auto-align PTS if drift > 120ms (3 frames at 25fps)
-                if (jsonStr.find("\"action\":\"sync_time\"") != std::string::npos || jsonStr.find("\"action\": \"sync_time\"") != std::string::npos) {
-                    size_t pTime = jsonStr.find("\"time\"");
-                    if (pTime != std::string::npos) {
-                        size_t colon = jsonStr.find(":", pTime);
-                        if (colon != std::string::npos) {
-                            try {
-                                double syncTime = std::stod(jsonStr.substr(colon + 1));
-                                double curPts = 0.0;
-                                {
-                                    std::lock_guard<std::mutex> lk(decoderMutex);
-                                    curPts = videoDecoder.current_pts_sec;
-                                }
-                                double drift = std::abs(curPts - syncTime);
-                                if (drift > 0.12) {
-                                    targetSeekTime.store(syncTime, std::memory_order_release);
-                                    shouldSeek.store(true, std::memory_order_release);
-                                    flushHardwareQueue();
-                                    playbackCv.notify_all();
-                                    queueCv.notify_all();
-                                }
-                            } catch (...) {}
-                        }
-                    }
-                    continue;
-                }
-
-                if (jsonStr.find("\"action\":\"pause\"") != std::string::npos || jsonStr.find("\"action\": \"pause\"") != std::string::npos) {
-                    isPlaying.store(false, std::memory_order_release);
-                    playbackSpeed.store(0.0, std::memory_order_release);
-                    size_t pTime = jsonStr.find("\"time\"");
-                    if (pTime != std::string::npos) {
-                        size_t colon = jsonStr.find(":", pTime);
-                        if (colon != std::string::npos) {
-                            try {
-                                double pauseTime = std::stod(jsonStr.substr(colon + 1));
-                                targetSeekTime.store(pauseTime, std::memory_order_release);
-                                shouldSeek.store(true, std::memory_order_release);
-                            } catch (...) {}
-                        }
-                    }
-                    playbackCv.notify_all();
-                    queueCv.notify_all();
-                    continue;
-                }
-
-                ColorParams newParams;
-                {
-                    std::lock_guard<std::mutex> lock(paramsMutex);
-                    newParams = currentParams;
-                }
-                std::string newLutPath = "";
-                ParseJSONColorPayload(jsonStr, newParams, newLutPath);
-
-                if (!newLutPath.empty() && newLutPath != currentParams.lut_path) {
-                    std::lock_guard<std::mutex> lock(lutMutex);
-                    currentLUT.load(newLutPath);
-                }
-
-                {
-                    std::lock_guard<std::mutex> lock(paramsMutex);
-                    currentParams = newParams;
-                }
-
-                if (hasHeldRawFrame.load(std::memory_order_acquire) && !isStreamIngesting.load(std::memory_order_relaxed)) {
-                    int writeSlot = -1;
-                    {
-                        std::unique_lock<std::mutex> lock(queueMutex);
-                        int held = displayedIndex.load(std::memory_order_relaxed);
-                        while (!readyQueue.empty()) {
-                            int s = readyQueue.front();
-                            readyQueue.pop();
-                            if (s >= 0 && s != held && inFlight[s] == 0) {
-                                freeSlots.push(s);
-                            }
-                        }
-                        if (!freeSlots.empty()) {
-                            writeSlot = freeSlots.front();
-                            freeSlots.pop();
-                        } else if (held >= 0 && held < NUM_BUFFERS) {
-                            writeSlot = held;
-                        }
-                    }
-                    if (writeSlot >= 0) {
-                        {
-                            std::lock_guard<std::mutex> lk(heldRawMutex);
-                            RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[writeSlot], newParams);
-                        }
-                        BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec, writeSlot);
-                        {
-                            std::lock_guard<std::mutex> qlk(queueMutex);
-                            readyQueue.push(writeSlot);
-                            queueCv.notify_all();
-                        }
-                    }
-                }
+                handleCommandJson(jsonStr);
             }
         }
         close(udpSock);
     });
 
-    // ─── Unix Domain Socket Server (Fallback Socket / Raw Stills) ─────────
+    // Unix Domain Socket Ingest
     const char* sockPath = "/tmp/loaderflow_decklink.sock";
+    bool useUnixSocket = true;
     int serverSock = -1;
-    unlink(sockPath);
-    serverSock = socket(AF_UNIX, SOCK_STREAM, 0);
-    sockaddr_un saddr;
-    std::memset(&saddr, 0, sizeof(saddr));
-    saddr.sun_family = AF_UNIX;
-    std::strncpy(saddr.sun_path, sockPath, sizeof(saddr.sun_path) - 1);
-    if (bind(serverSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
-        listen(serverSock, 5);
-        struct timeval tvAccept;
-        tvAccept.tv_sec = 0;
-        tvAccept.tv_usec = 200000;
-        setsockopt(serverSock, SOL_SOCKET, SO_RCVTIMEO, &tvAccept, sizeof(tvAccept));
-    } else {
-        close(serverSock);
-        serverSock = -1;
+    if (useUnixSocket && sockPath) {
+        unlink(sockPath);
+        serverSock = socket(AF_UNIX, SOCK_STREAM, 0);
+        sockaddr_un saddr;
+        std::memset(&saddr, 0, sizeof(saddr));
+        saddr.sun_family = AF_UNIX;
+        std::strncpy(saddr.sun_path, sockPath, sizeof(saddr.sun_path) - 1);
+        if (bind(serverSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
+            listen(serverSock, 5);
+            struct timeval tvAccept;
+            tvAccept.tv_sec = 0;
+            tvAccept.tv_usec = 200000;
+            setsockopt(serverSock, SOL_SOCKET, SO_RCVTIMEO, &tvAccept, sizeof(tvAccept));
+        } else {
+            close(serverSock);
+            serverSock = -1;
+        }
     }
 
     // Signal Python: Engine is ready
     std::cout << "READY" << std::endl;
     fflush(stdout);
-    std::cerr << "[DeckLink Engine Linux] Scheduled SDI Output ACTIVE — The Bridge 2.0 (Direct C++ Decoder + WS 8765 + UDP Port "
+    std::cerr << "[DeckLink Engine Linux] Scheduled SDI Output ACTIVE — The Bridge 3.0 (Native FFmpeg C API + RAM Cache + WS 8765 + UDP Port "
               << udpPort << ") | Device " << targetDeviceIndex << " (" << modeStr << " " << width << "x" << height << ")" << std::endl;
 
-    // ─── Dedicated Thread for Direct C++ Video Playback ───────────────────
+    // ─── Dedicated Thread for Direct C++ Video Playback (Hardware-Queue Backpressure Paced) ───
     std::thread videoPlaybackThread([&]() {
-        double mediaFrameAccumulator = 0.0;
-
         while (g_running) {
             // 1. Check if seeking requested (Coalesce rapid scrub inputs so decoder never lags behind cursor)
             if (shouldSeek.exchange(false, std::memory_order_acq_rel)) {
@@ -1945,34 +2419,65 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 while (shouldSeek.exchange(false, std::memory_order_acq_rel)) {
                     sTime = targetSeekTime.load(std::memory_order_acquire);
                 }
+
+                uint64_t curGen = playoutGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+                mediaFrameAccumulator.store(0.0);
+                reverseFrameAccumulator.store(0.0);
+
                 std::lock_guard<std::mutex> lk(decoderMutex);
-                if (hasDecoderVideo.load(std::memory_order_acquire)) {
-                    videoDecoder.seek(sTime);
-                    mediaFrameAccumulator = 0.0;
-                    if (shouldSeek.load(std::memory_order_relaxed)) {
-                        // Immediately ack so frontend leaky bucket never waits for stale frame
-                        if (wsServer) {
-                            std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(sTime) + "}";
-                            for (auto client : wsServer->getClients()) {
-                                if (client->getReadyState() == ix::ReadyState::Open) {
-                                    client->sendUtf8Text(ackMsg);
-                                }
+                if (hasDecoderVideo.load(std::memory_order_acquire) && activeDecoder) {
+                    double fileFps = activeDecoder->getFramerate();
+                    if (fileFps <= 1.0 || std::isnan(fileFps) || fileFps > 240.0) fileFps = 25.0;
+                    double curSpd = playbackSpeed.load(std::memory_order_relaxed);
+                    bool isFastShuttle = (std::fabs(curSpd) >= 3.5);
+                    bool gotSeekFrame = false;
+
+                    if (isFastShuttle) {
+                        activeDecoder->seekKeyframeOnly(sTime);
+                        if (activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                            gotSeekFrame = true;
+                        }
+                        activeDecoder->current_pts_sec = sTime;
+                    } else if (curSpd < 0.0) {
+                        // Reverse prime: decode forward to sTime and populate ramCache
+                        activeDecoder->seekKeyframeOnly(sTime);
+                        double firstGopKeyframePts = -1.0;
+                        int framesCached = 0;
+                        while (!shouldSeek.load(std::memory_order_relaxed) && curGen == playoutGeneration.load(std::memory_order_relaxed)) {
+                            if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) break;
+                            gotSeekFrame = true;
+                            if (firstGopKeyframePts < 0.0) firstGopKeyframePts = activeDecoder->current_pts_sec;
+                            int64_t idx = (int64_t)std::round(activeDecoder->current_pts_sec * fileFps);
+                            ramCache.put(activeVideoPath, idx, activeDecoder->current_pts_sec, rawVideoBuf.data());
+                            framesCached++;
+                            if (activeDecoder->current_pts_sec >= sTime) break;
+                        }
+
+                        double cachedPts = sTime;
+                        int64_t tIdx = (int64_t)std::round(sTime * fileFps);
+                        if (ramCache.getClosest(activeVideoPath, tIdx, 0, rawVideoBuf.data(), &cachedPts)) {
+                            activeDecoder->current_pts_sec = cachedPts;
+                        } else {
+                            activeDecoder->current_pts_sec = sTime;
+                        }
+
+                        if (firstGopKeyframePts > 0.05) {
+                            double nextSegEnd = firstGopKeyframePts - (1.0 / fileFps);
+                            launchReversePreCache(activeVideoPath, nextSegEnd, width, height, fileFps, curGen);
+                        }
+                    } else {
+                        // Forward or paused seek: instantaneous in-memory seek
+                        activeDecoder->seek(sTime, &shouldSeek);
+                        if (!shouldSeek.load(std::memory_order_relaxed)) {
+                            if (activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                                gotSeekFrame = true;
+                                int64_t idx = (int64_t)std::round(activeDecoder->current_pts_sec * fileFps);
+                                ramCache.put(activeVideoPath, idx, activeDecoder->current_pts_sec, rawVideoBuf.data());
                             }
                         }
-                        continue;
                     }
-                    if (videoDecoder.decodeNextFrame(rawVideoBuf.data())) {
-                        if (shouldSeek.load(std::memory_order_relaxed)) {
-                            if (wsServer) {
-                                std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(videoDecoder.current_pts_sec) + "}";
-                                for (auto client : wsServer->getClients()) {
-                                    if (client->getReadyState() == ix::ReadyState::Open) {
-                                        client->sendUtf8Text(ackMsg);
-                                    }
-                                }
-                            }
-                            continue;
-                        }
+
+                    if (gotSeekFrame) {
                         {
                             std::lock_guard<std::mutex> hlk(heldRawMutex);
                             std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
@@ -1981,20 +2486,12 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
                         int writeSlot = -1;
                         {
-                            std::unique_lock<std::mutex> lock(queueMutex);
-                            int held = displayedIndex.load(std::memory_order_relaxed);
-                            while (!readyQueue.empty()) {
-                                int s = readyQueue.front();
-                                readyQueue.pop();
-                                if (s >= 0 && s != held && inFlight[s] == 0) {
-                                    freeSlots.push(s);
-                                }
-                            }
-                            if (!freeSlots.empty()) {
-                                writeSlot = freeSlots.front();
-                                freeSlots.pop();
-                            } else if (held >= 0 && held < NUM_BUFFERS) {
-                                writeSlot = held;
+                            std::lock_guard<std::mutex> lock(queueMutex);
+                            drainReadyQueue();
+                            writeSlot = acquireFreeSlot();
+                            if (writeSlot < 0) {
+                                int held = displayedIndex.load(std::memory_order_relaxed);
+                                if (held >= 0 && held < NUM_BUFFERS) writeSlot = held;
                             }
                         }
                         if (writeSlot >= 0) {
@@ -2004,19 +2501,19 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                 activeParams = currentParams;
                             }
                             RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
-                            slotPts[writeSlot] = videoDecoder.current_pts_sec;
+                            slotPts[writeSlot] = activeDecoder->current_pts_sec;
 
                             {
                                 std::lock_guard<std::mutex> lock(wsMutex);
                                 wsFrameQueue.clear();
                             }
 
-                            PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], videoDecoder.current_pts_sec);
+                            PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], activeDecoder->current_pts_sec);
                             displayedIndex.store(writeSlot, std::memory_order_release);
                             frameScheduledHandler(writeSlot);
 
                             if (wsServer) {
-                                std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(videoDecoder.current_pts_sec) + "}";
+                                std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(activeDecoder->current_pts_sec) + "}";
                                 for (auto client : wsServer->getClients()) {
                                     if (client->getReadyState() == ix::ReadyState::Open) {
                                         client->sendUtf8Text(ackMsg);
@@ -2026,13 +2523,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
                             {
                                 std::lock_guard<std::mutex> qlk(queueMutex);
+                                isWriting[writeSlot] = false;
+                                isQueued[writeSlot] = true;
                                 readyQueue.push(writeSlot);
                                 queueCv.notify_all();
                             }
                         } else {
-                            // Fallback ack even if writeSlot not acquired
                             if (wsServer) {
-                                std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(videoDecoder.current_pts_sec) + "}";
+                                std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(activeDecoder->current_pts_sec) + "}";
                                 for (auto client : wsServer->getClients()) {
                                     if (client->getReadyState() == ix::ReadyState::Open) {
                                         client->sendUtf8Text(ackMsg);
@@ -2041,7 +2539,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             }
                         }
                     } else {
-                        // Fallback ack even if decodeNextFrame failed
                         if (wsServer) {
                             std::string ackMsg = "{\"event\":\"seek_ack\",\"type\":\"seek_ack\",\"time\":" + std::to_string(sTime) + "}";
                             for (auto client : wsServer->getClients()) {
@@ -2056,7 +2553,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
             // 2. Wait when paused or idle
             if (!isPlaying.load(std::memory_order_acquire) || !hasDecoderVideo.load(std::memory_order_acquire)) {
-                mediaFrameAccumulator = 0.0;
+                mediaFrameAccumulator.store(0.0);
+                reverseFrameAccumulator.store(0.0);
                 std::unique_lock<std::mutex> lk(playbackCvMutex);
                 playbackCv.wait_for(lk, std::chrono::milliseconds(20), [&]() {
                     return !g_running || isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
@@ -2064,23 +2562,16 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 continue;
             }
 
-            // 3. Acquire Free Hardware Buffer Slot (Hardware Backpressure Pacing)
-            // Maintains a solid 5-6 frame runway ahead of the DeckLink SDI VSync clock
-            int writeSlot = -1;
+            // 3. Hardware Backpressure Pacing: wait if readyQueue has >= 4 frames or no free slots
             {
                 std::unique_lock<std::mutex> lock(queueMutex);
                 queueCv.wait(lock, [&]() {
-                    return !g_running || (!freeSlots.empty() && readyQueue.size() < 6) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                    return !g_running || (hasFreeSlot() && readyQueue.size() < 4) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
                 });
-                if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) continue;
-                if (!freeSlots.empty()) {
-                    writeSlot = freeSlots.front();
-                    freeSlots.pop();
-                }
             }
-            if (writeSlot < 0) continue;
+            if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) continue;
 
-            // 4. Decode Next Video Frame with DDA Framerate Conforming
+            // 4. Decode Next Video Frame into rawVideoBuf
             bool gotFrame = false;
             double framePts = 0.0;
             double fileFps = 25.0;
@@ -2091,41 +2582,125 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
             {
                 std::lock_guard<std::mutex> lk(decoderMutex);
-                fileFps = videoDecoder.getFramerate();
+                if (!activeDecoder) continue;
+
+                fileFps = activeDecoder->getFramerate();
                 if (fileFps <= 1.0 || std::isnan(fileFps) || fileFps > 240.0) {
                     fileFps = outputFps;
                 }
 
-                mediaFrameAccumulator += (fileFps / outputFps) * curSpd;
-                if (mediaFrameAccumulator >= 1.0) {
-                    int toDecode = (int)mediaFrameAccumulator;
-                    mediaFrameAccumulator -= (double)toDecode;
+                bool isFastShuttle = (std::fabs(curSpd) >= 3.5);
 
-                    for (int k = 0; k < toDecode; ++k) {
-                        if (!videoDecoder.decodeNextFrame(rawVideoBuf.data())) {
-                            gotFrame = false;
-                            break;
-                        }
-                        gotFrame = true;
+                if (isFastShuttle) {
+                    // ─── Broadcast I-Frame Fast Shuttle Playout (±4x, ±8x) ───
+                    reverseFrameAccumulator.store(0.0);
+                    mediaFrameAccumulator.store(0.0);
+
+                    double deltaSec = (curSpd / outputFps);
+                    double targetT = activeDecoder->current_pts_sec + deltaSec;
+                    if (targetT < 0.0) targetT = 0.0;
+                    if (activeDecoder->duration_sec > 0.0 && targetT > activeDecoder->duration_sec) {
+                        targetT = activeDecoder->duration_sec;
                     }
 
-                    if (!gotFrame && hasHeldRawFrame.load(std::memory_order_acquire)) {
-                        // Under-run fallback to held frame
+                    activeDecoder->seekKeyframeOnly(targetT);
+                    if (activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                        gotFrame = true;
+                    } else if (hasHeldRawFrame.load(std::memory_order_acquire)) {
+                        std::lock_guard<std::mutex> hlk(heldRawMutex);
+                        std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
+                        gotFrame = true;
+                    }
+                } else if (curSpd < 0.0) {
+                    // ─── Flame-Style RAM Cache Reverse Playout (J key) ───
+                    double rAcc = reverseFrameAccumulator.load(std::memory_order_relaxed);
+                    rAcc += (fileFps / outputFps) * (-curSpd);
+                    if (rAcc >= 1.0) {
+                        int steps = (int)rAcc;
+                        rAcc -= (double)steps;
+                        reverseFrameAccumulator.store(rAcc, std::memory_order_relaxed);
+
+                        double targetT = activeDecoder->current_pts_sec - (steps / fileFps);
+                        if (targetT < 0.0) targetT = 0.0;
+                        int64_t targetFrameIdx = (int64_t)std::round(targetT * fileFps);
+
+                        double cachedPts = targetT;
+                        if (ramCache.getClosest(activeVideoPath, targetFrameIdx, 1, rawVideoBuf.data(), &cachedPts, nullptr, false)) {
+                            activeDecoder->current_pts_sec = cachedPts;
+                            gotFrame = true;
+                        } else {
+                            for (int retry = 0; retry < 4; ++retry) {
+                                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                                if (ramCache.getClosest(activeVideoPath, targetFrameIdx, 1, rawVideoBuf.data(), &cachedPts, nullptr, false)) {
+                                    activeDecoder->current_pts_sec = cachedPts;
+                                    gotFrame = true;
+                                    break;
+                                }
+                            }
+
+                            if (!gotFrame) {
+                                activeDecoder->current_pts_sec = std::max(0.0, activeDecoder->current_pts_sec - (1.0 / fileFps));
+                                uint64_t curGen = playoutGeneration.load(std::memory_order_relaxed);
+                                if (reversePreCacheGen.load(std::memory_order_relaxed) != curGen) {
+                                    launchReversePreCache(activeVideoPath, targetT, width, height, fileFps, curGen);
+                                }
+                                if (hasHeldRawFrame.load(std::memory_order_acquire)) {
+                                    std::lock_guard<std::mutex> hlk(heldRawMutex);
+                                    std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
+                                }
+                                gotFrame = true;
+                            }
+                        }
+
+                        if (targetT <= 0.0001) {
+                            gotFrame = true;
+                        }
+                    } else {
+                        reverseFrameAccumulator.store(rAcc, std::memory_order_relaxed);
                         std::lock_guard<std::mutex> hlk(heldRawMutex);
                         std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
                         gotFrame = true;
                     }
                 } else {
-                    // Pulldown repeat of held frame (e.g. 23.98/24/25fps clip on 50p/60p SDI monitor)
-                    if (hasHeldRawFrame.load(std::memory_order_acquire)) {
-                        std::lock_guard<std::mutex> hlk(heldRawMutex);
-                        std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
-                        gotFrame = true;
+                    // ─── Real-Time Timeline-Conformed Forward Decoding (L key / Play) ───
+                    double mAcc = mediaFrameAccumulator.load(std::memory_order_relaxed);
+                    mAcc += (fileFps / outputFps) * curSpd;
+                    if (mAcc >= 1.0) {
+                        int toDecode = (int)mAcc;
+                        mAcc -= (double)toDecode;
+                        mediaFrameAccumulator.store(mAcc, std::memory_order_relaxed);
+
+                        for (int k = 0; k < toDecode; ++k) {
+                            if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                                gotFrame = false;
+                                break;
+                            }
+                            gotFrame = true;
+                        }
+
+                        if (!gotFrame && hasHeldRawFrame.load(std::memory_order_acquire)) {
+                            std::lock_guard<std::mutex> hlk(heldRawMutex);
+                            std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
+                            gotFrame = true;
+                        }
+
+                        if (gotFrame) {
+                            int64_t cIdx = (int64_t)std::round(activeDecoder->current_pts_sec * fileFps);
+                            ramCache.put(activeVideoPath, cIdx, activeDecoder->current_pts_sec, rawVideoBuf.data());
+                        }
+                    } else {
+                        mediaFrameAccumulator.store(mAcc, std::memory_order_relaxed);
+                        if (hasHeldRawFrame.load(std::memory_order_acquire)) {
+                            std::lock_guard<std::mutex> hlk(heldRawMutex);
+                            std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
+                            gotFrame = true;
+                        }
                     }
                 }
-                framePts = videoDecoder.current_pts_sec;
+                framePts = activeDecoder->current_pts_sec;
             }
 
+            // 5. Post-decode rendering and queuing
             if (gotFrame) {
                 {
                     std::lock_guard<std::mutex> hlk(heldRawMutex);
@@ -2133,49 +2708,13 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     hasHeldRawFrame.store(true, std::memory_order_release);
                 }
 
-                ColorParams activeParams;
-                {
-                    std::lock_guard<std::mutex> plk(paramsMutex);
-                    activeParams = currentParams;
-                }
-
-                RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
-                slotPts[writeSlot] = framePts;
-
+                int writeSlot = -1;
                 {
                     std::lock_guard<std::mutex> lock(queueMutex);
-                    readyQueue.push(writeSlot);
-                    queueCv.notify_all();
-                }
-            } else {
-                // EOF reached
-                if (isLooping.load(std::memory_order_acquire)) {
-                    std::lock_guard<std::mutex> lk(decoderMutex);
-                    videoDecoder.seek(0.0);
-                    mediaFrameAccumulator = 0.0;
-                    if (videoDecoder.decodeNextFrame(rawVideoBuf.data())) {
-                        gotFrame = true;
-                    }
-                } else {
-                    isPlaying.store(false, std::memory_order_release);
-                    mediaFrameAccumulator = 0.0;
-                    if (wsServer) {
-                        std::string endedMsg = "{\"event\":\"ended\"}";
-                        for (auto client : wsServer->getClients()) {
-                            if (client->getReadyState() == ix::ReadyState::Open) {
-                                client->sendUtf8Text(endedMsg);
-                            }
-                        }
-                    }
+                    writeSlot = acquireFreeSlot();
                 }
 
-                if (gotFrame) {
-                    {
-                        std::lock_guard<std::mutex> hlk(heldRawMutex);
-                        std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
-                        hasHeldRawFrame.store(true, std::memory_order_release);
-                    }
-
+                if (writeSlot >= 0) {
                     ColorParams activeParams;
                     {
                         std::lock_guard<std::mutex> plk(paramsMutex);
@@ -2183,19 +2722,60 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
 
                     RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
-                    slotPts[writeSlot] = videoDecoder.current_pts_sec;
+                    slotPts[writeSlot] = framePts;
 
                     {
                         std::lock_guard<std::mutex> lock(queueMutex);
+                        isWriting[writeSlot] = false;
+                        isQueued[writeSlot] = true;
                         readyQueue.push(writeSlot);
                         queueCv.notify_all();
                     }
+                }
+            } else {
+                // EOF reached
+                if (isLooping.load(std::memory_order_acquire)) {
+                    std::lock_guard<std::mutex> lk(decoderMutex);
+                    if (activeDecoder) {
+                        double loopT = (curSpd < 0.0 && activeDecoder->duration_sec > 0.0) ? activeDecoder->duration_sec : 0.0;
+                        activeDecoder->seek(loopT, nullptr);
+                        mediaFrameAccumulator.store(0.0);
+                        reverseFrameAccumulator.store(0.0);
+                        if (activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                            int writeSlot = -1;
+                            {
+                                std::lock_guard<std::mutex> lock(queueMutex);
+                                writeSlot = acquireFreeSlot();
+                            }
+                            if (writeSlot >= 0) {
+                                ColorParams activeParams;
+                                {
+                                    std::lock_guard<std::mutex> plk(paramsMutex);
+                                    activeParams = currentParams;
+                                }
+                                RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+                                slotPts[writeSlot] = activeDecoder->current_pts_sec;
+                                {
+                                    std::lock_guard<std::mutex> lock(queueMutex);
+                                    isWriting[writeSlot] = false;
+                                    isQueued[writeSlot] = true;
+                                    readyQueue.push(writeSlot);
+                                    queueCv.notify_all();
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    // Recycle writeSlot
-                    {
-                        std::lock_guard<std::mutex> lock(queueMutex);
-                        freeSlots.push(writeSlot);
-                        queueCv.notify_all();
+                    isPlaying.store(false, std::memory_order_release);
+                    mediaFrameAccumulator.store(0.0);
+                    reverseFrameAccumulator.store(0.0);
+                    if (wsServer) {
+                        std::string endedMsg = "{\"event\":\"ended\"}";
+                        for (auto client : wsServer->getClients()) {
+                            if (client->getReadyState() == ix::ReadyState::Open) {
+                                client->sendUtf8Text(endedMsg);
+                            }
+                        }
                     }
                 }
             }
@@ -2267,11 +2847,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             int writeSlot = -1;
             {
                 std::unique_lock<std::mutex> lock(queueMutex);
-                queueCv.wait(lock, [&]() { return !g_running || !freeSlots.empty(); });
-                if (!g_running || freeSlots.empty()) break;
-                writeSlot = freeSlots.front();
-                freeSlots.pop();
+                queueCv.wait(lock, [&]() { return !g_running || hasFreeSlot(); });
+                if (!g_running) break;
+                writeSlot = acquireFreeSlot();
             }
+            if (writeSlot < 0) continue;
 
             ColorParams activeParams;
             {
@@ -2280,18 +2860,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             }
 
             RenderFrameParallel(rawReadBuf.data(), frameDataPtrs[writeSlot], activeParams);
-            BroadcastFrameToWS(frameDataPtrs[writeSlot], videoDecoder.current_pts_sec, writeSlot);
+            double curPts = activeDecoder ? activeDecoder->current_pts_sec : 0.0;
+            slotPts[writeSlot] = curPts;
+            PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], curPts);
 
             {
                 std::lock_guard<std::mutex> lock(queueMutex);
-                int held = displayedIndex.load(std::memory_order_relaxed);
-                while (readyQueue.size() >= 2) {
-                    int staleSlot = readyQueue.front();
-                    readyQueue.pop();
-                    if (staleSlot >= 0 && staleSlot != held && inFlight[staleSlot] == 0) {
-                        freeSlots.push(staleSlot);
-                    }
-                }
+                isWriting[writeSlot] = false;
+                isQueued[writeSlot] = true;
                 readyQueue.push(writeSlot);
                 queueCv.notify_all();
             }

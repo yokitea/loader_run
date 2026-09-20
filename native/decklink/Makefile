@@ -7,8 +7,16 @@ ifeq ($(UNAME_S),Darwin)
     SRC = decklink_output_engine.cpp metal_color_grader.mm include/DeckLinkAPIDispatch.cpp
 else
     CXX ?= g++
-    CXXFLAGS = -std=c++17 -O3 -ffast-math -flto -Wall -Wextra -I. -Iinclude_linux -Ilibs/IXWebSocket
-    LDFLAGS = -flto libs/libixwebsocket_linux.a -lpthread -ldl
+    AVFORMAT_SO := $(firstword $(wildcard /usr/lib64/libavformat.so.62 /usr/lib64/libavformat.so.6* /usr/lib64/libavformat.so /usr/lib/x86_64-linux-gnu/libavformat.so*))
+    AVCODEC_SO := $(firstword $(wildcard /usr/lib64/libavcodec.so.62 /usr/lib64/libavcodec.so.6* /usr/lib64/libavcodec.so /usr/lib/x86_64-linux-gnu/libavcodec.so*))
+    SWSCALE_SO := $(firstword $(wildcard /usr/lib64/libswscale.so.9 /usr/lib64/libswscale.so.9* /usr/lib64/libswscale.so /usr/lib/x86_64-linux-gnu/libswscale.so*))
+    AVUTIL_SO := $(firstword $(wildcard /usr/lib64/libavutil.so.60 /usr/lib64/libavutil.so.6* /usr/lib64/libavutil.so /usr/lib/x86_64-linux-gnu/libavutil.so*))
+    FFMPEG_LIBS := $(AVFORMAT_SO) $(AVCODEC_SO) $(SWSCALE_SO) $(AVUTIL_SO)
+    ifeq ($(strip $(FFMPEG_LIBS)),)
+        FFMPEG_LIBS := -lavformat -lavcodec -lswscale -lavutil
+    endif
+    CXXFLAGS = -std=c++17 -O3 -ffast-math -flto -Wall -Wextra -I. -Iinclude_linux -Ilibs/IXWebSocket -Iffmpeg_win/include
+    LDFLAGS = -flto libs/libixwebsocket_linux.a $(FFMPEG_LIBS) -lpthread -ldl
     SRC = decklink_output_engine_linux.cpp include_linux/DeckLinkAPIDispatch.cpp
 endif
 
