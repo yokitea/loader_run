@@ -3994,8 +3994,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       gl.bindTexture(gl.TEXTURE_2D, tex);
       if (source.tagName === 'VIDEO') {
         let uploadedDirect = false;
+        const canSubImage = !targetTex && glTextureWidthRef.current === w && glTextureHeightRef.current === h;
         try {
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+          if (canSubImage) {
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+          } else {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+            if (!targetTex) {
+              glTextureWidthRef.current = w;
+              glTextureHeightRef.current = h;
+            }
+          }
           uploadedDirect = true;
         } catch (directErr) {
           // Fallback to 2D canvas bridge if direct upload fails
@@ -4012,7 +4021,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             }
             const offCtx = offCanvas.getContext('2d', { willReadFrequently: false });
             offCtx.drawImage(source, 0, 0, w, h);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, offCanvas);
+            if (canSubImage) {
+              gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, offCanvas);
+            } else {
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, offCanvas);
+              if (!targetTex) {
+                glTextureWidthRef.current = w;
+                glTextureHeightRef.current = h;
+              }
+            }
             uploadedDirect = true;
           } catch (bridgeErr) {
             console.warn('[uploadSourceTexture] 2D bridge fallback error:', bridgeErr);
@@ -4020,10 +4037,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }
         }
         if (!uploadedDirect) return false;
-        if (!targetTex) {
-          glTextureWidthRef.current = w;
-          glTextureHeightRef.current = h;
-        }
       } else {
         if (!targetTex && glTextureWidthRef.current === w && glTextureHeightRef.current === h) {
           gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
