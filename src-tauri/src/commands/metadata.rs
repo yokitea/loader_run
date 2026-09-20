@@ -83,6 +83,84 @@ pub fn load_metadata_safe(dest_dir: &Path, filename: &str) -> JsonValue {
     serde_json::json!({ "project_metadata": {}, "clips": [] })
 }
 
+fn reanchor_path(path_str: &str, dest_dir: &str, clip: Option<&JsonValue>) -> String {
+    if path_str.is_empty() {
+        return String::new();
+    }
+    let norm = path_str.replace('\\', "/");
+    let dest_norm = dest_dir.replace('\\', "/").trim_end_matches('/').to_string();
+
+    // 1. If already under dest_norm and exists on disk, keep it
+    if norm.starts_with(&dest_norm) && Path::new(&norm).exists() {
+        return norm;
+    }
+
+    let known_folders = [
+        "/ingested_raw/",
+        "/ingested_audio/",
+        "/proxies/",
+        "/stills/",
+        "/export_xml/",
+        "/reports/",
+        "/davinci_project/",
+        "/session_looks/",
+    ];
+
+    for folder in &known_folders {
+        if let Some(idx) = norm.rfind(folder) {
+            let rel_part = &norm[idx + 1..]; // e.g. "stills/PL_BRAW/A001_Thumb.jpg"
+            let direct = format!("{}/{}", dest_norm, rel_part);
+            if Path::new(&direct).exists() {
+                return direct;
+            }
+
+            // Basename search in card/category directory
+            let basename = Path::new(rel_part).file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !basename.is_empty() {
+                let cat = folder.trim_matches('/'); // e.g. "stills" or "proxies"
+                let card = clip.and_then(|c| c.get("card")).and_then(|v| v.as_str()).unwrap_or("");
+                let ep = clip.and_then(|c| c.get("episode_folder")).and_then(|v| v.as_str()).unwrap_or("");
+
+                // Check cat/card/ep
+                if !card.is_empty() && !ep.is_empty() {
+                    let cand = format!("{}/{}/{}/{}/{}", dest_norm, cat, card, ep, basename);
+                    if Path::new(&cand).exists() {
+                        return cand;
+                    }
+                }
+                // Check cat/card
+                if !card.is_empty() {
+                    let cand = format!("{}/{}/{}/{}", dest_norm, cat, card, basename);
+                    if Path::new(&cand).exists() {
+                        return cand;
+                    }
+                }
+                // Check cat/ep
+                if !ep.is_empty() {
+                    let cand = format!("{}/{}/{}/{}", dest_norm, cat, ep, basename);
+                    if Path::new(&cand).exists() {
+                        return cand;
+                    }
+                }
+                // Check cat direct
+                let cand = format!("{}/{}/{}", dest_norm, cat, basename);
+                if Path::new(&cand).exists() {
+                    return cand;
+                }
+            }
+
+            return direct;
+        }
+    }
+
+    // Relative path without leading slash
+    if !norm.starts_with('/') && !norm.contains(':') {
+        return format!("{}/{}", dest_norm, norm);
+    }
+
+    norm
+}
+
 #[tauri::command]
 pub fn load_metadata(dest_dir: String) -> Result<JsonValue, String> {
     let dir = Path::new(&dest_dir);
@@ -102,15 +180,51 @@ pub fn load_metadata(dest_dir: String) -> Result<JsonValue, String> {
             !ip.contains("_quarantine") && !pp.contains("_quarantine") && !sp.contains("_quarantine") && card != "_quarantine"
         });
 
-        // 2. Ensure every clip has a persistent UUID id
+        // 2. Ensure every clip has a persistent UUID id & dest_dir reference
+        let dest_str = dir.to_string_lossy().to_string();
         for c in clips.iter_mut() {
             let has_id = c.get("id").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false);
             if !has_id {
                 c["id"] = JsonValue::String(Uuid::new_v4().to_string());
             }
+            c["dest_dir"] = JsonValue::String(dest_str.clone());
         }
 
-        // 3. Sort clips alphabetically by filename to guarantee chronological sequence
+        // 3. Volume-Agnostic Re-anchoring for Cross-Drive & Multi-OS Portability
+        for c in clips.iter_mut() {
+            let clip_ref = c.clone();
+            let clip_opt = Some(&clip_ref);
+
+            for field in [
+                "ingested_path",
+                "proxy_path",
+                "still_path",
+                "proxy_still_path",
+                "preview_still_path",
+                "ingest_still_path",
+            ] {
+                if let Some(old_p) = c.get(field).and_then(|v| v.as_str()) {
+                    if !old_p.is_empty() {
+                        let new_p = reanchor_path(old_p, &dest_str, clip_opt);
+                        c[field] = JsonValue::String(new_p);
+                    }
+                }
+            }
+
+            for dict_field in ["still_paths", "preview_still_paths"] {
+                if let Some(dict) = c.get_mut(dict_field).and_then(|v| v.as_object_mut()) {
+                    for (_k, v) in dict.iter_mut() {
+                        if let Some(old_p) = v.as_str() {
+                            if !old_p.is_empty() {
+                                *v = JsonValue::String(reanchor_path(old_p, &dest_str, clip_opt));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Sort clips alphabetically by filename to guarantee chronological sequence
         clips.sort_by(|a, b| {
             let name_a = a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
             let name_b = b.get("name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();

@@ -618,9 +618,34 @@ export function isVideoPath(filePath) {
  * Dedicated video URL resolver ensuring HTTP 206 byte-range streaming
  * and native AVFoundation hardware acceleration in macOS WebKit.
  */
-export function videoFileUrl(filePath, extraParams) {
+export function videoFileUrl(filePath, extraParams, destDir) {
   if (!filePath) return '';
-  const clean = String(filePath).replace(/\\/g, '/');
+  let clean = String(filePath).replace(/\\/g, '/');
+
+  let effectiveDestDir = destDir;
+  if (!effectiveDestDir && extraParams && typeof extraParams === 'string' && extraParams.includes('dest_dir=')) {
+    try {
+      const match = extraParams.match(/dest_dir=([^&]+)/);
+      if (match) effectiveDestDir = decodeURIComponent(match[1]);
+    } catch (_) {}
+  }
+
+  if (effectiveDestDir && !clean.startsWith('http')) {
+    const cleanDest = String(effectiveDestDir).replace(/\\/g, '/').replace(/\/$/, '');
+    if (!clean.startsWith('/') && !clean.match(/^[a-zA-Z]:/)) {
+      clean = `${cleanDest}/${clean.replace(/^\//, '')}`;
+    } else if (!clean.startsWith(cleanDest)) {
+      const knownFolders = ['/proxies/', '/ingested_raw/', '/ingested_audio/'];
+      for (const folder of knownFolders) {
+        const idx = clean.lastIndexOf(folder);
+        if (idx !== -1) {
+          const relPart = clean.substring(idx + 1);
+          clean = `${cleanDest}/${relPart}`;
+          break;
+        }
+      }
+    }
+  }
 
   if (isTauri()) {
     const fn = _convertFileSrc || window.__TAURI_INTERNALS__?.convertFileSrc;
@@ -631,7 +656,8 @@ export function videoFileUrl(filePath, extraParams) {
   }
 
   const params = extraParams ? `&${extraParams}` : '';
-  return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clean)}${params}`;
+  const destParam = effectiveDestDir ? `&dest_dir=${encodeURIComponent(effectiveDestDir)}` : '';
+  return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(clean)}${params}${destParam}`;
 }
 
 /**
@@ -680,10 +706,22 @@ export function fileUrl(filePath, extraParams, destDir) {
     } catch (_) {}
   }
 
-  // If path is relative, prepend effectiveDestDir to form absolute path
-  if (effectiveDestDir && !cleanPath.startsWith('http') && !cleanPath.startsWith('/') && !cleanPath.match(/^[a-zA-Z]:/)) {
+  // If effectiveDestDir is available, ensure cross-platform / cross-drive paths are reanchored
+  if (effectiveDestDir && !cleanPath.startsWith('http')) {
     const cleanDest = String(effectiveDestDir).replace(/\\/g, '/').replace(/\/$/, '');
-    cleanPath = `${cleanDest}/${cleanPath.replace(/^\//, '')}`;
+    if (!cleanPath.startsWith('/') && !cleanPath.match(/^[a-zA-Z]:/)) {
+      cleanPath = `${cleanDest}/${cleanPath.replace(/^\//, '')}`;
+    } else if (!cleanPath.startsWith(cleanDest)) {
+      const knownFolders = ['/stills/', '/proxies/', '/ingested_raw/', '/ingested_audio/', '/reports/', '/session_looks/'];
+      for (const folder of knownFolders) {
+        const idx = cleanPath.lastIndexOf(folder);
+        if (idx !== -1) {
+          const relPart = cleanPath.substring(idx + 1);
+          cleanPath = `${cleanDest}/${relPart}`;
+          break;
+        }
+      }
+    }
   }
 
   if (isTauri()) {
@@ -694,8 +732,9 @@ export function fileUrl(filePath, extraParams, destDir) {
     }
   }
 
-    const params = extraParams ? `&${extraParams}` : '';
-  return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(cleanPath)}${params}`;
+  const params = extraParams ? `&${extraParams}` : '';
+  const destParam = effectiveDestDir ? `&dest_dir=${encodeURIComponent(effectiveDestDir)}` : '';
+  return `http://127.0.0.1:8000/api/file?path=${encodeURIComponent(cleanPath)}${params}${destParam}`;
 }
 
 /**

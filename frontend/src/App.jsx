@@ -6366,7 +6366,7 @@ function App() {
                               onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1.0)'; }}
                               onError={(e) => {
                                 if (clip.ingest_still_path && !e.target.src.includes(encodeURIComponent(clip.ingest_still_path))) {
-                                  e.target.src = fileUrl(clip.ingest_still_path);
+                                  e.target.src = fileUrl(clip.ingest_still_path, '', destDir);
                                 }
                               }}
                             />
@@ -7296,7 +7296,7 @@ function App() {
                           onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1.0)'; }}
                           onError={(e) => {
                             if (clip.ingest_still_path && !e.target.src.includes(encodeURIComponent(clip.ingest_still_path))) {
-                              e.target.src = fileUrl(clip.ingest_still_path);
+                              e.target.src = fileUrl(clip.ingest_still_path, '', destDir);
                             }
                           }}
                         />
