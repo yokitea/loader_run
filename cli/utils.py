@@ -39,7 +39,7 @@ def add_ffmpeg_to_path():
                 break
 
 def sanitize_filename(name, replacement="-"):
-    """Sanitizes a string to be a safe filename across macOS, Windows, and Linux.
+    r"""Sanitizes a string to be a safe filename across macOS, Windows, and Linux.
     Replaces illegal characters: / \ : * ? " < > | and control chars with replacement (default '-').
     """
     if name is None:
@@ -346,6 +346,7 @@ def native_choose_file(prompt="Select File", allowed_extensions=None):
     Opens a native OS file dialog safely from any thread.
     On macOS: uses osascript (AppleScript) which runs out-of-process and never crashes Cocoa main loop.
     On Windows: uses PowerShell OpenFileDialog.
+    On Linux: uses zenity (GTK), kdialog (KDE), or tkinter filedialog.
     Fallback: pywebview create_file_dialog or None.
     """
     if sys.platform.startswith("darwin"):
@@ -387,6 +388,59 @@ def native_choose_file(prompt="Select File", allowed_extensions=None):
             return None
         except Exception as e:
             print(f"[native_choose_file] powershell error: {e}")
+
+    elif sys.platform.startswith("linux"):
+        # 1. Try zenity (standard on GNOME / GTK / Fedora / Nobara / Ubuntu)
+        zenity = shutil.which("zenity")
+        if zenity:
+            try:
+                cmd = [zenity, "--file-selection", f"--title={prompt}"]
+                if allowed_extensions:
+                    patterns = " ".join([f"*.{ext.lstrip('.')}" for ext in allowed_extensions])
+                    cmd.append(f"--file-filter=Supported Files ({patterns}) | {patterns}")
+                    cmd.append("--file-filter=All files | *")
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                if res.returncode == 0 and res.stdout.strip():
+                    return res.stdout.strip()
+                if res.returncode == 1:
+                    return None  # User cancelled
+            except Exception as e:
+                print(f"[native_choose_file] zenity error: {e}")
+
+        # 2. Try kdialog (standard on KDE Plasma)
+        kdialog = shutil.which("kdialog")
+        if kdialog:
+            try:
+                filter_str = "*.*"
+                if allowed_extensions:
+                    patterns = " ".join([f"*.{ext.lstrip('.')}" for ext in allowed_extensions])
+                    filter_str = f"{patterns}|Supported Files\n*.*|All Files"
+                cmd = [kdialog, "--title", prompt, "--getopenfilename", os.path.expanduser("~"), filter_str]
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                if res.returncode == 0 and res.stdout.strip():
+                    return res.stdout.strip()
+                return None
+            except Exception as e:
+                print(f"[native_choose_file] kdialog error: {e}")
+
+        # 3. Fallback to tkinter filedialog in a separate Python process to avoid main thread GUI locks
+        try:
+            filter_arg = ""
+            if allowed_extensions:
+                filter_arg = ",".join([f"*.{ext.lstrip('.')}" for ext in allowed_extensions])
+            py_code = (
+                "import tkinter as tk, tkinter.filedialog as fd; "
+                "root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True); "
+                f"types = [('Supported', '{filter_arg}'), ('All', '*.*')] if '{filter_arg}' else [('All', '*.*')]; "
+                f"res = fd.askopenfilename(title='{prompt}', filetypes=types); "
+                "print(res if res else ''); root.destroy()"
+            )
+            res = subprocess.run([sys.executable, "-c", py_code], capture_output=True, text=True, timeout=180)
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout.strip()
+            return None
+        except Exception as e:
+            print(f"[native_choose_file] tkinter error: {e}")
 
     # Fallback to pywebview if available
     try:
@@ -436,6 +490,47 @@ def native_choose_folder(prompt="Select Folder"):
             return None
         except Exception as e:
             print(f"[native_choose_folder] powershell error: {e}")
+
+    elif sys.platform.startswith("linux"):
+        # 1. Try zenity
+        zenity = shutil.which("zenity")
+        if zenity:
+            try:
+                cmd = [zenity, "--file-selection", "--directory", f"--title={prompt}"]
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                if res.returncode == 0 and res.stdout.strip():
+                    return res.stdout.strip()
+                if res.returncode == 1:
+                    return None
+            except Exception as e:
+                print(f"[native_choose_folder] zenity error: {e}")
+
+        # 2. Try kdialog
+        kdialog = shutil.which("kdialog")
+        if kdialog:
+            try:
+                cmd = [kdialog, "--title", prompt, "--getexistingdirectory", os.path.expanduser("~")]
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                if res.returncode == 0 and res.stdout.strip():
+                    return res.stdout.strip()
+                return None
+            except Exception as e:
+                print(f"[native_choose_folder] kdialog error: {e}")
+
+        # 3. Fallback to tkinter askdirectory
+        try:
+            py_code = (
+                "import tkinter as tk, tkinter.filedialog as fd; "
+                "root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True); "
+                f"res = fd.askdirectory(title='{prompt}'); "
+                "print(res if res else ''); root.destroy()"
+            )
+            res = subprocess.run([sys.executable, "-c", py_code], capture_output=True, text=True, timeout=180)
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout.strip()
+            return None
+        except Exception as e:
+            print(f"[native_choose_folder] tkinter error: {e}")
 
     try:
         import webview
