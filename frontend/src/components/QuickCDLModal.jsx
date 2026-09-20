@@ -3975,25 +3975,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
       if (source.tagName === 'VIDEO') {
-        const isLinux = typeof navigator !== 'undefined' && (
-          navigator.userAgent.includes('Linux') || 
-          navigator.platform?.toLowerCase().includes('linux') ||
-          !navigator.userAgent.includes('Macintosh')
-        );
         let uploadedDirect = false;
-        // On macOS / Windows, direct texImage2D with HTMLVideoElement leverages native Metal/D3D texture sharing
-        if (!isLinux) {
-          try {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-            uploadedDirect = true;
-          } catch (directErr) {
-            // Fallback below
-          }
+        try {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+          uploadedDirect = true;
+        } catch (directErr) {
+          // Fallback to 2D canvas bridge if direct upload fails
         }
         if (!uploadedDirect) {
-          // WebKitGTK / Linux: Direct texImage2D with HTMLVideoElement binds raw NV12/YUV dmabuf bytes
-          // without YUV->RGBA color conversion, causing 2x3 tiling when paused and purple/magenta scanlines during playback.
-          // Drawing through 2D canvas buffer forces GStreamer/Cairo to perform full hardware YUV->RGBA conversion cleanly.
           try {
             if (!ref2DCanvasRef.current) {
               ref2DCanvasRef.current = document.createElement('canvas');
@@ -8540,11 +8529,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           }}
           style={{
             position: 'fixed',
-            top: 0,
-            left: 0,
-            width: 1,
-            height: 1,
-            opacity: 0.001,
+            bottom: 0,
+            right: 0,
+            width: 320,
+            height: 180,
+            opacity: 0.01,
             pointerEvents: 'none',
             zIndex: -1000
           }}
