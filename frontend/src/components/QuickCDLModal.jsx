@@ -3002,6 +3002,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const reversePlayheadTimeRef = useRef(0);
   const lastReverseTickTimeRef = useRef(0);
   const pendingReverseSeekRef = useRef(null);
+  const lastReqReverseFrameRef = useRef(-1);
   const isSeekingInFlightRef = useRef(false);
   const reverseShuttleTimerRef = useRef(null);
   const reverseStepTimeoutRef = useRef(null);
@@ -3010,6 +3011,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const stopReverseShuttle = useCallback(() => {
     isReversingRef.current = false;
     pendingReverseSeekRef.current = null;
+    lastReqReverseFrameRef.current = -1;
     isSeekingInFlightRef.current = false;
     if (reverseShuttleTimerRef.current) {
       clearInterval(reverseShuttleTimerRef.current);
@@ -6576,14 +6578,24 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             updateProgressBar(curRevTime);
           }
 
-          // Single in-flight leaky-bucket seek to video element
-          if (video) {
+          // Frame-quantized single in-flight leaky-bucket seek to video element (SpeedFlow Standard)
+          const curFps = (typeof clipFps === 'number' && clipFps > 0) ? clipFps : 25;
+          const targetFrame = Math.round(curRevTime * curFps);
+          const targetSec = Math.max(0.001, targetFrame / curFps);
+
+          if (video && targetFrame !== lastReqReverseFrameRef.current) {
+            lastReqReverseFrameRef.current = targetFrame;
             if (isSeekingInFlightRef.current || video.seeking) {
-              pendingReverseSeekRef.current = curRevTime;
+              pendingReverseSeekRef.current = targetSec;
             } else {
+              pendingReverseSeekRef.current = null;
               isSeekingInFlightRef.current = true;
               try {
-                video.currentTime = curRevTime;
+                if (Math.abs(shuttleSpeedRef.current || 1.0) >= 3.5 && typeof video.fastSeek === 'function') {
+                  video.fastSeek(targetSec);
+                } else {
+                  video.currentTime = targetSec;
+                }
               } catch (_) {}
             }
           }
@@ -7382,6 +7394,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       reversePlayheadTimeRef.current = startPos;
       lastReverseTickTimeRef.current = performance.now();
       pendingReverseSeekRef.current = null;
+      lastReqReverseFrameRef.current = Math.round(startPos * (clipFps || 24));
       isSeekingInFlightRef.current = false;
       nativeCurrentTimeRef.current = startPos;
 
@@ -8455,7 +8468,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 pendingReverseSeekRef.current = null;
                 isSeekingInFlightRef.current = true;
                 try {
-                  vid.currentTime = nextTarget;
+                  if (Math.abs(shuttleSpeedRef.current || 1.0) >= 3.5 && typeof vid.fastSeek === 'function') {
+                    vid.fastSeek(nextTarget);
+                  } else {
+                    vid.currentTime = nextTarget;
+                  }
                 } catch (_) {}
               }
             } else if (pendingSeekTargetRef.current !== null) {

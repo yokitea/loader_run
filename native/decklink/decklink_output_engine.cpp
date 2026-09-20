@@ -5112,25 +5112,39 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                 }
 
                                 if (!gotFrame) {
-                                    // Advance at most 1 frame so playout does not outrun background pre-cache into distant past!
-                                    activeDecoder->current_pts_sec = std::max(0.0, activeDecoder->current_pts_sec - (1.0 / fileFps));
+                                    // Inline GOP decode fallback: synchronously decode from keyframe up to targetT
+                                    activeDecoder->seekKeyframeOnly(targetT);
+                                    while (true) {
+                                        if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) break;
+                                        int64_t idx = (int64_t)std::round(activeDecoder->current_pts_sec * fileFps);
+                                        ramCache.put(activeVideoPath, idx, activeDecoder->current_pts_sec, rawVideoBuf.data());
+                                        if (activeDecoder->current_pts_sec >= targetT) {
+                                            gotFrame = true;
+                                            break;
+                                        }
+                                    }
 
-                                    uint64_t curGen = playoutGeneration.load(std::memory_order_relaxed);
-                                    if (reversePreCacheGen.load(std::memory_order_relaxed) != curGen) {
-                                        launchReversePreCache(activeVideoPath, targetT, width, height, fileFps, curGen);
+                                    if (gotFrame) {
+                                        activeDecoder->current_pts_sec = targetT;
+                                    } else {
+                                        activeDecoder->current_pts_sec = std::max(0.0, activeDecoder->current_pts_sec - (1.0 / fileFps));
+                                        uint64_t curGen = playoutGeneration.load(std::memory_order_relaxed);
+                                        if (reversePreCacheGen.load(std::memory_order_relaxed) != curGen) {
+                                            launchReversePreCache(activeVideoPath, targetT, width, height, fileFps, curGen);
+                                        }
+                                        bool isTransActive = false;
+                                        {
+                                            std::lock_guard<std::mutex> tlk(transMutex);
+                                            isTransActive = currentTransition.active;
+                                        }
+                                        if (isTransActive && hasIncomingHold) {
+                                            std::memcpy(rawVideoBuf.data(), incomingHoldBuf.data(), frameSize);
+                                        } else if (hasHeldRawFrame.load(std::memory_order_acquire)) {
+                                            std::lock_guard<std::mutex> hlk(heldRawMutex);
+                                            std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
+                                        }
+                                        gotFrame = true;
                                     }
-                                    bool isTransActive = false;
-                                    {
-                                        std::lock_guard<std::mutex> tlk(transMutex);
-                                        isTransActive = currentTransition.active;
-                                    }
-                                    if (isTransActive && hasIncomingHold) {
-                                        std::memcpy(rawVideoBuf.data(), incomingHoldBuf.data(), frameSize);
-                                    } else if (hasHeldRawFrame.load(std::memory_order_acquire)) {
-                                        std::lock_guard<std::mutex> hlk(heldRawMutex);
-                                        std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
-                                    }
-                                    gotFrame = true;
                                 }
                             }
                             // In reverse playback, clamp cleanly to frame 0 instead of setting gotFrame = false

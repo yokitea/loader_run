@@ -1858,7 +1858,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 }
 
                 if (gopStart <= 0.001) break;
-                segEnd = gopStart - (1.0 / fileFps);
+                if (gopStart >= segEnd) {
+                    segEnd -= (1.0 / fileFps);
+                } else {
+                    segEnd = gopStart - (1.0 / fileFps);
+                }
             }
         });
     };
@@ -2065,9 +2069,13 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             double prevS = playbackSpeed.load(std::memory_order_relaxed);
             playbackSpeed.store(spd, std::memory_order_release);
             if (spd < 0.0 && activeDecoder) {
-                uint64_t curGen = playoutGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
-                double curT = activeDecoder->current_pts_sec;
-                launchReversePreCache(activeVideoPath, curT, width, height, activeDecoder->getFramerate(), curGen);
+                // If transitioning from forward/pause to reverse, launch reverse pre-cache runway.
+                // If already reversing (e.g. -1x -> -2x -> -4x), keep existing pre-cache runway alive!
+                if (prevS >= 0.0) {
+                    uint64_t curGen = playoutGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+                    double curT = activeDecoder->current_pts_sec;
+                    launchReversePreCache(activeVideoPath, curT, width, height, activeDecoder->getFramerate(), curGen);
+                }
             }
             return;
         }
@@ -2124,18 +2132,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 mediaFrameAccumulator = 0.0;
                 reverseFrameAccumulator = 0.0;
 
-                if (spd < 0.0 && !activeVideoPath.empty()) {
-                    double curT = (seekT >= 0.0) ? seekT : (activeDecoder ? activeDecoder->current_pts_sec : 0.0);
-                    double fFps = activeDecoder ? activeDecoder->getFramerate() : 25.0;
-                    uint64_t curGen = playoutGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
-                    launchReversePreCache(activeVideoPath, curT, width, height, fFps, curGen);
-                }
-
-                // Synchronous seek-then-play: decode the first frame inline to eliminate scrub lag.
-                // Instead of setting shouldSeek flag and waiting for videoPlaybackThread to wake up
-                // (20ms CV wait + decoder I/O + context switch), we decode directly here under
-                // decoderMutex and push the frame to hardware. seek_ack is delivered in <2ms.
-                if (seekT >= 0.0) {
+                double targetSeekPos = (seekT >= 0.0) ? seekT : (activeDecoder ? activeDecoder->current_pts_sec : 0.0);
+                if (seekT >= 0.0 || spd < 0.0) {
                     {
                         std::lock_guard<std::mutex> lock(wsMutex);
                         wsFrameQueue.clear();
@@ -2143,19 +2141,89 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     flushHardwareQueue();
 
                     bool gotSeekFrame = false;
-                    double actualPts = seekT;
+                    double actualPts = targetSeekPos;
 
                     {
                         std::lock_guard<std::mutex> dlk(decoderMutex);
                         if (activeDecoder) {
-                            activeDecoder->seek(seekT, nullptr);
-                            if (activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
-                                gotSeekFrame = true;
-                                actualPts = activeDecoder->current_pts_sec;
-                                double fFps = activeDecoder->getFramerate();
-                                if (fFps > 1.0 && !std::isnan(fFps)) {
-                                    int64_t idx = (int64_t)std::round(actualPts * fFps);
-                                    ramCache.put(activeVideoPath, idx, actualPts, rawVideoBuf.data());
+                            double fFps = activeDecoder->getFramerate();
+                            if (fFps <= 1.0 || std::isnan(fFps)) fFps = 25.0;
+                            bool isFastShuttle = (std::fabs(spd) >= 3.5);
+
+                            if (isFastShuttle) {
+                                activeDecoder->seekKeyframeOnly(targetSeekPos);
+                                if (activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                                    gotSeekFrame = true;
+                                    actualPts = targetSeekPos;
+                                    activeDecoder->current_pts_sec = targetSeekPos;
+                                }
+                            } else if (spd < 0.0) {
+                                // ─── Flame-Style Single-Pass Reverse Prime ───
+                                // Seek directly to keyframe once, decode forward to targetSeekPos,
+                                // caching EVERY intermediate frame into ramCache so reverse playout
+                                // starts with 100% immediate cache hits!
+                                activeDecoder->seekKeyframeOnly(targetSeekPos);
+                                uint64_t curGen = playoutGeneration.load(std::memory_order_relaxed);
+                                double firstGopKeyframePts = -1.0;
+                                int framesCached = 0;
+                                while (!shouldSeek.load(std::memory_order_relaxed) && curGen == playoutGeneration.load(std::memory_order_relaxed)) {
+                                    if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) break;
+                                    gotSeekFrame = true;
+                                    if (firstGopKeyframePts < 0.0) {
+                                        firstGopKeyframePts = activeDecoder->current_pts_sec;
+                                    }
+                                    int64_t idx = (int64_t)std::round(activeDecoder->current_pts_sec * fFps);
+                                    ramCache.put(activeVideoPath, idx, activeDecoder->current_pts_sec, rawVideoBuf.data());
+                                    framesCached++;
+                                    if (activeDecoder->current_pts_sec >= targetSeekPos) break;
+                                }
+
+                                // If this GOP has fewer than 25 frames backward from targetSeekPos,
+                                // decode preceding GOP right here so ramCache has 25-50 contiguous frames before playout begins!
+                                if (framesCached < 25 && firstGopKeyframePts > 0.05 && curGen == playoutGeneration.load(std::memory_order_relaxed)) {
+                                    double prevSegEnd = firstGopKeyframePts - (1.0 / fFps);
+                                    activeDecoder->seekKeyframeOnly(prevSegEnd);
+                                    double prevGopKeyframePts = -1.0;
+                                    std::vector<uint8_t> tempPreBuf(width * height * 4, 0);
+                                    while (!shouldSeek.load(std::memory_order_relaxed) && curGen == playoutGeneration.load(std::memory_order_relaxed)) {
+                                        if (!activeDecoder->decodeNextFrame(tempPreBuf.data())) break;
+                                        if (prevGopKeyframePts < 0.0) {
+                                            prevGopKeyframePts = activeDecoder->current_pts_sec;
+                                        }
+                                        int64_t idx = (int64_t)std::round(activeDecoder->current_pts_sec * fFps);
+                                        ramCache.put(activeVideoPath, idx, activeDecoder->current_pts_sec, tempPreBuf.data());
+                                        if (activeDecoder->current_pts_sec >= prevSegEnd) break;
+                                    }
+                                    if (prevGopKeyframePts >= 0.0) {
+                                        firstGopKeyframePts = prevGopKeyframePts;
+                                    }
+                                }
+
+                                double cachedPts = targetSeekPos;
+                                int64_t tIdx = (int64_t)std::round(targetSeekPos * fFps);
+                                if (ramCache.getClosest(activeVideoPath, tIdx, 0, rawVideoBuf.data(), &cachedPts)) {
+                                    actualPts = cachedPts;
+                                    activeDecoder->current_pts_sec = cachedPts;
+                                } else {
+                                    actualPts = targetSeekPos;
+                                    activeDecoder->current_pts_sec = targetSeekPos;
+                                }
+
+                                // Async: background thread fills earlier GOPs beyond what was primed
+                                if (firstGopKeyframePts > 0.05) {
+                                    double nextSegEnd = firstGopKeyframePts - (1.0 / fFps);
+                                    launchReversePreCache(activeVideoPath, nextSegEnd, width, height, fFps, curGen);
+                                }
+                            } else {
+                                activeDecoder->seek(targetSeekPos, nullptr);
+                                if (activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                                    gotSeekFrame = true;
+                                    actualPts = activeDecoder->current_pts_sec;
+                                    double fFps = activeDecoder->getFramerate();
+                                    if (fFps > 1.0 && !std::isnan(fFps)) {
+                                        int64_t idx = (int64_t)std::round(actualPts * fFps);
+                                        ramCache.put(activeVideoPath, idx, actualPts, rawVideoBuf.data());
+                                    }
                                 }
                             }
                         }
@@ -2766,38 +2834,99 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
 
                         double targetT = activeDecoder->current_pts_sec - (steps / fileFps);
                         if (targetT < 0.0) targetT = 0.0;
-                        int64_t targetFrameIdx = (int64_t)std::round(targetT * fileFps);
 
-                        double cachedPts = targetT;
-                        if (ramCache.getClosest(activeVideoPath, targetFrameIdx, 1, rawVideoBuf.data(), &cachedPts, nullptr, false)) {
-                            activeDecoder->current_pts_sec = cachedPts;
-                            gotFrame = true;
-                        } else {
-                            for (int retry = 0; retry < 4; ++retry) {
-                                std::this_thread::sleep_for(std::chrono::milliseconds(2));
-                                if (ramCache.getClosest(activeVideoPath, targetFrameIdx, 1, rawVideoBuf.data(), &cachedPts, nullptr, false)) {
-                                    activeDecoder->current_pts_sec = cachedPts;
-                                    gotFrame = true;
-                                    break;
-                                }
-                            }
+                        double effectiveMarkIn = markInTime.load(std::memory_order_relaxed);
+                        double effectiveMarkOut = markOutTime.load(std::memory_order_relaxed);
+                        if (effectiveMarkIn < 0.0) effectiveMarkIn = 0.0;
+                        if (effectiveMarkOut <= 0.0 && activeDecoder->duration_sec > 0.0) {
+                            effectiveMarkOut = activeDecoder->duration_sec;
+                        }
 
-                            if (!gotFrame) {
-                                activeDecoder->current_pts_sec = std::max(0.0, activeDecoder->current_pts_sec - (1.0 / fileFps));
-                                uint64_t curGen = playoutGeneration.load(std::memory_order_relaxed);
-                                if (reversePreCacheGen.load(std::memory_order_relaxed) != curGen) {
-                                    launchReversePreCache(activeVideoPath, targetT, width, height, fileFps, curGen);
+                        // Reverse Mark In / Boundary Loop Check
+                        if (targetT <= (effectiveMarkIn + (0.5 / fileFps))) {
+                            if (isLooping.load(std::memory_order_relaxed)) {
+                                double loopTarget = (effectiveMarkOut > 0.0) ? (effectiveMarkOut - (1.0 / fileFps)) : (activeDecoder->duration_sec - (1.0 / fileFps));
+                                if (loopTarget < 0.0) loopTarget = 0.0;
+                                targetT = loopTarget;
+
+                                // Prime cache at the loop target
+                                activeDecoder->seekKeyframeOnly(targetT);
+                                while (true) {
+                                    if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) break;
+                                    int64_t idx = (int64_t)std::round(activeDecoder->current_pts_sec * fileFps);
+                                    ramCache.put(activeVideoPath, idx, activeDecoder->current_pts_sec, rawVideoBuf.data());
+                                    if (activeDecoder->current_pts_sec >= targetT) {
+                                        gotFrame = true;
+                                        break;
+                                    }
                                 }
-                                if (hasHeldRawFrame.load(std::memory_order_acquire)) {
-                                    std::lock_guard<std::mutex> hlk(heldRawMutex);
-                                    std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
+                                activeDecoder->current_pts_sec = targetT;
+                                uint64_t curGen = playoutGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+                                launchReversePreCache(activeVideoPath, targetT, width, height, fileFps, curGen);
+                            } else {
+                                isPlaying.store(false, std::memory_order_release);
+                                if (pWsServer) {
+                                    std::string endMsg = "{\"event\":\"ended\",\"time\":" + std::to_string(effectiveMarkIn) + "}";
+                                    for (auto client : pWsServer->getClients()) {
+                                        if (client->getReadyState() == ix::ReadyState::Open) {
+                                            client->sendUtf8Text(endMsg);
+                                        }
+                                    }
                                 }
-                                gotFrame = true;
+                                gotFrame = false;
                             }
                         }
 
-                        if (targetT <= 0.0001) {
-                            gotFrame = true;
+                        if (!gotFrame && isPlaying.load(std::memory_order_relaxed)) {
+                            int64_t targetFrameIdx = (int64_t)std::round(targetT * fileFps);
+                            double cachedPts = targetT;
+
+                            // 1. Try RAM Cache
+                            if (ramCache.getClosest(activeVideoPath, targetFrameIdx, 1, rawVideoBuf.data(), &cachedPts, nullptr, false)) {
+                                activeDecoder->current_pts_sec = cachedPts;
+                                gotFrame = true;
+                            } else {
+                                // 2. Brief 8ms wait for background pre-cache thread
+                                for (int retry = 0; retry < 4; ++retry) {
+                                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                                    if (ramCache.getClosest(activeVideoPath, targetFrameIdx, 1, rawVideoBuf.data(), &cachedPts, nullptr, false)) {
+                                        activeDecoder->current_pts_sec = cachedPts;
+                                        gotFrame = true;
+                                        break;
+                                    }
+                                }
+
+                                // 3. Self-Healing Inline GOP Decode Fallback:
+                                // If RAM Cache missed, decode from keyframe to targetT synchronously!
+                                // Caches every intermediate frame so all remaining frames in this GOP are instant hits.
+                                if (!gotFrame) {
+                                    activeDecoder->seekKeyframeOnly(targetT);
+                                    while (true) {
+                                        if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) break;
+                                        int64_t idx = (int64_t)std::round(activeDecoder->current_pts_sec * fileFps);
+                                        ramCache.put(activeVideoPath, idx, activeDecoder->current_pts_sec, rawVideoBuf.data());
+                                        if (activeDecoder->current_pts_sec >= targetT) {
+                                            gotFrame = true;
+                                            break;
+                                        }
+                                    }
+
+                                    if (gotFrame) {
+                                        activeDecoder->current_pts_sec = targetT;
+                                    } else {
+                                        activeDecoder->current_pts_sec = std::max(0.0, activeDecoder->current_pts_sec - (1.0 / fileFps));
+                                        uint64_t curGen = playoutGeneration.load(std::memory_order_relaxed);
+                                        if (reversePreCacheGen.load(std::memory_order_relaxed) != curGen) {
+                                            launchReversePreCache(activeVideoPath, targetT, width, height, fileFps, curGen);
+                                        }
+                                        if (hasHeldRawFrame.load(std::memory_order_acquire)) {
+                                            std::lock_guard<std::mutex> hlk(heldRawMutex);
+                                            std::memcpy(rawVideoBuf.data(), heldRawFrame.data(), frameSize);
+                                        }
+                                        gotFrame = true;
+                                    }
+                                }
+                            }
                         }
                     } else {
                         reverseFrameAccumulator.store(rAcc, std::memory_order_relaxed);
