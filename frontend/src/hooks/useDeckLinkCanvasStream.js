@@ -156,11 +156,17 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
     } catch (_) {}
   }, []);
 
-  const sendPlay = useCallback((loop = true, time = null, speed = 1.0) => {
+  const sendPlay = useCallback((loop = true, time = null, speed = 1.0, markIn = null, markOut = null) => {
     isPlayingRef.current = true;
     const payload = { cmd: 'play', loop: !!loop, speed: (typeof speed === 'number' ? speed : 1.0) };
     if (typeof time === 'number' && isFinite(time) && time >= 0) {
       payload.time = time;
+    }
+    if (typeof markIn === 'number' && isFinite(markIn) && markIn >= 0) {
+      payload.mark_in = markIn;
+    }
+    if (typeof markOut === 'number' && isFinite(markOut) && markOut >= 0) {
+      payload.mark_out = markOut;
     }
     sendCommand(payload);
   }, [sendCommand]);

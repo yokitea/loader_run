@@ -2914,17 +2914,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const activeMarkOut = markOutRef.current;
       const pct = Math.min(100, Math.max(0, (time / maxDur) * 100));
       if (progressBarFillRef.current) {
-        if (activeMarkIn !== null) {
-          const inPct = Math.min(100, Math.max(0, (activeMarkIn / maxDur) * 100));
-          const effectiveOut = (activeMarkOut !== null) ? activeMarkOut : maxDur;
-          const clampedTime = Math.max(activeMarkIn, Math.min(effectiveOut, time));
-          const fillWidth = Math.max(0, ((clampedTime - activeMarkIn) / maxDur) * 100);
-          progressBarFillRef.current.style.left = `${inPct}%`;
-          progressBarFillRef.current.style.width = `${fillWidth}%`;
-        } else {
-          progressBarFillRef.current.style.left = '0%';
-          progressBarFillRef.current.style.width = `${pct}%`;
-        }
+        progressBarFillRef.current.style.left = '0%';
+        progressBarFillRef.current.style.width = `${pct}%`;
       }
       if (playheadThumbRef.current) {
         playheadThumbRef.current.style.left = `${pct}%`;
@@ -3220,35 +3211,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const effectiveIn = activeMarkIn !== null ? activeMarkIn : 0;
       const effectiveOut = activeMarkOut !== null ? activeMarkOut : maxDur;
 
-      // Guard against C++ engine internal loop wrap to 0.0 when Mark In is defined!
-      // This prevents C++ engine from violently pulling the playhead back to frame 0.
-      if (isPlayingRef.current && shuttleSpeedRef.current >= 0 && activeMarkIn !== null && newTime < (effectiveIn - 0.08)) {
-        if (isLoopingRef.current) {
-          const frameIndex = effectiveIn * (clipFps || 24);
-          nativeStreamRef.current?.sendScrub(frameIndex, true);
-          const fwdSpeed = shuttleSpeedRef.current > 0 ? shuttleSpeedRef.current : 1.0;
-          nativeStreamRef.current?.sendPlay(true, effectiveIn, fwdSpeed);
-          if (vid) {
-            vid.currentTime = effectiveIn;
-          }
-          if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
-            syncRefPlayback(effectiveIn, true);
-            if (refVideoRef.current && refVideoRef.current.paused) {
-              refVideoRef.current.play().catch(() => {});
-            }
-          }
-          apiFetch('/api/decklink/play', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ time: effectiveIn, speed: fwdSpeed, video_path: videoPath, loop: true })
-          }).catch(() => {});
-        } else {
-          handleShuttlePause();
-          seekTo(effectiveIn, false);
-        }
-        return;
-      }
-
+      // Native C++ engine now manages mark_in and mark_out looping internally
+      // without requiring React to forcefully hijack and abort playback.
       nativeCurrentTimeRef.current = newTime;
 
       // Update GUI progress bar from DeckLink time when paused or stopped.
@@ -6236,7 +6200,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!(gl instanceof WebGL2RenderingContext)) return;
 
     // Alternate unpack PBO buffer so glBufferSubData never stalls on the buffer in-use by GPU
-    const uploadPbo = pboIndexRef.current === 0 ? deckLinkUnpackPbo0Ref.current : deckLinkUnpackPbo1Ref.current;
+    let uploadPbo = pboIndexRef.current === 0 ? deckLinkUnpackPbo0Ref.current : deckLinkUnpackPbo1Ref.current;
+    if (!uploadPbo && isWebGL2Ref.current) {
+      const pboSize = 1920 * 1080 * 4;
+      const pbo = gl.createBuffer();
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo);
+      gl.bufferData(gl.PIXEL_UNPACK_BUFFER, pboSize, gl.STREAM_DRAW);
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+      if (pboIndexRef.current === 0) {
+        deckLinkUnpackPbo0Ref.current = pbo;
+      } else {
+        deckLinkUnpackPbo1Ref.current = pbo;
+      }
+      uploadPbo = pbo;
+    }
     pboIndexRef.current = pboIndexRef.current === 0 ? 1 : 0;
 
     if (!uploadPbo) return;
@@ -7174,18 +7151,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     let currentPos = (typeof startPos === 'number') ? startPos : fallbackPos;
 
-    // Strict In/Out Playback Range Restriction:
-    // If playhead is before effectiveIn or at/past effectiveOut, snap to effectiveIn
+    // In/Out Playback Range:
+    // If playhead is at the end or at/past effectiveOut, wrap to effectiveIn
     const isAtEnd = video.ended || currentPos >= (maxDur - 0.05);
     const isPastMarkOut = currentPos >= (effectiveOut - 0.03);
-    const isBeforeMarkIn = currentPos < effectiveIn;
-    if (isAtEnd || isPastMarkOut || isBeforeMarkIn) {
+    if (isAtEnd || isPastMarkOut) {
       currentPos = effectiveIn;
     }
 
     // Only update currentTime if significantly different to avoid aborting play() in WebKit
-    if (Math.abs(video.currentTime - currentPos) > 0.01) {
-      video.currentTime = currentPos;
+    if (!isNativeActiveRef.current && Math.abs(video.currentTime - currentPos) > 0.01) {
+      try { video.currentTime = currentPos; } catch (_) {}
     }
     nativeCurrentTimeRef.current = currentPos;
     video.playbackRate = 1.0;
@@ -7193,7 +7169,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     // Notify DeckLink C++ Native Engine
     if (nativeStreamRef.current) {
-      nativeStreamRef.current.sendPlay(isLoopingRef.current, currentPos, 1.0);
+      nativeStreamRef.current.sendPlay(isLoopingRef.current, currentPos, 1.0, activeMarkIn, activeMarkOut);
     }
 
     const startDeckLinkPlayback = (exactPos) => {
@@ -7207,6 +7183,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             video_path: videoPath,
             still_path: null,
             loop: isLoopingRef.current,
+            mark_in: activeMarkIn,
+            mark_out: activeMarkOut,
             view_mode: viewMode,
             bypass: bypass,
             zebra_mode: zebraMode,
@@ -10623,28 +10601,26 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                         ref={progressBarFillRef}
                         style={{
                           position: 'absolute',
-                          left: (markIn !== null && maxTrackDur > 0) ? `${(markIn / maxTrackDur) * 100}%` : 0,
+                          left: 0,
                           top: 0,
                           bottom: 0,
-                          width: (markIn !== null && maxTrackDur > 0)
-                            ? `${Math.max(0, ((Math.max(markIn, Math.min(currentTime, markOut !== null ? markOut : maxTrackDur)) - markIn) / maxTrackDur) * 100)}%`
-                            : `${(maxTrackDur > 0 ? (currentTime / maxTrackDur) * 100 : 0)}%`,
+                          width: `${(maxTrackDur > 0 ? (currentTime / maxTrackDur) * 100 : 0)}%`,
                           background: 'linear-gradient(to right, #0284c7, #38bdf8)',
                           borderRadius: '4px',
                           pointerEvents: 'none'
                         }}
                       />
 
-                      {/* Highlighted In-to-Out Range (Visible ONLY when BOTH In and Out are active) */}
-                      {markIn !== null && markOut !== null && (
+                      {/* Highlighted In-to-Out Range */}
+                      {markIn !== null && maxTrackDur > 0 && (
                         <div style={{
                           position: 'absolute',
                           left: `${(markIn / maxTrackDur) * 100}%`,
-                          width: `${Math.max(0, ((markOut - markIn) / maxTrackDur) * 100)}%`,
+                          width: `${Math.max(0, (((markOut !== null ? markOut : maxTrackDur) - markIn) / maxTrackDur) * 100)}%`,
                           height: '100%',
                           background: 'rgba(148, 163, 184, 0.22)',
                           borderLeft: '2px solid #94a3b8',
-                          borderRight: '2px solid #94a3b8',
+                          borderRight: markOut !== null ? '2px solid #94a3b8' : 'none',
                           pointerEvents: 'none'
                         }} />
                       )}

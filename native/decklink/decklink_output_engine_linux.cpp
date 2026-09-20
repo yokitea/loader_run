@@ -1509,6 +1509,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<double> mediaFrameAccumulator{0.0};
     std::atomic<double> reverseFrameAccumulator{0.0};
     double slotPts[NUM_BUFFERS] = {0.0};
+    for (int i = 0; i < NUM_BUFFERS; ++i) slotPts[i] = (initialTime >= 0.0) ? initialTime : 0.0;
+    std::atomic<double> markInTime{-1.0};
+    std::atomic<double> markOutTime{-1.0};
     std::atomic<int64_t> lastFramePtsSentMs{-1};
     std::atomic<int64_t> lastTimeUpdateSentEpochMs{0};
     ix::WebSocketServer* pWsServer = nullptr;
@@ -1934,8 +1937,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 hasHeldRawFrame.store(true, std::memory_order_release);
                 for (int i = 0; i < NUM_BUFFERS; ++i) {
                     RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[i], currentParams);
+                    slotPts[i] = activeDecoder->current_pts_sec;
                     PrepareWsFrame(i, frameDataPtrs[i], activeDecoder->current_pts_sec);
                 }
+                lastFramePtsSentMs.store((int64_t)(activeDecoder->current_pts_sec * 1000.0), std::memory_order_relaxed);
                 int64_t idx = (int64_t)std::round(activeDecoder->current_pts_sec * activeDecoder->getFramerate());
                 ramCache.put(activeVideoPath, idx, activeDecoder->current_pts_sec, rawVideoBuf.data());
                 std::cerr << "[DeckLink Engine Linux] Initial frame decoded and rendered to SDI output at t=" << initialTime << "s" << std::endl;
@@ -2075,6 +2080,16 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         if (jsonStr.find("\"loop\"") != std::string::npos) {
             bool loopVal = extract_bool("loop", isLooping.load(std::memory_order_relaxed));
             isLooping.store(loopVal, std::memory_order_release);
+        }
+
+        // Mark In / Mark Out bounds
+        if (jsonStr.find("\"mark_in\"") != std::string::npos) {
+            double mIn = extract_double("mark_in", -1.0);
+            markInTime.store(mIn, std::memory_order_release);
+        }
+        if (jsonStr.find("\"mark_out\"") != std::string::npos) {
+            double mOut = extract_double("mark_out", -1.0);
+            markOutTime.store(mOut, std::memory_order_release);
         }
 
         bool isPlayAction = (jsonStr.find("\"action\":\"play\"") != std::string::npos ||
@@ -2887,14 +2902,45 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         }
                     }
 
-                    // Decode active display frame
-                    if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                    double effectiveMarkIn = markInTime.load(std::memory_order_relaxed);
+                    double effectiveMarkOut = markOutTime.load(std::memory_order_relaxed);
+                    if (effectiveMarkIn < 0.0) effectiveMarkIn = 0.0;
+
+                    // Forward Mark Out boundary check
+                    if (effectiveMarkOut > 0.0 && activeDecoder->current_pts_sec >= (effectiveMarkOut - (0.5 / fileFps))) {
                         if (isLooping.load(std::memory_order_relaxed)) {
-                            activeDecoder->seek(0.0);
+                            activeDecoder->seek(effectiveMarkIn);
                             playStartHardwareTick.store(hardwarePlayoutTicks.load(std::memory_order_relaxed), std::memory_order_relaxed);
-                            playStartMediaPts.store(0.0, std::memory_order_relaxed);
+                            playStartMediaPts.store(effectiveMarkIn, std::memory_order_relaxed);
                             gotFrame = activeDecoder->decodeNextFrame(rawVideoBuf.data());
                         } else {
+                            isPlaying.store(false, std::memory_order_release);
+                            if (pWsServer) {
+                                std::string endMsg = "{\"event\":\"ended\",\"time\":" + std::to_string(activeDecoder->current_pts_sec) + "}";
+                                for (auto client : pWsServer->getClients()) {
+                                    if (client->getReadyState() == ix::ReadyState::Open) {
+                                        client->sendUtf8Text(endMsg);
+                                    }
+                                }
+                            }
+                            gotFrame = false;
+                        }
+                    } else if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) {
+                        if (isLooping.load(std::memory_order_relaxed)) {
+                            activeDecoder->seek(effectiveMarkIn);
+                            playStartHardwareTick.store(hardwarePlayoutTicks.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                            playStartMediaPts.store(effectiveMarkIn, std::memory_order_relaxed);
+                            gotFrame = activeDecoder->decodeNextFrame(rawVideoBuf.data());
+                        } else {
+                            isPlaying.store(false, std::memory_order_release);
+                            if (pWsServer) {
+                                std::string endMsg = "{\"event\":\"ended\",\"time\":" + std::to_string(activeDecoder->current_pts_sec) + "}";
+                                for (auto client : pWsServer->getClients()) {
+                                    if (client->getReadyState() == ix::ReadyState::Open) {
+                                        client->sendUtf8Text(endMsg);
+                                    }
+                                }
+                            }
                             gotFrame = false;
                         }
                     } else {
@@ -3026,7 +3072,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             int rcvBufSize = (int)frameSize;
             setsockopt(clientFd, SOL_SOCKET, SO_RCVBUF, &rcvBufSize, sizeof(rcvBufSize));
         } else {
-            clientFd = STDIN_FILENO;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
         }
 
         isStreamIngesting.store(true, std::memory_order_release);

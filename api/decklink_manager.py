@@ -124,6 +124,8 @@ class StartDeckLinkRequest(BaseModel):
     bgra_native: bool = True
     # SDI Sync Offset — in frames (default 1.0)
     sync_offset_frames: Optional[float] = 1.0
+    mark_in: Optional[float] = None
+    mark_out: Optional[float] = None
 
 class DeckLinkState:
     def __init__(self):
@@ -141,6 +143,8 @@ class DeckLinkState:
         self.split_right_path: Optional[str] = None
         self.split_pos: float = 50.0
         self.loop: bool = True
+        self.mark_in: Optional[float] = None
+        self.mark_out: Optional[float] = None
         self._pipe_thread: Optional[threading.Thread] = None
         # Stop event untuk setiap pipe thread — mencegah race condition
         self._pipe_stop_event: threading.Event = threading.Event()
@@ -211,6 +215,8 @@ def _sync_decklink_grade(action: str = None, extra: dict = None):
         "sync_offset_frames": state.sync_offset_frames,
         "loop": state.loop,
         "speed": getattr(state, "speed", 1.0),
+        "mark_in": float(getattr(state, "mark_in", -1.0)) if getattr(state, "mark_in", None) is not None else -1.0,
+        "mark_out": float(getattr(state, "mark_out", -1.0)) if getattr(state, "mark_out", None) is not None else -1.0,
     }
     if action:
         grade_payload["action"] = action
@@ -1046,6 +1052,8 @@ def start_decklink_output(req: StartDeckLinkRequest):
             state.split_right_path = req.split_right_path
             state.split_pos = req.split_pos if req.split_pos is not None else 50.0
             state.loop = req.loop
+            state.mark_in = req.mark_in
+            state.mark_out = req.mark_out
             state.bgra_native = req.bgra_native
             state.mode = "ffmpeg_native" if is_ffmpeg_native else "websocket_push"
             state.view_mode = req.view_mode or "lut1"
@@ -1338,6 +1346,8 @@ def decklink_play(body: dict):
             state.video_path = video_path
 
         state.loop = bool(body.get("loop", False))
+        if "mark_in" in body: state.mark_in = float(body["mark_in"]) if body["mark_in"] is not None else None
+        if "mark_out" in body: state.mark_out = float(body["mark_out"]) if body["mark_out"] is not None else None
         state.speed = speed
 
         if "view_mode" in body and body["view_mode"] is not None: state.view_mode = body["view_mode"]
@@ -1709,6 +1719,13 @@ def stop_decklink_stream():
 def get_decklink_status():
     """Get status of active DeckLink SDI streaming session."""
     with state.lock:
+        # Check if native engine process is alive
+        if state.is_streaming and state.engine_proc and state.engine_proc.poll() is not None:
+            logger.warning(f"[DeckLink] Engine process terminated with code {state.engine_proc.poll()} — resetting streaming state")
+            state.is_streaming = False
+            state.engine_proc = None
+            state.is_paused = True
+
         if state.is_streaming and not state.is_paused and state.ffmpeg_proc and state.play_start_time > 0:
             decklink_time = (time.monotonic() - state.play_start_time) + state.play_start_offset
         else:
