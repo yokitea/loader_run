@@ -3027,6 +3027,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const pendingReverseSeekRef = useRef(null);
   const lastReqReverseFrameRef = useRef(-1);
   const isSeekingInFlightRef = useRef(false);
+  const seekingInFlightTimeoutRef = useRef(null);
   const reverseShuttleTimerRef = useRef(null);
   const reverseStepTimeoutRef = useRef(null);
   const isKPressedRef = useRef(false);
@@ -3038,6 +3039,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     pendingReverseSeekRef.current = null;
     lastReqReverseFrameRef.current = -1;
     isSeekingInFlightRef.current = false;
+    if (seekingInFlightTimeoutRef.current) {
+      clearTimeout(seekingInFlightTimeoutRef.current);
+      seekingInFlightTimeoutRef.current = null;
+    }
     // Always clear rate-change guard so a stale flag can't block texture uploads.
     isRateChangingRef.current = false;
     if (reverseShuttleTimerRef.current) {
@@ -3227,14 +3232,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (isScrubbingRef.current) return;
 
       // Reverse playback: the transport owner depends on the backend.
-      // - Native (DeckLink C++ engine, macOS or Linux pywebview): the engine owns backward
-      //   decode + SDI output + looping, and the rAF fake-seek clock is disabled. The GUI
-      //   therefore only mirrors timecode + progress bar from decklink_timeupdate events.
-      //   NEVER touch video.currentTime here (no HTML5 decoder is attached when native).
-      // - Fallback (no DeckLink): the rAF monotonic clock owns the GUI — ignore delayed
-      //   WebSocket packets so they can't overwrite the playhead or progress bar.
+      // - Native Metal Viewport (macOS Tauri): the engine owns backward decode + SDI output
+      //   and CAMetalLayer renders directly. The GUI only mirrors timecode + progress bar.
+      // - WebGL GUI (Linux pywebview or fallback): the monotonic rAF clock owns GUI reverse
+      //   seeking — ignore delayed WebSocket packets so they don't fight the GUI seek.
       if (shuttleSpeedRef.current < 0 || isReversingRef.current) {
-        if (isNativeActiveRef.current && !isScrubbingRef.current) {
+        if (isNativeViewportActiveRef.current && !isScrubbingRef.current) {
           const revTime = e.detail;
           nativeCurrentTimeRef.current = revTime;
           reversePlayheadTimeRef.current = revTime;
@@ -3270,12 +3273,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       // without requiring React to forcefully hijack and abort playback.
       nativeCurrentTimeRef.current = newTime;
 
-      // Update GUI progress bar from DeckLink time when paused/stopped, or whenever the
-      // native C++ engine owns the transport. On Linux pywebview the HTML5 video is
-      // detached (src removed), so the render loop has no video clock — timeupdate
-      // events are the only playhead clock. Non-native active playback keeps using the
-      // master render loop (video clock) so two writers never fight over the progress bar.
-      if (!isPlayingRef.current || !hasVideo || isNativeActiveRef.current) {
+      // Update GUI progress bar from DeckLink time when paused/stopped, or on macOS Metal viewport.
+      // During active playback on Linux/WebGL, the master render loop keeps the progress bar in
+      // perfect sync with the video frames being rendered.
+      if (!isPlayingRef.current || !hasVideo || isNativeViewportActiveRef.current) {
         if (scrubberInputRef.current && !isScrubbingRef.current) {
           scrubberInputRef.current.value = newTime;
         }
@@ -3285,10 +3286,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       }
 
-      if (vid && isPlayingRef.current && !isNativeViewportActiveRef.current && !isNativeActiveRef.current) {
-        // Forward playback: Both engines run freely at native speed with zero pipeline flushes
-        // (fallback proxy path only — when the native engine owns the transport there is no
-        // HTML5 decoder to drift-sync against).
+      if (vid && isPlayingRef.current && !isNativeViewportActiveRef.current) {
+        // Forward playback: Both engines run freely at native speed with zero pipeline flushes.
+        // Soft drift sync realigns HTML5 video if it drifts more than 1.5s from DeckLink SDI.
         const drift = Math.abs(vid.currentTime - newTime);
         if (drift > 1.5) {
           vid.currentTime = newTime;
@@ -6595,9 +6595,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
 
         // ─── Reverse Playback Clock (SpeedFlow Monotonic High-Precision Transport) ───
-        // When native DeckLink engine is active, reverse is handled by the C++ engine.
-        // The GUI clock here is only for the HTML5 video fallback path (no DeckLink).
-        const isReversingActive = Boolean(isPlayingRef.current && (isReversingRef.current || shuttleSpeedRef.current < 0) && !isNativeActiveRef.current);
+        // When macOS Metal viewport is active, CAMetalLayer handles reverse natively.
+        // On Linux WebGL (and fallback), monotonic rAF drives frame-accurate reverse seeking.
+        const isReversingActive = Boolean(isPlayingRef.current && (isReversingRef.current || shuttleSpeedRef.current < 0) && !isNativeViewportActiveRef.current);
         if (isReversingActive) {
           const deltaSec = lastReverseTickTimeRef.current > 0
             ? Math.min(0.1, Math.max(0.001, (nowMs - lastReverseTickTimeRef.current) / 1000.0))
@@ -6659,10 +6659,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             } else {
               pendingReverseSeekRef.current = null;
               isSeekingInFlightRef.current = true;
+              if (seekingInFlightTimeoutRef.current) clearTimeout(seekingInFlightTimeoutRef.current);
+              seekingInFlightTimeoutRef.current = setTimeout(() => {
+                isSeekingInFlightRef.current = false;
+              }, 120);
               try {
-                // Always use fastSeek for reverse — it skips keyframe interpolation cost
-                // and prevents the WebKit/GStreamer pipeline from being flooded.
-                if (typeof video.fastSeek === 'function') {
+                if (absSpd >= 3.5 && typeof video.fastSeek === 'function') {
                   video.fastSeek(targetSec);
                 } else {
                   video.currentTime = targetSec;
@@ -6679,8 +6681,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             const drainTarget = pendingReverseSeekRef.current;
             pendingReverseSeekRef.current = null;
             isSeekingInFlightRef.current = true;
+            if (seekingInFlightTimeoutRef.current) clearTimeout(seekingInFlightTimeoutRef.current);
+            seekingInFlightTimeoutRef.current = setTimeout(() => {
+              isSeekingInFlightRef.current = false;
+            }, 120);
             try {
-              if (typeof video.fastSeek === 'function') {
+              if (absSpd >= 3.5 && typeof video.fastSeek === 'function') {
                 video.fastSeek(drainTarget);
               } else {
                 video.currentTime = drainTarget;
@@ -6881,7 +6887,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // If video is currently seeking, hold safeTime as the latest target.
     // As soon as onSeeked fires, it will consume this latest target.
     // This eliminates any seek backlog and allows the hardware decoder to run at full speed!
-    if (!isNativeActiveRef.current) {
+    if (!isNativeViewportActiveRef.current) {
       if (video.seeking || isSeekingRef.current) {
         pendingSeekTargetRef.current = safeTime;
       } else {
@@ -7036,7 +7042,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (isNativeActiveRef.current) {
         nativeStreamRef.current?.sendPause(nativeCurrentTimeRef.current);
       }
-      if (!isNativeActiveRef.current && video) {
+      if (!isNativeViewportActiveRef.current && video) {
         try {
           video.pause();
           video.playbackRate = 1.0;
@@ -7098,10 +7104,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       currentPos = effectiveIn;
     }
 
-    // Only update HTML5 currentTime when it owns decoding. When native is active the
-    // video element is detached (src removed) — writing currentTime is meaningless and
-    // calling play() below would reject and wrongly flip the transport back to paused.
-    if (!isNativeActiveRef.current && Math.abs(video.currentTime - currentPos) > 0.01) {
+    // Only update HTML5 currentTime when native CAMetalLayer is not active
+    if (!isNativeViewportActiveRef.current && Math.abs(video.currentTime - currentPos) > 0.01) {
       try { video.currentTime = currentPos; } catch (_) {}
     }
     nativeCurrentTimeRef.current = currentPos;
@@ -7180,10 +7184,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
     }
 
-    // Launch HTML5 video playback only when the native engine is NOT driving transport.
-    // (On Linux DeckLink the video has no src — play() would reject with NotSupportedError
-    // and the catch below would wrongly mark the native playback as stopped.)
-    if (!isNativeActiveRef.current && video) {
+    // Launch HTML5 video playback whenever native CAMetalLayer is not active
+    if (!isNativeViewportActiveRef.current && video) {
       video.play().then(() => {
         if (video.paused) {
           isPlayingRef.current = false;
@@ -7240,7 +7242,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         ? (nativeCurrentTimeRef.current ?? 0)
         : (video ? video.currentTime : 0));
 
-    if (!isNativeActiveRef.current && video && typeof cur === 'number') {
+    if (!isNativeViewportActiveRef.current && video && typeof cur === 'number') {
       try { video.currentTime = cur; } catch (_) {}
     }
     if (isNativeActiveRef.current) {
@@ -7510,26 +7512,27 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       nativeCurrentTimeRef.current = startPos;
 
       if (isNativeActiveRef.current) {
-        // Native engine (DeckLink C++ / FFmpeg pipe) handles reverse decode directly.
-        // No HTML5 video seek needed — the engine drives backward decode + SDI output,
-        // and pushes decklink_timeupdate events that the GUI clock syncs to.
+        // Native engine (DeckLink C++ / FFmpeg pipe) handles reverse decode directly on SDI output
         nativeStreamRef.current?.sendPlay(isLoopingRef.current, startPos, newSpeed, activeMarkIn, activeMarkOut);
-      } else {
-        // Fallback (no DeckLink): keep video playing so fastSeek fires reliably in WebKit.
-        if (video) {
-          isSeekingInFlightRef.current = true;
-          try {
-            if (typeof video.fastSeek === 'function') {
-              video.fastSeek(startPos);
-            } else {
-              video.currentTime = startPos;
-            }
-          } catch (_) {}
-        }
+      }
+
+      // GUI Viewport: HTML5 video reverse seek via monotonic rAF clock
+      if (!isNativeViewportActiveRef.current && video) {
+        isSeekingInFlightRef.current = true;
+        if (seekingInFlightTimeoutRef.current) clearTimeout(seekingInFlightTimeoutRef.current);
+        seekingInFlightTimeoutRef.current = setTimeout(() => {
+          isSeekingInFlightRef.current = false;
+        }, 120);
+        try {
+          if (Math.abs(newSpeed) >= 3.5 && typeof video.fastSeek === 'function') {
+            video.fastSeek(startPos);
+          } else {
+            video.currentTime = startPos;
+          }
+        } catch (_) {}
       }
 
       // Mirror the same reverse play command over HTTP with full grade context
-      // (the WS sendPlay above already went out on the native branch).
       if (isNativeActiveRef.current) {
         const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
         apiFetch('/api/decklink/play', {
@@ -8496,7 +8499,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       {hasVideo && (
         <video
           ref={videoRef}
-          src={isNativeActive ? undefined : (isLiveMode ? undefined : (videoUrl || undefined))}
+          src={isNativeViewportActive ? undefined : (isLiveMode ? undefined : (videoUrl || undefined))}
           autoPlay={isLiveMode}
           preload="auto"
           crossOrigin="anonymous"
@@ -8558,6 +8561,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             const vid = videoRef.current;
             if (!vid) return;
             vDirtyRef.current = true;
+            if (seekingInFlightTimeoutRef.current) {
+              clearTimeout(seekingInFlightTimeoutRef.current);
+              seekingInFlightTimeoutRef.current = null;
+            }
             isSeekingInFlightRef.current = false;
             isSeekingRef.current = false;
 
