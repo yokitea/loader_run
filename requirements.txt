@@ -2,6 +2,7 @@ click>=8.0.0
 rich>=12.0.0
 fastapi
 uvicorn
+aiofiles
 websockets
 python-multipart
 pydantic
