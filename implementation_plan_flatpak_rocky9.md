@@ -216,6 +216,64 @@ Desktop Video driver installed:
 
 Also verify the **same bundle** still runs on Fedora/Nobara/Ubuntu (Flatpak portability).
 
+### 8.1 Rocky Linux 9 — step-by-step (prebuilt bundle)
+
+Create the transferable bundle on the build host:
+
+```bash
+flatpak build-bundle --arch=x86_64 ~/.local/share/flatpak/repo \
+    LoaderFlow-Studio-x86_64.flatpak com.loaderflow.studio master
+```
+
+On the Rocky 9 target:
+
+```bash
+# 1. Flatpak + Flathub (Rocky 9 stock Flatpak is fine).
+sudo dnf install -y flatpak
+flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+
+# 2. Runtime the app is built against (not contained in the bundle).
+flatpak install -y flathub org.gnome.Platform//50
+
+# 3. Blackmagic Desktop Video (kernel module + userspace API). Reboot if asked.
+#    Verify the paths the manifest's symlink shim expects:
+ls -l /usr/lib64/libDeckLinkAPI.so /usr/lib64/libDeckLinkPreviewAPI.so
+ls -l /usr/lib64/blackmagic/DesktopVideo/libc++.so.1 \
+      /usr/lib64/blackmagic/DesktopVideo/libc++abi.so.1
+# If Desktop Video landed in /usr/lib (not /usr/lib64), update the four ln -sf
+# targets in flatpak/com.loaderflow.studio.yml and rebuild.
+
+# 4. Install and run our app (bundle carries the app only, all deps are in the runtime).
+flatpak install --user -y ./LoaderFlow-Studio-x86_64.flatpak
+flatpak run com.loaderflow.studio
+```
+
+Acceptance checks on Rocky 9 (each must pass):
+
+```bash
+# Backend + interpreter are ours (runtime python, not Rocky's python3).
+flatpak run --command=/app/share/loaderflow/venv/bin/python3 com.loaderflow.studio \
+    -c "import sys; print(sys.version)"
+
+# Static ffmpeg resolves from the bundle, not the runtime's codec-limited one.
+flatpak run --command=/app/share/loaderflow/venv/bin/python3 com.loaderflow.studio \
+    -c "import sys; sys.path.insert(0,'/app/share/loaderflow'); from api.config_manager import get_ffmpeg_path, get_ffprobe_path; print(get_ffmpeg_path(), get_ffprobe_path())"
+# expect: /app/share/loaderflow/ffmpeg/bin/ffmpeg .../ffprobe
+
+# DeckLink enumeration from inside the sandbox (needs Desktop Video + card).
+flatpak run --command=/app/share/loaderflow/native/decklink/decklink_output_engine \
+    com.loaderflow.studio --list
+
+# 2s color bars to output 0 (safe, self-terminating).
+flatpak run --command=/app/share/loaderflow/native/decklink/decklink_output_engine \
+    com.loaderflow.studio --test 0 1080p25
+# expect: {"status": "ok", "device": 0, "mode": "1080p25"}
+```
+
+Then in the GUI: load a clip, confirm SDI OFF preview + JKL (incl. reverse), toggle SDI ON
+and confirm output on the Quad. Also confirm the app is independent of host webkit/glibc
+(`ldd` inside the sandbox shows `/usr/lib/x86_64-linux-gnu/...`, not Rocky's `/lib64`).
+
 ## 9. Milestones
 
 - **M0** — Freeze runtime branch + resolve §6 open decisions (esp. DeckLink lib license).
