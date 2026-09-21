@@ -2901,13 +2901,36 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (maxDur > 0) {
       const activeMarkIn = markInRef.current;
       const activeMarkOut = markOutRef.current;
-      const pct = Math.min(100, Math.max(0, (time / maxDur) * 100));
-      if (progressBarFillRef.current) {
-        progressBarFillRef.current.style.left = '0%';
-        progressBarFillRef.current.style.width = `${pct}%`;
-      }
-      if (playheadThumbRef.current) {
-        playheadThumbRef.current.style.left = `${pct}%`;
+
+      // When mark in/out are defined, the blue fill represents position within
+      // that range only — starting from effectiveIn and spanning to effectiveOut.
+      if (activeMarkIn !== null || activeMarkOut !== null) {
+        const effectiveIn = activeMarkIn !== null ? activeMarkIn : 0;
+        const effectiveOut = activeMarkOut !== null ? activeMarkOut : maxDur;
+        const rangeLen = effectiveOut - effectiveIn;
+        if (rangeLen > 0) {
+          const leftPct = (effectiveIn / maxDur) * 100;
+          const rangePct = (rangeLen / maxDur) * 100;
+          const posInRange = Math.min(1, Math.max(0, (time - effectiveIn) / rangeLen));
+          const fillWidth = posInRange * rangePct;
+          if (progressBarFillRef.current) {
+            progressBarFillRef.current.style.left = `${leftPct}%`;
+            progressBarFillRef.current.style.width = `${fillWidth}%`;
+          }
+          if (playheadThumbRef.current) {
+            playheadThumbRef.current.style.left = `${leftPct + fillWidth}%`;
+          }
+        }
+      } else {
+        // No mark in/out — full-clip fill starting from 0
+        const pct = Math.min(100, Math.max(0, (time / maxDur) * 100));
+        if (progressBarFillRef.current) {
+          progressBarFillRef.current.style.left = '0%';
+          progressBarFillRef.current.style.width = `${pct}%`;
+        }
+        if (playheadThumbRef.current) {
+          playheadThumbRef.current.style.left = `${pct}%`;
+        }
       }
       // Only update native <input type=range> value when user is NOT dragging,
       // to prevent WebKit from snapping the thumb back to the programmatic value
@@ -6615,6 +6638,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 }
               } catch (_) {}
             }
+          } else if (
+            // rAF-owned drain: if pipeline has gone idle but a seek is still queued, fire it now.
+            video &&
+            pendingReverseSeekRef.current !== null &&
+            !isSeekingInFlightRef.current &&
+            !video.seeking
+          ) {
+            const drainTarget = pendingReverseSeekRef.current;
+            pendingReverseSeekRef.current = null;
+            isSeekingInFlightRef.current = true;
+            try {
+              if (typeof video.fastSeek === 'function') {
+                video.fastSeek(drainTarget);
+              } else {
+                video.currentTime = drainTarget;
+              }
+            } catch (_) {}
           }
         }
       }
@@ -8483,21 +8523,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               renderWebGL(true);
             }
 
-            // 2. SECOND: Consume queued seek (Reverse or Scrub/Jump)
-            if (isReversingRef.current || shuttleSpeedRef.current < 0) {
+            // 2. SECOND: Consume queued seek (Scrub/Jump only).
+            // For REVERSE mode: do NOT issue a new seek from onSeeked.
+            // The rAF loop is the single driver of all reverse seeks — it picks
+            // up isSeekingInFlightRef === false on its next tick and fires the
+            // next frame seek on its own. Draining from here causes a race that
+            // freezes the video element when fastSeek is in use.
+            if (!(isReversingRef.current || shuttleSpeedRef.current < 0)) {
               if (pendingReverseSeekRef.current !== null) {
-                const nextTarget = pendingReverseSeekRef.current;
-                pendingReverseSeekRef.current = null;
-                isSeekingInFlightRef.current = true;
-                try {
-                  if (Math.abs(shuttleSpeedRef.current || 1.0) >= 3.5 && typeof vid.fastSeek === 'function') {
-                    vid.fastSeek(nextTarget);
-                  } else {
-                    vid.currentTime = nextTarget;
-                  }
-                } catch (_) {}
+                pendingReverseSeekRef.current = null; // discard stale reverse target
               }
-            } else if (pendingSeekTargetRef.current !== null) {
+            }
+            if (pendingSeekTargetRef.current !== null) {
               const nextTarget = pendingSeekTargetRef.current;
               pendingSeekTargetRef.current = null;
               isSeekingRef.current = true;
