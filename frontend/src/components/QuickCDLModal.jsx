@@ -7412,11 +7412,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }).catch(() => {});
       }
     } else {
-      // Initiating reverse playback from current playhead position
-      if (video && !video.paused) {
-        video.pause();
-        video.playbackRate = 1.0;
-      }
+      // Initiating reverse playback from current playhead position.
+      // CRITICAL: Do NOT pause the video element during reverse.
+      // HTML5 video cannot play backward — reverse is always "fake" (rAF seeks backward
+      // while the video element stays in 'playing' state at playbackRate 1.0).
+      // Keeping the video playing ensures fastSeek() reliably fires 'seeked' events
+      // in WebKit/GStreamer. Pausing causes seeked events to be dropped, freezing the pipeline.
       if (refVideoRef.current && !refVideoRef.current.paused) {
         refVideoRef.current.pause();
       }
@@ -7432,7 +7433,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const effectiveIn = (activeMarkIn !== null) ? activeMarkIn : 0;
       const effectiveOut = (activeMarkOut !== null) ? activeMarkOut : maxDur;
 
-      const curPos = (isReversingRef.current && typeof reversePlayheadTimeRef.current === 'number' && reversePlayheadTimeRef.current > 0)
+      const curPos = (typeof reversePlayheadTimeRef.current === 'number' && reversePlayheadTimeRef.current > 0)
         ? reversePlayheadTimeRef.current
         : (isNativeViewportActiveRef.current
           ? (nativeCurrentTimeRef.current ?? 0)
@@ -7460,9 +7461,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       isSeekingInFlightRef.current = false;
       nativeCurrentTimeRef.current = startPos;
 
+      // Seek to start position — video stays playing so fastSeek fires reliably
       if (video) {
         isSeekingInFlightRef.current = true;
-        try { video.currentTime = startPos; } catch (_) {}
+        try {
+          if (typeof video.fastSeek === 'function') {
+            video.fastSeek(startPos);
+          } else {
+            video.currentTime = startPos;
+          }
+        } catch (_) {}
       }
 
       if (nativeStreamRef.current) {
@@ -8501,11 +8509,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             isSeekingRef.current = false;
 
             // ── WebKit Defense: Spurious play-after-seek prevention ──
-            // WebKit (pywebview) has a known bug: after setting video.currentTime on
-            // a paused video, it can emit a spurious 'play' event. Re-enforce pause state.
-            if ((!isPlayingRef.current || isReversingRef.current || shuttleSpeedRef.current < 0) && !vid.paused) {
+            // Only re-enforce pause if we are genuinely stopped (not playing, not reversing).
+            // During reverse, the video element MUST stay in 'playing' state —
+            // pausing it causes fastSeek to drop 'seeked' events in WebKit/GStreamer.
+            if (!isPlayingRef.current && !isReversingRef.current && !vid.paused) {
               try { vid.pause(); } catch (_) {}
-            } else if (isPlayingRef.current && vid.paused && !isScrubbingRef.current && shuttleSpeedRef.current >= 0 && !isReversingRef.current) {
+            } else if (isPlayingRef.current && !isReversingRef.current && vid.paused && !isScrubbingRef.current && shuttleSpeedRef.current >= 0) {
               vid.play().catch(() => {});
             }
 
@@ -8559,9 +8568,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           onPlay={(e) => {
             const vid = e.target;
             vDirtyRef.current = true;
-            // Intercept spurious WebKit 'play' events fired during scrub, reverse shuttle, or when
-            // the player intentionally is paused. This is the final defense gate.
-            if (isScrubbingRef.current || !isPlayingRef.current || shuttleSpeedRef.current < 0 || isReversingRef.current) {
+            // Intercept spurious WebKit 'play' events fired during scrub or when
+            // the player is intentionally paused. During reverse, video must stay playing.
+            if (isScrubbingRef.current || !isPlayingRef.current) {
               try { vid.pause(); } catch (_) {}
               return;
             }
