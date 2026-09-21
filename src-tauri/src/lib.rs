@@ -505,7 +505,9 @@ fn invoke_backend(req: BackendRequest) -> Result<serde_json::Value, String> {
 pub fn run() {
     #[cfg(target_os = "linux")]
     {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        std::env::set_var("WEBKIT_FORCE_COMPOSITING_MODE", "1");
+        std::env::set_var("WEBKIT_GST_DMABUF_SINK_DISABLED", "1");
+        std::env::set_var("__NV_DISABLE_EXPLICIT_SYNC", "1");
         std::env::set_var(
             "GST_PLUGIN_FEATURE_RANK",
             "vah264dec:NONE,vah265dec:NONE,vaav1dec:NONE,vavp8dec:NONE,vavp9dec:NONE,vampeg2dec:NONE,vulkanh264dec:NONE,vulkanh265dec:NONE,vadeinterlace:NONE,vacompositor:NONE",

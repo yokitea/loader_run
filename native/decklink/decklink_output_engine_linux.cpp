@@ -211,6 +211,19 @@ struct VideoDecoder {
         if (!in_frame || !dst_bgra) return;
         AVFrame* f = in_frame;
 
+        // Zero-copy direct copy if source frame is already BGRA/BGR0 matching target resolution
+        if ((f->format == AV_PIX_FMT_BGRA || f->format == AV_PIX_FMT_BGR0) && f->width == target_width && f->height == target_height) {
+            int rowBytes = target_width * 4;
+            if (f->linesize[0] == rowBytes) {
+                std::memcpy(dst_bgra, f->data[0], rowBytes * target_height);
+            } else {
+                for (int y = 0; y < target_height; ++y) {
+                    std::memcpy(dst_bgra + y * rowBytes, f->data[0] + y * f->linesize[0], rowBytes);
+                }
+            }
+            return;
+        }
+
         if (!sws_ctx || cur_in_w != f->width || cur_in_h != f->height || cur_in_fmt != f->format) {
             if (sws_ctx) sws_freeContext(sws_ctx);
             sws_ctx = sws_getContext(
@@ -249,6 +262,8 @@ struct VideoDecoder {
         target_height = outH;
 
         AVDictionary* opts = nullptr;
+        av_dict_set(&opts, "probesize", "5000000", 0);
+        av_dict_set(&opts, "analyzeduration", "5000000", 0);
         if (path.rfind("rtsp://", 0) == 0 || path.rfind("http://", 0) == 0) {
             av_dict_set(&opts, "rtsp_transport", "tcp", 0);
             av_dict_set(&opts, "stimeout", "3000000", 0);
@@ -295,13 +310,18 @@ struct VideoDecoder {
             return false;
         }
 
-        // Multi-threaded decoding: 4 threads is the optimal sweet spot for 1080p ProRes/AVC without thread thrashing
-        codec_ctx->thread_count = 4;
+        // Multi-threaded low-delay decoding tuned for high-framerate SDI playback
+        unsigned int hwCores = std::thread::hardware_concurrency();
+        codec_ctx->thread_count = std::max(2u, std::min(8u, hwCores));
         if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
             codec_ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
         } else if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
             codec_ctx->thread_type = FF_THREAD_SLICE;
         }
+        codec_ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+#ifdef AV_CODEC_FLAG2_FAST
+        codec_ctx->flags2 |= AV_CODEC_FLAG2_FAST;
+#endif
 
         if (avcodec_open2(codec_ctx, codec, nullptr) < 0) {
             std::cerr << "[VideoDecoder Linux] Failed to open codec: " << codec->name << std::endl;
@@ -1773,8 +1793,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     // Helper: Execute parallel grading on src -> dst
     auto RenderFrameParallel = [&](const uint8_t* srcBuf, uint8_t* dstBuf, const ColorParams& params) {
         std::lock_guard<std::mutex> renderLock(renderMutex);
-        PrimaryLookupTables luts;
-        BuildPrimaryTables(params, luts);
 
         const float* lutData = nullptr;
         int lutSize = 0;
@@ -1785,6 +1803,35 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 lutSize = currentLUT.size;
             }
         }
+
+        // Fast-path: Identity / Bypass check skips expensive multithreaded float math entirely
+        bool isIdentity = params.bypass || (
+            params.view_mode == "bypass" ||
+            (params.exposure == 0.0f && params.contrast == 1.0f && params.temperature == 0.0f &&
+             params.tint == 0.0f && params.highlights == 0.0f && params.shadows == 0.0f &&
+             params.slope[0] == 1.0f && params.slope[1] == 1.0f && params.slope[2] == 1.0f &&
+             params.offset[0] == 0.0f && params.offset[1] == 0.0f && params.offset[2] == 0.0f &&
+             params.power[0] == 1.0f && params.power[1] == 1.0f && params.power[2] == 1.0f &&
+             params.saturation == 1.0f && params.curve_master.empty() && params.curve_r.empty() &&
+             params.curve_g.empty() && params.curve_b.empty() && (lutSize == 0 || params.lut_mix == 0.0f) &&
+             params.view_mode != "false_color" && params.view_mode != "zebra" &&
+             params.view_mode != "mono" && params.view_mode != "blue_only")
+        );
+
+        if (isIdentity) {
+            if (noFlip) {
+                std::memcpy(dstBuf, srcBuf, width * height * 4);
+            } else {
+                const int rowBytes = width * 4;
+                for (int y = 0; y < height; ++y) {
+                    std::memcpy(dstBuf + y * rowBytes, srcBuf + (height - 1 - y) * rowBytes, rowBytes);
+                }
+            }
+            return;
+        }
+
+        PrimaryLookupTables luts;
+        BuildPrimaryTables(params, luts);
 
         const size_t totalThreads = workerPool.GetNumThreads();
         const int sliceHeight = height / (int)totalThreads;
@@ -2534,6 +2581,10 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     if (udpSock >= 0) {
         int opt = 1;
         setsockopt(udpSock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+        // 4MB UDP Receive Buffer to prevent packet dropping during rapid timeline scrubbing & JKL shuttle
+        int rcvBuf = 4 * 1024 * 1024;
+        setsockopt(udpSock, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
 
         sockaddr_in addr;
         std::memset(&addr, 0, sizeof(addr));

@@ -69,6 +69,9 @@ for arg in "$@"; do
 done
 
 export LOADERFLOW_EDITION="$EDITION"
+export WEBKIT_FORCE_COMPOSITING_MODE=1
+export WEBKIT_GST_DMABUF_SINK_DISABLED=1
+export __NV_DISABLE_EXPLICIT_SYNC=1
 
 echo -e "${BLUE}================================================================${NC}"
 echo -e "${BOLD} LoaderFlow Linux Build Pipeline (Tauri 2 + Rust + DeckLink SDI) ${NC}"

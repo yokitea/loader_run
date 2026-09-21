@@ -4,7 +4,9 @@ import sys
 if sys.platform.startswith("linux"):
     if "GDK_BACKEND" not in os.environ:
         os.environ["GDK_BACKEND"] = "x11,wayland"
-    os.environ["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
+    os.environ["WEBKIT_FORCE_COMPOSITING_MODE"] = "1"
+    os.environ["WEBKIT_GST_DMABUF_SINK_DISABLED"] = "1"
+    os.environ["__NV_DISABLE_EXPLICIT_SYNC"] = "1"
     os.environ["GST_PLUGIN_FEATURE_RANK"] = "vah264dec:NONE,vah265dec:NONE,vaav1dec:NONE,vavp8dec:NONE,vavp9dec:NONE,vampeg2dec:NONE,vulkanh264dec:NONE,vulkanh265dec:NONE,vadeinterlace:NONE,vacompositor:NONE"
     os.environ["GST_VAAPI_ALL_DRIVERS"] = "0"
 

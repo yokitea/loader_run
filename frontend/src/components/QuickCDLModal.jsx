@@ -3959,10 +3959,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (!targetTex) {
         isCurrentTextureBGRA.current = false;
       }
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-      if (!targetTex) {
-        glTextureWidthRef.current = w;
-        glTextureHeightRef.current = h;
+      const widthChanged = (targetTex ? false : (glTextureWidthRef.current !== w || glTextureHeightRef.current !== h));
+      if (widthChanged || !isPlayback) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        if (!targetTex) {
+          glTextureWidthRef.current = w;
+          glTextureHeightRef.current = h;
+        }
+      } else {
+        try {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        } catch (_) {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        }
       }
       return true;
     } catch (err) {

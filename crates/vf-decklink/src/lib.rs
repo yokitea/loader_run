@@ -108,6 +108,19 @@ lazy_static! {
 
     static ref SEEK_THROTTLE: Arc<Mutex<SeekThrottleState>> =
         Arc::new(Mutex::new(SeekThrottleState::default()));
+
+    static ref SHARED_UDP_SOCKET: Option<UdpSocket> = {
+        match UdpSocket::bind("127.0.0.1:0") {
+            Ok(sock) => {
+                let _ = sock.set_nonblocking(true);
+                Some(sock)
+            }
+            Err(e) => {
+                eprintln!("[vf-decklink] Warning: Failed to bind shared UDP socket: {}", e);
+                None
+            }
+        }
+    };
 }
 
 /// Candidate paths to locate `decklink_output_engine`
@@ -415,13 +428,21 @@ pub fn send_transport_to_port(port: u16, payload: &serde_json::Value) -> Result<
 }
 
 fn send_udp_packet(port: u16, payload: &serde_json::Value) -> Result<(), String> {
-    let socket = UdpSocket::bind("127.0.0.1:0")
-        .map_err(|e| format!("Failed to bind UDP socket: {}", e))?;
     let bytes = serde_json::to_vec(payload)
         .map_err(|e| format!("Failed to serialize JSON: {}", e))?;
-    socket
-        .send_to(&bytes, format!("127.0.0.1:{}", port))
-        .map_err(|e| format!("Failed to send UDP packet: {}", e))?;
+    let target = format!("127.0.0.1:{}", port);
+
+    if let Some(ref socket) = *SHARED_UDP_SOCKET {
+        socket
+            .send_to(&bytes, &target)
+            .map_err(|e| format!("Failed to send UDP packet via shared socket: {}", e))?;
+    } else {
+        let socket = UdpSocket::bind("127.0.0.1:0")
+            .map_err(|e| format!("Failed to bind fallback UDP socket: {}", e))?;
+        socket
+            .send_to(&bytes, &target)
+            .map_err(|e| format!("Failed to send UDP packet: {}", e))?;
+    }
     Ok(())
 }
 
