@@ -35,3 +35,8 @@ oc_temp/
 native/decklink/decklink_output_engine
 target/
 src-tauri/target/
+
+# Scratch artifacts at repo root (screenshots, generated images, loose notes).
+# Root-anchored so tracked assets under Icon/ and docs/*.txt are unaffected.
+/*.png
+/*.txt
