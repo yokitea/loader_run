@@ -3129,8 +3129,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const isMac = typeof navigator !== 'undefined' && (navigator.platform?.toUpperCase().includes('MAC') || navigator.userAgent?.includes('Mac'));
   const [nativeEngineRunning, setNativeEngineRunning] = useState(false);
   // Native CAMetalLayer hardware viewport overlay is macOS-exclusive
-  const isNativeViewportActive = Boolean(isMac && isTauri() && (nativeEngineRunning || (deckLinkActive && deckLinkMode === 'ffmpeg_native')));
-  const isNativeActive = Boolean(isTauri() && (nativeEngineRunning || (deckLinkActive && deckLinkMode === 'ffmpeg_native')));
+  // isNativeActive: true when the C++ DeckLink engine (port 8765) is driving playback.
+  // This works on BOTH macOS (Tauri + IOSurface) and Linux (pywebview + DeckLink Quad).
+  // isTauri() is NOT required here — the engine communicates via plain WebSocket/HTTP
+  // which works identically in pywebview. Removing the isTauri() gate enables the
+  // Linux DeckLink path and eliminates HTML5 video as the primary decoder.
+  const isDeckLinkNativeMode = Boolean(deckLinkActive && deckLinkMode === 'ffmpeg_native');
+  const isNativeActive = Boolean(nativeEngineRunning || isDeckLinkNativeMode);
+  // isNativeViewportActive: ONLY macOS — native Metal viewport overlay via IOSurface/CAMetalLayer.
+  // Linux uses WebGL canvas directly (no native overlay needed).
+  const isNativeViewportActive = Boolean(isMac && isTauri() && (nativeEngineRunning || isDeckLinkNativeMode));
   const nativeStream = useDeckLinkCanvasStream(null, isNativeActive);
   const nativeCurrentTimeRef = useRef(0);
   const isNativeActiveRef = useRef(isNativeActive);
@@ -6566,7 +6574,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
 
         // ─── Reverse Playback Clock (SpeedFlow Monotonic High-Precision Transport) ───
-        const isReversingActive = Boolean(isPlayingRef.current && (isReversingRef.current || shuttleSpeedRef.current < 0));
+        // When native DeckLink engine is active, reverse is handled by the C++ engine.
+        // The GUI clock here is only for the HTML5 video fallback path (no DeckLink).
+        const isReversingActive = Boolean(isPlayingRef.current && (isReversingRef.current || shuttleSpeedRef.current < 0) && !isNativeActiveRef.current);
         if (isReversingActive) {
           const deltaSec = lastReverseTickTimeRef.current > 0
             ? Math.min(0.1, Math.max(0.001, (nowMs - lastReverseTickTimeRef.current) / 1000.0))
@@ -7461,16 +7471,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       isSeekingInFlightRef.current = false;
       nativeCurrentTimeRef.current = startPos;
 
-      // Seek to start position — video stays playing so fastSeek fires reliably
-      if (video) {
-        isSeekingInFlightRef.current = true;
-        try {
-          if (typeof video.fastSeek === 'function') {
-            video.fastSeek(startPos);
-          } else {
-            video.currentTime = startPos;
-          }
-        } catch (_) {}
+      if (isNativeActiveRef.current) {
+        // Native engine (DeckLink C++ / FFmpeg pipe) handles reverse decode directly.
+        // No HTML5 video seek needed — the engine drives backward decode + SDI output,
+        // and pushes decklink_timeupdate events that the GUI clock syncs to.
+        nativeStreamRef.current?.sendPlay(isLoopingRef.current, startPos, newSpeed, activeMarkIn, activeMarkOut);
+      } else {
+        // Fallback (no DeckLink): keep video playing so fastSeek fires reliably in WebKit.
+        if (video) {
+          isSeekingInFlightRef.current = true;
+          try {
+            if (typeof video.fastSeek === 'function') {
+              video.fastSeek(startPos);
+            } else {
+              video.currentTime = startPos;
+            }
+          } catch (_) {}
+        }
       }
 
       if (nativeStreamRef.current) {
@@ -8443,7 +8460,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       {hasVideo && (
         <video
           ref={videoRef}
-          src={isLiveMode ? undefined : (videoUrl || undefined)}
+          src={isNativeActive ? undefined : (isLiveMode ? undefined : (videoUrl || undefined))}
           autoPlay={isLiveMode}
           preload="auto"
           crossOrigin="anonymous"
