@@ -6693,43 +6693,90 @@ def is_video_browser_compatible(fpath: str) -> bool:
 
 _web_video_cache_lock = threading.Lock()
 
-def get_cached_web_compatible_video(fpath: str) -> str:
-    """Fast-transcodes unplayable video (DNxHD, ProRes, HEVC on non-macOS, MXF, etc.) to a web-compatible H.264 MP4 with faststart."""
+
+def _resolve_web_cache_dir() -> str:
+    """Persistent web-compatible cache directory (survives across app launches).
+
+    On Flatpak this resolves to ~/.var/app/com.loaderflow.studio/cache/loaderflow/web_proxy_cache
+    (writable + persistent), unlike the sandbox /tmp which is wiped on every launch — which
+    previously forced a full re-transcode of every ProRes proxy at each app start.
+    """
+    cache_home = os.environ.get("XDG_CACHE_HOME")
+    if not cache_home:
+        cache_home = os.path.join(os.path.expanduser("~"), ".cache")
+    cache_dir = os.path.join(cache_home, "loaderflow", "web_proxy_cache")
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+    except Exception:
+        pass
+    return cache_dir
+
+
+def build_web_compatible_cmd(fpath: str, out_path: str, extra_flags: Optional[list] = None) -> list:
+    from cli.transcoder import get_ffmpeg_path
+    cmd = [
+        get_ffmpeg_path(), "-y", "-i", fpath,
+        # Downscale to ~1280 before encode: 2-4x faster + much smaller cache than full-res.
+        "-vf", "scale='min(1280,iw)':-2",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "25",
+        # Short GOP (24) + no B-frames + fastdecode tune: reverse-shuttle friendly seeks
+        "-g", "24", "-bf", "0", "-tune", "fastdecode",
+        "-c:a", "aac", "-b:a", "128k",
+        "-dn", "-sn",
+    ]
+    if extra_flags:
+        cmd.extend(extra_flags)
+    cmd.append(out_path)
+    return cmd
+
+
+def web_compat_cache_key(fpath: str) -> str:
     import hashlib
-    import tempfile
-    import uuid
-    cache_dir = os.path.join(tempfile.gettempdir(), "loaderflow_web_cache")
-    os.makedirs(cache_dir, exist_ok=True)
     mtime = os.path.getmtime(fpath) if os.path.exists(fpath) else 0
-    h = hashlib.md5(f"{fpath}_{mtime}".encode("utf-8")).hexdigest()
-    out_mp4 = os.path.join(cache_dir, f"{h}.mp4")
+    # faststart (non-fragmented) outputs only — WebKit's media loader does not play the
+    # earlier empty_moov / fragmented outputs, which caused the player to fall back to raw.
+    return hashlib.md5(f"webcompat_fast_v1|{fpath}_{mtime}".encode("utf-8")).hexdigest()
+
+
+def web_compat_cache_path(fpath: str):
+    """Returns the cached H.264 MP4 path for fpath if it exists and is valid, else None."""
+    out_mp4 = os.path.join(_resolve_web_cache_dir(), f"{web_compat_cache_key(fpath)}.mp4")
+    if os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 1024:
+        return out_mp4
+    return None
+
+
+def get_cached_web_compatible_video(fpath: str) -> str:
+    """Fast-transcodes unplayable video (ProRes, DNxHD, HEVC on non-macOS, MXF, etc.) to a web-compatible H.264 MP4.
+
+    Output is a non-fragmented MP4 with the moov box moved to the front (+faststart) so the
+    WebKit media loader can play it on first byte. The full transcode runs first (a few seconds
+    with the fast 720p profile), then the file is served from the persistent cache — instant on
+    every subsequent request, including across app launches.
+    """
+    cached = web_compat_cache_path(fpath)
+    if cached:
+        return cached
+
+    from cli.transcoder import get_ffmpeg_path
+    cache_dir = _resolve_web_cache_dir()
+    base_h = f"{web_compat_cache_key(fpath)}.batch"
+    tmp_mp4 = os.path.join(cache_dir, f"{base_h}.tmp.mp4")
+    out_mp4 = os.path.join(cache_dir, f"{web_compat_cache_key(fpath)}.mp4")
 
     with _web_video_cache_lock:
-        if os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 1024:
-            return out_mp4
-
-        from cli.transcoder import get_ffmpeg_path
-        tmp_id = uuid.uuid4().hex[:8]
-        tmp_mp4 = os.path.join(cache_dir, f"{h}_{tmp_id}.tmp.mp4")
-        cmd = [
-            get_ffmpeg_path(), "-y", "-i", fpath,
-            "-vf", "scale='min(1920,iw)':-2",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "26",
-            "-c:a", "aac", "-b:a", "128k",
-            "-dn", "-sn",
-            "-movflags", "+faststart",
-            tmp_mp4
-        ]
+        cached = web_compat_cache_path(fpath)
+        if cached:
+            return cached
+        cmd = build_web_compatible_cmd(fpath, tmp_mp4, ["-movflags", "+faststart"])
         try:
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             if os.path.exists(tmp_mp4) and os.path.getsize(tmp_mp4) > 1024:
-                if os.path.exists(out_mp4):
-                    try: os.remove(out_mp4)
-                    except: pass
                 os.replace(tmp_mp4, out_mp4)
                 return out_mp4
         except Exception as e:
             logger.warning(f"[WebVideoCache] Fast-transcode fallback for {fpath}: {e}")
+        finally:
             if os.path.exists(tmp_mp4):
                 try: os.remove(tmp_mp4)
                 except: pass
@@ -6738,7 +6785,13 @@ def get_cached_web_compatible_video(fpath: str) -> str:
 
 @app.api_route("/api/file/web_video", methods=["GET", "HEAD"])
 def get_web_video(path: str, dest_dir: Optional[str] = None):
-    """Serve a 100% browser-playable MP4 for any video file, transcoding on demand if needed."""
+    """Serve a 100% browser-playable MP4 for any video file.
+
+    Browser-playable sources are served directly; everything else (ProRes, HEVC, DNxHD,
+    MXF, ...) is fast-transcoded to a cached faststart H.264 MP4 and served with range
+    support. WebKitGTK cannot play fragmented/empty_moov MP4s, so the main player never
+    falls back to the raw master when a proxy exists.
+    """
     from fastapi.responses import FileResponse
     from api.config_manager import resolve_project_file_path
     target_path = resolve_project_file_path(path, dest_dir) or path
@@ -6751,7 +6804,11 @@ def get_web_video(path: str, dest_dir: Optional[str] = None):
         return FileResponse(target_path, media_type=media_type, headers={"Accept-Ranges": "bytes"})
 
     cached_mp4 = get_cached_web_compatible_video(target_path)
-    return FileResponse(cached_mp4, media_type="video/mp4", headers={"Accept-Ranges": "bytes"})
+    if cached_mp4 and cached_mp4 != target_path and os.path.exists(cached_mp4) and os.path.getsize(cached_mp4) > 1024:
+        return FileResponse(cached_mp4, media_type="video/mp4", headers={"Accept-Ranges": "bytes"})
+
+    logger.warning(f"[WebVideoCache] could not produce web-compatible proxy for {target_path}")
+    raise HTTPException(status_code=415, detail="Unable to produce web-compatible proxy for this file")
 
 
 @app.api_route("/api/video/resolve_playable", methods=["GET", "HEAD"])

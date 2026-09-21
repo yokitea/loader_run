@@ -2950,6 +2950,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [transcodingProxy, setTranscodingProxy] = useState(false);
   const [transcodeProgress, setTranscodeProgress] = useState({ pct: 0, desc: '' });
   const [proxyGenerated, setProxyGenerated] = useState(null);
+  const generatingProxyRef = useRef(false);
   const [playbackToast, setPlaybackToast] = useState(null);
   const animFrameRef = useRef(null);
 
@@ -4253,6 +4254,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   useEffect(() => {
     setMainCandidateIdx(0);
     setMainPlayableOverrideUrl(null);
+    generatingProxyRef.current = false;
   }, [safeClip?.id, safeClip?.name]);
 
   const activeMainCandidate = mainVideoCandidates[mainCandidateIdx] || null;
@@ -4276,6 +4278,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const videoPath = rawVideoPath;
   const hasVideo = isLiveMode || Boolean(videoPath);
   const videoUrl = (!isLiveMode && hasVideo) ? (mainPlayableOverrideUrl || activeMainCandidate?.url || videoFileUrl(videoPath)) : null;
+
+  // Friendly 'Preparing proxy' notice while the web-compatible transcode streams its first frames.
+  const preparingProxyToastRef = useRef(false);
+  useEffect(() => {
+    if (!hasVideo) return;
+    if (activeMainCandidate?.isWeb || (mainPlayableOverrideUrl && !generatingProxyRef.current)) {
+      const t = setTimeout(() => {
+        if (videoRef.current) {
+          if (videoRef.current.readyState >= 2) return;
+          preparingProxyToastRef.current = true;
+          setPlaybackToast('⏳ Preparing H.264 web proxy (cached)…');
+        }
+      }, 700);
+      return () => clearTimeout(t);
+    }
+    return undefined;
+  }, [mainCandidateIdx, rawVideoPath, activeMainCandidate?.isWeb, mainPlayableOverrideUrl, hasVideo]);
 
   const stillPath = useMemo(() => {
     if (isLiveMode) return null;
@@ -5025,6 +5044,82 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     } catch (err) {
       setTranscodingProxy(false);
       setPlaybackToast(`❌ ${err.message}`);
+    }
+  };
+
+  // ─── Fallback for exhausted playable candidates (priority: proxy → ffmpeg-playable raw → generate H.264 proxy) ───
+  // Last-resort auto-generation: when neither the project proxy nor the master RAW is playable,
+  // transcode a lightweight H.264 proxy directly into the LFS project proxies folder and play it.
+  const handleAutoProxyFallback = async () => {
+    if (isLiveMode || generatingProxyRef.current) return;
+    const masterSrc = resolveAbsPath(safeClip.ingested_path || safeClip.path);
+    if (!masterSrc) {
+      setPlaybackToast('❌ No playable source found. Open the full Transcode panel to build a proxy.');
+      return;
+    }
+    generatingProxyRef.current = true;
+    setPlaybackToast('⚙️ No playable proxy: generating H.264 proxy…');
+    try {
+      const res = await apiFetch('/api/transcode_single', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          src_file: masterSrc,
+          dest_dir: destDir,
+          lut: null,
+          engine: 'ffmpeg',
+          quality: 'h264_proxy',
+          resolution: '720p',
+          rename_proxy: false,
+          burn_in_metadata: false,
+          embed_sync_audio: true
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.job_id) {
+        generatingProxyRef.current = false;
+        setPlaybackToast(`❌ Proxy generation failed: ${data.detail || 'unknown error'}`);
+        return;
+      }
+      const jobId = data.job_id;
+      setTranscodingProxy(true);
+      setTranscodeProgress({ pct: 5, desc: 'Generating H.264 proxy for playback...' });
+      if (proxyPollIntervalRef.current) clearInterval(proxyPollIntervalRef.current);
+      proxyPollIntervalRef.current = setInterval(async () => {
+        try {
+          const progRes = await apiFetch(`/api/progress/${jobId}`);
+          const prog = await progRes.json();
+          if (prog.status === 'completed' || prog.progress >= 100) {
+            stopProxyPoll();
+            setTranscodingProxy(false);
+            const genProxy = masterSrc.replace('ingested_raw', 'proxies').replace(/\.[^/.]+$/, '') + '.mp4';
+            setProxyGenerated(genProxy);
+            setMainCandidateIdx(0);
+            setMainPlayableOverrideUrl(null);
+            setPlaybackToast('✅ H.264 proxy ready');
+            setTimeout(() => setPlaybackToast(null), 3500);
+          } else if (prog.status === 'failed' || prog.status === 'error' || prog.status === 'cancelled') {
+            stopProxyPoll();
+            setTranscodingProxy(false);
+            generatingProxyRef.current = false;
+            setPlaybackToast(`❌ Proxy generation failed: ${prog.error || prog.description || prog.status}`);
+          } else {
+            setTranscodeProgress({
+              pct: Math.max(5, Math.min(99, Math.round(prog.progress || 0))),
+              desc: prog.description || 'Transcoding to H.264 web proxy...'
+            });
+          }
+        } catch (e) {
+          stopProxyPoll();
+          setTranscodingProxy(false);
+          generatingProxyRef.current = false;
+          setPlaybackToast(`❌ Proxy generation error: ${e.message}`);
+        }
+      }, 1000);
+    } catch (e) {
+      generatingProxyRef.current = false;
+      setTranscodingProxy(false);
+      setPlaybackToast(`❌ Proxy generation error: ${e.message}`);
     }
   };
 
@@ -8747,6 +8842,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           loop={Boolean(isLooping && markIn === null && markOut === null)}
           onLoadedData={() => {
             vDirtyRef.current = true;
+            if (preparingProxyToastRef.current) {
+              preparingProxyToastRef.current = false;
+              setPlaybackToast(null);
+            }
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
               uploadSourceTexture(glContextRef.current, videoRef.current, false);
               renderWebGL();
@@ -8970,6 +9069,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             console.warn('[MainVideo] Error playing candidate', mainCandidateIdx, ':', activeMainCandidate?.label, videoUrl);
             if (mainCandidateIdx < mainVideoCandidates.length - 1) {
               setMainCandidateIdx(prev => prev + 1);
+            } else {
+              // All candidates unusable (proxy missing/broken AND master RAW undecodable) —
+              // generate a lightweight H.264 proxy into the project proxies folder (last resort).
+              handleAutoProxyFallback();
             }
           }}
           style={{
