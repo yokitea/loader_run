@@ -1,0 +1,189 @@
+# LoaderFlow Studio — Flatpak manifest
+#
+# Target: enterprise Linux without webkit2gtk-4.1 / with older glibc (e.g. Rocky Linux 9).
+# The GNOME runtime supplies glibc, webkit2gtk-4.1, GTK3 and GStreamer, so the app is
+# independent of the host distro. Built against org.gnome.Sdk//50 (freedesktop 25.08).
+#
+# Scope:
+#   - M1 (done): Tauri binary + Python/FastAPI sidecar + frontend.
+#   - M2 (done): static ffmpeg + ffprobe bundled to /app/bin and /app/share/loaderflow/ffmpeg/bin.
+#   - M3 (this revision): native DeckLink engine built in the SDK against the runtime's
+#     FFmpeg 7.x (libavformat.so.61), installed to /app/share/loaderflow/native/decklink.
+#     libDeckLinkAPI.so is loaded from the host Desktop Video install (not bundled). The
+#     prebuilt Linux engine in src-tauri/bin is still carried to satisfy tauri-build's
+#     externalBin step; the app uses the engine installed under /app/share/loaderflow.
+#
+# Build prerequisites (install once):
+#   sudo dnf install flatpak-builder
+#   flatpak install flathub org.gnome.Sdk//50 \
+#       org.freedesktop.Sdk.Extension.rust-stable//25.08 \
+#       org.freedesktop.Sdk.Extension.node20//25.08
+#
+# Build:
+#   flatpak-builder --user --install --force-clean build-dir flatpak/com.loaderflow.studio.yml
+# Run:
+#   flatpak run com.loaderflow.studio
+
+app-id: com.loaderflow.studio
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+command: loaderflow.sh
+
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.node20
+
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --socket=pulseaudio
+  # GPU access for the WebGL viewport.
+  - --device=dri
+  # DeckLink PCIe access requires broad device access. Documented tradeoff (see plan §6.4).
+  - --device=all
+  # Blackmagic Desktop Video userspace libs are proprietary and non-redistributable, so
+  # they are loaded read-only from the host OS (host-os -> /run/host) instead of bundled.
+  # The host must have Desktop Video installed (already required for the kernel module).
+  - --filesystem=host-os
+  # Shim directory holding symlinks to the host DeckLink libs (see decklink-engine module).
+  - --env=LD_LIBRARY_PATH=/app/lib/decklink
+  # DIT workflow reads/writes media anywhere (/mnt, /run/media, /home, network mounts).
+  - --filesystem=host
+  - --env=LOADERFLOW_ROOT=/app/share/loaderflow
+  - --env=LOADERFLOW_PYTHON=/app/share/loaderflow/venv/bin/python3
+  - --env=LOADERFLOW_EDITION=STUDIO
+  - --env=WEBKIT_FORCE_COMPOSITING_MODE=1
+  - --env=WEBKIT_GST_DMABUF_SINK_DISABLED=1
+  - --env=__NV_DISABLE_EXPLICIT_SYNC=1
+  - --env=GST_VAAPI_ALL_DRIVERS=0
+  - --env=GST_PLUGIN_FEATURE_RANK=vah264dec:NONE,vah265dec:NONE,vaav1dec:NONE,vavp8dec:NONE,vavp9dec:NONE,vampeg2dec:NONE,vulkanh264dec:NONE,vulkanh265dec:NONE,vadeinterlace:NONE,vacompositor:NONE
+
+modules:
+  # Static FFmpeg (GPL build, includes ffmpeg + ffprobe). Resolved at runtime by
+  # api/config_manager.py via shutil.which() (PATH includes /app/bin).
+  - name: ffmpeg
+    buildsystem: simple
+    build-commands:
+      # config_manager.py checks <app_dir>/ffmpeg/bin BEFORE /usr/bin and PATH, and the
+      # GNOME runtime ships its own (codec-limited) /usr/bin/ffmpeg. Install here first so
+      # the app's resolver picks the full static build.
+      - install -Dm755 ffmpeg /app/share/loaderflow/ffmpeg/bin/ffmpeg
+      - install -Dm755 ffprobe /app/share/loaderflow/ffmpeg/bin/ffprobe
+      - install -Dm755 qt-faststart /app/share/loaderflow/ffmpeg/bin/qt-faststart
+      # Also expose on PATH for shutil.which() fallbacks and manual `flatpak run --command=`.
+      - install -Dm755 ffmpeg /app/bin/ffmpeg
+      - install -Dm755 ffprobe /app/bin/ffprobe
+      - install -Dm644 GPLv3.txt /app/share/licenses/com.loaderflow.studio/ffmpeg-GPLv3.txt
+    sources:
+      - type: archive
+        url: https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
+        sha256: abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67
+
+  # Native DeckLink output engine (Linux). Built against the SDK's FFmpeg 7.x headers/libs
+  # so the binary links libavformat.so.61, which the runtime also ships. Kept as its own
+  # module so iterating on it does not invalidate the (slow) loaderflow/Rust build cache.
+  - name: decklink-engine
+    buildsystem: simple
+    build-commands:
+      - make -C native/decklink clean decklink_output_engine
+      - install -Dm755 native/decklink/decklink_output_engine /app/share/loaderflow/native/decklink/decklink_output_engine
+      # Symlink shim to the host Desktop Video install. Flatpak reserves /usr, so the host
+      # libs are reached through /run/host (enabled by --filesystem=host-os). Only
+      # libc++/libc++abi are added: libc, libgcc_s, libm, librt must come from the runtime.
+      - install -d /app/lib/decklink
+      - ln -sf /run/host/usr/lib64/libDeckLinkAPI.so /app/lib/decklink/libDeckLinkAPI.so
+      - ln -sf /run/host/usr/lib64/libDeckLinkPreviewAPI.so /app/lib/decklink/libDeckLinkPreviewAPI.so
+      - ln -sf /run/host/usr/lib64/blackmagic/DesktopVideo/libc++.so.1 /app/lib/decklink/libc++.so.1
+      - ln -sf /run/host/usr/lib64/blackmagic/DesktopVideo/libc++abi.so.1 /app/lib/decklink/libc++abi.so.1
+    sources:
+      - type: file
+        path: ../native/decklink/Makefile
+        dest: native/decklink
+      - type: file
+        path: ../native/decklink/decklink_output_engine_linux.cpp
+        dest: native/decklink
+      - type: file
+        path: ../native/decklink/libs/libixwebsocket_linux.a
+        dest: native/decklink/libs
+      - type: dir
+        path: ../native/decklink/include_linux
+        dest: native/decklink/include_linux
+      - type: dir
+        path: ../native/decklink/libs/IXWebSocket/ixwebsocket
+        dest: native/decklink/libs/IXWebSocket/ixwebsocket
+
+  - name: loaderflow
+    buildsystem: simple
+    build-options:
+      # Required so cargo/npm can fetch dependencies. A Flathub submission must instead
+      # vendor crates (cargo-sources.json) and npm deps (generated-sources.json).
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /run/build/loaderflow/cargo
+        npm_config_cache: /run/build/loaderflow/npm-cache
+    build-commands:
+      # 1. Frontend (Vite) -> frontend/dist, consumed by tauri-build below.
+      - . /usr/lib/sdk/node20/enable.sh && cd frontend && npm ci && npm run build
+      # 2. Tauri / Rust binary.
+      - . /usr/lib/sdk/rust-stable/enable.sh && cargo build --release --locked --bin loaderflow-studio
+      - install -Dm755 target/release/loaderflow-studio /app/bin/loaderflow-studio
+      # 3. Python sidecar environment.
+      - install -d /app/share/loaderflow
+      - python3 -m venv /app/share/loaderflow/venv
+      - /app/share/loaderflow/venv/bin/python3 -m pip install --upgrade pip
+      - /app/share/loaderflow/venv/bin/python3 -m pip install --no-cache-dir -r requirements.txt
+      # 4. Python sources. The sidecar imports both `api` and `cli` as top-level packages,
+      #    resolved from LOADERFLOW_ROOT (uvicorn is launched with cwd = that root).
+      - install -d /app/share/loaderflow/api /app/share/loaderflow/cli
+      - cp -r api/. /app/share/loaderflow/api/
+      - cp -r cli/. /app/share/loaderflow/cli/
+      - find /app/share/loaderflow/api /app/share/loaderflow/cli -name __pycache__ -prune -exec rm -rf {} +
+      # 5. Launcher wrapper (keeps env in one place; see plan §5).
+      - install -Dm755 loaderflow.sh /app/bin/loaderflow.sh
+    sources:
+      - type: file
+        path: loaderflow.sh
+      - type: file
+        path: ../Cargo.toml
+      - type: file
+        path: ../Cargo.lock
+      - type: file
+        path: ../requirements.txt
+      - type: dir
+        path: ../src-tauri
+        dest: src-tauri
+        skip:
+          - target
+          # Keep only the Linux engine; drop mac/win prebuilts.
+          - bin/decklink_output_engine-aarch64-apple-darwin
+          - bin/decklink_output_engine-x86_64-apple-darwin
+          - bin/decklink_output_engine-x86_64-pc-windows-msvc.exe
+      - type: dir
+        path: ../crates
+        dest: crates
+        skip:
+          - target
+      - type: dir
+        path: ../frontend
+        dest: frontend
+        skip:
+          - node_modules
+          - dist
+      - type: dir
+        path: ../api
+        dest: api
+        skip:
+          - __pycache__
+      - type: dir
+        path: ../cli
+        dest: cli
+        skip:
+          - __pycache__
+          # macOS-only RED dylibs; not needed on Linux (M1 scope).
+          - transcoders/red/REDR3D.dylib
+          - transcoders/red/REDDecoder.dylib
+          - transcoders/red/REDOpenCL.dylib
+          - transcoders/red/REDMetal.dylib

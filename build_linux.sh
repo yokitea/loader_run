@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # LoaderFlow — Universal Linux Build & Packaging Pipeline (Tauri 2 + Rust Core)
-# Supports: Nobara 4.4, Fedora 39/40/41, Rocky Linux 9, RHEL, Ubuntu Studio, Debian, Arch
+# Supports (native): Nobara 4.4, Fedora 39/40/41, Ubuntu Studio, Debian, Arch
+#   (requires webkit2gtk-4.1 and glibc >= 2.35)
+# Rocky Linux 9 / RHEL 9 / AlmaLinux 9: use the Flatpak build instead of this script —
+#   they ship webkit2gtk-4.0 and glibc 2.34, so the native build/AppImage cannot run there.
+#   See: flatpak/com.loaderflow.studio.yml and implementation_plan_flatpak_rocky9.md
 # Editions: LoaderFlow Studio (Default) & LoaderFlow Pro
 # Output Formats: AppImage, .deb, .rpm
 # ==============================================================================
@@ -110,10 +114,15 @@ if [ ${#MISSING_DEPS[@]} -gt 0 ]; then
     echo -e "${BOLD}Please install the prerequisites for your distribution:${NC}\n"
 
     case "$DISTRO" in
-        nobara|fedora|rocky|rhel|centos|almalinux)
+        nobara|fedora)
             echo -e "  ${GREEN}sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config \\"
             echo -e "      webkit2gtk4.1-devel gtk3-devel alsa-lib-devel openssl-devel \\"
             echo -e "      libappindicator-gtk3-devel python3-devel python3-pip nodejs npm${NC}"
+            ;;
+        rocky|rhel|centos|almalinux)
+            echo -e "  ${YELLOW}Rocky/RHEL/AlmaLinux 9 only provide webkit2gtk-4.0 and glibc 2.34,"
+            echo -e "  so the native Tauri build cannot run there. Use the Flatpak instead:${NC}"
+            echo -e "  ${GREEN}flatpak-builder --user --install --force-clean build-dir flatpak/com.loaderflow.studio.yml${NC}"
             ;;
         ubuntu|debian|pop|linuxmint)
             echo -e "  ${GREEN}sudo apt update && sudo apt install -y build-essential pkg-config \\"

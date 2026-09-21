@@ -16,7 +16,7 @@ else
         FFMPEG_LIBS := -lavformat -lavcodec -lswscale -lavutil
     endif
     CXXFLAGS = -std=c++17 -O3 -ffast-math -flto -Wall -Wextra -I. -Iinclude_linux -Ilibs/IXWebSocket -Iffmpeg_win/include
-    LDFLAGS = -flto libs/libixwebsocket_linux.a $(FFMPEG_LIBS) -lpthread -ldl
+    LDFLAGS = -flto libs/libixwebsocket_linux.a $(FFMPEG_LIBS) -lpthread -ldl -no-pie
     SRC = decklink_output_engine_linux.cpp include_linux/DeckLinkAPIDispatch.cpp
 endif
 

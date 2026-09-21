@@ -452,7 +452,7 @@ class SetThumbnailFrameRequest(BaseModel):
     image_base64: Optional[str] = None
 
 def resolve_dest_path(p: str, dest_dir: str) -> str:
-    """
+    r"""
     Volume-Agnostic Path Resolver:
     Ensures that any file path (stills, proxies, raw) is re-anchored to the currently active dest_dir,
     even if the project was created on Linux (/run/media/...), Windows (D:\...), or a different Mac volume (/Volumes/...).
