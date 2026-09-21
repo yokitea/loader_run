@@ -141,6 +141,10 @@ modules:
       - cp -r api/. /app/share/loaderflow/api/
       - cp -r cli/. /app/share/loaderflow/cli/
       - find /app/share/loaderflow/api /app/share/loaderflow/cli -name __pycache__ -prune -exec rm -rf {} +
+      # 4b. Bundled LUT presets (LoaderFlow_LUTs), resolved by api/main.py and
+      #     api/decklink_manager.py as <root>/presets/LoaderFlow_LUTs.
+      - install -d /app/share/loaderflow/presets
+      - cp -r presets/. /app/share/loaderflow/presets/
       # 5. Launcher wrapper (keeps env in one place; see plan §5).
       - install -Dm755 loaderflow.sh /app/bin/loaderflow.sh
     sources:
@@ -187,3 +191,8 @@ modules:
           - transcoders/red/REDDecoder.dylib
           - transcoders/red/REDOpenCL.dylib
           - transcoders/red/REDMetal.dylib
+      - type: dir
+        path: ../presets
+        dest: presets
+        skip:
+          - __pycache__
