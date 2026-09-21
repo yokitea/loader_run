@@ -3226,10 +3226,26 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       // If user is actively holding and dragging the slider, do NOT override with incoming frame position!
       if (isScrubbingRef.current) return;
 
-      // Reverse playback is driven smoothly by the GUI monotonic transport clock & WebGL loop.
-      // DeckLink SDI outputs backward independently via its C++ engine.
-      // NEVER let delayed WebSocket packets overwrite GUI video currentTime or progress bar!
+      // Reverse playback: the transport owner depends on the backend.
+      // - Native (DeckLink C++ engine, macOS or Linux pywebview): the engine owns backward
+      //   decode + SDI output + looping, and the rAF fake-seek clock is disabled. The GUI
+      //   therefore only mirrors timecode + progress bar from decklink_timeupdate events.
+      //   NEVER touch video.currentTime here (no HTML5 decoder is attached when native).
+      // - Fallback (no DeckLink): the rAF monotonic clock owns the GUI — ignore delayed
+      //   WebSocket packets so they can't overwrite the playhead or progress bar.
       if (shuttleSpeedRef.current < 0 || isReversingRef.current) {
+        if (isNativeActiveRef.current && !isScrubbingRef.current) {
+          const revTime = e.detail;
+          nativeCurrentTimeRef.current = revTime;
+          reversePlayheadTimeRef.current = revTime;
+          if (scrubberInputRef.current) {
+            scrubberInputRef.current.value = revTime;
+          }
+          updateProgressBar(revTime);
+          if (timecodeDisplayRef.current) {
+            timecodeDisplayRef.current.textContent = formatTimecode(revTime, safeClip?.start_tc, clipFps);
+          }
+        }
         return;
       }
 
@@ -3254,9 +3270,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       // without requiring React to forcefully hijack and abort playback.
       nativeCurrentTimeRef.current = newTime;
 
-      // Update GUI progress bar from DeckLink time when paused or stopped.
-      // During active playback/shuttle, the master render loop owns the progress bar and timecode on every frame.
-      if (!isPlayingRef.current || !hasVideo) {
+      // Update GUI progress bar from DeckLink time when paused/stopped, or whenever the
+      // native C++ engine owns the transport. On Linux pywebview the HTML5 video is
+      // detached (src removed), so the render loop has no video clock — timeupdate
+      // events are the only playhead clock. Non-native active playback keeps using the
+      // master render loop (video clock) so two writers never fight over the progress bar.
+      if (!isPlayingRef.current || !hasVideo || isNativeActiveRef.current) {
         if (scrubberInputRef.current && !isScrubbingRef.current) {
           scrubberInputRef.current.value = newTime;
         }
@@ -3266,8 +3285,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       }
 
-      if (vid && isPlayingRef.current && !isNativeViewportActiveRef.current) {
+      if (vid && isPlayingRef.current && !isNativeViewportActiveRef.current && !isNativeActiveRef.current) {
         // Forward playback: Both engines run freely at native speed with zero pipeline flushes
+        // (fallback proxy path only — when the native engine owns the transport there is no
+        // HTML5 decoder to drift-sync against).
         const drift = Math.abs(vid.currentTime - newTime);
         if (drift > 1.5) {
           vid.currentTime = newTime;
@@ -5600,7 +5621,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const safeT = Math.max(0, Math.min(dur, targetTime));
 
     // Calculate slip offset relative to primary clip
-    const currentPrimary = isNativeViewportActiveRef.current
+    const currentPrimary = isNativeActiveRef.current
       ? (nativeCurrentTimeRef.current ?? 0)
       : (videoRef.current ? videoRef.current.currentTime : (currentTime ?? 0));
     const newOffset = safeT - currentPrimary;
@@ -5666,7 +5687,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           isRefPlayingRef.current = false;
         }
       } else {
-        const primaryCur = isNativeViewportActiveRef.current
+        const primaryCur = isNativeActiveRef.current
           ? (nativeCurrentTimeRef.current ?? 0)
           : (videoRef.current ? videoRef.current.currentTime : (currentTime ?? 0));
         const refCur = (refVid && isFinite(refVid.currentTime)) ? refVid.currentTime : refCurrentTime;
@@ -5688,7 +5709,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const resetRefOffset = useCallback(() => {
     refTimeOffsetRef.current = 0;
     setRefTimeOffset(0);
-    const primaryCur = isNativeViewportActiveRef.current
+    const primaryCur = isNativeActiveRef.current
       ? (nativeCurrentTimeRef.current ?? 0)
       : (videoRef.current ? videoRef.current.currentTime : (currentTime ?? 0));
     syncRefPlayback(primaryCur, true);
@@ -5709,7 +5730,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       : (refDuration || 100);
     const safeT = Math.max(0, Math.min(dur, curTime + (deltaFrames / fps)));
 
-    const currentPrimary = isNativeViewportActiveRef.current
+    const currentPrimary = isNativeActiveRef.current
       ? (nativeCurrentTimeRef.current ?? 0)
       : (videoRef.current ? videoRef.current.currentTime : (currentTime ?? 0));
     const newOffset = safeT - currentPrimary;
@@ -6080,7 +6101,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const activeStill = (isRawOrLog ? (logStillPath || stillPath) : stillPath) || null;
     const resolvedVideo = hasVideo && videoPath ? (resolveAbsPath(videoPath) || videoPath) : null;
     const isCurrentlyPlaying = isPlayingRef.current || (videoRef.current && !videoRef.current.paused);
-    const currentPos = isNativeViewportActiveRef.current
+    const currentPos = isNativeActiveRef.current
       ? (nativeCurrentTimeRef.current ?? 0)
       : (videoRef.current ? videoRef.current.currentTime : 0);
 
@@ -6860,17 +6881,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // If video is currently seeking, hold safeTime as the latest target.
     // As soon as onSeeked fires, it will consume this latest target.
     // This eliminates any seek backlog and allows the hardware decoder to run at full speed!
-    if (video.seeking || isSeekingRef.current) {
-      pendingSeekTargetRef.current = safeTime;
-    } else {
-      isSeekingRef.current = true;
-      if (seekingTimeoutRef.current) clearTimeout(seekingTimeoutRef.current);
-      seekingTimeoutRef.current = setTimeout(() => {
-        isSeekingRef.current = false;
-      }, 300);
-      try {
-        video.currentTime = safeTime;
-      } catch (err) {}
+    if (!isNativeActiveRef.current) {
+      if (video.seeking || isSeekingRef.current) {
+        pendingSeekTargetRef.current = safeTime;
+      } else {
+        isSeekingRef.current = true;
+        if (seekingTimeoutRef.current) clearTimeout(seekingTimeoutRef.current);
+        seekingTimeoutRef.current = setTimeout(() => {
+          isSeekingRef.current = false;
+        }, 300);
+        try {
+          video.currentTime = safeTime;
+        } catch (err) {}
+      }
     }
   }, [hasVideo, deckLinkActive, duration, clipDuration, clipFps, safeClip?.start_tc, setNativePendingSeek, updateProgressBar, splitScreenMode, refClip, syncRefPlayback, videoPath]);
 
@@ -7013,13 +7036,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (isNativeActiveRef.current) {
         nativeStreamRef.current?.sendPause(nativeCurrentTimeRef.current);
       }
-      video.pause();
-      video.playbackRate = 1.0;
+      if (!isNativeActiveRef.current && video) {
+        try {
+          video.pause();
+          video.playbackRate = 1.0;
+        } catch (_) {}
+      }
       isPlayingRef.current = false;
       setIsPlaying(false);
     }
 
-    const cur = isNativeViewportActiveRef.current ? (nativeCurrentTimeRef.current || 0) : ((video && typeof video.currentTime === 'number') ? video.currentTime : 0);
+    const cur = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : ((video && typeof video.currentTime === 'number') ? video.currentTime : 0);
     const newTime = Math.max(0, Math.min(maxDur, cur + (frames / (clipFps || 24))));
 
     seekTo(newTime, false);
@@ -7055,7 +7082,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const effectiveIn = (activeMarkIn !== null) ? activeMarkIn : 0;
     const effectiveOut = (activeMarkOut !== null) ? activeMarkOut : maxDur;
 
-    const fallbackPos = isNativeViewportActiveRef.current
+    // Transport position source: when the native C++ engine owns playback (macOS Metal
+    // viewport OR Linux DeckLink), the HTML5 video is detached — read the engine clock.
+    const fallbackPos = isNativeActiveRef.current
       ? (nativeCurrentTimeRef.current ?? 0)
       : (typeof video.currentTime === 'number' ? video.currentTime : 0);
 
@@ -7069,8 +7098,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       currentPos = effectiveIn;
     }
 
-    // Only update currentTime if significantly different to avoid aborting play() in WebKit
-    if (Math.abs(video.currentTime - currentPos) > 0.01) {
+    // Only update HTML5 currentTime when it owns decoding. When native is active the
+    // video element is detached (src removed) — writing currentTime is meaningless and
+    // calling play() below would reject and wrongly flip the transport back to paused.
+    if (!isNativeActiveRef.current && Math.abs(video.currentTime - currentPos) > 0.01) {
       try { video.currentTime = currentPos; } catch (_) {}
     }
     nativeCurrentTimeRef.current = currentPos;
@@ -7149,7 +7180,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
     }
 
-    if (!isNativeViewportActiveRef.current && video) {
+    // Launch HTML5 video playback only when the native engine is NOT driving transport.
+    // (On Linux DeckLink the video has no src — play() would reject with NotSupportedError
+    // and the catch below would wrongly mark the native playback as stopped.)
+    if (!isNativeActiveRef.current && video) {
       video.play().then(() => {
         if (video.paused) {
           isPlayingRef.current = false;
@@ -7197,13 +7231,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       isRefPlayingRef.current = false;
       if (renderRefWebGLRef.current) renderRefWebGLRef.current();
     }
+    // Pause position source: prefer the native engine clock whenever it owns transport
+    // (macOS viewport or Linux DeckLink). reversePlayheadTimeRef is kept fresh from
+    // decklink_timeupdate events during native reverse, so K-mid-reverse lands accurately.
     const cur = wasReversing && typeof revTime === 'number' && revTime > 0
       ? revTime
-      : (isNativeViewportActiveRef.current
+      : (isNativeActiveRef.current
         ? (nativeCurrentTimeRef.current ?? 0)
         : (video ? video.currentTime : 0));
 
-    if (video && typeof cur === 'number') {
+    if (!isNativeActiveRef.current && video && typeof cur === 'number') {
       try { video.currentTime = cur; } catch (_) {}
     }
     if (isNativeActiveRef.current) {
@@ -7360,8 +7397,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }).catch(() => {});
       }
     } else {
-      // Start forward playback from CURRENT playhead position
-      const curPos = isNativeViewportActiveRef.current
+      // Start forward playback from CURRENT playhead position (native engine clock when
+      // native owns transport — the detached HTML5 video holds a stale position).
+      const curPos = isNativeActiveRef.current
         ? (nativeCurrentTimeRef.current ?? 0)
         : (typeof video.currentTime === 'number' ? video.currentTime : 0);
 
@@ -7445,7 +7483,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       const curPos = (typeof reversePlayheadTimeRef.current === 'number' && reversePlayheadTimeRef.current > 0)
         ? reversePlayheadTimeRef.current
-        : (isNativeViewportActiveRef.current
+        : (isNativeActiveRef.current
           ? (nativeCurrentTimeRef.current ?? 0)
           : (typeof video.currentTime === 'number' ? video.currentTime : 0));
 
@@ -7490,10 +7528,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       }
 
-      if (nativeStreamRef.current) {
-        nativeStreamRef.current.sendPlay(isLoopingRef.current, startPos, newSpeed, activeMarkIn, activeMarkOut);
-      }
-
+      // Mirror the same reverse play command over HTTP with full grade context
+      // (the WS sendPlay above already went out on the native branch).
       if (isNativeActiveRef.current) {
         const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
         apiFetch('/api/decklink/play', {
@@ -8032,7 +8068,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           setPlaybackToast(next ? '🔁 Loop: ON' : '➡️ Loop: OFF');
           setTimeout(() => setPlaybackToast(null), 1200);
           if (nativeStreamRef.current && isPlayingRef.current) {
-            const curTime = isNativeViewportActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current?.currentTime || 0);
+            const curTime = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current?.currentTime || 0);
             nativeStreamRef.current.sendPlay(next, curTime, shuttleSpeedRef.current || 1.0);
           }
           return next;
@@ -9983,7 +10019,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                                   setIsRefPlaying(false);
                                   isRefPlayingRef.current = false;
                                 } else if (next && isPlayingRef.current) {
-                                  const mainTime = isNativeViewportActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current?.currentTime || 0);
+                                  const mainTime = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current?.currentTime || 0);
                                   syncRefPlayback(mainTime, false);
                                 }
                                 return next;
@@ -10080,7 +10116,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                               onClick={() => {
                                 refTimeOffsetRef.current = 0;
                                 setRefTimeOffset(0);
-                                const mainTime = isNativeViewportActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current?.currentTime || 0);
+                                const mainTime = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current?.currentTime || 0);
                                 syncRefPlayback(mainTime, true);
                               }}
                               title={`Reference timeline slipped by ${refTimeOffset > 0 ? `+${refTimeOffset.toFixed(2)}` : refTimeOffset.toFixed(2)}s. Click to re-sync 1:1 with Main.`}
@@ -10351,7 +10387,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                         setPlaybackToast(next ? '🔁 Loop: ON' : '➡️ Loop: OFF');
                         setTimeout(() => setPlaybackToast(null), 1200);
                         if (nativeStreamRef.current && isPlayingRef.current) {
-                          const curTime = isNativeViewportActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current?.currentTime || 0);
+                          const curTime = isNativeActiveRef.current ? (nativeCurrentTimeRef.current || 0) : (videoRef.current?.currentTime || 0);
                           nativeStreamRef.current.sendPlay(next, curTime, shuttleSpeedRef.current || 1.0);
                         }
                         return next;
