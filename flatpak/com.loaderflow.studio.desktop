@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=LoaderFlow Studio
+GenericName=DIT & Ingest Suite
+Comment=Professional DIT & NLE ingest offloader with DeckLink SDI playout and live grading
+Exec=loaderflow.sh
+Icon=com.loaderflow.studio
+Terminal=false
+Categories=AudioVideo;Audio;Video;Graphics;
+Keywords=DIT;ingest;offload;checksum;DeckLink;SDI;color;LUT;transcode;
+StartupWMClass=loaderflow-studio

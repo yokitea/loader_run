@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.loaderflow.studio</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+
+  <name>LoaderFlow Studio</name>
+  <summary>Professional DIT &amp; NLE ingest offloader with DeckLink SDI playout</summary>
+
+  <description>
+    <p>
+      LoaderFlow Studio is a production and DIT toolkit for on-set data management,
+      ingest and conform. It offloads camera cards with verified checksums, builds
+      proxies, and provides live grading with DeckLink SDI playout.
+    </p>
+    <p>Key features:</p>
+    <ul>
+      <li>High-speed card offload with xxHash / MD5 / SHA checksum verification and PDF reports</li>
+      <li>Proxy and transcode pipeline (FFmpeg) with per-brand LUT presets</li>
+      <li>DeckLink SDI playout via a native engine, plus live grading (CDL, LUTs, curves)</li>
+      <li>Clip browser, stills, and split-screen comparison for on-set review</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">com.loaderflow.studio.desktop</launchable>
+  <url type="homepage">https://loaderflow.com</url>
+
+  <developer id="com.yokitea">
+    <name>yokitea — CBUS Multimedia</name>
+  </developer>
+
+  <content_rating type="oars-1.1"/>
+
+  <categories>
+    <category>AudioVideo</category>
+  </categories>
+
+  <keywords>
+    <keyword>DIT</keyword>
+    <keyword>ingest</keyword>
+    <keyword>offload</keyword>
+    <keyword>checksum</keyword>
+    <keyword>DeckLink</keyword>
+    <keyword>SDI</keyword>
+    <keyword>color</keyword>
+    <keyword>LUT</keyword>
+    <keyword>transcode</keyword>
+  </keywords>
+
+  <releases>
+    <release version="1.2.0" date="2026-09-21"/>
+  </releases>
+</component>
