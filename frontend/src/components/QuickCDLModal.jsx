@@ -2,6 +2,9 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import FilePicker from './FilePicker';
 import { useDeckLinkCanvasStream } from '../hooks/useDeckLinkCanvasStream';
 import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNativeViewportRect, hideNativeViewport, getActiveTelemetryFrame, decklinkListDevices, apiFetch } from '../services/tauriBridge';
+// ─── Option B: stream preview frames directly from the C++ engine (WS 8765) in native mode.
+// Set to false to roll back to the legacy HTML5 <video> seek mirror. ───
+const ENABLE_ENGINE_PREVIEW = true;
 // ─── Supported log formats (fetched from /api/color/formats) ───
 const FALLBACK_FORMATS = [
   { id: 'arri_logc3',  label: 'ARRI LogC3 (AWG3 / Alexa Mini, LF, SXT)' },
@@ -2747,6 +2750,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const glTextureWidthRef = useRef(0);
   const glTextureHeightRef = useRef(0);
   const isCurrentTextureBGRA = useRef(false);
+  const lastNativeFrameSeqRef = useRef(0);
   const posBufferRef = useRef(null);
   const texBufferRef = useRef(null);
   const glLutTextureRef = useRef(null);
@@ -2920,9 +2924,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             progressBarFillRef.current.style.left = `${leftPct}%`;
             progressBarFillRef.current.style.width = `${fillWidth}%`;
           }
-          if (playheadThumbRef.current) {
-            playheadThumbRef.current.style.left = `${leftPct + fillWidth}%`;
-          }
         }
       } else {
         // No mark in/out — full-clip fill starting from 0
@@ -2931,9 +2932,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           progressBarFillRef.current.style.left = '0%';
           progressBarFillRef.current.style.width = `${pct}%`;
         }
-        if (playheadThumbRef.current) {
-          playheadThumbRef.current.style.left = `${pct}%`;
-        }
+      }
+      // True global playhead thumb across entire track (never clamped to In/Out)
+      const globalPct = Math.min(100, Math.max(0, (time / maxDur) * 100));
+      if (playheadThumbRef.current) {
+        playheadThumbRef.current.style.left = `${globalPct}%`;
       }
       // Only update native <input type=range> value when user is NOT dragging,
       // to prevent WebKit from snapping the thumb back to the programmatic value
@@ -3044,9 +3047,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const lastReqReverseFrameRef = useRef(-1);
   const isSeekingInFlightRef = useRef(false);
   const seekingInFlightTimeoutRef = useRef(null);
+  // Counts consecutive reverse seeks that never completed (no 'seeked' arrived before
+  // the watchdog fired). Used to bail out to pause instead of seek-storming forever.
+  const reverseStallCountRef = useRef(0);
   const reverseShuttleTimerRef = useRef(null);
   const reverseStepTimeoutRef = useRef(null);
   const isKPressedRef = useRef(false);
+  // Throttles OS key auto-repeat for J/K/L shuttle: holding a key still accelerates
+  // (~4 actions/s) but can no longer spam the engine/HTTP/toast timers at ~30/s.
+  const lastShuttleKeyRef = useRef({});
   // Guard against blank frame caused by GStreamer pipeline flush on playbackRate change
   const isRateChangingRef = useRef(false);
 
@@ -3055,6 +3064,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     pendingReverseSeekRef.current = null;
     lastReqReverseFrameRef.current = -1;
     isSeekingInFlightRef.current = false;
+    reverseStallCountRef.current = 0;
+    reversePlayheadTimeRef.current = null;
     if (seekingInFlightTimeoutRef.current) {
       clearTimeout(seekingInFlightTimeoutRef.current);
       seekingInFlightTimeoutRef.current = null;
@@ -3253,16 +3264,57 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       // - WebGL GUI (Linux pywebview or fallback): the monotonic rAF clock owns GUI reverse
       //   seeking — ignore delayed WebSocket packets so they don't fight the GUI seek.
       if (shuttleSpeedRef.current < 0 || isReversingRef.current) {
-        if (isNativeViewportActiveRef.current && !isScrubbingRef.current) {
+        if (isNativeActiveRef.current && !isScrubbingRef.current) {
           const revTime = e.detail;
           nativeCurrentTimeRef.current = revTime;
-          reversePlayheadTimeRef.current = revTime;
+          currentMediaTimeRef.current = revTime;
           if (scrubberInputRef.current) {
             scrubberInputRef.current.value = revTime;
           }
           updateProgressBar(revTime);
           if (timecodeDisplayRef.current) {
             timecodeDisplayRef.current.textContent = formatTimecode(revTime, safeClip?.start_tc, clipFps);
+          }
+
+          // Keep monotonic rAF reverse clock synchronized with DeckLink SDI engine:
+          // If the GUI reverse clock drifts from SDI by > 0.08s (2 frames), gently align it.
+          if (typeof reversePlayheadTimeRef.current === 'number' && Math.abs(reversePlayheadTimeRef.current - revTime) > 0.08) {
+            reversePlayheadTimeRef.current = revTime;
+          }
+
+          // ── GUI Preview Mirror (Linux/WebGL) ──
+          // In native mode the rAF reverse clock is DISABLED and handleShuttleReverse
+          // skips the HTML5 branch, so nothing else moves the on-screen preview. Drive
+          // the paused HTML5 video backward from the engine's authoritative reverse
+          // clock, frame-quantized with a single seek in flight (anti-wedge: never arm
+          // a no-op seek whose target equals the current position — WebKit fires no
+          // 'seeked' for it and the in-flight lock would wedge forever).
+          if (!ENABLE_ENGINE_PREVIEW && vid && !isNativeViewportActiveRef.current) {
+            if (!vid.paused) {
+              try { vid.pause(); } catch (_) {}
+            }
+            const fps = clipFps || 24;
+            const revFrame = Math.round(revTime * fps);
+            if (revFrame !== lastReqReverseFrameRef.current) {
+              lastReqReverseFrameRef.current = revFrame;
+              const revSec = revFrame / fps;
+              if (isSeekingInFlightRef.current || vid.seeking) {
+                pendingReverseSeekRef.current = revSec;
+              } else if (Math.abs(vid.currentTime - revSec) > 0.01) {
+                pendingReverseSeekRef.current = null;
+                isSeekingInFlightRef.current = true;
+                reverseStallCountRef.current = 0;
+                const absSpd = Math.abs(shuttleSpeedRef.current) || 1;
+                armReverseSeekWatchdogRef.current?.(vid, absSpd);
+                try {
+                  if (absSpd >= 3.5 && typeof vid.fastSeek === 'function') {
+                    vid.fastSeek(revSec);
+                  } else {
+                    vid.currentTime = revSec;
+                  }
+                } catch (_) {}
+              }
+            }
           }
         }
         return;
@@ -3304,6 +3356,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       if (vid && isPlayingRef.current && !isNativeViewportActiveRef.current) {
         // Forward playback: Both engines run freely at native speed with zero pipeline flushes.
+        if (vid.paused && shuttleSpeedRef.current >= 0) {
+          vid.play().catch(() => {});
+        }
         // Soft drift sync realigns HTML5 video if it drifts more than 1.5s from DeckLink SDI.
         const drift = Math.abs(vid.currentTime - newTime);
         if (drift > 1.5) {
@@ -3317,8 +3372,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         syncRefPlayback(newTime, false);
       }
 
-      // Forward Loop / Stop Boundary at effectiveOut or before effectiveIn
-      if (isPlayingRef.current && shuttleSpeedRef.current >= 0 && (newTime >= (effectiveOut - 0.03) || (activeMarkIn !== null && newTime < (effectiveIn - 0.05)))) {
+      // Forward Loop / Stop Boundary: trigger only when reaching effectiveOut
+      if (isPlayingRef.current && shuttleSpeedRef.current >= 0 && newTime >= (effectiveOut - 0.03)) {
         if (isLoopingRef.current) {
           const frameIndex = effectiveIn * (clipFps || 24);
           nativeStreamRef.current?.sendScrub(frameIndex, true);
@@ -4020,7 +4075,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const tex = targetTex || glTextureRef.current;
     if (!gl || !source || !tex) return false;
     try {
-      if (source.tagName === 'VIDEO' && source.readyState < 2 && source.videoWidth <= 0) return false;
+      // Guard against uploading during seek or pipeline flush (prevents blank/black frames)
+      if (source.tagName === 'VIDEO' && ((isPlayback && source.seeking) || source.readyState < 2 || source.videoWidth <= 0)) return false;
       if (source.tagName === 'IMG' && source.naturalWidth === 0 && source.width === 0) return false;
       const w = source.videoWidth || source.naturalWidth || source.width || 0;
       const h = source.videoHeight || source.naturalHeight || source.height || 0;
@@ -4048,6 +4104,28 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       return true;
     } catch (err) {
       console.warn('uploadSourceTexture error:', err);
+      return false;
+    }
+  }, []);
+
+  // ─── Option B: upload a raw preview frame received from the C++ engine (WS 8765) ───
+  const uploadNativeFrameTexture = useCallback((gl, frame) => {
+    const tex = glTextureRef.current;
+    if (!gl || !tex || !frame || !frame.data) return false;
+    const { width: w, height: h, data, flip, format } = frame;
+    if (!w || !h) return false;
+    try {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, !!flip);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      glTextureWidthRef.current = w;
+      glTextureHeightRef.current = h;
+      isCurrentTextureBGRA.current = format === 1;
+      return true;
+    } catch (err) {
+      console.warn('uploadNativeFrameTexture error:', err);
       return false;
     }
   }, []);
@@ -5937,7 +6015,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!skipTextureUpload) {
       // Sample from IP Camera, live video, or test chart pattern fallback
       const video = videoRef.current;
-      const isVideoReady = video && video.readyState >= 2 && video.videoWidth > 0;
+      const isVideoReady = video && !video.seeking && video.readyState >= 2 && video.videoWidth > 0;
 
       if (String(selectedInputDeviceId).startsWith('ip_camera_dahua')) {
         const img = ipCamImgRef.current;
@@ -6443,81 +6521,92 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     const render = () => {
       if (!isRunning) return;
+      try {
+        let gl = glContextRef.current;
+        if (!gl) {
+          initWebGL();
+          gl = glContextRef.current;
+        }
 
-      let gl = glContextRef.current;
-      if (!gl) {
-        initWebGL();
-        gl = glContextRef.current;
-      }
+        const video = videoRef.current;
+        const refVid = refVideoRef.current;
+        const isLive = isLiveModeRef.current;
+        const curFps = clipFpsRef.current || 24.0;
+        const curClip = safeClipRef.current;
 
-      const video = videoRef.current;
-      const refVid = refVideoRef.current;
-      const isLive = isLiveModeRef.current;
-      const curFps = clipFpsRef.current || 24.0;
-      const curClip = safeClipRef.current;
+        if (video && typeof video.requestVideoFrameCallback === 'function') {
+          hookVideoRVFC(video);
+        }
+        if (refVid && typeof refVid.requestVideoFrameCallback === 'function' && splitScreenModeRef.current) {
+          hookRefVideoRVFC(refVid);
+        }
 
-      if (video && typeof video.requestVideoFrameCallback === 'function') {
-        hookVideoRVFC(video);
-      }
-      if (refVid && typeof refVid.requestVideoFrameCallback === 'function' && splitScreenModeRef.current) {
-        hookRefVideoRVFC(refVid);
-      }
+        // ─── Primary Video Texture Upload (SpeedFlow Zero-Copy texImage2D Pattern) ───
+        const currentSrc = (video?.src || video?.currentSrc || '');
+        const hasMedia = Boolean(video && (video.videoWidth > 0 || video.readyState >= 1) && currentSrc);
+        const isSrcChanged = currentSrc !== lastUploadedVideoSrcRef.current;
+        const isSeeking = Boolean(video?.seeking || isSeekingRef.current || (isReversingRef.current && isSeekingInFlightRef.current));
+        const canUpload = hasMedia && !isSeeking && (video.readyState >= 2 || (video.readyState >= 1 && video.videoWidth > 0));
+        const isPausedOrSeeking = Boolean(video?.paused || isSeeking || isReversingRef.current);
+        const isTimeChanged = video ? (
+          (isPausedOrSeeking && Math.abs(video.currentTime - lastUploadedVideoTimeRef.current) > 0.001) ||
+          (Math.abs(video.currentTime - lastUploadedVideoTimeRef.current) >= (0.15 / curFps))
+        ) : false;
+        // Skip upload during the brief GStreamer pipeline flush that follows a playbackRate change or while seeking.
+        // This prevents the blank black frame that appears during pipeline flushes and backward seeks.
+        const shouldUpload = canUpload && !isRateChangingRef.current && (vDirtyRef.current || isTimeChanged || isSrcChanged || !hasUploadedVideoRef.current);
 
-      // ─── Primary Video Texture Upload (SpeedFlow Zero-Copy texImage2D Pattern) ───
-      const currentSrc = (video?.src || video?.currentSrc || '');
-      const hasMedia = Boolean(video && (video.videoWidth > 0 || video.readyState >= 1) && currentSrc);
-      const isSrcChanged = currentSrc !== lastUploadedVideoSrcRef.current;
-      const canUpload = hasMedia && (video.readyState >= 2 || (video.readyState >= 1 && video.videoWidth > 0));
-      const isPausedOrSeeking = Boolean(video?.paused || video?.seeking || isSeekingRef.current || isReversingRef.current);
-      const isTimeChanged = video ? (
-        (isPausedOrSeeking && Math.abs(video.currentTime - lastUploadedVideoTimeRef.current) > 0.001) ||
-        (Math.abs(video.currentTime - lastUploadedVideoTimeRef.current) >= (0.15 / curFps))
-      ) : false;
-      // Skip upload during the brief GStreamer pipeline flush that follows a playbackRate change.
-      // This prevents the single black frame that appears when switching shuttle speeds.
-      const shouldUpload = canUpload && !isRateChangingRef.current && (vDirtyRef.current || isTimeChanged || isSrcChanged || !hasUploadedVideoRef.current);
-
-      if (gl && glTextureRef.current) {
-        if (shouldUpload) {
-          uploadSourceTexture(gl, video, true);
-          lastUploadedVideoSrcRef.current = currentSrc;
-          lastUploadedVideoTimeRef.current = video.currentTime;
-          hasUploadedVideoRef.current = true;
-          vDirtyRef.current = false;
-          initialVideoFramePaintedRef.current = true;
-          lastRenderedVideoTimeRef.current = video.currentTime;
-          if (!isReversingRef.current && shuttleSpeedRef.current >= 0) {
-            nativeCurrentTimeRef.current = video.currentTime;
-            currentMediaTimeRef.current = video.currentTime;
-          }
-
-          if (renderWebGLRef.current) renderWebGLRef.current(true);
-
-          if (isRefSyncLockedRef.current && splitScreenModeRef.current && refClipRef.current) {
-            syncRefPlayback(video.currentTime, false);
-          }
-        } else if (isLive) {
-          try {
-            const devId = selectedInputDeviceIdRef.current;
-            if (String(devId).startsWith('ip_camera_dahua') && ipCamImgRef.current && (ipCamImgRef.current.naturalWidth > 0 || ipCamImgRef.current.width > 0)) {
-              uploadSourceTexture(gl, ipCamImgRef.current);
+        if (ENABLE_ENGINE_PREVIEW && isNativeActiveRef.current && gl && glTextureRef.current) {
+          // Native (DeckLink) mode: preview is driven by engine frames, not HTML5 seek.
+          const f = nativeStreamRef.current?.getLatestFrame?.();
+          if (f && f.seq !== lastNativeFrameSeqRef.current) {
+            lastNativeFrameSeqRef.current = f.seq;
+            if (uploadNativeFrameTexture(gl, f)) {
               if (renderWebGLRef.current) renderWebGLRef.current(true);
-              if (deckLinkActiveRef.current && deckLinkModeRef.current !== 'ffmpeg_native') {
-                pushFrameToDeckLink();
-              }
-            } else {
-              const tcCanvas = getTestChartCanvas();
-              if (tcCanvas) {
-                gl.activeTexture(gl.TEXTURE0);
-                gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
-                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
+            }
+          }
+        } else if (gl && glTextureRef.current) {
+          if (shouldUpload) {
+            uploadSourceTexture(gl, video, true);
+            lastUploadedVideoSrcRef.current = currentSrc;
+            lastUploadedVideoTimeRef.current = video.currentTime;
+            hasUploadedVideoRef.current = true;
+            vDirtyRef.current = false;
+            initialVideoFramePaintedRef.current = true;
+            lastRenderedVideoTimeRef.current = video.currentTime;
+            if (!isReversingRef.current && shuttleSpeedRef.current >= 0) {
+              nativeCurrentTimeRef.current = video.currentTime;
+              currentMediaTimeRef.current = video.currentTime;
+            }
+
+            if (renderWebGLRef.current) renderWebGLRef.current(true);
+
+            if (isRefSyncLockedRef.current && splitScreenModeRef.current && refClipRef.current) {
+              syncRefPlayback(video.currentTime, false);
+            }
+          } else if (isLive) {
+            try {
+              const devId = selectedInputDeviceIdRef.current;
+              if (String(devId).startsWith('ip_camera_dahua') && ipCamImgRef.current && (ipCamImgRef.current.naturalWidth > 0 || ipCamImgRef.current.width > 0)) {
+                uploadSourceTexture(gl, ipCamImgRef.current);
                 if (renderWebGLRef.current) renderWebGLRef.current(true);
                 if (deckLinkActiveRef.current && deckLinkModeRef.current !== 'ffmpeg_native') {
                   pushFrameToDeckLink();
                 }
+              } else {
+                const tcCanvas = getTestChartCanvas();
+                if (tcCanvas) {
+                  gl.activeTexture(gl.TEXTURE0);
+                  gl.bindTexture(gl.TEXTURE_2D, glTextureRef.current);
+                  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcCanvas);
+                  if (renderWebGLRef.current) renderWebGLRef.current(true);
+                  if (deckLinkActiveRef.current && deckLinkModeRef.current !== 'ffmpeg_native') {
+                    pushFrameToDeckLink();
+                  }
+                }
               }
-            }
-          } catch (_) {}
+            } catch (_) {}
+          }
         }
 
         // ─── Reference Video Texture Upload (Split Screen) ───
@@ -6577,7 +6666,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           const effectiveIn = (activeMarkIn !== null) ? activeMarkIn : 0;
           const effectiveOut = (activeMarkOut !== null) ? activeMarkOut : maxDur;
 
-          if (mediaTime >= (effectiveOut - 0.04) || (activeMarkIn !== null && mediaTime < (effectiveIn - 0.05))) {
+          // Forward Loop / Stop Boundary: trigger only when reaching effectiveOut
+          if (mediaTime >= (effectiveOut - 0.04)) {
             if (isLoopingRef.current) {
               video.currentTime = effectiveIn;
               vDirtyRef.current = true;
@@ -6613,9 +6703,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
 
         // ─── Reverse Playback Clock (SpeedFlow Monotonic High-Precision Transport) ───
-        // When macOS Metal viewport is active, CAMetalLayer handles reverse natively.
-        // On Linux WebGL (and fallback), monotonic rAF drives frame-accurate reverse seeking.
-        const isReversingActive = Boolean(isPlayingRef.current && (isReversingRef.current || shuttleSpeedRef.current < 0) && !isNativeViewportActiveRef.current);
+        // When native Metal viewport is active (macOS) OR DeckLink engine is active (Linux),
+        // the native engine owns reverse decode and time synchronization.
+        // On non-native WebGL GUI (DeckLink OFF), monotonic rAF drives frame-accurate reverse seeking.
+        const isReversingActive = Boolean(!isNativeActiveRef.current && isPlayingRef.current && (isReversingRef.current || shuttleSpeedRef.current < 0) && !isNativeViewportActiveRef.current);
         if (isReversingActive) {
           const deltaSec = lastReverseTickTimeRef.current > 0
             ? Math.min(0.1, Math.max(0.001, (nowMs - lastReverseTickTimeRef.current) / 1000.0))
@@ -6657,30 +6748,31 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           nativeCurrentTimeRef.current = curRevTime;
           currentMediaTimeRef.current = curRevTime;
 
+          const revFps = (typeof clipFps === 'number' && clipFps > 0) ? clipFps : (curFps || 25);
           if (nowMs - lastTimecodeUpdate > 30) {
             lastTimecodeUpdate = nowMs;
             if (timecodeDisplayRef.current) {
-              timecodeDisplayRef.current.textContent = formatTimecode(curRevTime, curClip?.start_tc, curFps);
+              timecodeDisplayRef.current.textContent = formatTimecode(curRevTime, curClip?.start_tc, revFps);
             }
             updateProgressBar(curRevTime);
           }
 
-          // Frame-quantized single in-flight leaky-bucket seek to video element (SpeedFlow Standard)
-          const curFps = (typeof clipFps === 'number' && clipFps > 0) ? clipFps : 25;
-          const targetFrame = Math.round(curRevTime * curFps);
-          const targetSec = Math.max(0.001, targetFrame / curFps);
+          // Frame-quantized single in-flight leaky-bucket seek to video element (SpeedFlow Standard).
+          // Backpressure is the REAL pipeline state (video.seeking): a new seek is only
+          // issued when the previous decode actually completed.
+          const targetFrame = Math.round(curRevTime * revFps);
+          const targetSec = Math.max(0.001, targetFrame / revFps);
 
           if (video && targetFrame !== lastReqReverseFrameRef.current) {
             lastReqReverseFrameRef.current = targetFrame;
-            if (isSeekingInFlightRef.current) {
+            if (isSeekingInFlightRef.current || video.seeking) {
               pendingReverseSeekRef.current = targetSec;
-            } else {
+            } else if (Math.abs(video.currentTime - targetSec) > 0.01) {
+              // Never arm a no-op seek (target == current position): WebKit fires no
+              // 'seeked' for it, which would wedge isSeekingInFlightRef forever.
               pendingReverseSeekRef.current = null;
               isSeekingInFlightRef.current = true;
-              if (seekingInFlightTimeoutRef.current) clearTimeout(seekingInFlightTimeoutRef.current);
-              seekingInFlightTimeoutRef.current = setTimeout(() => {
-                isSeekingInFlightRef.current = false;
-              }, 120);
+              armReverseSeekWatchdogRef.current?.(video, absSpd);
               try {
                 if (absSpd >= 3.5 && typeof video.fastSeek === 'function') {
                   video.fastSeek(targetSec);
@@ -6693,15 +6785,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             // rAF-owned drain: if pipeline has gone idle but a seek is still queued, fire it now.
             video &&
             pendingReverseSeekRef.current !== null &&
-            !isSeekingInFlightRef.current
+            !isSeekingInFlightRef.current &&
+            !video.seeking
           ) {
             const drainTarget = pendingReverseSeekRef.current;
             pendingReverseSeekRef.current = null;
             isSeekingInFlightRef.current = true;
-            if (seekingInFlightTimeoutRef.current) clearTimeout(seekingInFlightTimeoutRef.current);
-            seekingInFlightTimeoutRef.current = setTimeout(() => {
-              isSeekingInFlightRef.current = false;
-            }, 120);
+            armReverseSeekWatchdogRef.current?.(video, absSpd);
             try {
               if (absSpd >= 3.5 && typeof video.fastSeek === 'function') {
                 video.fastSeek(drainTarget);
@@ -6711,9 +6801,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             } catch (_) {}
           }
         }
+      } catch (err) {
+        console.error('[QuickCDL] Render loop error:', err);
+      } finally {
+        if (isRunning) {
+          animId = requestAnimationFrame(render);
+        }
       }
-
-      animId = requestAnimationFrame(render);
     };
 
     animId = requestAnimationFrame(render);
@@ -7099,6 +7193,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const video = videoRef.current;
     if (!hasVideo || !video) return;
 
+    stopReverseShuttle();
+    isSeekingInFlightRef.current = false;
+    isSeekingRef.current = false;
+    pendingReverseSeekRef.current = null;
+
     const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
     const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
 
@@ -7207,18 +7306,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // Launch HTML5 video playback whenever native CAMetalLayer is not active
     if (!isNativeViewportActiveRef.current && video) {
       video.play().then(() => {
-        if (video.paused) {
-          isPlayingRef.current = false;
-          setIsPlaying(false);
-        } else {
-          if (startRVFCRef.current) {
-            startRVFCRef.current();
-          }
+        if (startRVFCRef.current) {
+          startRVFCRef.current();
         }
       }).catch((e) => {
+        // An AbortError is the NORMAL result of calling pause()/loading a new source while
+        // play() is still pending (exactly what J does mid-playback). It must NOT clobber
+        // transport state, or it kills the reverse clock right after it starts.
+        if (e.name === 'AbortError') return;
+        // Never let a stale play() rejection stop an in-progress reverse shuttle.
+        if (isReversingRef.current || shuttleSpeedRef.current < 0) return;
         isPlayingRef.current = false;
         setIsPlaying(false);
-        if (e.name === 'AbortError') return;
         if (e.name === 'NotSupportedError' || e.message?.toLowerCase().includes('not supported')) {
           console.warn('[QuickCDL] video.play() NotSupportedError on candidate', mainCandidateIdx, ':', activeMainCandidate?.label, '— advancing candidate');
           if (mainCandidateIdx < mainVideoCandidates.length - 1) {
@@ -7262,8 +7361,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         ? (nativeCurrentTimeRef.current ?? 0)
         : (video ? video.currentTime : 0));
 
+    nativeCurrentTimeRef.current = cur;
+    currentMediaTimeRef.current = cur;
+
     if (!isNativeViewportActiveRef.current && video && typeof cur === 'number') {
-      try { video.currentTime = cur; } catch (_) {}
+      try {
+        video.currentTime = cur;
+        vDirtyRef.current = true;
+      } catch (_) {}
     }
     if (isNativeActiveRef.current) {
       nativeStreamRef.current?.sendPause(cur);
@@ -7286,6 +7391,51 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setPlaybackToast('⏸️ Paused (K)');
     setTimeout(() => setPlaybackToast(null), 1200);
   }, [stopReverseShuttle, deckLinkActive, videoPath, updateProgressBar, safeClip?.start_tc, clipFps]);
+
+  // ─── Reverse seek watchdog: stuck-pipeline RECOVERY (never a rate pump) ───
+  // Backward exact-seeks on WebKitGTK/GStreamer routinely take far longer than one
+  // frame (long-GOP decode from the previous keyframe). The rAF loop is therefore gated
+  // on the REAL pipeline state (video.seeking) — this timer only fires when a flagged
+  // seek never completes. It then re-issues the latest target once to unstick a wedged
+  // decode, and bails out to pause (instead of seek-storming GStreamer forever) after
+  // ~6s of consecutive stalls. Reset to 0 on every healthy 'seeked' (see onSeeked).
+  const armReverseSeekWatchdogRef = useRef(null);
+  armReverseSeekWatchdogRef.current = (vid, spd) => {
+    if (seekingInFlightTimeoutRef.current) clearTimeout(seekingInFlightTimeoutRef.current);
+    seekingInFlightTimeoutRef.current = setTimeout(() => {
+      if (!isSeekingInFlightRef.current) return;
+      const v = vid || videoRef.current;
+      reverseStallCountRef.current += 1;
+      if (reverseStallCountRef.current > 8 || !v) {
+        reverseStallCountRef.current = 0;
+        // Native engine owns the SDI transport — a slow GUI *preview* seek must
+        // never be allowed to pause the whole pipeline. Just release the lock.
+        if (isNativeActiveRef.current) {
+          isSeekingInFlightRef.current = false;
+          return;
+        }
+        handleShuttlePause();
+        setPlaybackToast('⚠️ Reverse decoder macet — paused (K)');
+        setTimeout(() => setPlaybackToast(null), 2500);
+        return;
+      }
+      // Kick: re-issue the latest target to abort + restart the wedged decode.
+      const kickTarget = (typeof pendingReverseSeekRef.current === 'number')
+        ? pendingReverseSeekRef.current
+        : (typeof reversePlayheadTimeRef.current === 'number' ? reversePlayheadTimeRef.current : null);
+      pendingReverseSeekRef.current = null;
+      if (typeof kickTarget !== 'number' || !(kickTarget > 0)) {
+        isSeekingInFlightRef.current = false;
+        return;
+      }
+      isSeekingInFlightRef.current = true;
+      armReverseSeekWatchdogRef.current?.(v, spd);
+      try {
+        if (spd >= 3.5 && typeof v.fastSeek === 'function') v.fastSeek(kickTarget);
+        else v.currentTime = kickTarget;
+      } catch (_) {}
+    }, 800);
+  };
 
   // ─── Reference Clip Scrubber Pointer Drag Handlers ───
   const handleRefGlobalPointerMove = useCallback((e) => {
@@ -7382,6 +7532,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       return;
     }
     stopReverseShuttle();
+    isSeekingInFlightRef.current = false;
+    isSeekingRef.current = false;
+    pendingReverseSeekRef.current = null;
 
     const prevSpeed = shuttleSpeedRef.current;
     let newSpeed = 1;
@@ -7402,21 +7555,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const isAlreadyPlayingForward = isPlayingRef.current && prevSpeed > 0;
 
     if (isAlreadyPlayingForward) {
-      // Freeze texture upload for ~80ms to hide the single blank frame that GStreamer
-      // emits when playbackRate changes mid-stream (pipeline flush artifact).
-      isRateChangingRef.current = true;
-      setTimeout(() => { isRateChangingRef.current = false; }, 80);
+      // Only emit when the speed actually changed (key auto-repeat at max speed
+      // must not spam the engine + HTTP, nor re-trigger the rate-change freeze guard).
+      if (newSpeed !== prevSpeed) {
+        // Freeze texture upload for ~80ms to hide the single blank frame that GStreamer
+        // emits when playbackRate changes mid-stream (pipeline flush artifact).
+        isRateChangingRef.current = true;
+        setTimeout(() => { isRateChangingRef.current = false; }, 80);
 
-      // Smoothly update speed on the fly without restarting playback or jumping playhead!
-      if (nativeStreamRef.current) {
-        nativeStreamRef.current.sendSpeed(newSpeed);
-      }
-      if (isNativeActiveRef.current) {
-        apiFetch('/api/decklink/speed', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ speed: newSpeed })
-        }).catch(() => {});
+        // Smoothly update speed on the fly without restarting playback or jumping playhead!
+        if (nativeStreamRef.current) {
+          nativeStreamRef.current.sendSpeed(newSpeed);
+        }
+        if (isNativeActiveRef.current) {
+          apiFetch('/api/decklink/speed', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ speed: newSpeed })
+          }).catch(() => {});
+        }
       }
     } else {
       // Start forward playback from CURRENT playhead position (native engine clock when
@@ -7477,20 +7634,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (isAlreadyReversing) {
       // Smoothly accelerate reverse speed on the fly without re-seeking or jumping!
       lastReverseTickTimeRef.current = performance.now();
-      if (nativeStreamRef.current) {
-        nativeStreamRef.current.sendSpeed(newSpeed);
-      }
-      if (isNativeActiveRef.current) {
-        apiFetch('/api/decklink/speed', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ speed: newSpeed })
-        }).catch(() => {});
+      // Only emit when the speed actually changed (key auto-repeat at max speed
+      // must not spam the engine + HTTP on every repeat).
+      if (newSpeed !== prevSpeed) {
+        if (nativeStreamRef.current) {
+          nativeStreamRef.current.sendSpeed(newSpeed);
+        }
+        if (isNativeActiveRef.current) {
+          apiFetch('/api/decklink/speed', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ speed: newSpeed })
+          }).catch(() => {});
+        }
       }
     } else {
       // Initiating reverse playback from current playhead position.
-      // Pause the HTML5 video element so WebKitGTK / GStreamer decoder does NOT
-      // continuously decode forward at 24fps while rAF simultaneously issues reverse seeks.
+      // Option A: Keep video PAUSED so backward seek stepping is pure reverse with zero forward jitter.
       if (!isNativeViewportActiveRef.current && video) {
         try { video.pause(); } catch (_) {}
       }
@@ -7509,23 +7669,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const effectiveIn = (activeMarkIn !== null) ? activeMarkIn : 0;
       const effectiveOut = (activeMarkOut !== null) ? activeMarkOut : maxDur;
 
-      const curPos = (typeof reversePlayheadTimeRef.current === 'number' && reversePlayheadTimeRef.current > 0)
-        ? reversePlayheadTimeRef.current
-        : (isNativeActiveRef.current
-          ? (nativeCurrentTimeRef.current ?? 0)
-          : (typeof video.currentTime === 'number' ? video.currentTime : 0));
+      const curPos = isNativeActiveRef.current
+        ? (nativeCurrentTimeRef.current ?? 0)
+        : (typeof video.currentTime === 'number' ? video.currentTime : 0);
 
       let startPos = curPos;
-      // If playhead is already at or before Mark In, wrap to Mark Out if looping; otherwise clamp and pause.
+      // If playhead is at or before Mark In, wrap to Mark Out so reverse shuttle continues seamlessly
       if (startPos <= effectiveIn + 0.04) {
-        if (isLoopingRef.current) {
-          startPos = effectiveOut - 0.04;
-        } else {
-          startPos = effectiveIn;
-          handleShuttlePause();
-          seekTo(effectiveIn, false);
-          return;
-        }
+        startPos = effectiveOut - 0.04;
       } else if (startPos >= effectiveOut) {
         startPos = effectiveOut - 0.04;
       }
@@ -7546,20 +7697,48 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         nativeStreamRef.current?.sendPlay(isLoopingRef.current, startPos, newSpeed, activeMarkIn, activeMarkOut);
       }
 
-      // GUI Viewport: HTML5 video reverse seek via monotonic rAF clock
-      if (!isNativeViewportActiveRef.current && video) {
-        isSeekingInFlightRef.current = true;
-        if (seekingInFlightTimeoutRef.current) clearTimeout(seekingInFlightTimeoutRef.current);
-        seekingInFlightTimeoutRef.current = setTimeout(() => {
-          isSeekingInFlightRef.current = false;
-        }, 120);
-        try {
-          if (Math.abs(newSpeed) >= 3.5 && typeof video.fastSeek === 'function') {
-            video.fastSeek(startPos);
-          } else {
-            video.currentTime = startPos;
+      // GUI Viewport: HTML5 video reverse seek via monotonic rAF clock.
+      // Only seek HTML5 video when native Metal viewport is NOT active, and skip it
+      // entirely in native mode when the engine streams preview frames (Option B).
+      if (!(ENABLE_ENGINE_PREVIEW && isNativeActiveRef.current) && !isNativeViewportActiveRef.current && video) {
+        // Always PRIME with a real backward seek so the decoder starts immediately
+        // and the rAF reverse clock continues from a clean pipeline. During playback
+        // video.currentTime keeps advancing, so a target that is only sub-frame behind
+        // resolves to the SAME decoded frame → WebKit fires NO 'seeked' and the in-flight
+        // lock wedges (GUI shows a still frame). Nudging a FULL frame back guarantees a
+        // real decode. This is the exact J-during-playback freeze trigger.
+        reverseStallCountRef.current = 0;
+        const primeFps = clipFps || 24;
+        const oneFrame = 1 / primeFps;
+
+        const primeSeek = () => {
+          if (!isReversingRef.current) { isSeekingInFlightRef.current = false; return; }
+          const live = video.currentTime;
+          let primeTarget = startPos;
+          if (live - primeTarget < oneFrame) {
+            primeTarget = Math.max(0.001, live - oneFrame);
+            reversePlayheadTimeRef.current = primeTarget;
+            lastReqReverseFrameRef.current = Math.round(primeTarget * primeFps);
           }
-        } catch (_) {}
+          try {
+            if (Math.abs(newSpeed) >= 3.5 && typeof video.fastSeek === 'function') {
+              video.fastSeek(primeTarget);
+            } else {
+              video.currentTime = primeTarget;
+            }
+          } catch (_) {}
+        };
+
+        // pause() is asynchronous: when J is pressed mid-playback the element may still
+        // be playing here. Arm the in-flight lock now so the rAF clock cannot race us,
+        // then issue the prime seek once the pause has actually taken effect.
+        isSeekingInFlightRef.current = true;
+        armReverseSeekWatchdogRef.current?.(video, Math.abs(newSpeed));
+        if (video.paused) {
+          primeSeek();
+        } else {
+          video.addEventListener('pause', primeSeek, { once: true });
+        }
       }
 
       // Mirror the same reverse play command over HTTP with full grade context
@@ -8085,10 +8264,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         if (splitScreenMode) handleMatchShot();
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
+        if (e.repeat) {
+          const now = performance.now();
+          if (now - (lastShuttleKeyRef.current.k || 0) < 250) return;
+          lastShuttleKeyRef.current.k = now;
+        }
         isKPressedRef.current = true;
         handleShuttlePause();
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'j' || e.key === 'J')) {
         e.preventDefault();
+        if (e.repeat) {
+          const now = performance.now();
+          if (now - (lastShuttleKeyRef.current.j || 0) < 250) return;
+          lastShuttleKeyRef.current.j = now;
+        }
         if (isKPressedRef.current) {
           stepFrame(-1);
           setPlaybackToast('|◀ Step -1 frame');
@@ -8098,6 +8287,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'l' || e.key === 'L')) {
         e.preventDefault();
+        if (e.repeat) {
+          const now = performance.now();
+          if (now - (lastShuttleKeyRef.current.l || 0) < 250) return;
+          lastShuttleKeyRef.current.l = now;
+        }
         if (isKPressedRef.current) {
           stepFrame(1);
           setPlaybackToast('▶| Step +1 frame');
@@ -8617,14 +8811,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               clearTimeout(seekingInFlightTimeoutRef.current);
               seekingInFlightTimeoutRef.current = null;
             }
-            isSeekingInFlightRef.current = false;
+            // Healthy seek completed — clear any accumulated stall count
+            // and advance the reverse playhead so the rAF loop advances
+            // targetFrame and issues the next seek to a newer position.
+            reverseStallCountRef.current = 0;
+            // Native mode: the engine reverse clock is authoritative — do NOT
+            // overwrite it with the (lagging) HTML5 preview seek position.
+            if (!isNativeActiveRef.current) {
+              nativeCurrentTimeRef.current = vid.currentTime;
+              reversePlayheadTimeRef.current = vid.currentTime;
+            }
+            currentMediaTimeRef.current = vid.currentTime;
             isSeekingRef.current = false;
 
             // ── WebKit Defense: Spurious play-after-seek prevention ──
-            // Only re-enforce pause if we are genuinely stopped or reversing.
-            if ((!isPlayingRef.current || isReversingRef.current || shuttleSpeedRef.current < 0) && !vid.paused) {
+            // Option A: During reverse, ensure video stays paused to eliminate forward-backward jitter.
+            const isRevMode = isReversingRef.current || shuttleSpeedRef.current < 0;
+            if ((!isPlayingRef.current || isRevMode) && !vid.paused) {
               try { vid.pause(); } catch (_) {}
-            } else if (isPlayingRef.current && !isReversingRef.current && vid.paused && !isScrubbingRef.current && shuttleSpeedRef.current >= 0) {
+            } else if (isPlayingRef.current && !isRevMode && vid.paused && !isScrubbingRef.current && shuttleSpeedRef.current >= 0) {
               vid.play().catch(() => {});
             }
 
@@ -8633,25 +8838,49 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               seekingTimeoutRef.current = null;
             }
 
-            // 1. FIRST: Upload freshly decoded frame to WebGL and render immediately!
-            // Crucial: We MUST upload and render this frame BEFORE setting vid.currentTime
-            // for any subsequent queued seek.
-            const gl = glContextRef.current;
-            if (gl && glTextureRef.current) {
-              uploadSourceTexture(gl, vid, false);
-              renderWebGL(true);
-            }
-
-            // 2. SECOND: Consume queued seek (Scrub/Jump only).
-            // For REVERSE mode: do NOT issue a new seek from onSeeked.
-            // The rAF loop is the single driver of all reverse seeks — it picks
-            // up isSeekingInFlightRef === false on its next tick and fires the
-            // next frame seek on its own. Draining from here causes a race that
-            // freezes the video element when fastSeek is in use.
-            if (!(isReversingRef.current || shuttleSpeedRef.current < 0)) {
-              if (pendingReverseSeekRef.current !== null) {
-                pendingReverseSeekRef.current = null; // discard stale reverse target
+            // Upload the freshly decoded frame, then consume the queued native reverse
+            // seek. MUST run AFTER the frame is actually presented.
+            const finalizeSeek = () => {
+              isSeekingInFlightRef.current = false;
+              const gl = glContextRef.current;
+              if (gl && glTextureRef.current) {
+                uploadSourceTexture(gl, vid, false);
+                renderWebGL(true);
               }
+              if (pendingReverseSeekRef.current !== null) {
+                const nextRev = pendingReverseSeekRef.current;
+                pendingReverseSeekRef.current = null;
+                if (isRevMode && isNativeActiveRef.current && typeof nextRev === 'number' && Math.abs(vid.currentTime - nextRev) > 0.01) {
+                  isSeekingInFlightRef.current = true;
+                  const absSpd = Math.abs(shuttleSpeedRef.current) || 1;
+                  armReverseSeekWatchdogRef.current?.(vid, absSpd);
+                  try {
+                    if (absSpd >= 3.5 && typeof vid.fastSeek === 'function') {
+                      vid.fastSeek(nextRev);
+                    } else {
+                      vid.currentTime = nextRev;
+                    }
+                  } catch (_) {}
+                }
+              }
+            };
+
+            if (isRevMode && isNativeActiveRef.current && typeof vid.requestVideoFrameCallback === 'function') {
+              // Native reverse preview: WebKitGTK clears to black on seek and fires
+              // 'seeked' BEFORE the decoded frame is presented. Uploading here directly
+              // paints that black frame → the blank flash on SDI-ON reverse. Wait for the
+              // real presented frame (rVFC) and only then upload + advance the queue.
+              // Keep isSeekingInFlightRef TRUE meanwhile so the rAF loop can't upload black.
+              let finalized = false;
+              const onPresented = () => {
+                if (finalized) return;
+                finalized = true;
+                finalizeSeek();
+              };
+              vid.requestVideoFrameCallback(onPresented);
+              setTimeout(onPresented, 250);
+            } else {
+              finalizeSeek();
             }
             if (pendingSeekTargetRef.current !== null) {
               const nextTarget = pendingSeekTargetRef.current;
@@ -8679,7 +8908,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             const vid = e.target;
             vDirtyRef.current = true;
             // Intercept spurious WebKit 'play' events fired during scrub, reverse, or when player is paused.
-            if (isScrubbingRef.current || !isPlayingRef.current || isReversingRef.current || shuttleSpeedRef.current < 0) {
+            // Option A: During reverse shuttle, keep video paused to eliminate forward playback between backward seeks.
+            const reverseActive = isReversingRef.current || shuttleSpeedRef.current < 0;
+            if (isScrubbingRef.current || !isPlayingRef.current || reverseActive) {
               try { vid.pause(); } catch (_) {}
               return;
             }
@@ -10726,18 +10957,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                     ref={playheadThumbRef}
                     style={{
                       position: 'absolute',
-                      left: `${(() => {
-                        if (maxTrackDur <= 0) return 0;
-                        if (markIn !== null || markOut !== null) {
-                          const effIn = markIn !== null ? markIn : 0;
-                          const effOut = markOut !== null ? markOut : maxTrackDur;
-                          const rangeLen = Math.max(0, effOut - effIn);
-                          if (rangeLen <= 0) return (effIn / maxTrackDur) * 100;
-                          const posInRange = Math.min(1, Math.max(0, (currentTime - effIn) / rangeLen));
-                          return ((effIn + (posInRange * rangeLen)) / maxTrackDur) * 100;
-                        }
-                        return (currentTime / maxTrackDur) * 100;
-                      })()}%`,
+                      left: `${maxTrackDur > 0 ? Math.min(100, Math.max(0, (currentTime / maxTrackDur) * 100)) : 0}%`,
                       top: '50%',
                       transform: 'translate(-50%, -50%)',
                       width: '14px',

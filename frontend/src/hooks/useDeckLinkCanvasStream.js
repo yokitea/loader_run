@@ -9,6 +9,8 @@ import { useEffect, useRef, useCallback } from 'react';
 export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = true, wsUrl = 'ws://127.0.0.1:8765') {
   const wsRef = useRef(null);
   const isPlayingRef = useRef(false);
+  // Option B: latest preview frame pushed by the C++ engine (binary LFPV packet).
+  const latestFrameRef = useRef(null);
 
   // Single In-Flight Seek & Coalescing Control (NLE Leaky Bucket)
   const isSeekInFlightRef = useRef(false);
@@ -61,6 +63,7 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
         wsRef.current.close();
         wsRef.current = null;
       }
+      latestFrameRef.current = null;
       return;
     }
 
@@ -74,6 +77,7 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
     const connect = () => {
       if (cancelled) return;
       const ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
 
       ws.onopen = () => {
         if (cancelled) return;
@@ -82,8 +86,31 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
       };
 
       ws.onmessage = (event) => {
+        const raw = event.data;
+
+        // ── Binary preview frame (Option B: engine → GUI, header 'LFPV') ──
+        if (raw instanceof ArrayBuffer) {
+          if (raw.byteLength < 16) return;
+          const dv = new DataView(raw);
+          if (dv.getUint8(0) !== 0x4C || dv.getUint8(1) !== 0x46 ||
+              dv.getUint8(2) !== 0x50 || dv.getUint8(3) !== 0x56) return;
+          const format = dv.getUint8(5);
+          const flip = (dv.getUint8(6) & 1) === 1;
+          const width = dv.getUint16(8, true);
+          const height = dv.getUint16(10, true);
+          const ptsMs = dv.getInt32(12, true);
+          if (width <= 0 || height <= 0 || raw.byteLength < 16 + width * height * 4) return;
+          const prevSeq = latestFrameRef.current ? latestFrameRef.current.seq : 0;
+          latestFrameRef.current = {
+            width, height, format, flip, ptsMs,
+            data: new Uint8Array(raw, 16, width * height * 4),
+            seq: prevSeq + 1,
+          };
+          return;
+        }
+
         // JSON text messages (timeupdate, seek_ack, ended, paused)
-        if (typeof event.data !== 'string') return;
+        if (typeof raw !== 'string') return;
         try {
           const data = JSON.parse(event.data);
           if (data.event === 'timeupdate') {
@@ -166,5 +193,5 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
     sendCommand({ cmd: 'speed', action: 'speed', speed });
   }, [sendCommand]);
 
-  return { sendScrub, sendPlay, sendPause, sendSpeed, sendCommand, isConnected: !!wsRef.current, hasReceivedFrame: true };
+  return { sendScrub, sendPlay, sendPause, sendSpeed, sendCommand, isConnected: !!wsRef.current, hasReceivedFrame: true, getLatestFrame: () => latestFrameRef.current };
 }

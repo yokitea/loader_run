@@ -1519,10 +1519,18 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     }
 
     // ─── WebSocket Telemetry & Transport (Lightweight JSON on port 8765) ───
-    std::string wsDownscaledBuf[NUM_BUFFERS]; // retained dummy for signature compatibility
+    // Option B: raw pre-grade BGRA frames are downscaled to RGBA and streamed to the
+    // GUI so the WebGL preview never has to seek the HTML5 <video> in native mode.
     std::mutex wsMutex;
     std::deque<std::string> wsFrameQueue;
     std::condition_variable wsCv;
+    std::string lastPreviewPacket;            // last header+payload, replayed on request_frame / client-open
+    constexpr int PREVIEW_MAX_DIM = 640;      // lower to 480 if WebKit GC pressure is high
+    int previewW = 0, previewH = 0;
+    std::vector<uint8_t> previewRGBA;
+    SwsContext* previewSws = nullptr;
+    std::mutex previewMutex;
+    std::atomic<bool> wsSenderStop{false};
     std::atomic<int> wsClientCount{0};
     std::atomic<bool> isPlaying{false};
     std::atomic<double> playbackSpeed{1.0};
@@ -1536,7 +1544,63 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<int64_t> lastTimeUpdateSentEpochMs{0};
     ix::WebSocketServer* pWsServer = nullptr;
 
-    auto PrepareWsFrame = [&](int, const uint8_t*, double) {};
+    // Build a preview packet from a RAW, top-down BGRA frame (pre-grade), so the GUI can
+    // apply its own grade exactly once (sending graded frames would double-grade).
+    auto PrepareWsFrame = [&](int /*slot*/, const uint8_t* rawTopDownBGRA, double pts) {
+        if (!rawTopDownBGRA || width <= 0 || height <= 0) return;
+        if (wsClientCount.load(std::memory_order_relaxed) <= 0) return;
+
+        std::lock_guard<std::mutex> lk(previewMutex);
+
+        if (previewW == 0) {
+            double ar = (double)width / (double)height;
+            int pw = PREVIEW_MAX_DIM;
+            int ph = (int)std::lround((double)PREVIEW_MAX_DIM / ar);
+            pw &= ~1; ph &= ~1;
+            previewW = std::max(2, pw);
+            previewH = std::max(2, ph);
+            previewRGBA.assign((size_t)previewW * previewH * 4, 0);
+        }
+        if (!previewSws) {
+            previewSws = sws_getContext(width, height, AV_PIX_FMT_BGRA,
+                                        previewW, previewH, AV_PIX_FMT_RGBA,
+                                        SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+            if (!previewSws) return;
+        }
+        const uint8_t* src[4] = { rawTopDownBGRA, nullptr, nullptr, nullptr };
+        int srcLs[4] = { width * 4, 0, 0, 0 };
+        uint8_t* dst[4] = { previewRGBA.data(), nullptr, nullptr, nullptr };
+        int dstLs[4] = { previewW * 4, 0, 0, 0 };
+        sws_scale(previewSws, src, srcLs, 0, height, dst, dstLs);
+
+        std::string pkt;
+        pkt.resize(16);
+        pkt[0] = 'L'; pkt[1] = 'F'; pkt[2] = 'P'; pkt[3] = 'V';
+        pkt[4] = 1; pkt[5] = 0; pkt[6] = 0; pkt[7] = 0;   // version=1, fmt=RGBA, flags=0
+        uint16_t w16 = (uint16_t)previewW, h16 = (uint16_t)previewH;
+        std::memcpy(&pkt[8],  &w16, 2);
+        std::memcpy(&pkt[10], &h16, 2);
+        int32_t ptsMs = (int32_t)std::llround(pts * 1000.0);
+        std::memcpy(&pkt[12], &ptsMs, 4);
+        pkt.append(reinterpret_cast<const char*>(previewRGBA.data()), previewRGBA.size());
+
+        {
+            std::lock_guard<std::mutex> qlk(wsMutex);
+            lastPreviewPacket = pkt;
+            wsFrameQueue.clear();
+            wsFrameQueue.push_back(std::move(pkt));
+        }
+        wsCv.notify_one();
+    };
+
+    // Re-broadcast the last prepared packet (used by request_frame and client-open).
+    auto ReplayLastPreview = [&]() {
+        std::lock_guard<std::mutex> qlk(wsMutex);
+        if (lastPreviewPacket.empty()) return;
+        wsFrameQueue.clear();
+        wsFrameQueue.push_back(lastPreviewPacket);
+        wsCv.notify_one();
+    };
 
     std::function<void(int)> frameScheduledHandler = [&](int slot) {
         if (slot >= 0 && slot < NUM_BUFFERS) {
@@ -1949,7 +2013,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 for (int i = 0; i < NUM_BUFFERS; ++i) {
                     RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[i], currentParams);
                     slotPts[i] = activeDecoder->current_pts_sec;
-                    PrepareWsFrame(i, frameDataPtrs[i], activeDecoder->current_pts_sec);
                 }
                 lastFramePtsSentMs.store((int64_t)(activeDecoder->current_pts_sec * 1000.0), std::memory_order_relaxed);
                 int64_t idx = (int64_t)std::round(activeDecoder->current_pts_sec * activeDecoder->getFramerate());
@@ -2299,7 +2362,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             }
                             RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
                             slotPts[writeSlot] = actualPts;
-                            PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], actualPts);
+                            PrepareWsFrame(writeSlot, rawVideoBuf.data(), actualPts);
                             displayedIndex.store(writeSlot, std::memory_order_release);
                             frameScheduledHandler(writeSlot);
                             {
@@ -2383,7 +2446,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         }
                         RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
                         slotPts[writeSlot] = actualPts;
-                        PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], actualPts);
+                        PrepareWsFrame(writeSlot, rawVideoBuf.data(), actualPts);
                         displayedIndex.store(writeSlot, std::memory_order_release);
                         frameScheduledHandler(writeSlot);
                         {
@@ -2473,7 +2536,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
                     slotPts[writeSlot] = actualPts;
 
-                    PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], actualPts);
+                    PrepareWsFrame(writeSlot, rawVideoBuf.data(), actualPts);
                     displayedIndex.store(writeSlot, std::memory_order_release);
                     frameScheduledHandler(writeSlot);
 
@@ -2504,14 +2567,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             int held = displayedIndex.load(std::memory_order_relaxed);
             if (held < 0 || held >= NUM_BUFFERS) held = 0;
             if (frameDataPtrs[held]) {
-                double pts = activeDecoder ? activeDecoder->current_pts_sec : 0.0;
-                PrepareWsFrame(held, frameDataPtrs[held], pts);
-                if (!wsDownscaledBuf[held].empty()) {
-                    std::lock_guard<std::mutex> lock(wsMutex);
-                    wsFrameQueue.clear();
-                    wsFrameQueue.push_back(wsDownscaledBuf[held]);
-                    wsCv.notify_one();
-                }
+                ReplayLastPreview();
             }
             return;
         }
@@ -2535,7 +2591,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     RenderFrameParallel(heldRawFrame.data(), frameDataPtrs[writeSlot], actParams);
                 }
                 double pts = activeDecoder ? activeDecoder->current_pts_sec : 0.0;
-                PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], pts);
+                PrepareWsFrame(writeSlot, heldRawFrame.data(), pts);
                 frameScheduledHandler(writeSlot);
             }
         }
@@ -2552,13 +2608,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             std::string initStream = "{\"event\":\"timeupdate\",\"type\":\"timeupdate\",\"time\":" + std::to_string(curTime) + "}";
             clientWs.sendUtf8Text(initStream);
             if (frameDataPtrs[held]) {
-                PrepareWsFrame(held, frameDataPtrs[held], curTime);
-                if (!wsDownscaledBuf[held].empty()) {
-                    std::lock_guard<std::mutex> lock(wsMutex);
-                    wsFrameQueue.clear();
-                    wsFrameQueue.push_back(wsDownscaledBuf[held]);
-                    wsCv.notify_one();
-                }
+                ReplayLastPreview();
             }
         } else if (msg->type == ix::WebSocketMessageType::Close) {
             int prev = wsClientCount.fetch_sub(1, std::memory_order_relaxed);
@@ -2575,6 +2625,42 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         wsServer->start();
         std::cout << "[DeckLink Engine] WebSocket Frame Server started on ws://0.0.0.0:8765" << std::endl;
     }
+
+    // ─── Option B: dedicated frame sender thread (latest-only, drop-to-latest) ───
+    std::thread wsSenderThread([&]() {
+        while (!wsSenderStop.load(std::memory_order_acquire)) {
+            std::string pkt;
+            {
+                std::unique_lock<std::mutex> lk(wsMutex);
+                wsCv.wait_for(lk, std::chrono::milliseconds(250), [&]{
+                    return !wsFrameQueue.empty() || wsSenderStop.load(std::memory_order_acquire);
+                });
+                if (wsFrameQueue.empty()) continue;
+                pkt = std::move(wsFrameQueue.back());
+                wsFrameQueue.clear();
+            }
+            if (pWsServer) {
+                for (auto client : pWsServer->getClients()) {
+                    if (client->getReadyState() == ix::ReadyState::Open) {
+                        client->sendBinary(pkt);
+                    }
+                }
+            }
+        }
+    });
+
+    struct WsSenderGuard {
+        std::thread& t;
+        std::atomic<bool>& stop;
+        std::condition_variable& cv;
+        SwsContext*& sws;
+        ~WsSenderGuard() {
+            stop.store(true, std::memory_order_release);
+            cv.notify_all();
+            if (t.joinable()) t.join();
+            if (sws) { sws_freeContext(sws); sws = nullptr; }
+        }
+    } wsSenderGuard{wsSenderThread, wsSenderStop, wsCv, previewSws};
 
     // ─── UDP IPC Listener Thread ───────────────────────────────────────────
     int udpSock = socket(AF_INET, SOCK_DGRAM, 0);
@@ -2770,7 +2856,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                 wsFrameQueue.clear();
                             }
 
-                            PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], activeDecoder->current_pts_sec);
+                            PrepareWsFrame(writeSlot, rawVideoBuf.data(), activeDecoder->current_pts_sec);
                             displayedIndex.store(writeSlot, std::memory_order_release);
                             frameScheduledHandler(writeSlot);
 
@@ -3104,7 +3190,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     slotPts[writeSlot] = framePts;
 
                     // Prepare binary frame in buffer for WebSocket broadcast (dispatched by onFrameScheduled at exact SDI hardware VSync)
-                    PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], framePts);
+                    PrepareWsFrame(writeSlot, rawVideoBuf.data(), framePts);
 
                     {
                         std::lock_guard<std::mutex> lock(queueMutex);
@@ -3139,7 +3225,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                                 slotPts[writeSlot] = activeDecoder->current_pts_sec;
 
                                 // Prepare binary frame in buffer for WebSocket broadcast (dispatched by onFrameScheduled at exact SDI hardware VSync)
-                                PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], activeDecoder->current_pts_sec);
+                                PrepareWsFrame(writeSlot, rawVideoBuf.data(), activeDecoder->current_pts_sec);
 
                                 {
                                     std::lock_guard<std::mutex> lock(queueMutex);
@@ -3249,7 +3335,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             RenderFrameParallel(rawReadBuf.data(), frameDataPtrs[writeSlot], activeParams);
             double curPts = activeDecoder ? activeDecoder->current_pts_sec : 0.0;
             slotPts[writeSlot] = curPts;
-            PrepareWsFrame(writeSlot, frameDataPtrs[writeSlot], curPts);
+            PrepareWsFrame(writeSlot, rawReadBuf.data(), curPts);
 
             {
                 std::lock_guard<std::mutex> lock(queueMutex);
