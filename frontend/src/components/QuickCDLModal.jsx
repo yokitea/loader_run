@@ -3007,12 +3007,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const reverseShuttleTimerRef = useRef(null);
   const reverseStepTimeoutRef = useRef(null);
   const isKPressedRef = useRef(false);
+  // Guard against blank frame caused by GStreamer pipeline flush on playbackRate change
+  const isRateChangingRef = useRef(false);
 
   const stopReverseShuttle = useCallback(() => {
     isReversingRef.current = false;
     pendingReverseSeekRef.current = null;
     lastReqReverseFrameRef.current = -1;
     isSeekingInFlightRef.current = false;
+    // Always clear rate-change guard so a stale flag can't block texture uploads.
+    isRateChangingRef.current = false;
     if (reverseShuttleTimerRef.current) {
       clearInterval(reverseShuttleTimerRef.current);
       reverseShuttleTimerRef.current = null;
@@ -6401,7 +6405,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         (isPausedOrSeeking && Math.abs(video.currentTime - lastUploadedVideoTimeRef.current) > 0.001) ||
         (Math.abs(video.currentTime - lastUploadedVideoTimeRef.current) >= (0.15 / curFps))
       ) : false;
-      const shouldUpload = canUpload && (vDirtyRef.current || isTimeChanged || isSrcChanged || !hasUploadedVideoRef.current);
+      // Skip upload during the brief GStreamer pipeline flush that follows a playbackRate change.
+      // This prevents the single black frame that appears when switching shuttle speeds.
+      const shouldUpload = canUpload && !isRateChangingRef.current && (vDirtyRef.current || isTimeChanged || isSrcChanged || !hasUploadedVideoRef.current);
 
       if (gl && glTextureRef.current) {
         if (shouldUpload) {
@@ -6600,7 +6606,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               pendingReverseSeekRef.current = null;
               isSeekingInFlightRef.current = true;
               try {
-                if (Math.abs(shuttleSpeedRef.current || 1.0) >= 3.5 && typeof video.fastSeek === 'function') {
+                // Always use fastSeek for reverse — it skips keyframe interpolation cost
+                // and prevents the WebKit/GStreamer pipeline from being flooded.
+                if (typeof video.fastSeek === 'function') {
                   video.fastSeek(targetSec);
                 } else {
                   video.currentTime = targetSec;
@@ -7285,6 +7293,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const isAlreadyPlayingForward = isPlayingRef.current && prevSpeed > 0;
 
     if (isAlreadyPlayingForward) {
+      // Freeze texture upload for ~80ms to hide the single blank frame that GStreamer
+      // emits when playbackRate changes mid-stream (pipeline flush artifact).
+      isRateChangingRef.current = true;
+      setTimeout(() => { isRateChangingRef.current = false; }, 80);
+
       // Smoothly update speed on the fly without restarting playback or jumping playhead!
       if (nativeStreamRef.current) {
         nativeStreamRef.current.sendSpeed(newSpeed);
