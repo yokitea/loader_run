@@ -126,7 +126,10 @@ modules:
         npm_config_cache: /run/build/loaderflow/npm-cache
     build-commands:
       # 1. Frontend (Vite) -> frontend/dist, consumed by tauri-build below.
-      - . /usr/lib/sdk/node20/enable.sh && cd frontend && npm ci && npm run build
+      # lightningcss 1.33 needs its native platform binding: without it `vite
+      # build` crashes in vite:css-post even though npm ci "succeeds". Force the
+      # linux-x64-gnu binding onto the installed tree so the build is deterministic.
+      - . /usr/lib/sdk/node20/enable.sh && cd frontend && npm ci && npm install --no-save --no-audit --no-fund lightningcss-linux-x64-gnu@$(node -p "JSON.parse(require('fs').readFileSync('node_modules/lightningcss/package.json','utf8')).version") && npm run build
       # 2. Tauri / Rust binary.
       - . /usr/lib/sdk/rust-stable/enable.sh && cargo build --release --locked --bin loaderflow-studio
       - install -Dm755 target/release/loaderflow-studio /app/bin/loaderflow-studio
