@@ -210,10 +210,14 @@ modules:
           # neither. The repo copies of these binaries are the Linux ELF builds; Windows
           # (.exe) artifacts are skipped because they cannot execute on Linux
           # (`Exec format error`) — same root cause as the original proxy-render loop.
+          # The untracked *_linux build artifacts (braw/red_transcoder_linux) are also
+          # excluded so the bundle never carries engine ELFs.
           - transcoders/red/red_transcoder
           - transcoders/red/red_transcoder.exe
+          - transcoders/red/red_transcoder_linux
           - transcoders/braw/braw_transcoder
           - transcoders/braw/braw_transcoder.exe
+          - transcoders/braw/braw_transcoder_linux
       - type: dir
         path: ../presets
         dest: presets
