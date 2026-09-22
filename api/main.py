@@ -3704,8 +3704,13 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
                 for clip in meta.get("clips", []):
                     if clip.get("ingested_path") == src or clip.get("original_path") == src:
                         # Migrate orphaned proxy
+                        # Only move the old proxy when the fresh transcode did NOT produce a
+                        # file (e.g. transcode failed silently). Never clobber a newly
+                        # transcoded proxy — with the Linux H.264 default the extension now
+                        # differs from the old ProRes .mov (old_proxy != proxy_path), and
+                        # moving the old stream over the new file would corrupt it.
                         old_proxy = clip.get("proxy_path")
-                        if old_proxy and old_proxy != proxy_path and os.path.exists(old_proxy):
+                        if old_proxy and old_proxy != proxy_path and os.path.exists(old_proxy) and not os.path.exists(proxy_path):
                             import shutil
                             try:
                                 os.makedirs(os.path.dirname(proxy_path), exist_ok=True)
@@ -3726,9 +3731,9 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
                                 "notes": clip.get("notes", "")
                             }
                             
-                        # Migrate orphaned still
+                        # Migrate orphaned still (same guard: never clobber a freshly extracted still)
                         old_still = clip.get("still_path")
-                        if old_still and old_still != still_path and os.path.exists(old_still):
+                        if old_still and old_still != still_path and os.path.exists(old_still) and not os.path.exists(still_path):
                             import shutil
                             try:
                                 os.makedirs(os.path.dirname(still_path), exist_ok=True)
