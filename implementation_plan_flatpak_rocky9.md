@@ -344,9 +344,25 @@ Quad 2, 2026-09-22). Key deviations from the draft:
   `Desktop Video 15.2a1` + DKMS on kernel 5.14.0-687.38.1):
   - `/dev/blackmagic/io0..io7` present, 2× DeckLink Quad 2 enumerated from the sandbox;
   - `engine --test 0 1080p25` → `{"status": "ok", "device": 0, "mode": "1080p25"}`
-    (2 s color bars actually output on SDI).
+    (2 s color bars actually output on SDI);
+  - **End-to-end live stream (2026-09-22):** `POST /api/decklink/start`
+    (`video_path=proxy_web.mp4`, dev 0, 1080p25) → `{"status":"active",
+    "mode":"ffmpeg_native"}`; `/api/decklink/status` → `is_streaming:true`,
+    `is_sdi_active:true`; engine log shows `Initial frame decoded and rendered to
+    SDI output at t=0s` + `Scheduled SDI Output ACTIVE … (1080p25 1920x1080)`;
+    WS preview (same frames as SDI, `PrepareWsFrame` per output slot) counted
+    **101 frames / 4 s ≈ 25.2 fps** — exactly the 1080p25 output rate.
+  Repeatable harnesses (run inside the sandbox via `flatpak run --command=sh`):
+  `scripts/sdi_stream_test.sh` (full API path) and `scripts/sdi_frame_proof.sh`
+  (engine-direct + WS frame count = SDI frame count).
   Provider sign off: `flatpak/setup_decklink_rocky9.sh` installs & verifies the host
   driver automatically (auto-extract tarball, kernel-devel-$(uname -r) for DKMS).
-- Remaining known nits: `SyntaxWarning: invalid escape sequence '\.'` at `api/main.py:458`.
+- Minor cosmetic blemish (not a bug, do not chase): `/api/decklink/start` reports
+  `"sdi_enabled": false` even when hardware output is live — the flag only turns true
+  if the engine prints a `SDI Hardware Output ENABLED` banner that no longer exists in
+  the engine source. `/api/decklink/status`'s `is_sdi_active` is the authoritative field.
+- Remaining known nits: none outstanding (the `SyntaxWarning: invalid escape sequence '\.'`
+  at the old `api/main.py:458` is already fixed — `resolve_dest_path()` now uses a raw
+  docstring; `py_compile` on `api/*.py` + `cli/*.py` is warning-free).
   M4 messaging fix landed in commit `ce909344` (`build_linux.sh --flatpak`, Rocky 9 docs,
   `linux_flatpak.yml` CI, DeckLink host helper).
