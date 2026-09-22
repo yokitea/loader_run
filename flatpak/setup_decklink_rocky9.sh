@@ -68,32 +68,62 @@ else
     SKIP_INSTALL=0
 fi
 
-# 3. Install from the extracted tarball -----------------------------------------
-DRIVER_DIR="${1:-$HOME/Downloads/desktop-video-linux}"
+# 3. Install from the tarball / extracted directory -----------------------------
+DRIVER_INPUT="${1:-$HOME/Downloads/Blackmagic_Desktop_Video_Linux_15.2.tar}"
+TMP_EXTRACT=""
+trap '[[ -n "$TMP_EXTRACT" ]] && rm -rf "$TMP_EXTRACT"' EXIT
 if (( ! SKIP_INSTALL )); then
     if [[ -z "${1:-}" ]]; then
-        warn "No driver path given; defaulting to: $DRIVER_DIR"
+        warn "No driver path given; defaulting to: $DRIVER_INPUT"
     fi
-    [[ -d "$DRIVER_DIR" ]] || fail "Driver directory not found: $DRIVER_DIR
-    Download 'Desktop Video Linux' from blackmagicdesign.com/support (login
-    required), extract it, and re-run with that directory as the argument."
+
+    if [[ -d "$DRIVER_INPUT" ]]; then
+        DRIVER_DIR="$DRIVER_INPUT"
+    elif [[ -f "$DRIVER_INPUT" ]]; then
+        # Accept .tar / .tar.gz / .tgz; extract to a temp dir we clean up after.
+        case "$DRIVER_INPUT" in
+            *.tar.gz|*.tgz) tar_opts=(-xzf) ;;
+            *.tar)         tar_opts=(-xf) ;;
+            *) fail "Unsupported archive: $DRIVER_INPUT (use .tar / .tar.gz / .tgz)" ;;
+        esac
+        TMP_EXTRACT="$(mktemp -d /tmp/decklink-driver.XXXXXX)"
+        info "Extracting $(basename "$DRIVER_INPUT") (this may take a moment)..."
+        tar -C "$TMP_EXTRACT" "${tar_opts[@]}" "$DRIVER_INPUT"
+        # Re-locate to whichever top-level folder (and path) the archive creates:
+        DRIVER_DIR=$(find "$TMP_EXTRACT" -type d -name rpm -print -quit)
+        DRIVER_DIR="${DRIVER_DIR%/rpm}"
+        [[ -n "$DRIVER_DIR" ]] || DRIVER_DIR="$TMP_EXTRACT"
+    else
+        fail "Driver input not found: $DRIVER_INPUT
+        Download 'Desktop Video Linux' from blackmagicdesign.com/support (login
+        required) and pass the .tar (or extracted folder) as an argument."
+    fi
 
     # The rpm/ subfolder holds desktopvideo-*.rpm (+ desktopvideo-gui-*.rpm).
-    RPMS=$(ls "$DRIVER_DIR"/rpm/desktopvideo*.rpm 2>/dev/null || true)
-    if [[ -z "$RPMS" ]]; then
-        RPMS=$(find "$DRIVER_DIR" -maxdepth 2 -name 'desktopvideo*.rpm' 2>/dev/null || true)
-    fi
-    [[ -n "$RPMS" ]] || fail "No desktopvideo*.rpm found under $DRIVER_DIR"
+    mapfile -t RPMS < <(find "$DRIVER_DIR" -type f -name 'desktopvideo*.rpm' 2>/dev/null | sort)
+    [[ ${#RPMS[@]} -gt 0 ]] || fail "No desktopvideo*.rpm found under $DRIVER_DIR"
 
     info "Installing:"
-    echo "  $RPMS" | tr ' ' '\n' | sed 's/^/    /'
-    sudo dnf install -y $RPMS
+    printf '    %s\n' "${RPMS[@]}"
 
-    # Load the kernel module for the installed cards.
-    if [[ -d /sys/class/video4linux ]] || modprobe blackmagic_io 2>/dev/null; then
-        :
-    else
-        warn "Kernel module 'blackmagic_io' did not auto-load (expected on cardless VMs)."
+    # DKMS builds the kernel module against the RUNNING kernel. Ensure matching
+    # kernel-devel + build tools so the rpm's %post DKMS step succeeds (the host
+    # may have newer kernels/headers installed than the one currently running).
+    info "Ensuring DKMS build deps for kernel $(uname -r)..."
+    sudo dnf install -y "kernel-devel-$(uname -r)" kernel-headers gcc make dkms \
+        || warn "kernel-devel-$(uname -r) not available; DKMS build may fail."
+
+    sudo dnf install -y "${RPMS[@]}"
+
+    # Kernel module: Desktop Video ships a DKMS build, which needs kernel-devel
+    # matching the running kernel. If modprobe fails, guide the user.
+    if modprobe blackmagic_io 2>/dev/null; then
+        info "Kernel module 'blackmagic_io' loaded."
+    elif command -v dkms >/dev/null 2>&1; then
+        warn "Kernel module not yet available. If DKMS failed during rpm install, ensure the"
+        warn "matching build deps for kernel $(uname -r) are present:"
+        warn "    sudo dnf install -y kernel-devel-$(uname -r) kernel-headers gcc make dkms"
+        warn "then: sudo dkms autoinstall && sudo modprobe blackmagic_io"
     fi
 
     info "Enabling the Desktop Video helper service..."

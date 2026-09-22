@@ -14,6 +14,10 @@
 > Background & design decisions: `implementation_plan_flatpak_rocky9.md`.
 > Manifes: `flatpak/com.loaderflow.studio.yml`. Installer: `flatpak/install_rocky9.sh`.
 
+> ✅ **Terverifikasi di hardware nyata (Rocky Linux 9.8, 22 Sep 2026):** host driver
+> Desktop Video 15.2a1 + 2× DeckLink Quad 2 → 8 device ter-enumerate dari dalam sandbox,
+> dan `engine --test 0 1080p25` menghasilkan color bars di SDI (`{"status": "ok"}`).
+
 ---
 
 ## 1. Instalasi (pengguna akhir — bundle siap pakai)

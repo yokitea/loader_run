@@ -304,8 +304,9 @@ and confirm output on the Quad. Also confirm the app is independent of host webk
 
 ## 12. As-built notes (supersedes the drafts above)
 
-Status at time of writing: **M1 ✅, M2 ✅, M3 core ✅** (verified on the Fedora build host,
-not yet on a Rocky 9 VM). Key deviations from the draft:
+Status at time of writing: **M1 ✅, M2 ✅, M3 core ✅, M3 hardware-verified ✅, M4 ✅**
+(verified on the Fedora build host AND on physical Rocky Linux 9.8 with 2× DeckLink
+Quad 2, 2026-09-22). Key deviations from the draft:
 
 - **Module layout.** Four modules: `ffmpeg` (static archive), `decklink-engine`, and a
   single `loaderflow` module that builds frontend + Rust + Python venv + sources. The
@@ -339,7 +340,13 @@ not yet on a Rocky 9 VM). Key deviations from the draft:
   via `--filesystem=host`; `/dev/blackmagic/io0..io7` reachable via `--device=all`.
 - **Verified so far:** static `ffmpeg`/`ffprobe` 7.0.2 resolve and transcode a host clip;
   engine `--list` returns all 8 DeckLink Quad outputs inside the sandbox; backend resolves
-  the engine path. **Not yet done:** end-to-end `--stream` SDI output test (touches
-  hardware), and all of §8 on a clean Rocky 9 VM.
-- Remaining known nits: `SyntaxWarning: invalid escape sequence '\.'` at `api/main.py:458`;
-  `build_linux.sh` still advertises Rocky 9 support (M4).
+  the engine path; **§8 acceptance passed on physical Rocky 9.8** (host driver
+  `Desktop Video 15.2a1` + DKMS on kernel 5.14.0-687.38.1):
+  - `/dev/blackmagic/io0..io7` present, 2× DeckLink Quad 2 enumerated from the sandbox;
+  - `engine --test 0 1080p25` → `{"status": "ok", "device": 0, "mode": "1080p25"}`
+    (2 s color bars actually output on SDI).
+  Provider sign off: `flatpak/setup_decklink_rocky9.sh` installs & verifies the host
+  driver automatically (auto-extract tarball, kernel-devel-$(uname -r) for DKMS).
+- Remaining known nits: `SyntaxWarning: invalid escape sequence '\.'` at `api/main.py:458`.
+  M4 messaging fix landed in commit `ce909344` (`build_linux.sh --flatpak`, Rocky 9 docs,
+  `linux_flatpak.yml` CI, DeckLink host helper).
