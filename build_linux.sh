@@ -45,6 +45,9 @@ for arg in "$@"; do
         --rpm)
             TARGET_BUNDLES="rpm"
             ;;
+        --flatpak)
+            TARGET_BUNDLES="flatpak"
+            ;;
         --all)
             TARGET_BUNDLES="all"
             ;;
@@ -60,7 +63,8 @@ for arg in "$@"; do
             echo "  --pro             Build LoaderFlow Pro (Field Ingest & Checksum Offloader)"
             echo "  --appimage        Generate standalone Linux AppImage only"
             echo "  --deb             Generate Debian/Ubuntu .deb package only"
-            echo "  --rpm             Generate Fedora/Rocky/RHEL .rpm package only"
+            echo "  --rpm             Generate .rpm package only (native hosts with webkit2gtk-4.1: Fedora 39+, NOT Rocky 9)"
+            echo "  --flatpak         Build the Flatpak bundle for enterprise Linux (Rocky/RHEL/Alma 9)"
             echo "  --all             Generate all supported packages (AppImage, deb, rpm) [Default]"
             echo "  --dev             Start development mode (live reload)"
             echo "  -h, --help        Show this help message"
@@ -294,6 +298,46 @@ if [ "$MODE" = "dev" ]; then
     exit 0
 fi
 
+# Flatpak: the enterprise-Linux bundle. Rocky/RHEL/Alma 9 ship webkit2gtk-4.0 +
+# glibc 2.34, which the native Tauri build and any AppImage cannot satisfy. The
+# Flatpak runtime supplies webkit2gtk-4.1, glib, GTK 3 and GStreamer instead.
+# See flatpak/com.loaderflow.studio.yml for the manifest.
+if [ "$TARGET_BUNDLES" = "flatpak" ]; then
+    echo -e "\n${BOLD}[6/7] Building Flatpak bundle (enterprise Linux: Rocky/RHEL/Alma 9)...${NC}"
+    if ! check_cmd "flatpak-builder"; then
+        echo -e "${RED}flatpak-builder is required.${NC}"
+        echo "  Fedora/Rocky: sudo dnf install -y flatpak-builder"
+        echo "  Ubuntu/Debian: sudo apt install -y flatpak-builder"
+        echo "  Arch: sudo pacman -S --needed flatpak-builder"
+        exit 1
+    fi
+    flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+    echo -e "  ${BLUE}(first build downloads the GNOME runtime + SDK, be patient)${NC}"
+    flatpak install -y flathub \
+        org.gnome.Platform//50 \
+        org.gnome.Sdk//50 \
+        org.freedesktop.Sdk.Extension.rust-stable//25.08 \
+        org.freedesktop.Sdk.Extension.node20//25.08
+
+    echo -e "  ${BLUE}-> flatpak-builder building com.loaderflow.studio...${NC}"
+    flatpak-builder --user --force-clean build-dir flatpak/com.loaderflow.studio.yml
+
+    mkdir -p dist
+    echo -e "  ${BLUE}-> creating dist/LoaderFlow-Studio-x86_64.flatpak...${NC}"
+    flatpak build-bundle --arch=x86_64 ~/.local/share/flatpak/repo \
+        dist/LoaderFlow-Studio-x86_64.flatpak com.loaderflow.studio master
+
+    echo ""
+    echo -e "${GREEN}================================================================${NC}"
+    echo -e "${BOLD}${GREEN} ✓ FLATPAK BUILD COMPLETE!${NC}"
+    echo -e "${GREEN}================================================================${NC}"
+    echo -e "  Bundle: ${BLUE}dist/LoaderFlow-Studio-x86_64.flatpak${NC}"
+    echo -e "  Install on Rocky 9 / RHEL 9 / Alma 9:"
+    echo -e "      ${BLUE}./flatpak/install_rocky9.sh${NC}"
+    echo ""
+    exit 0
+fi
+
 echo -e "\n${BOLD}[6/7] Compiling & Packaging Tauri Application (${EDITION})...${NC}"
 
 # Ensure multi-size icons exist for Linux bundler
@@ -351,9 +395,16 @@ echo -e "${GREEN}===============================================================
 ls -lh dist/ | grep -E '\.(AppImage|deb|rpm)$' || echo "  (Check src-tauri/target/release/ for binaries)"
 
 echo ""
-echo -e "${BOLD}Quick Run (AppImage):${NC}"
-APPIMAGE_BIN=$(find dist/ -maxdepth 1 -name "*.AppImage" | head -n 1)
-if [ -n "$APPIMAGE_BIN" ]; then
-    echo -e "  ${BLUE}./$APPIMAGE_BIN${NC}"
+echo -e "${BOLD}Quick Run:${NC}"
+if [ "$DISTRO" = "rocky" ] || [ "$DISTRO" = "rhel" ] || [ "$DISTRO" = "centos" ] || [ "$DISTRO" = "almalinux" ]; then
+    echo -e "  ${YELLOW}On Rocky/RHEL/Alma 9 the native AppImage/rpm cannot run${NC}"
+    echo -e "  ${YELLOW}(webkit2gtk-4.0 + glibc 2.34). Use the Flatpak bundle instead:${NC}"
+    echo -e "      ${BLUE}./flatpak/install_rocky9.sh${NC}"
+    echo -e "  or build it with: ${BLUE}./build_linux.sh --flatpak${NC}"
+else
+    APPIMAGE_BIN=$(find dist/ -maxdepth 1 -name "*.AppImage" | head -n 1)
+    if [ -n "$APPIMAGE_BIN" ]; then
+        echo -e "  ${BLUE}./$APPIMAGE_BIN${NC}"
+    fi
 fi
 echo ""

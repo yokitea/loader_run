@@ -1,199 +1,122 @@
 # LoaderFlow — Build & Run Guide for Rocky Linux 9
 
-> Panduan ini berlaku untuk **Rocky Linux 9** (RHEL 9 compatible).  
-> Semua perintah dijalankan sebagai user biasa (non-root), kecuali bagian instalasi dependensi sistem yang butuh `sudo`.
+> **Status: Flatpak is the ONLY supported distribution path for Rocky Linux 9 / RHEL 9 / AlmaLinux 9.**
+>
+> Rocky 9 ships `webkit2gtk-4.0` + `glibc 2.34`, while the current LoaderFlow stack
+> (Tauri v2 + Rust) requires `webkit2gtk-4.1` + newer glib. That means:
+> - a **native build on Rocky** cannot work (no `webkit2gtk4.1-devel` package), and
+> - an **AppImage built elsewhere cannot run** (AppImage does not bundle glibc,
+>   and the host lacks webkit2gtk-4.1).
+>
+> The Flatpak runtime (`org.gnome.Platform//50`) supplies glibc, webkit2gtk-4.1, GTK 3
+> and GStreamer, so the bundle runs on Rocky 9 **without touching the host libraries**.
+>
+> Background & design decisions: `implementation_plan_flatpak_rocky9.md`.
+> Manifes: `flatpak/com.loaderflow.studio.yml`. Installer: `flatpak/install_rocky9.sh`.
 
 ---
 
-## Prasyarat Sistem
+## 1. Instalasi (pengguna akhir — bundle siap pakai)
 
-### 1. Update sistem dan aktifkan repo EPEL + CRB
-
-```bash
-sudo dnf update -y
-sudo dnf install -y epel-release
-sudo dnf config-manager --set-enabled crb
-```
-
-### 2. Install dependensi sistem
+Prerequisites: Rocky Linux 9.x (sudah termasuk Flatpak
+`sudo dnf install -y flatpak` kalau belum ada).
 
 ```bash
-sudo dnf install -y \
-    python3 python3-pip python3-devel python3-tkinter \
-    nodejs npm \
-    cairo-devel pkg-config pkgconf-pkg-config \
-    gobject-introspection-devel \
-    gtk3-devel \
-    webkit2gtk3-devel \
-    glib2-devel \
-    libffi-devel \
-    git \
-    gcc gcc-c++ make \
-    xorg-x11-server-Xvfb \
-    bzip2 tar
+# 1. Tambah Flathub & install runtime GNOME 50 (sekali saja per mesin).
+flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+flatpak install -y flathub org.gnome.Platform//50
+
+# 2. Install bundle LoaderFlow (disertakan, atau hasil CI di dist/).
+./flatpak/install_rocky9.sh flatpak/LoaderFlow-Studio-x86_64.flatpak
+
+# 3. Jalankan.
+flatpak run com.loaderflow.studio
 ```
 
-> **Catatan:** `webkit2gtk3-devel` dibutuhkan oleh `pywebview` untuk menampilkan UI berbasis webview di Linux.  
-> `xorg-x11-server-Xvfb` dibutuhkan kalau mau run *headless* (tanpa display fisik, misalnya di server).
+`install_rocky9.sh` otomatis menjalankan smoke test: interpreter Python (dari runtime,
+bukan Rocky), resolusi ffmpeg/ffprobe dari bundle, dan enumerasi DeckLink (kalau driver
+terpasang).
 
----
+## 2. Driver DeckLink (Blackmagic Desktop Video) di host
 
-## Build LoaderFlow
-
-### Langkah 1: Clone repository
+Kartu SDI diakses lewat host — Flatpak **tidak** meng-bundle lib Blackmagic yang
+proprietary. Driver Desktop Video (kernel module + userspace API) harus terpasang di host:
 
 ```bash
-git clone https://github.com/yokitea/loader_run.git
-cd loader_run
+# Bantuan interaktif + verifikasi 4 path yang dibutuhkan manifest:
+./flatpak/setup_decklink_rocky9.sh /path/ke/desktop-video-linux-<versi>
 ```
 
-### Langkah 2: Buat virtual environment Python
+Yang dicek script: `/usr/lib64/libDeckLinkAPI.so`, `/usr/lib64/libDeckLinkPreviewAPI.so`,
+`/usr/lib64/blackmagic/DesktopVideo/libc++.so.1`, `.../libc++abi.so.1`, node `/dev/blackmagic/*`,
+lalu `engine --list` dari dalam sandbox. Kalau driver terinstall di `/usr/lib` (bukan `/usr/lib64`),
+sesuaikan target symlink di `flatpak/com.loaderflow.studio.yml` lalu rebuild bundle (lihat §3).
+
+> **Catatan kartu:** `/dev/blackmagic/io0..io7` hanya muncul kalau ada kartu fisik (atau
+> VFIO pass-through). Di VM tanpa kartu, `engine --list` diharapkan gagal — itu bukan bug.
+
+## 3. Build bundle Flatpak (pengembang)
+
+Bisa dilakukan di mesin mana pun (Fedora/Nobara/Ubuntu — Rocky 9 sekalipun, asalkan
+`flatpak-builder` terpasang):
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+# One-time prereqs:
+sudo dnf install -y flatpak-builder   # Fedora/Rocky
+#   sudo apt install -y flatpak-builder   # Ubuntu/Debian
+
+# Build via pipeline (menangani runtime, SDK, lalu membuat dist/*.flatpak):
+./build_linux.sh --flatpak
+
+# Atau manual, sesuai manifest:
+flatpak-builder --user --force-clean build-dir flatpak/com.loaderflow.studio.yml
+flatpak build-bundle --arch=x86_64 ~/.local/share/flatpak/repo \
+    dist/LoaderFlow-Studio-x86_64.flatpak com.loaderflow.studio master
 ```
 
-### Langkah 3: Jalankan build script
+Hasil: `dist/LoaderFlow-Studio-x86_64.flatpak`. Bawa file ini ke target Rocky 9 dan jalankan §1.
+CI juga menghasilkan bundle otomatis lewat `.github/workflows/linux_flatpak.yml`.
+
+## 4. Smoke test & verifikasi di Rocky 9
 
 ```bash
-chmod +x build_linux.sh
-./build_linux.sh
+# Python & deps dari RUNTIME (bukan Rocky): harus 3.13.x
+flatpak run --command=/app/share/loaderflow/venv/bin/python3 com.loaderflow.studio \
+    -c "import sys; print(sys.version)"
+
+# ffmpeg/ffprobe dari bundle (statis, full codec)
+flatpak run --command=/app/share/loaderflow/venv/bin/python3 com.loaderflow.studio -c \
+    "import sys; sys.path.insert(0,'/app/share/loaderflow'); from api.config_manager import get_ffmpeg_path, get_ffprobe_path; print(get_ffmpeg_path()); print(get_ffprobe_path())"
+
+# DeckLink (perlu driver host + kartu)
+flatpak run --command=/app/share/loaderflow/native/decklink/decklink_output_engine \
+    com.loaderflow.studio --list
+flatpak run --command=/app/share/loaderflow/native/decklink/decklink_output_engine \
+    com.loaderflow.studio --test 0 1080p25    # 2s color bars, self-terminating
 ```
 
-Script ini akan otomatis:
-1. Download **FFmpeg** static binary untuk Linux x86_64
-2. Build **frontend** Vite (Node.js)
-3. Install semua **Python dependencies** dari `requirements.txt`
-4. Install **PyInstaller** dan package app menjadi satu binary
-5. (Opsional) Buat **AppImage** jika `appimagetool` tersedia
+Independensi dari host dibuktikan dengan `ldd` di dalam sandbox: lib yang dipakai berasal dari
+runtime (`/usr/lib/x86_64-linux-gnu/...`), bukan `/lib64` Rocky.
 
-Hasil build ada di folder `dist/`:
-- `dist/LoaderFlow-Linux-x86_64.AppImage` — jika AppImage berhasil dibuat
-- `dist/LoaderFlow` — binary langsung (fallback)
+## 5. Troubleshooting umum (Rocky 9)
 
----
-
-## Menjalankan LoaderFlow
-
-### Opsi A: Langsung dari source (Development / Testing)
-
-```bash
-source .venv/bin/activate
-python3 start_app.py
-```
-
-### Opsi B: Dari binary hasil build
-
-```bash
-./dist/LoaderFlow
-```
-
-### Opsi C: Headless (Server tanpa display, pakai Xvfb)
-
-Kalau Rocky Linux dipakai di server tanpa monitor (misalnya VMware/Docker), perlu *virtual display*:
-
-```bash
-# Install Xvfb kalau belum ada
-sudo dnf install -y xorg-x11-server-Xvfb
-
-# Jalankan LoaderFlow dengan virtual display
-Xvfb :99 -screen 0 1280x800x24 &
-export DISPLAY=:99
-./dist/LoaderFlow
-```
-
-Atau bisa pakai wrapper script:
-
-```bash
-DISPLAY=:99 xvfb-run -a ./dist/LoaderFlow
-```
-
----
-
-## Akses UI LoaderFlow
-
-LoaderFlow berjalan sebagai **web app lokal** via FastAPI + pywebview.  
-Kalau webview tidak bisa muncul (server headless), akses langsung dari browser:
-
-```
-http://localhost:7654
-```
-
-> Port default adalah **7654**. Pastikan firewall mengizinkannya jika akses dari mesin lain:
-> ```bash
-> sudo firewall-cmd --add-port=7654/tcp --permanent
-> sudo firewall-cmd --reload
-> ```
-
----
-
-## Troubleshooting
-
-### Error: `No module named '_tkinter'`
-
-```bash
-sudo dnf install -y python3-tkinter
-```
-
-### Error: `webkit2gtk` not found / webview gagal loading
-
-```bash
-sudo dnf install -y webkit2gtk3 webkit2gtk3-devel
-```
-
-Kalau repo tidak punya `webkit2gtk3`, coba:
-```bash
-sudo dnf install -y webkitgtk4 webkitgtk4-devel
-```
-
-### Error: `npm: command not found`
-
-```bash
-sudo dnf install -y nodejs npm
-```
-
-Kalau versi Node terlalu lama, install via NodeSource:
-```bash
-curl -fsSL https://rpm.nodesource.com/setup_20.x | sudo bash -
-sudo dnf install -y nodejs
-```
-
-### Error: `Failed to build AppImage` / `FUSE not available`
-
-AppImage butuh FUSE. Di Rocky Linux 9 yang dijalankan di container/VM:
-
-```bash
-sudo dnf install -y fuse
-sudo modprobe fuse
-```
-
-Atau gunakan flag `APPIMAGE_EXTRACT_AND_RUN=1` (sudah di-set otomatis di `build.py`).
-
-### Error: `GLib-GIO-ERROR: No GSettings schemas` saat pywebview launch
-
-```bash
-sudo dnf install -y glib2 gsettings-desktop-schemas
-```
-
-### Error: Playback Video Proxy (ProRes/DNxHR) Blank/Hitam di Linux
-
-Berbeda dengan Mac (AVFoundation), browser engine bawaan Linux (WebKitGTK) tidak bisa membaca ProRes secara native secara default. Agar proxy ProRes bisa di-play mulus tanpa perlu file ganda (_web.mp4), install GStreamer LibAV:
-
-```bash
-sudo dnf install -y gstreamer1-plugin-libav
-```
----
-
-## Catatan Penting untuk Rocky Linux
-
-| Item | Keterangan |
+| Gejala | Solusi |
 |---|---|
-| **PyWebView backend** | Gunakan GTK + WebKit2GTK. Di Rocky 9, pastikan `webkit2gtk3` versi >= 2.36 |
-| **GPU Acceleration** | Tersedia jika ada GPU + driver. Untuk VM/server, FFmpeg fallback ke software encoding (`libx264`) otomatis |
-| **exFAT drive** | Install `fuse-exfat` atau `exfatprogs` jika project folder ada di drive exFAT |
-| **SELinux** | Kalau ada permission error aneh, cek dengan `sudo getenforce`. Bisa sementara set ke Permissive: `sudo setenforce 0` |
+| `Desktop Video driver or DeckLinkAPI not found` | Install driver host (§2) — lib di-load dari host, bukan dari sandbox. |
+| **Sandbox tidak punya internet** | Manifest sengaja tidak `--share=network` (isolasi). Backend/playback lokal tetap jalan. |
+| Media di `/mnt`, `/run/media`, `/home` tidak kebaca | Sudah tercakup `--filesystem=host`; pastikan path-mount terlihat (mis. drive exFAT → `sudo dnf install fuse-exfat`). |
+| Izin aneh karena SELinux | `sudo getenforce`; untuk troubleshooting bisa `sudo setenforce 0` sementara. |
+| Playback ProRes hitam | Runtime GNOME membawa GStreamer + gst-libav; kalau masih gagal, cek codec di sandbox: `flatpak run --command=sh com.loaderflow.studio -c 'gst-inspect-1.0 libav >/dev/null && echo ok'`. |
+| Ingin bantu perbaiki bundle | `./build_linux.sh --flatpak` lalu install ulang bundle lokal. |
+
+## 6. Path lama (legacy — tidak lagi didukung)
+
+Sebelum migrasi ke Tauri v2, LoaderFlow Linux memakai stack PyWebView + `webkit2gtk-4.0`,
+yang *kebetulan* bisa jalan di Rocky 9 sebagai AppImage. Build lama seperti itu **tidak lagi
+diproduksi** — stack sekarang Tauri v2. Jangan gunakan `build_linux.sh` (tanpa `--flatpak`) atau
+AppImage di Rocky 9; semuanya mengarah ke path Flatpak dengan alasan blokir webkit/glibc di atas.
 
 ---
 
-*Dokumen ini dibuat untuk LoaderFlow versi terbaru (main branch).*
+*Dokumen ini menyelaraskan BUILD_ROCKY_LINUX.md dengan implementasi Flatpak
+(`implementation_plan_flatpak_rocky9.md`) dan pipeline `build_linux.sh --flatpak`.*

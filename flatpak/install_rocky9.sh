@@ -76,7 +76,7 @@ info "Backend interpreter:"
 flatpak run --command=/app/share/loaderflow/venv/bin/python3 "$APP_ID" \
     -c "import sys; print('   python', sys.version.split()[0])"
 
-info "Bundled ffmpeg/ffprobe resolution:"
+info "ffmpeg/ffprobe resolution (bundled in /app, or user-configured):"
 flatpak run --command=/app/share/loaderflow/venv/bin/python3 "$APP_ID" -c \
     "import sys; sys.path.insert(0,'/app/share/loaderflow'); from api.config_manager import get_ffmpeg_path, get_ffprobe_path; print('   ', get_ffmpeg_path()); print('   ', get_ffprobe_path())"
 

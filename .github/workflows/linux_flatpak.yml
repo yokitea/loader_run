@@ -1,0 +1,58 @@
+name: Build Linux Flatpak (Rocky/RHEL/Alma 9)
+
+# Produces the enterprise-Linux bundle. Rocky 9 / RHEL 9 / AlmaLinux 9 ship
+# webkit2gtk-4.0 + glibc 2.34, so the native Tauri build and AppImage cannot run
+# there. The Flatpak runtime (org.gnome.Platform//50) supplies webkit2gtk-4.1,
+# glib, GTK and GStreamer, making the bundle distro-independent.
+#
+# See flatpak/com.loaderflow.studio.yml and implementation_plan_flatpak_rocky9.md.
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-flatpak:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Flatpak
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --noninteractive -y flathub \
+            org.gnome.Platform//50 \
+            org.gnome.Sdk//50 \
+            org.freedesktop.Sdk.Extension.rust-stable//25.08 \
+            org.freedesktop.Sdk.Extension.node20//25.08
+
+      - name: Build Flatpak Bundle
+        run: |
+          flatpak-builder --user --force-clean build-dir flatpak/com.loaderflow.studio.yml
+          flatpak build-bundle --arch=x86_64 ~/.local/share/flatpak/repo \
+            dist/LoaderFlow-Studio-x86_64.flatpak com.loaderflow.studio master
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: LoaderFlow-Studio-Linux-Flatpak
+          path: dist/LoaderFlow-Studio-x86_64.flatpak
+
+      - name: Create Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/LoaderFlow-Studio-x86_64.flatpak
+          generate_release_notes: true

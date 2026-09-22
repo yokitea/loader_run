@@ -4,9 +4,15 @@
 > Telah diuji dan dioptimalkan khusus untuk:  
 > - **Nobara Linux 4.4** (Fedora-based creative & gaming distro)  
 > - **Fedora 39 / 40 / 41** (Workstation & Silverblue)  
-> - **Rocky Linux 9 / RHEL 9 / AlmaLinux 9**  
+> - **Rocky Linux 9 / RHEL 9 / AlmaLinux 9** — ⚠️ lihat catatan di bawah  
 > - **Ubuntu Studio 22.04 / 24.04 LTS & Debian 12**  
 > - **Arch Linux & Manjaro**
+
+> ⚠️ **Penting (Rocky 9 / RHEL 9 / AlmaLinux 9):** distro enterprise ini cuma menyediakan
+> `webkit2gtk-4.0` + `glibc 2.34`, sedangkan Tauri v2 butuh `webkit2gtk-4.1` + glibc baru.
+> Jadi build native maupun AppImage **tidak bisa jalan** di sana. Gunakan **Flatpak**:
+> `./build_linux.sh --flatpak` (build bundle) atau `./flatpak/install_rocky9.sh` (install bundle jadi).
+> Detail lengkap di `implementation_plan_flatpak_rocky9.md`.
 
 ---
 
@@ -24,16 +30,16 @@ sudo dnf install -y \
     nodejs npm
 ```
 
-### B. Rocky Linux 9 / RHEL 9 / AlmaLinux 9
+### B. Rocky Linux 9 / RHEL 9 / AlmaLinux 9 — gunakan Flatpak
+Paket `webkit2gtk4.1-devel` **tidak tersedia** di repo Rocky/RHEL/Alma 9 (hanya ada `webkit2gtk3` 4.0), dan glibc host-nya 2.34 — keduanya memblokir Tauri v2. Jangan build native di sini.
+
 ```bash
-sudo dnf install -y epel-release
-sudo dnf config-manager --set-enabled crb
-sudo dnf install -y \
-    gcc gcc-c++ make pkgconf-pkg-config \
-    webkit2gtk4.1-devel gtk3-devel alsa-lib-devel \
-    openssl-devel libappindicator-gtk3-devel \
-    python3-devel python3-pip \
-    nodejs npm
+# 1) Install & jalankan bundle Flatpak yang sudah jadi:
+sudo dnf install -y flatpak
+./flatpak/install_rocky9.sh flatpak/LoaderFlow-Studio-x86_64.flatpak
+
+# 2) Atau build bundle-nya sendiri dari mesin mana pun (butuh flatpak-builder):
+./build_linux.sh --flatpak
 ```
 
 ### C. Ubuntu Studio 22.04 / 24.04 / Ubuntu / Debian 12
@@ -69,9 +75,10 @@ source $HOME/.cargo/env
 ## 3. Blackmagic DeckLink Driver (Linux Desktop Video SDK)
 
 Untuk mengaktifkan SDI playout via kartu Blackmagic DeckLink (DeckLink Mini Monitor 4K, 8K Pro, Duo 2, Quad 2, Studio 4K):
-1. Download dan pasang **Desktop Video Linux** dari situs resmi Blackmagic Design (versi 12.8+ atau 14.x).
-2. Install driver kernel & service:
-   - Fedora/Nobara/Rocky: `sudo dnf install desktopvideo-*.rpm desktopvideo-gui-*.rpm`
+1. Download **Desktop Video Linux** versi terbaru dari situs resmi Blackmagic Design (blackmagicdesign.com/support — butuh login) dan extract tarball-nya.
+2. Install driver kernel & service (RPM ada di folder `rpm/` dalam tarball):
+   - Fedora/Nobara (build native): `sudo dnf install desktopvideo-*.rpm desktopvideo-gui-*.rpm`
+   - Rocky/RHEL/Alma 9 (via Flatpak): `./flatpak/setup_decklink_rocky9.sh /path/ke/extracted` — driver wajib ada di **host**, karena Flatpak memuat `libDeckLinkAPI.so` dari host, tidak di-bundle.
    - Ubuntu/Debian: `sudo dpkg -i desktopvideo_*.deb desktopvideo-gui_*.deb`
 3. Pastikan service DeckLink berjalan:
    ```bash
