@@ -784,7 +784,12 @@ function App() {
     localStorage.setItem('lf_embed_sync_audio', val ? 'true' : 'false');
   }
 
-  const [transcodeQuality, setTranscodeQuality] = useState('prores_proxy')
+  const [transcodeQuality, setTranscodeQuality] = useState(() =>
+    // Linux/Windows (Chromium/WebKitGTK cannot decode ProRes/DNxHD): default to browser-playable
+    // H.264 so proxies play instantly with zero on-open web-cache transcode. macOS keeps ProRes.
+    (typeof navigator !== 'undefined' && navigator.platform && String(navigator.platform).toUpperCase().indexOf('MAC') >= 0)
+      ? 'prores_proxy'
+      : 'h264_proxy')
   const [transcodeResolution, setTranscodeResolution] = useState('1080p')
   const [renameProxy, setRenameProxy] = useState(false)
   const [cardLutMap, setCardLutMap] = useState({})

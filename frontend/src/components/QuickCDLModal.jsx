@@ -5070,7 +5070,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           } else {
             setTranscodeProgress({
               pct: Math.max(5, Math.min(99, Math.round(prog.progress || 0))),
-              desc: prog.description || 'Decoding RAW bitstream to Apple ProRes Proxy...'
+              desc: prog.description || 'Decoding RAW bitstream to playback proxy...'
             });
           }
         } catch (e) {

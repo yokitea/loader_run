@@ -3510,12 +3510,41 @@ def create_episode(req: CreateEpisodeRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+def effective_proxy_quality(quality: Optional[str]) -> str:
+    """Resolve the built-in 'proxy'/None default to a concrete codec quality.
+
+    Linux/Windows (Chromium/WebKitGTK) cannot decode ProRes/DNxHD natively, so the default
+    proxy is H.264 MP4 — instantly browser-playable with zero on-open web-cache transcode.
+    macOS keeps ProRes (AVFoundation hardware decode) with identical 'proxy' semantics.
+    """
+    q = (quality or "proxy").strip().lower()
+    if q in ("proxy", "default", "", "none"):
+        return "h264_proxy" if not sys.platform.startswith("darwin") else "prores_proxy"
+    return q
+
+
+def _prewarm_web_cache(proxy_path: Optional[str]) -> None:
+    """Build the H.264 web-playback cache in the same pass so the GUI never transcodes on open.
+
+    Only codecs browsers cannot decode natively (ProRes/DNxHD/HEVC) are pre-warmed. H.264
+    output is browser-compatible and served directly, so no cache is needed there.
+    """
+    if not proxy_path or not os.path.exists(proxy_path):
+        return
+    try:
+        if not is_video_browser_compatible(proxy_path):
+            get_cached_web_compatible_video(proxy_path)
+    except Exception as e:
+        logger.warning(f"[WebCachePrewarm] pre-warm failed for {proxy_path}: {e}")
+
 def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
     PowerAssertionGuard.acquire(f"Single Transcode {job_id}")
     try:
         cancel_event = threading.Event()
         job_cancel_events[job_id] = cancel_event
         job_progress[job_id] = {"status": "running", "progress": 0, "description": "Extracting metadata..."}
+
+        quality = effective_proxy_quality(req.quality)
 
         import os
         from cli.ingest import detect_camera_info
@@ -3600,7 +3629,7 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
 
         # Compute output file extension based on quality
         out_ext = ".mov"
-        if req.quality in ["h264_proxy", "h265_hq"]:
+        if quality in ["h264_proxy", "h265_hq"]:
             out_ext = ".mp4"
 
         # Apply Auto-Rename template if requested
@@ -3645,7 +3674,7 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
         if single_sync_audio and not os.path.isabs(single_sync_audio):
             single_sync_audio = os.path.join(req.dest_dir, single_sync_audio)
         transcode_video(
-            src, proxy_path, quality=req.quality, resolution=req.resolution,
+            src, proxy_path, quality=quality, resolution=req.resolution,
             thermal_safe=bool(req.thermal_safe), lut_path=req.lut, auto_cst=True,
             clip_info=clip_info, progress_callback=progress_cb,
             sync_audio_path=single_sync_audio, sync_offset=single_sync_offset,
@@ -3658,6 +3687,11 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
             
         job_progress[job_id]["description"] = "Extracting Still Image..."
         extract_quick_thumbnail(proxy_path if os.path.exists(proxy_path) else src, still_path, 1.0)
+
+        # Pre-warm the web playback cache so the GUI plays this proxy instantly on open
+        # (ProRes/DNxHD proxies get their H.264 cache built right here, once per file).
+        job_progress[job_id]["description"] = "Warming web playback cache..."
+        _prewarm_web_cache(proxy_path)
         
         # Update metadata.json to register the new proxy_path and still_path
         job_progress[job_id]["description"] = "Updating metadata..."
@@ -3785,6 +3819,11 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
         from cli.transcoders.red_wrapper import is_red_file, extract_single_frame as extract_red_frame
         from cli.transcoders.braw_wrapper import is_braw_file, extract_single_frame as extract_braw_frame
         if engine == "ffmpeg":
+            # Resolve the built-in 'proxy' default to a concrete codec per platform (H.264 on
+            # Linux/Windows so proxies are browser-playable; ProRes on macOS). The DaVinci engine
+            # branch below intentionally keeps its own ProRes-only behaviour.
+            quality = effective_proxy_quality(quality)
+            out_ext = ".mp4" if quality in ("h264_proxy", "h265_hq") else ".mov"
             for idx, c in enumerate(clips):
                 if cancel_event.is_set():
                     update_state("error", (idx / max(len(clips), 1)) * 100, "Transcode Cancelled by User")
@@ -3816,7 +3855,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 
                 c["clip_id"] = c.get("id") or f"{c.get('card', 'Unknown')}_{c.get('name', '')}"
                 c["original_clip_name"] = c.get("name", "")
-                c["proxy_clip_name"] = f"{proxy_basename}.mov"
+                c["proxy_clip_name"] = f"{proxy_basename}{out_ext}"
                 c["metadata"] = {
                     "scene": c.get("scene", ""),
                     "shot": c.get("shot", ""),
@@ -3909,7 +3948,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                         # ── _INBOX: belum ada scene → parkir sementara ──
                         clip_proxy_dir = os.path.join(curr_proxy_dir, "_inbox")
                     os.makedirs(clip_proxy_dir, exist_ok=True)
-                    proxy_path = os.path.join(clip_proxy_dir, f"{proxy_basename}.mov")
+                    proxy_path = os.path.join(clip_proxy_dir, f"{proxy_basename}{out_ext}")
                     symlink_path = None
                 elif proxy_structure == "by_scene_take":
                     if scene_folder_name:
@@ -3923,16 +3962,16 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                     
                     clip_proxy_dir_scene = os.path.join(curr_proxy_dir, scene_rel_dir)
                     os.makedirs(clip_proxy_dir_scene, exist_ok=True)
-                    proxy_path = os.path.join(clip_proxy_dir_scene, f"{proxy_basename}.mov")
+                    proxy_path = os.path.join(clip_proxy_dir_scene, f"{proxy_basename}{out_ext}")
                     
                     clip_proxy_dir_card = os.path.join(curr_proxy_dir, card_folder)
                     os.makedirs(clip_proxy_dir_card, exist_ok=True)
-                    symlink_path = os.path.join(clip_proxy_dir_card, f"{proxy_basename}.mov")
+                    symlink_path = os.path.join(clip_proxy_dir_card, f"{proxy_basename}{out_ext}")
                 else:
                     # Flat structure
                     clip_proxy_dir = curr_proxy_dir
                     os.makedirs(clip_proxy_dir, exist_ok=True)
-                    proxy_path = os.path.join(clip_proxy_dir, f"{proxy_basename}.mov")
+                    proxy_path = os.path.join(clip_proxy_dir, f"{proxy_basename}{out_ext}")
                     symlink_path = None
                     
                 if stills_structure == "by_card":
@@ -4197,6 +4236,11 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
 
 
 
+
+                    # ── PRE-WARM WEB PLAYBACK CACHE ──
+                    # ProRes/DNxHD proxies get their H.264 web cache built right here (once per
+                    # file) so the GUI plays them instantly on open, no on-the-fly transcode.
+                    _prewarm_web_cache(proxy_path)
 
                     # ── ATOMIC PER-CLIP IMMEDIATE METADATA SAVE ──
                     export_json(clips, metadata_path, data.get("project_metadata"), preserve_backend_paths=False)

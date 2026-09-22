@@ -172,6 +172,13 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                 os.remove(p)
             except Exception:
                 pass
+
+    # Resolve the built-in 'proxy'/default quality to a concrete codec per platform:
+    #   - Linux/Windows: H.264 MP4 — Chromium/WebKitGTK CANNOT decode ProRes/DNxHD natively, so
+    #     the default proxy is browser-playable to avoid an on-open web-cache transcode.
+    #   - macOS: ProRes Proxy — AVFoundation decodes ProRes natively (previous behaviour).
+    if quality in (None, "") or str(quality).strip().lower() in ("proxy", "default", "none"):
+        quality = "h264_proxy" if not sys.platform.startswith("darwin") else "prores_proxy"
             
     cmd = [get_ffmpeg_path(), "-y"]
     
@@ -464,7 +471,25 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         cmd.extend(["-r", str(clip_info.get("fps"))])
         
 
-    if quality.startswith("dnxhr"):
+    if quality.startswith("h264"):
+        # H.264 proxy — natively browser-playable on Linux/Windows (no on-open web-cache build)
+        cmd.extend([
+            *map_args,
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "20",
+            "-pix_fmt", "yuv420p",
+            "-profile:v", "high",
+            "-color_primaries", "bt709",
+            "-color_trc", "bt709",
+            "-colorspace", "bt709",
+            "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart",
+            "-threads", "0",
+            "-f", "mp4",
+            temp_output_path
+        ])
+    elif quality.startswith("dnxhr"):
         # DNxHR Profiles
         profile = quality  # e.g., 'dnxhr_lb'
         if clip_info and clip_info.get("start_tc") and not is_arri:
