@@ -194,6 +194,12 @@ modules:
           - transcoders/red/REDDecoder.dylib
           - transcoders/red/REDOpenCL.dylib
           - transcoders/red/REDMetal.dylib
+          # macOS (Mach-O) / Windows (PE) red_transcoder build artifacts: they cannot
+          # execute on Linux (`Exec format error`). RED raw decode on Linux requires a
+          # binary built from red_transcoder.cpp + the RED R3D Linux SDK (see FIXPLAN §L2);
+          # when that exists it should be committed and these skips re-evaluated.
+          - transcoders/red/red_transcoder
+          - transcoders/red/red_transcoder.exe
       - type: dir
         path: ../presets
         dest: presets

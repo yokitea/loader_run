@@ -214,8 +214,12 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             
     elif is_r3d:
         try:
-            from cli.transcoders.red_wrapper import get_r3d_info
-            r3d_info = get_r3d_info(input_path)
+            from cli.transcoders.red_wrapper import get_r3d_info, RedTranscoderUnavailable
+            try:
+                r3d_info = get_r3d_info(input_path)
+            except RedTranscoderUnavailable as e:
+                print(f"RED raw decode unavailable on this platform: {e}", file=sys.stderr)
+                return False
             
             # Optimize RED decoding resolution for proxies based on source width & target resolution
             w = r3d_info["width"]
@@ -264,7 +268,8 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
                 decode_cmd.append("--cst")
                 
             env = os.environ.copy()
-            env["DYLD_LIBRARY_PATH"] = lib_path + ":" + env.get("DYLD_LIBRARY_PATH", "")
+            lib_env_key = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+            env[lib_env_key] = lib_path + ":" + env.get(lib_env_key, "")
 
             
             raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)

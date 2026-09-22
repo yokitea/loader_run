@@ -4,6 +4,51 @@ import json
 import subprocess
 from pathlib import Path
 
+class RedTranscoderUnavailable(Exception):
+    """Raised when a runnable RED SDK transcoder cannot be resolved on this platform."""
+
+
+# Memoized platform check: RED transcoders for the wrong OS (e.g. a Mach-O binary on
+# Linux) cannot ever start, so validating once per process avoids pointless retry spam
+# from callers that loop (see FIXPLAN §L2). A macOS or Windows build of red_transcoder
+# MUST NOT be treated as usable on Linux.
+_TRANSCODER_STATUS = {"resolved": False, "path": None, "error": None}
+
+
+def _validate_platform_binary(bin_path: Path):
+    """Return an error string if `bin_path` is not a runnable binary for this platform, else None."""
+    if bin_path is None or not bin_path.exists():
+        return f"RED transcoder not found at {bin_path}. Build it from cli/transcoders/red/red_transcoder.cpp with the RED R3D SDK for this platform."
+    if not os.access(str(bin_path), os.X_OK):
+        return f"RED transcoder at {bin_path} is not executable"
+    try:
+        with open(bin_path, "rb") as f:
+            magic = f.read(4)
+    except OSError as e:
+        return f"RED transcoder at {bin_path} unreadable: {e}"
+    if sys.platform.startswith("win"):
+        return None  # any PE is accepted and attempted on Windows
+    if sys.platform == "darwin":
+        ok = magic in (
+            b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+            b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+            b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+        )
+        return None if ok else f"RED transcoder at {bin_path} is not a macOS Mach-O binary ({magic!r})"
+    # Linux / POSIX: only ELF can run
+    if magic == b"\x7fELF":
+        return None
+    if magic in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):
+        hint = "a macOS (Mach-O) binary"
+    elif magic[:2] == b"MZ":
+        hint = "a Windows PE binary"
+    else:
+        hint = "a foreign-platform artifact"
+    return (f"RED transcoder at {bin_path} is {hint} — it cannot run on {sys.platform}. "
+            "RED raw decode is unavailable here; playback falls back to the existing proxy. "
+            "Rebuild red_transcoder for Linux from cli/transcoders/red/red_transcoder.cpp "
+            "with the RED R3D Linux SDK to enable raw decoding.")
+
 def get_ffmpeg_path() -> str:
     """Resolve bundled ffmpeg binary path. Delegates to config_manager for full cross-platform support."""
     try:
@@ -24,15 +69,31 @@ def is_red_file(path: str) -> bool:
     return path.lower().endswith(".r3d")
 
 def get_red_transcoder_path():
+    if _TRANSCODER_STATUS["resolved"]:
+        if _TRANSCODER_STATUS["error"]:
+            raise RedTranscoderUnavailable(_TRANSCODER_STATUS["error"])
+        return Path(_TRANSCODER_STATUS["path"])
+
+    resolved_path = None
     try:
         from api.config_manager import get_engine_path
-        path = get_engine_path("red")
-        if path:
-            return Path(path)
+        engine_path = get_engine_path("red")
+        if engine_path:
+            resolved_path = Path(engine_path)
     except ImportError:
         pass
-    bin_name = "red_transcoder.exe" if sys.platform.startswith("win") else "red_transcoder"
-    return Path(__file__).parent / "red" / bin_name
+
+    if resolved_path is None:
+        bin_name = "red_transcoder.exe" if sys.platform.startswith("win") else "red_transcoder"
+        resolved_path = Path(__file__).parent / "red" / bin_name
+
+    err = _validate_platform_binary(resolved_path)
+    _TRANSCODER_STATUS["resolved"] = True
+    if err is not None:
+        _TRANSCODER_STATUS["error"] = err
+        raise RedTranscoderUnavailable(err)
+    _TRANSCODER_STATUS["path"] = str(resolved_path)
+    return resolved_path
 
 def _find_r3d_lib_path(transcoder_path: Path) -> Path:
     """Find the RED SDK library path, checking binary directory first."""

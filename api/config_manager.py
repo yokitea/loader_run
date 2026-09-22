@@ -570,8 +570,15 @@ def _process_extracted_engine(engine_name: str, engine_dir: str):
                 break
         
         if found_lib_dir:
-            # Copy our bundled red_transcoder to the engine dir
+            # Copy our bundled red_transcoder to the engine dir — but ONLY if it is a
+            # runnable binary for THIS platform. The repo historically shipped a macOS
+            # Mach-O build as `cli/transcoders/red/red_transcoder`; copying that onto a
+            # Linux engine dir made every RED raw decode fail with `Exec format error`
+            # (see FIXPLAN §L2). Skip + warn instead of silently deploying a dead binary.
             bundled_red = get_bundled_transcoder("red")
+            if bundled_red and not _is_runnable_binary(bundled_red):
+                print(f"WARNING: bundled RED transcoder {bundled_red} is not a runnable binary on this platform; skipping copy. RED raw decode will be unavailable.", file=sys.stderr)
+                bundled_red = None
             target_bin = os.path.join(engine_dir, "red_transcoder" + (".exe" if sys.platform.startswith("win") else ""))
             if bundled_red:
                 shutil.copy2(bundled_red, target_bin)

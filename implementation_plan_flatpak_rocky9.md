@@ -361,6 +361,23 @@ Quad 2, 2026-09-22). Key deviations from the draft:
   `"sdi_enabled": false` even when hardware output is live — the flag only turns true
   if the engine prints a `SDI Hardware Output ENABLED` banner that no longer exists in
   the engine source. `/api/decklink/status`'s `is_sdi_active` is the authoritative field.
+- **Visual SDI confirm (2026-09-22, project `PL_Percobaan_Linux`, dev 0):** the user
+  confirmed the clip appears on the SDI monitor while the GUI drives the live backend
+  (`flatpak enter` → `/api/decklink/start`), RED `.R3D` clips included (via their H.264
+  `.mov` proxies). M3 visual sign-off complete.
+- **RED transcoder loop on Linux — fixed** (commit `4e4d0e1f`, FIXPLAN §L2): the GUI
+  repeatedly POSTed `/api/transcode_single` for `.R3D` masters (~2 s cadence, "maksa
+  render proxy terus") because the shipped `red_transcoder` is a **macOS Mach-O** binary
+  that can never run on Linux (`Exec format error`). Fixes: platform validation +
+  memoized `RedTranscoderUnavailable` in `red_wrapper.py`; clean catch in the `cli/transcoder.py`
+  R3D branch (+ `LD_LIBRARY_PATH` instead of `DYLD_LIBRARY_PATH`); `config_manager.py`
+  only copies a platform-runnable bundled transcoder; `handleAutoProxyFallback()` terminal
+  gate (`proxyGenFailed`) so a failed auto-proxy never auto-retries; flatpak manifest skips
+  the Mach-O `red_transcoder` + `red_transcoder.exe` from the Linux bundle. Backend fixes
+  verified inside the sandbox venv; frontend gate requires a bundle rebuild to take effect
+  (frontend is embedded in the Tauri binary). Linux RED raw decode stays unavailable until a
+  `red_transcoder` is built from `red_transcoder.cpp` against the RED R3D Linux SDK — the app
+  now falls back cleanly to the existing proxy instead of spinning.
 - Remaining known nits: none outstanding (the `SyntaxWarning: invalid escape sequence '\.'`
   at the old `api/main.py:458` is already fixed — `resolve_dest_path()` now uses a raw
   docstring; `py_compile` on `api/*.py` + `cli/*.py` is warning-free).

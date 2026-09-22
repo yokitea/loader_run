@@ -323,6 +323,32 @@ function formatDisplayFps(fps) {
   return `${fps.toFixed(2)} fps`;
 }
 
+/**
+ * True when a clip's camera master is a high-resolution source (>1080p).
+ *
+ * Metadata stores `resolution` as "WIDTHxHEIGHT" (e.g. "3840x2160"), but some camera
+ * dumps use textual markers ("4K", "UHD"), so both shapes are handled.
+ *
+ * Why this matters for playback: on Windows/Linux a soft-decoded 4K+ master still *loads*
+ * in the HTML5 player, so `<video onError>` never fires while the picture runs at 1–2 fps.
+ * That silently masked a failed proxy chain (the CDL regression) because the RAW master won
+ * the candidate race and playback looked "successful".
+ */
+function isHighResMaster(clip) {
+  if (!clip) return false;
+  const raw = String(clip.resolution ?? '').trim().toLowerCase();
+  if (!raw) return false;
+  const dims = raw.match(/^(\d{2,5})\s*[x*]\s*(\d{2,5})$/);
+  if (dims) {
+    const h = parseInt(dims[2], 10);
+    if (!Number.isFinite(h)) return false;
+    // Height is the decode-cost driver, so 4K/6K/8K (2160/3160/4320) are caught while
+    // 1080p and DCI 2K (2048x1080) masters keep playing directly — those decode fine.
+    return h > 1080;
+  }
+  return /(^|[^a-z0-9])(4k|6k|8k|uhd)([^a-z0-9]|$)/.test(raw);
+}
+
 function getVideoFrameRate(video) {
   if (!video) return null;
   try {
@@ -2950,6 +2976,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [transcodingProxy, setTranscodingProxy] = useState(false);
   const [transcodeProgress, setTranscodeProgress] = useState({ pct: 0, desc: '' });
   const [proxyGenerated, setProxyGenerated] = useState(null);
+  // Set when the last-resort proxy generation fails: a high-res RAW master is then allowed
+  // back into the candidate list (a slow picture beats no picture). See mainVideoCandidates.
+  const [proxyGenFailed, setProxyGenFailed] = useState(false);
   const generatingProxyRef = useRef(false);
   const [playbackToast, setPlaybackToast] = useState(null);
   const animFrameRef = useRef(null);
@@ -4234,12 +4263,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const lower = master.toLowerCase();
       // Only push master if it is a standard natively-decodable web container
       if (['.mp4', '.m4v', '.mov', '.webm'].some(ext => lower.endsWith(ext))) {
-        if (!isMac) {
+        // On Windows/Linux a high-res master loads *without* error (no onError) but only runs
+        // at 1–2 fps, so it used to win this race silently and hide a broken proxy. Keeping it
+        // out of the list lets the video's onError chain reach handleAutoProxyFallback(), which
+        // builds a real 720p H.264 proxy. The RAW only comes back once generation has failed.
+        // macOS decodes 4K/ProRes natively (AVFoundation HW), so it keeps the previous order.
+        if (isMac) {
+          pushCand(master, false, 'Master Video');
+          pushCand(master, true, 'Web Master (H.264)');
+        } else if (!isHighResMaster(safeClip) || proxyGenFailed) {
           pushCand(master, true, 'Web Master (H.264)');
           pushCand(master, false, 'Master Video');
-        } else {
-          pushCand(master, false, 'Master Video');
-          pushCand(master, true, 'Web Master (H.264)');
         }
       }
     }
@@ -4248,13 +4282,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       pushCand(primaryProxy, true, 'Web Proxy (H.264)');
     }
     return list;
-  }, [proxyGenerated, safeClip, resolveAbsPath, isLiveMode, isMac, destDir]);
+  }, [proxyGenerated, safeClip, resolveAbsPath, isLiveMode, isMac, destDir, proxyGenFailed]);
 
   // Reset candidate index strictly when clip identity changes
   useEffect(() => {
     setMainCandidateIdx(0);
     setMainPlayableOverrideUrl(null);
     generatingProxyRef.current = false;
+    setProxyGenFailed(false);
   }, [safeClip?.id, safeClip?.name]);
 
   const activeMainCandidate = mainVideoCandidates[mainCandidateIdx] || null;
@@ -5006,16 +5041,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (proxyPollIntervalRef.current) clearInterval(proxyPollIntervalRef.current);
       proxyPollIntervalRef.current = setInterval(async () => {
         try {
-          const progRes = await apiFetch(`/api/progress/${jobId}`);
+          const progRes = await apiFetch(`/api/status/${jobId}`);
           const prog = await progRes.json();
 
-          if (prog.status === 'completed' || prog.progress >= 100) {
+          if (prog.status === 'success' || prog.status === 'completed' || prog.progress >= 100) {
             stopProxyPoll();
             setTranscodeProgress({ pct: 100, desc: 'Complete! Linking 60fps live player...' });
 
-            const metaRes = await apiFetch(`/api/project/metadata?dest_dir=${encodeURIComponent(destDir)}`);
-            const metaData = await metaRes.json();
-            const updated = metaData.clips?.find(c => c.name === clip.name || c.id === clip.id);
+            // Authoritative proxy path: run_transcode_single registers the finished proxy in
+            // metadata.json, so read it back instead of guessing a file name.
+            const metaRes = await apiFetch(`/api/metadata?dest_dir=${encodeURIComponent(destDir)}`);
+            const metaData = metaRes.ok ? await metaRes.json() : null;
+            const updated = metaData?.clips?.find(c => c.name === clip.name || c.id === clip.id);
             if (updated?.proxy_path) {
               setProxyGenerated(updated.proxy_path);
             }
@@ -5026,10 +5063,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               setPlaybackToast('✅ Live 60fps Playback Active! Hit Spacebar to Play.');
               proxyToastTimeoutRef.current = setTimeout(() => setPlaybackToast(null), 4000);
             }, 800);
-          } else if (prog.status === 'failed') {
+          } else if (prog.status === 'failed' || prog.status === 'error' || prog.status === 'cancelled') {
             stopProxyPoll();
             setTranscodingProxy(false);
-            setPlaybackToast(`❌ Transcode error: ${prog.error || 'Failed'}`);
+            setPlaybackToast(`❌ Transcode error: ${prog.error || prog.description || 'Failed'}`);
           } else {
             setTranscodeProgress({
               pct: Math.max(5, Math.min(99, Math.round(prog.progress || 0))),
@@ -5039,6 +5076,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         } catch (e) {
           stopProxyPoll();
           setTranscodingProxy(false);
+          // Surface the failure: a swallowed error here is what hid a dead status endpoint.
+          setPlaybackToast(`❌ Proxy status check failed: ${e.message}`);
         }
       }, 500);
     } catch (err) {
@@ -5051,7 +5090,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // Last-resort auto-generation: when neither the project proxy nor the master RAW is playable,
   // transcode a lightweight H.264 proxy directly into the LFS project proxies folder and play it.
   const handleAutoProxyFallback = async () => {
-    if (isLiveMode || generatingProxyRef.current) return;
+    // Terminal gate: once auto-generation has failed for this clip, never auto-retry —
+    // otherwise a broken RAW decoder (e.g. RED red_transcoder missing/unrunnable on
+    // Linux) spins the <video> onError -> fallback -> transcode -> fail loop every ~2s
+    // ("GUI keeps forcing proxy rendering"). Reset happens on clip change, and the user
+    // can always retry deliberately via the ⚡ Generate Proxy button.
+    if (isLiveMode || generatingProxyRef.current || proxyGenFailed) return;
     const masterSrc = resolveAbsPath(safeClip.ingested_path || safeClip.path);
     if (!masterSrc) {
       setPlaybackToast('❌ No playable source found. Open the full Transcode panel to build a proxy.');
@@ -5078,6 +5122,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       const data = await res.json();
       if (!res.ok || !data.job_id) {
         generatingProxyRef.current = false;
+        setProxyGenFailed(true);
         setPlaybackToast(`❌ Proxy generation failed: ${data.detail || 'unknown error'}`);
         return;
       }
@@ -5087,12 +5132,32 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (proxyPollIntervalRef.current) clearInterval(proxyPollIntervalRef.current);
       proxyPollIntervalRef.current = setInterval(async () => {
         try {
-          const progRes = await apiFetch(`/api/progress/${jobId}`);
+          const progRes = await apiFetch(`/api/status/${jobId}`);
           const prog = await progRes.json();
-          if (prog.status === 'completed' || prog.progress >= 100) {
+          if (prog.status === 'success' || prog.status === 'completed' || prog.progress >= 100) {
             stopProxyPoll();
             setTranscodingProxy(false);
-            const genProxy = masterSrc.replace('ingested_raw', 'proxies').replace(/\.[^/.]+$/, '') + '.mp4';
+            // The backend registers the finished proxy as the clip's proxy_path in
+            // metadata.json and keeps that clip's own extension (.mov for most camera
+            // proxies), so a derived ".mp4" path usually would not exist on disk.
+            let genProxy = null;
+            try {
+              const metaRes = await apiFetch(`/api/metadata?dest_dir=${encodeURIComponent(destDir)}`);
+              if (metaRes.ok) {
+                const metaData = await metaRes.json();
+                const updated = metaData.clips?.find(c => c.name === safeClip.name || c.id === safeClip.id || c.ingested_path === masterSrc);
+                if (updated?.proxy_path) genProxy = updated.proxy_path;
+              }
+            } catch (metaErr) {
+              console.warn('[AutoProxyFallback] Could not read metadata for the proxy path:', metaErr);
+            }
+            if (!genProxy) {
+              // Last-ditch guess for projects with no readable metadata: mirror the backend's
+              // LFS layout (ingested_raw → proxies). The h264_proxy profile always writes .mp4.
+              genProxy = masterSrc.replace('ingested_raw', 'proxies').replace(/\.[^/.]+$/, '') + '.mp4';
+            }
+            generatingProxyRef.current = false;
+            setProxyGenFailed(false);
             setProxyGenerated(genProxy);
             setMainCandidateIdx(0);
             setMainPlayableOverrideUrl(null);
@@ -5102,6 +5167,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             stopProxyPoll();
             setTranscodingProxy(false);
             generatingProxyRef.current = false;
+            setProxyGenFailed(true);
             setPlaybackToast(`❌ Proxy generation failed: ${prog.error || prog.description || prog.status}`);
           } else {
             setTranscodeProgress({
@@ -5113,12 +5179,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           stopProxyPoll();
           setTranscodingProxy(false);
           generatingProxyRef.current = false;
+          setProxyGenFailed(true);
           setPlaybackToast(`❌ Proxy generation error: ${e.message}`);
         }
       }, 1000);
     } catch (e) {
       generatingProxyRef.current = false;
       setTranscodingProxy(false);
+      setProxyGenFailed(true);
       setPlaybackToast(`❌ Proxy generation error: ${e.message}`);
     }
   };
