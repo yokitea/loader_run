@@ -30,6 +30,15 @@ runtime-version: '50'
 sdk: org.gnome.Sdk
 command: loaderflow.sh
 
+# Skip the final AppStream cache composition. flatpak-builder 1.2.x (EPEL9 / Rocky 9)
+# runs `appstream-compose` (appstream-glib) *inside* the build sandbox, but the
+# GNOME SDK 50 sandbox no longer ships that tool (only `appstreamcli` is present),
+# so the build fails with "bwrap: execvp appstream-compose: No such file or
+# directory". The compose step only generates the software-center catalog cache
+# (icons/screenshots for GNOME Software) — irrelevant for a sideloaded bundle.
+# com.loaderflow.studio.metainfo.xml still ships under /app/share/metainfo.
+appstream-compose: false
+
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
   - org.freedesktop.Sdk.Extension.node20
