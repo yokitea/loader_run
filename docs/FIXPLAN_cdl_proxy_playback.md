@@ -229,3 +229,67 @@ masih jatuh ke `videoFileUrl(master)` (`getVideoPath()`) dan RAW tetap diputar 1
 generator hanya dipicu oleh `onError`, yang tidak terjadi pada master H.264. Perilaku ini sama
 seperti sebelum PR (tidak ada regresi), tapi belum ikut dibenahi di sini; kalau diinginkan,
 langkah berikutnya adalah memicu generator secara proaktif untuk master high-res tanpa proxy.
+
+---
+
+### Penyelesaian raw decode Linux — RED / ARRI / BRAW (semua native)
+
+**Status (2026-09-22):** raw decode diaktifkan penuh untuk ketiga codec di Linux. Engine
+binary ELF Linux dideploy ke `~/.loaderflow/engines/{red,arri,braw}/` (xfs — repo di exFAT
+tidak mendukung symlink untuk SDK), tiap engine membawa shared libs SDK-nya sendiri, dan
+diverifikasi **end-to-end lewat backend ter-install** (venv sandbox Flatpak):
+
+- **RED** — `red_transcoder` ELF Linux (106 896 B) dari `red_transcoder.cpp` + RED R3D
+  **Linux** SDK (`Lib/linux64/libR3DSDK.a`, build statis); runtime
+  `REDR3D-x64.so`, `REDDecoder-x64.so`, `REDOpenCL-x64.so`, `REDCuda-x64.so` dari
+  `Redistributable/linux/` dideploy berdampingan. Verifikasi:
+  `get_red_transcoder_path()` → magic `7f454c46` (ELF); `get_r3d_info()`
+  (`C003_C007_0211U9_001.R3D`) → `6144×3240 @23.976, 320 frame`;
+  `transcode_video(<.R3D>, quality="proxy")` → **True**, proxy H.264 29.6 MB.
+- **ARRI** — `ARRIReferenceTool_CMD_1.0.0_rhel8_gcc85_x64` (ELF, RPATH `$ORIGIN/../lib`)
+  dideploy utuh (`bin/` + `lib/`; soname symlink `.so.9`/`.so.5` direkonstruksi di xfs
+  karena exFAT menggagalkan ekstraksi symlink tar). `art-cmd process`
+  (`--video-codec prores422lt`, `--target-colorspace AWG4/D65/LogC4` → cabang LogC4) jalan.
+  Verifikasi via `transcode_video` pada ALEXA 35 ARRIRAW `.mxf` (2.5 GB,
+  `DW0001C029_251020_140241_a1I7H`) → **True**, proxy 101 MB; `art-cmd export` → metadata
+  valid.
+- **BRAW** — `braw_transcoder` ELF Linux dengan cabang `__linux__` baru di
+  `braw_transcoder.cpp`: string C polos (`typedef const char* StringRef`), factory
+  `CreateBlackmagicRawFactoryInstanceFromPath` via `/proc/self/exe` (+ `setenv
+  LD_LIBRARY_PATH` ke dir engine), `Variant` memakai `bstrVal = nullptr` sebelum
+  `VariantClear` (SDK meng-`free` string variant → string literal segfault). Digabung
+  dengan `BlackmagicRawAPIDispatch.cpp` SDK Linux. Runtime BRAW 5.1
+  (`libBlackmagicRawAPI.so` + `libDecoder{CUDA,OpenCL}.so` +
+  `libInstructionSetServices{AVX,AVX2}.so` + `libc++.so.1`/`libc++abi.so.1`) dibundel di
+  `~/.loaderflow/engines/braw/`. Verifikasi: `--info` → `6144×2560 @23.976, 53 frame`;
+  decode `--frame 0`/`--cst --frame 0` byte-exact (62 914 560 B = 6144×2560×4);
+  `transcode_video(<.braw>, quality="proxy")` → **True**, proxy H.264 81 MB.
+
+**Gotcha Flatpak khas BRAW (libc++ tersembunyi):** env app mengekspor
+`LD_LIBRARY_PATH=/app/lib/decklink`; libc++.so.1 milik DeckLink di `/app/lib/decklink`
+menang atas RUNPATH SDK saat `dlopen(libBlackmagicRawAPI.so)` → gagal `undefined symbol:
+_ZNSt19bad_optional_accessD1Ev`. Solusi: `braw_wrapper.get_braw_spawn_env()` menambahkan
+**`LD_PRELOAD` libc++ SDK sendiri** (+ `LD_LIBRARY_PATH` dir engine) pada setiap spawn
+`braw_transcoder` (`get_braw_info`, `transcode_braw`, `extract_single_frame`, dan cabang
+BRAW di `cli/transcoder.py`). Di host tanpa decklink tidak ada masalah; di sandbox preload
+memastikan copy SDK yang cocok menang.
+
+**Perubahan repo (commit ini):**
+- `cli/transcoders/red/red_transcoder` & `cli/transcoders/braw/braw_transcoder` yang
+  ter-track kini **ELF Linux** (sebelumnya Mach-O); `*.exe` tetap di-skip di manifest.
+- `Makefile` red/braw mendapat target `linux` (`make linux`): RED link `libR3DSDK.a`
+  linux64 + `-ldl -lpthread -lrt`; BRAW compile + `BlackmagicRawAPIDispatch.cpp` SDK
+  Linux (`LINUX_SDK_INC`), tanpa `-lBlackmagicRawAPI` (dispatch yang dlopen).
+- Validasi platform paralel RED ditambahkan: `_braw_binary_error` (`braw_wrapper.py`) dan
+  `_art_cmd_binary_error` + daftar path Linux (`arri_wrapper.py`); `config_manager`
+  `linux_paths` arri menambah `ARRI/art-cmd_1.0.0_rhel8_gcc85_x64/bin/art-cmd`.
+- Manifest Flatpak: skip `transcoders/braw/braw_transcoder` (+ `.exe`). Biner engine + SDK
+  shared libs dideploy **runtime** ke `~/.loaderflow/engines/`, bukan di bundle
+  (komentar skip diperbarui).
+
+**Verifikasi:** semua uji lewat backend hot-patch ter-install (venv sandbox Flatpak)
+seperti RED di §L2 di atas; `transcode_video` proxy untuk R3D / ARRIRAW / BRAW → `True` +
+file output ada. Backup hot-patch: `/tmp/redtest/backup_20260922_144021` (L2) dan
+`/tmp/redtest/backup_braw_20260922_151843`. Frontend terminal gate + *bundle rebuild +
+reinstall* Flatpak masih diperlukan untuk bundling final (lihat
+`implementation_plan_flatpak_rocky9.md` §12).

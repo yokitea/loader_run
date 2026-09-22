@@ -12,28 +12,79 @@ if sys.platform.startswith("win"):
         r"C:\Program Files\ARRI\ARRI Reference Tool\art-cmd.exe",
         os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_windows", "bin", "art-cmd.exe")
     ]
-else:
+elif sys.platform.startswith("darwin"):
     ART_CMD_PATHS = [
         os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_1.0.0_macos_universal", "bin", "art-cmd"),
         "/Applications/ARRI Reference Tool.app/Contents/MacOS/art-cmd",
         "/Applications/ARRI/ARRI Reference Tool/ARRI Reference Tool.app/Contents/MacOS/art-cmd",
         "/Applications/ARRI/ARRI Reference Tool/art-cmd"
     ]
+else:
+    # Linux: ARRI Reference Tool CMD for RHEL/CentOS. The extracted tree must stay intact
+    # (bin/ + lib/) because art-cmd carries RPATH $ORIGIN/../lib.
+    ART_CMD_PATHS = [
+        os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_1.0.0_rhel8_gcc85_x64", "bin", "art-cmd"),
+        os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_linux", "bin", "art-cmd"),
+        "/usr/local/bin/art-cmd",
+        "/opt/arri/bin/art-cmd",
+        "/opt/ARRI/bin/art-cmd"
+    ]
+
+def _art_cmd_binary_error(bin_path):
+    """Return an error string if bin_path is not a runnable art-cmd for this platform, else None.
+
+    Mirrors red_wrapper._validate_platform_binary / braw_wrapper._braw_binary_error so a
+    foreign-platform artifact (e.g. the macOS art-cmd) is rejected up front on Linux
+    instead of failing every transcode with `Exec format error`.
+    """
+    if bin_path is None or not os.path.exists(bin_path):
+        return f"art-cmd not found at {bin_path}"
+    if not os.access(bin_path, os.X_OK):
+        return f"art-cmd at {bin_path} is not executable"
+    try:
+        with open(bin_path, "rb") as f:
+            magic = f.read(4)
+    except OSError as e:
+        return f"art-cmd at {bin_path} unreadable: {e}"
+    if sys.platform.startswith("win"):
+        return None  # any PE is accepted and attempted on Windows
+    if sys.platform == "darwin":
+        ok = magic in (
+            b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+            b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+            b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+        )
+        return None if ok else f"art-cmd at {bin_path} is not a macOS Mach-O binary ({magic!r})"
+    if magic == b"\x7fELF":
+        return None
+    if magic in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):
+        hint = "a macOS (Mach-O) binary"
+    elif magic[:2] == b"MZ":
+        hint = "a Windows PE binary"
+    else:
+        hint = "a foreign-platform artifact"
+    return (f"art-cmd at {bin_path} is {hint} — it cannot run on {sys.platform}. "
+            "ARRI raw decode is unavailable here; playback falls back to the existing proxy. "
+            "Deploy the Linux (RHEL/CentOS) ARRI Reference Tool CMD build to "
+            "~/.loaderflow/engines/arri/ to enable raw decoding.")
 
 def get_art_cmd_path():
     try:
         from api.config_manager import get_engine_path
         path = get_engine_path("arri")
-        if path:
+        if path and not _art_cmd_binary_error(path):
             return path
     except ImportError:
         pass
     
     for p in ART_CMD_PATHS:
-        if os.path.exists(p):
+        if os.path.exists(p) and not _art_cmd_binary_error(p):
             return p
     # Try looking in PATH
-    return shutil.which("art-cmd")
+    p = shutil.which("art-cmd")
+    if p and not _art_cmd_binary_error(p):
+        return p
+    return None
 
 def is_arri_file(file_path, manufacturer=None):
     ext = os.path.splitext(file_path)[1].lower()

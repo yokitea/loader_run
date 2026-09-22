@@ -378,6 +378,23 @@ Quad 2, 2026-09-22). Key deviations from the draft:
   (frontend is embedded in the Tauri binary). Linux RED raw decode stays unavailable until a
   `red_transcoder` is built from `red_transcoder.cpp` against the RED R3D Linux SDK — the app
   now falls back cleanly to the existing proxy instead of spinning.
+- **Native RAW decode — RED / ARRI / BRAW on Linux (2026-09-22).** The engine binaries
+  are now native Linux ELF builds deployed to `~/.loaderflow/engines/{red,arri,braw}/`
+  with their SDK shared libs alongside (RED R3D `.so` set; Blackmagic RAW 5.1
+  `libBlackmagicRawAPI.so` + decoders + libc++; ARRI `lib/` with soname symlinks —
+  recreated on xfs because the git worktree lives on exFAT, which drops tar symlinks).
+  Verified end-to-end through the installed backend inside the sandbox venv:
+  `transcode_video(..., quality="proxy")` → True with output files for a `.R3D` (6K,
+  29.6 MB), an ALEXA 35 ARRIRAW `.mxf` (101 MB), and a `.braw` clip (81 MB). One
+  Flatpak-specific gotcha: the app env exports `LD_LIBRARY_PATH=/app/lib/decklink`,
+  whose libc++ lacks `std::bad_optional_access` symbols the BRAW SDK needs, so
+  `braw_wrapper.get_braw_spawn_env()` preloads the SDK's own `libc++.so.1`
+  (`LD_PRELOAD`, engine dir first) at every `braw_transcoder` spawn. Repo Makefiles
+  gained `make linux` targets for red/braw; the tracked `red_transcoder`/
+  `braw_transcoder` are now the Linux ELF builds; wrapper + `config_manager` engine-path
+  platform validation mirrors `red_wrapper._validate_platform_binary`; the flatpak
+  manifest skips the `.exe` artifacts (engines + SDK libs are deployed at runtime, not
+  bundled). See FIXPLAN §L2 "Penyelesaian raw decode Linux".
 - Remaining known nits: none outstanding (the `SyntaxWarning: invalid escape sequence '\.'`
   at the old `api/main.py:458` is already fixed — `resolve_dest_path()` now uses a raw
   docstring; `py_compile` on `api/*.py` + `cli/*.py` is warning-free).

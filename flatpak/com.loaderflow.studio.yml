@@ -194,12 +194,17 @@ modules:
           - transcoders/red/REDDecoder.dylib
           - transcoders/red/REDOpenCL.dylib
           - transcoders/red/REDMetal.dylib
-          # macOS (Mach-O) / Windows (PE) red_transcoder build artifacts: they cannot
-          # execute on Linux (`Exec format error`). RED raw decode on Linux requires a
-          # binary built from red_transcoder.cpp + the RED R3D Linux SDK (see FIXPLAN §L2);
-          # when that exists it should be committed and these skips re-evaluated.
+          # Engine binaries are built from source against the vendor SDKs and deployed to
+          # ~/.loaderflow/engines/ at runtime (see FIXPLAN §L2 + implementation plan §12);
+          # their companion SDK shared libraries (the RED .so set, BlackmagicRawAPI + libc++)
+          # live next to the engine binary, not inside the bundle, so the bundle ships
+          # neither. The repo copies of these binaries are the Linux ELF builds; Windows
+          # (.exe) artifacts are skipped because they cannot execute on Linux
+          # (`Exec format error`) — same root cause as the original proxy-render loop.
           - transcoders/red/red_transcoder
           - transcoders/red/red_transcoder.exe
+          - transcoders/braw/braw_transcoder
+          - transcoders/braw/braw_transcoder.exe
       - type: dir
         path: ../presets
         dest: presets

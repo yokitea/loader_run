@@ -2,6 +2,78 @@ import os
 import sys
 import subprocess
 from pathlib import Path
+
+
+def _braw_binary_error(bin_path):
+    """Return an error string if bin_path is not a runnable braw_transcoder for this platform, else None.
+
+    Mirrors red_wrapper._validate_platform_binary: a foreign-platform artifact (e.g. a
+    Mach-O binary shipped by mistake) can never start on Linux, so reject it up front
+    instead of letting every transcode attempt fail with `Exec format error`.
+    """
+    if bin_path is None or not os.path.exists(bin_path):
+        return ("braw_transcoder executable not found. Build it from "
+                "cli/transcoders/braw/braw_transcoder.cpp with the Blackmagic RAW Linux SDK.")
+    if not os.access(bin_path, os.X_OK):
+        return f"braw_transcoder at {bin_path} is not executable"
+    try:
+        with open(bin_path, "rb") as f:
+            magic = f.read(4)
+    except OSError as e:
+        return f"braw_transcoder at {bin_path} unreadable: {e}"
+    if sys.platform.startswith("win"):
+        return None  # any PE is accepted and attempted on Windows
+    if sys.platform == "darwin":
+        ok = magic in (
+            b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+            b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+            b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+        )
+        return None if ok else f"braw_transcoder at {bin_path} is not a macOS Mach-O binary ({magic!r})"
+    # Linux / POSIX: only ELF can run
+    if magic == b"\x7fELF":
+        return None
+    if magic in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):
+        hint = "a macOS (Mach-O) binary"
+    elif magic[:2] == b"MZ":
+        hint = "a Windows PE binary"
+    else:
+        hint = "a foreign-platform artifact"
+    return (f"braw_transcoder at {bin_path} is {hint} — it cannot run on {sys.platform}. "
+            "BRAW raw decode is unavailable here; playback falls back to the existing proxy. "
+            "Rebuild braw_transcoder for Linux from cli/transcoders/braw/braw_transcoder.cpp "
+            "with the Blackmagic RAW Linux SDK to enable raw decoding.")
+
+
+def get_braw_spawn_env():
+    """Build the environment for spawning braw_transcoder.
+
+    The Blackmagic RAW SDK (libBlackmagicRawAPI.so) is built against libc++, but the
+    Flatpak app environment exports LD_LIBRARY_PATH=/app/lib/decklink, whose bundled
+    libc++.so.1 lacks symbols the SDK needs (e.g. std::bad_optional_access dtor), so
+    dlopen against it fails with `undefined symbol`. Preloading the SDK's own
+    libc++.so.1 first makes dlopen resolve against the matching copy regardless of the
+    inherited search path (see FIXPLAN §L2 / implementation_plan_flatpak_rocky9 §12).
+    Non-Linux platforms return the environment unchanged.
+    """
+    env = os.environ.copy()
+    if not sys.platform.startswith("linux"):
+        return env
+    try:
+        path = get_braw_transcoder_path()
+    except Exception:
+        path = None
+    engine_dir = os.path.dirname(path) if path else None
+    if not engine_dir or not os.path.isdir(engine_dir):
+        return env
+    libcxx = os.path.join(engine_dir, "libc++.so.1")
+    if os.path.exists(libcxx):
+        pre = env.get("LD_PRELOAD", "")
+        env["LD_PRELOAD"] = libcxx + (":" + pre if pre else "")
+    env["LD_LIBRARY_PATH"] = engine_dir + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
+    return env
+
+
 def get_ffmpeg_path() -> str:
     """Resolve bundled ffmpeg binary path. Delegates to config_manager for full cross-platform support."""
     try:
@@ -20,7 +92,7 @@ def get_braw_transcoder_path():
     try:
         from api.config_manager import get_engine_path
         path = get_engine_path("braw")
-        if path:
+        if path and not _braw_binary_error(path):
             return path
     except ImportError:
         pass
@@ -31,7 +103,7 @@ def get_braw_transcoder_path():
     if os.name == 'nt':
         transcoder_path += ".exe"
         
-    if os.path.exists(transcoder_path):
+    if os.path.exists(transcoder_path) and not _braw_binary_error(transcoder_path):
         return transcoder_path
     return None
 
@@ -45,7 +117,7 @@ def get_braw_info(braw_path):
         raise FileNotFoundError("braw_transcoder executable not found.")
         
     cmd = [transcoder_path, "--info", braw_path]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, env=get_braw_spawn_env())
     if result.returncode != 0:
         raise RuntimeError(f"braw_transcoder failed: {result.stderr}")
         
@@ -140,7 +212,7 @@ def transcode_braw(input_path, output_proxy_path, clip_info, auto_cst=False):
         ]
     
     try:
-        braw_proc = subprocess.Popen(braw_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        braw_proc = subprocess.Popen(braw_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=get_braw_spawn_env())
         ffmpeg_proc = subprocess.Popen(ffmpeg_cmd, stdin=braw_proc.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         
         # Allow braw_proc to receive a SIGPIPE if ffmpeg exits
@@ -186,7 +258,7 @@ def extract_single_frame(input_path, output_jpg_path, frame_index, auto_cst=Fals
         output_jpg_path
     ]
     
-    braw_proc = subprocess.Popen(braw_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    braw_proc = subprocess.Popen(braw_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=get_braw_spawn_env())
     ffmpeg_proc = subprocess.Popen(
         ffmpeg_cmd,
         stdin=braw_proc.stdout,

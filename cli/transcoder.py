@@ -188,7 +188,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
     
     if is_braw:
         try:
-            from cli.transcoders.braw_wrapper import get_braw_info, get_braw_decode_command
+            from cli.transcoders.braw_wrapper import get_braw_info, get_braw_decode_command, get_braw_spawn_env
             braw_info = clip_info if (clip_info and clip_info.get("width")) else get_braw_info(input_path)
             
             dec_w = braw_info["width"]
@@ -199,7 +199,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             # so the 3D LUT operates on the original Log signal without double-CST gamma distortion.
             braw_cst = False if lut_path else auto_cst
             decode_cmd = get_braw_decode_command(input_path, auto_cst=braw_cst)
-            raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=get_braw_spawn_env())
             
             cmd.extend([
                 "-f", "rawvideo",

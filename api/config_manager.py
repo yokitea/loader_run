@@ -297,6 +297,8 @@ def get_engine_path(engine_name):
             f"/opt/ARRI/bin/{target}",
             os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "ARRI", "art-cmd_linux", "bin", target)),
             os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_linux", "bin", target)),
+            os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "ARRI", "art-cmd_1.0.0_rhel8_gcc85_x64", "bin", target)),
+            os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_1.0.0_rhel8_gcc85_x64", "bin", target)),
         ]
         for p in linux_paths:
             if os.path.exists(p):

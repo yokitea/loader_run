@@ -5,16 +5,18 @@
 #include <atomic>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
-#else
-#include <windows.h>
-#endif
-#include "BlackmagicRawAPI.h"
-#ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
-#else
+#elif defined(_WIN32)
+#include <windows.h>
 #include <comutil.h>
 #pragma comment(lib, "comsuppw.lib")
+#else
+// Linux: the Blackmagic RAW SDK uses plain C strings (see LinuxCOM.h)
+#include <unistd.h>
+#include <cstdlib>
+#include <cstring>
 #endif
+#include "BlackmagicRawAPI.h"
 
 
 #ifdef __APPLE__
@@ -22,11 +24,16 @@
     #define CREATE_STRING(x) CFStringCreateWithCString(NULL, x, kCFStringEncodingUTF8)
     #define RELEASE_STRING(x) if(x) RELEASE_STRING(x)
     #define GET_CSTRING(src, dst, size) CFStringGetCString(src, dst, size, kCFStringEncodingUTF8)
-#else
+#elif defined(_WIN32)
     typedef BSTR StringRef;
     #define CREATE_STRING(x) _com_util::ConvertStringToBSTR(x)
     #define RELEASE_STRING(x) if(x) SysFreeString(x)
     #define GET_CSTRING(src, dst, size) { char* tmp = _com_util::ConvertBSTRToString(src); strncpy_s(dst, size, tmp, _TRUNCATE); delete[] tmp; }
+#else
+    typedef const char* StringRef;
+    #define CREATE_STRING(x) (x)
+    #define RELEASE_STRING(x) ((void)0)
+    #define GET_CSTRING(src, dst, size) { strncpy((dst), (src), (size)-1); (dst)[(size)-1] = 0; }
 #endif
 
 #define VERIFY(condition) if (FAILED(condition)) { std::cerr << "Failed at " << __LINE__ << std::endl; return 1; }
@@ -150,9 +157,33 @@ int main(int argc, char* argv[]) {
     if (!factory) {
         factory = CreateBlackmagicRawFactoryInstance();
     }
-#else
+#elif defined(_WIN32)
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     CoCreateInstance(CLSID_CBlackmagicRawFactory, NULL, CLSCTX_INPROC_SERVER, IID_IBlackmagicRawFactory, (void**)&factory);
+#else
+    // Linux: resolve the SDK directory from our own executable path so the
+    // deployment can live anywhere (e.g. ~/.loaderflow/engines/braw/).
+    {
+        char execPath[4096];
+        ssize_t n = readlink("/proc/self/exe", execPath, sizeof(execPath) - 1);
+        if (n > 0) {
+            execPath[n] = '\0';
+            std::string execDir = std::string(execPath);
+            size_t lastSlash = execDir.find_last_of('/');
+            if (lastSlash != std::string::npos) {
+                execDir = execDir.substr(0, lastSlash);
+            }
+            // Ensure decoder plugins (libDecoder*.so / libInstructionSetServices*.so)
+            // resolve from the same directory regardless of the calling environment.
+            const char* existing = getenv("LD_LIBRARY_PATH");
+            std::string ldPath = execDir + (existing && existing[0] ? (":" + std::string(existing)) : "");
+            setenv("LD_LIBRARY_PATH", ldPath.c_str(), 1);
+            factory = CreateBlackmagicRawFactoryInstanceFromPath(execDir.c_str());
+        }
+    }
+    if (!factory) {
+        factory = CreateBlackmagicRawFactoryInstance();
+    }
 #endif
     
     if (!factory) {
@@ -198,18 +229,28 @@ int main(int argc, char* argv[]) {
     if (auto_cst) {
         IBlackmagicRawClipProcessingAttributes* clipAttributes = nullptr;
         if (SUCCEEDED(clip->QueryInterface(IID_IBlackmagicRawClipProcessingAttributes, (void**)&clipAttributes))) {
+#ifdef __linux__
+            Variant vColorSpace, vGamma;
+#else
             VARIANT vColorSpace, vGamma;
+#endif
             VariantInit(&vColorSpace);
             VariantInit(&vGamma);
             
             vColorSpace.vt = blackmagicRawVariantTypeString;
             vColorSpace.bstrVal = CREATE_STRING("Rec.709");
             clipAttributes->SetClipAttribute(blackmagicRawClipProcessingAttributeGamut, &vColorSpace);
+#ifdef __linux__
+            vColorSpace.bstrVal = nullptr;
+#endif
             VariantClear(&vColorSpace);
             
             vGamma.vt = blackmagicRawVariantTypeString;
             vGamma.bstrVal = CREATE_STRING("Gamma 2.4");
             clipAttributes->SetClipAttribute(blackmagicRawClipProcessingAttributeGamma, &vGamma);
+#ifdef __linux__
+            vGamma.bstrVal = nullptr;
+#endif
             VariantClear(&vGamma);
             
             clipAttributes->Release();
