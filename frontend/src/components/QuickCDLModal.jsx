@@ -6344,8 +6344,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           if (tcCanvas) uploadSourceTexture(gl, tcCanvas);
         }
       } else if (isVideoReady) {
-        uploadSourceTexture(gl, video);
-      } else if (loadedImageElement) {
+        if (uploadSourceTexture(gl, video)) {
+          hasUploadedVideoRef.current = true;
+        }
+      } else if (loadedImageElement && (!hasVideo || !hasUploadedVideoRef.current)) {
         uploadSourceTexture(gl, loadedImageElement);
       } else if (isLiveMode) {
         try {
@@ -6801,7 +6803,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     const video = videoRef.current;
     if (!video) return;
 
-    const handleStopOrSeek = () => {
+    const handleStopOrSeek = (e) => {
+      const isRevOrScrub = isReversingRef.current || shuttleSpeedRef.current < 0 || isScrubbingRef.current;
+      if (e?.type === 'seeked' && isRevOrScrub) {
+        return;
+      }
       vDirtyRef.current = true;
       requestAnimationFrame(() => {
         if (typeof updateScopesImmediate === 'function') {
@@ -9067,7 +9073,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               setPlaybackToast(null);
             }
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
-              uploadSourceTexture(glContextRef.current, videoRef.current, false);
+              if (uploadSourceTexture(glContextRef.current, videoRef.current, false)) {
+                hasUploadedVideoRef.current = true;
+              }
               renderWebGL();
             }
             setScopeTrigger(prev => prev + 1);
@@ -9087,7 +9095,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               try { videoRef.current.currentTime = markInRef.current; } catch (_) {}
             }
             if (videoRef.current && glContextRef.current && glTextureRef.current) {
-              uploadSourceTexture(glContextRef.current, videoRef.current, false);
+              if (uploadSourceTexture(glContextRef.current, videoRef.current, false)) {
+                hasUploadedVideoRef.current = true;
+              }
               renderWebGL();
             }
             setScopeTrigger(prev => prev + 1);
@@ -9163,7 +9173,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               isSeekingInFlightRef.current = false;
               const gl = glContextRef.current;
               if (gl && glTextureRef.current) {
-                uploadSourceTexture(gl, vid, true);
+                if (uploadSourceTexture(gl, vid, true)) {
+                  hasUploadedVideoRef.current = true;
+                }
                 renderWebGL(true);
               }
               if (pendingReverseSeekRef.current !== null) {
@@ -9184,12 +9196,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               }
             };
 
-            if (isLinux && isRevMode && isNativeActiveRef.current && typeof vid.requestVideoFrameCallback === 'function') {
-              // Native reverse preview: WebKitGTK clears to black on seek and fires
-              // 'seeked' BEFORE the decoded frame is presented. Uploading here directly
-              // paints that black frame → the blank flash on SDI-ON reverse. Wait for the
-              // real presented frame (rVFC) and only then upload + advance the queue.
-              // Keep isSeekingInFlightRef TRUE meanwhile so the rAF loop can't upload black.
+            if (isRevMode && typeof vid.requestVideoFrameCallback === 'function') {
+              // Reverse preview: WebKitGTK and Chromium clear/delay frames on rapid seek
+              // and fire 'seeked' BEFORE the decoded frame is presented to the compositor.
+              // Wait for the real presented frame (rVFC) and only then upload + advance queue.
+              // Keep isSeekingInFlightRef TRUE meanwhile so the rAF loop can't seek prematurely.
               let finalized = false;
               const onPresented = () => {
                 if (finalized) return;
