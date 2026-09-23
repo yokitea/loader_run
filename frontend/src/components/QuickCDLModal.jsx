@@ -3357,47 +3357,23 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           dbgPing({ k: 'revHIT', t: revTime, dt: typeof e.detail });
           nativeCurrentTimeRef.current = revTime;
           currentMediaTimeRef.current = revTime;
-          if (scrubberInputRef.current) {
-            scrubberInputRef.current.value = revTime;
-          }
-          updateProgressBar(revTime);
-          if (timecodeDisplayRef.current) {
-            timecodeDisplayRef.current.textContent = formatTimecode(revTime, safeClip?.start_tc, clipFps);
-          }
+          const hasNativePreview = Boolean(
+            isNativeViewportActiveRef.current ||
+            (isNativeActiveRef.current && ENABLE_ENGINE_PREVIEW && ENGINE_PUSHES_PREVIEW)
+          );
 
-          // Keep monotonic rAF reverse clock synchronized with DeckLink SDI engine:
-          reversePlayheadTimeRef.current = revTime;
-
-          // ── GUI Preview Mirror (Windows/Linux/WebGL) ──
-          // In native mode the rAF reverse clock is DISABLED and handleShuttleReverse
-          // skips the HTML5 branch, so nothing else moves the on-screen preview. Drive
-          // the paused HTML5 video backward from the engine's authoritative reverse
-          // clock, frame-quantized with a single seek in flight.
-          if ((!ENABLE_ENGINE_PREVIEW || !ENGINE_PUSHES_PREVIEW) && vid && !isNativeViewportActiveRef.current) {
-            if (!vid.paused) {
-              try { vid.pause(); } catch (_) {}
+          if (hasNativePreview) {
+            if (scrubberInputRef.current) {
+              scrubberInputRef.current.value = revTime;
             }
-            const fps = clipFps || 24;
-            const revFrame = Math.round(revTime * fps);
-            if (revFrame !== lastReqReverseFrameRef.current) {
-              lastReqReverseFrameRef.current = revFrame;
-              const revSec = revFrame / fps;
-              if (isSeekingInFlightRef.current || vid.seeking) {
-                pendingReverseSeekRef.current = revSec;
-              } else if (Math.abs(vid.currentTime - revSec) > 0.01) {
-                pendingReverseSeekRef.current = null;
-                isSeekingInFlightRef.current = true;
-                reverseStallCountRef.current = 0;
-                const absSpd = Math.abs(shuttleSpeedRef.current) || 1;
-                armReverseSeekWatchdogRef.current?.(vid, absSpd);
-                try {
-                  if (absSpd >= 3.5 && typeof vid.fastSeek === 'function') {
-                    vid.fastSeek(revSec);
-                  } else {
-                    vid.currentTime = revSec;
-                  }
-                } catch (_) {}
-              }
+            updateProgressBar(revTime);
+            if (timecodeDisplayRef.current) {
+              timecodeDisplayRef.current.textContent = formatTimecode(revTime, safeClip?.start_tc, clipFps);
+            }
+          } else {
+            // WebGL GUI with monotonic rAF clock: keep rAF clock aligned to DeckLink SDI time if drift > 200ms
+            if (typeof reversePlayheadTimeRef.current === 'number' && Math.abs(reversePlayheadTimeRef.current - revTime) > 0.2) {
+              reversePlayheadTimeRef.current = revTime;
             }
           }
         }
@@ -7047,11 +7023,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         // and the preview. On WebGL GUI (DeckLink OFF, or Windows where the minimal
         // engine does NOT push preview frames), monotonic rAF drives frame-accurate
         // reverse seeking — the HTML5 reverse seek mirror is the smooth path there.
+        const hasNativePreview = Boolean(
+          isNativeViewportActiveRef.current ||
+          (isNativeActiveRef.current && ENABLE_ENGINE_PREVIEW && ENGINE_PUSHES_PREVIEW)
+        );
         const isReversingActive = Boolean(
-          !isNativeActiveRef.current
+          !hasNativePreview
           && isPlayingRef.current
           && (isReversingRef.current || shuttleSpeedRef.current < 0)
-          && !isNativeViewportActiveRef.current
         );
         if (isReversingActive) {
           const deltaSec = lastReverseTickTimeRef.current > 0
@@ -8058,8 +8037,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         try { video.pause(); } catch (_) {}
       }
 
-      // GUI Viewport: HTML5 video reverse seek via monotonic rAF clock (ONLY when native engine is NOT active)
-      if (!isNativeActiveRef.current && !isNativeViewportActiveRef.current && video) {
+      // GUI Viewport: HTML5 video reverse seek via monotonic rAF clock (when native engine does not push preview frames)
+      const hasNativePreview = Boolean(
+        isNativeViewportActiveRef.current ||
+        (isNativeActiveRef.current && ENABLE_ENGINE_PREVIEW && ENGINE_PUSHES_PREVIEW)
+      );
+      if (!hasNativePreview && video) {
         // Always PRIME with a real backward seek so the decoder starts immediately
         // and the rAF reverse clock continues from a clean pipeline. During playback
         // video.currentTime keeps advancing, so a target that is only sub-frame behind
@@ -9196,11 +9179,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               }
             };
 
-            if (isRevMode && typeof vid.requestVideoFrameCallback === 'function') {
-              // Reverse preview: WebKitGTK and Chromium clear/delay frames on rapid seek
-              // and fire 'seeked' BEFORE the decoded frame is presented to the compositor.
-              // Wait for the real presented frame (rVFC) and only then upload + advance queue.
-              // Keep isSeekingInFlightRef TRUE meanwhile so the rAF loop can't seek prematurely.
+            if (isLinux && isRevMode && isNativeActiveRef.current && typeof vid.requestVideoFrameCallback === 'function') {
+              // Native reverse preview: WebKitGTK clears to black on seek and fires
+              // 'seeked' BEFORE the decoded frame is presented. Wait for the
+              // real presented frame (rVFC) and only then upload + advance the queue.
               let finalized = false;
               const onPresented = () => {
                 if (finalized) return;
