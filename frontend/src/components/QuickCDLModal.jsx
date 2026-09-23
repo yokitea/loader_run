@@ -3321,20 +3321,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             timecodeDisplayRef.current.textContent = formatTimecode(revTime, safeClip?.start_tc, clipFps);
           }
 
-          // Keep monotonic rAF reverse clock synchronized with DeckLink SDI engine:
-          // If the GUI reverse clock drifts from SDI by > 0.08s (2 frames), gently align it.
-          if (typeof reversePlayheadTimeRef.current === 'number' && Math.abs(reversePlayheadTimeRef.current - revTime) > 0.08) {
+          // Keep monotonic rAF reverse clock synchronized with DeckLink SDI engine (non-native mode only):
+          if (!isNativeActiveRef.current && typeof reversePlayheadTimeRef.current === 'number' && Math.abs(reversePlayheadTimeRef.current - revTime) > 0.08) {
             reversePlayheadTimeRef.current = revTime;
           }
 
-          // ── GUI Preview Mirror (Linux/WebGL) ──
+          // ── GUI Preview Mirror (Windows/Linux/WebGL) ──
           // In native mode the rAF reverse clock is DISABLED and handleShuttleReverse
           // skips the HTML5 branch, so nothing else moves the on-screen preview. Drive
           // the paused HTML5 video backward from the engine's authoritative reverse
-          // clock, frame-quantized with a single seek in flight (anti-wedge: never arm
-          // a no-op seek whose target equals the current position — WebKit fires no
-          // 'seeked' for it and the in-flight lock would wedge forever).
-          if (!ENABLE_ENGINE_PREVIEW && vid && !isNativeViewportActiveRef.current) {
+          // clock, frame-quantized with a single seek in flight.
+          if ((!ENABLE_ENGINE_PREVIEW || !ENGINE_PUSHES_PREVIEW) && vid && !isNativeViewportActiveRef.current) {
             if (!vid.paused) {
               try { vid.pause(); } catch (_) {}
             }
@@ -3404,11 +3401,27 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         if (vid.paused && shuttleSpeedRef.current >= 0) {
           vid.play().catch(() => {});
         }
-        // Soft drift sync realigns HTML5 video if it drifts more than 1.5s from DeckLink SDI.
-        const drift = Math.abs(vid.currentTime - newTime);
-        if (drift > 1.5) {
+        // Phase-Locked Loop (PLL) drift sync locks HTML5 video to DeckLink SDI frame-for-frame
+        const curSpd = shuttleSpeedRef.current > 0 ? shuttleSpeedRef.current : 1.0;
+        const diff = newTime - vid.currentTime; // positive: DeckLink ahead, GUI behind
+        const absDiff = Math.abs(diff);
+
+        if (absDiff > 0.35) {
+          // Significant desync: hard realign
           vid.currentTime = newTime;
-          vid.playbackRate = shuttleSpeedRef.current > 0 ? shuttleSpeedRef.current : 1.0;
+          vid.playbackRate = curSpd;
+        } else if (absDiff > 0.04) {
+          // Subtle drift: micro-adjust playbackRate so they glide into identical phase
+          if (diff > 0) {
+            vid.playbackRate = curSpd * 1.04;
+          } else {
+            vid.playbackRate = curSpd * 0.96;
+          }
+        } else {
+          // In phase within 1 frame: nominal speed
+          if (Math.abs(vid.playbackRate - curSpd) > 0.001) {
+            vid.playbackRate = curSpd;
+          }
         }
       }
 
@@ -6897,7 +6910,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         // engine does NOT push preview frames), monotonic rAF drives frame-accurate
         // reverse seeking — the HTML5 reverse seek mirror is the smooth path there.
         const isReversingActive = Boolean(
-          !(ENABLE_ENGINE_PREVIEW && ENGINE_PUSHES_PREVIEW && isNativeActiveRef.current)
+          !isNativeActiveRef.current
           && isPlayingRef.current
           && (isReversingRef.current || shuttleSpeedRef.current < 0)
           && !isNativeViewportActiveRef.current
@@ -7893,15 +7906,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (isNativeActiveRef.current) {
         // Native engine (DeckLink C++ / FFmpeg pipe) handles reverse decode directly on SDI output
         nativeStreamRef.current?.sendPlay(isLoopingRef.current, startPos, newSpeed, activeMarkIn, activeMarkOut);
+        if (video && !video.paused) {
+          try { video.pause(); } catch (_) {}
+        }
       }
 
-      // GUI Viewport: HTML5 video reverse seek via monotonic rAF clock.
-      // Only seek HTML5 video when native Metal viewport is NOT active, and skip it
-      // entirely in native mode only when the engine actually streams preview
-      // frames (Option B). The minimal Windows engine does not stream previews,
-      // so on Windows the HTML5 seek mirror stays engaged even during native
-      // playback — otherwise the GUI freezes at the J-start frame.
-      if (!(ENABLE_ENGINE_PREVIEW && ENGINE_PUSHES_PREVIEW && isNativeActiveRef.current) && !isNativeViewportActiveRef.current && video) {
+      // GUI Viewport: HTML5 video reverse seek via monotonic rAF clock (ONLY when native engine is NOT active)
+      if (!isNativeActiveRef.current && !isNativeViewportActiveRef.current && video) {
         // Always PRIME with a real backward seek so the decoder starts immediately
         // and the rAF reverse clock continues from a clean pipeline. During playback
         // video.currentTime keeps advancing, so a target that is only sub-frame behind

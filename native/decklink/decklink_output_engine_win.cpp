@@ -55,6 +55,8 @@
 #include <atomic>
 #include <condition_variable>
 #include <chrono>
+#include <list>
+#include <unordered_map>
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -68,6 +70,91 @@ extern "C" {
 #pragma comment(lib, "avcodec.lib")
 #pragma comment(lib, "avutil.lib")
 #pragma comment(lib, "swscale.lib")
+
+// ─── High-Speed RAM Frame Cache (LRU for Butter-Smooth Scrubbing & Reverse JKL) ───
+struct CachedFrame {
+    int64_t frame_index = -1;
+    double pts_sec = 0.0;
+    std::vector<uint8_t> bgra;
+};
+
+class RamFrameCache {
+public:
+    explicit RamFrameCache(size_t max_frames = 64) : max_capacity(max_frames) {}
+
+    void put(int64_t frame_idx, double pts, const uint8_t* data, size_t size) {
+        if (!data || size == 0) return;
+        std::lock_guard<std::mutex> lk(mtx);
+        auto it = map.find(frame_idx);
+        if (it != map.end()) {
+            it->second->pts_sec = pts;
+            if (it->second->bgra.size() != size) it->second->bgra.resize(size);
+            std::memcpy(it->second->bgra.data(), data, size);
+            lru_list.splice(lru_list.begin(), lru_list, it->second);
+            return;
+        }
+
+        if (lru_list.size() >= max_capacity) {
+            auto last = lru_list.end();
+            --last;
+            map.erase(last->frame_index);
+            lru_list.pop_back();
+        }
+
+        CachedFrame cf;
+        cf.frame_index = frame_idx;
+        cf.pts_sec = pts;
+        cf.bgra.resize(size);
+        std::memcpy(cf.bgra.data(), data, size);
+        lru_list.push_front(std::move(cf));
+        map[frame_idx] = lru_list.begin();
+    }
+
+    bool get(int64_t frame_idx, uint8_t* dst, double* out_pts = nullptr) {
+        if (!dst) return false;
+        std::lock_guard<std::mutex> lk(mtx);
+        auto it = map.find(frame_idx);
+        if (it == map.end()) return false;
+        std::memcpy(dst, it->second->bgra.data(), it->second->bgra.size());
+        if (out_pts) *out_pts = it->second->pts_sec;
+        lru_list.splice(lru_list.begin(), lru_list, it->second);
+        return true;
+    }
+
+    bool getClosest(double target_sec, double tolerance_sec, uint8_t* dst, double* out_pts = nullptr, int64_t* out_frame_idx = nullptr) {
+        if (!dst) return false;
+        std::lock_guard<std::mutex> lk(mtx);
+        auto best_it = lru_list.end();
+        double min_diff = 1e9;
+        for (auto it = lru_list.begin(); it != lru_list.end(); ++it) {
+            double diff = std::abs(it->pts_sec - target_sec);
+            if (diff < min_diff) {
+                min_diff = diff;
+                best_it = it;
+            }
+        }
+        if (best_it != lru_list.end() && min_diff <= tolerance_sec) {
+            std::memcpy(dst, best_it->bgra.data(), best_it->bgra.size());
+            if (out_pts) *out_pts = best_it->pts_sec;
+            if (out_frame_idx) *out_frame_idx = best_it->frame_index;
+            lru_list.splice(lru_list.begin(), lru_list, best_it);
+            return true;
+        }
+        return false;
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lk(mtx);
+        lru_list.clear();
+        map.clear();
+    }
+
+private:
+    size_t max_capacity;
+    std::list<CachedFrame> lru_list;
+    std::unordered_map<int64_t, std::list<CachedFrame>::iterator> map;
+    std::mutex mtx;
+};
 
 // ─── Direct In-Memory Video Decoder (FFmpeg C API) ──────────────────────────
 
@@ -257,6 +344,105 @@ struct VideoDecoder {
             avcodec_flush_buffers(codec_ctx);
         }
         current_pts_sec = seconds;
+    }
+
+    bool seekAccurate(double target_sec, uint8_t* dst_bgra, RamFrameCache* cache = nullptr) {
+        if (!fmt_ctx || video_stream_index < 0 || !codec_ctx || !stream || !raw_frame || !packet || !sws_ctx || !dst_bgra) return false;
+        double fps = getFramerate();
+        if (target_sec < 0.0) target_sec = 0.0;
+        if (duration_sec > 0.0 && target_sec > duration_sec) target_sec = duration_sec;
+
+        double frame_dur = 1.0 / fps;
+        if (cache && cache->getClosest(target_sec, 0.45 * frame_dur, dst_bgra, &current_pts_sec)) {
+            return true;
+        }
+
+        int64_t target_ts = 0;
+        if (stream->time_base.num > 0 && stream->time_base.den > 0) {
+            target_ts = (int64_t)(target_sec / av_q2d(stream->time_base));
+        } else {
+            target_ts = (int64_t)(target_sec * AV_TIME_BASE);
+        }
+
+        bool need_av_seek = true;
+        if (current_pts_sec >= 0.0 && current_pts_sec <= target_sec && (target_sec - current_pts_sec) < 1.0) {
+            need_av_seek = false;
+        }
+
+        if (need_av_seek) {
+            int ret = av_seek_frame(fmt_ctx, video_stream_index, target_ts, AVSEEK_FLAG_BACKWARD);
+            if (ret < 0) {
+                av_seek_frame(fmt_ctx, video_stream_index, 0, AVSEEK_FLAG_BACKWARD);
+            }
+            if (codec_ctx) {
+                avcodec_flush_buffers(codec_ctx);
+            }
+            current_pts_sec = -1.0;
+        }
+
+        int max_decode_steps = 300;
+        while (max_decode_steps-- > 0) {
+            int ret = avcodec_receive_frame(codec_ctx, raw_frame);
+            if (ret == 0) {
+                double pts = current_pts_sec;
+                if (raw_frame->best_effort_timestamp != AV_NOPTS_VALUE) {
+                    pts = (double)raw_frame->best_effort_timestamp * av_q2d(stream->time_base);
+                } else {
+                    pts = (current_pts_sec >= 0.0 ? current_pts_sec + frame_dur : target_sec);
+                }
+                current_pts_sec = pts;
+                int64_t f_idx = (int64_t)std::round(pts * fps);
+
+                if (pts >= target_sec - (0.45 * frame_dur)) {
+                    uint8_t* dst_data[4] = { dst_bgra, nullptr, nullptr, nullptr };
+                    int dst_linesize[4] = { target_width * 4, 0, 0, 0 };
+                    sws_scale(sws_ctx, raw_frame->data, raw_frame->linesize, 0,
+                              codec_ctx->height, dst_data, dst_linesize);
+                    if (cache) {
+                        cache->put(f_idx, pts, dst_bgra, (size_t)target_width * target_height * 4);
+                    }
+                    return true;
+                } else {
+                    if (cache && (target_sec - pts) < (16 * frame_dur)) {
+                        uint8_t* dst_data[4] = { dst_bgra, nullptr, nullptr, nullptr };
+                        int dst_linesize[4] = { target_width * 4, 0, 0, 0 };
+                        sws_scale(sws_ctx, raw_frame->data, raw_frame->linesize, 0,
+                                  codec_ctx->height, dst_data, dst_linesize);
+                        cache->put(f_idx, pts, dst_bgra, (size_t)target_width * target_height * 4);
+                    }
+                }
+                continue;
+            } else if (ret == AVERROR_EOF) {
+                return false;
+            }
+
+            int r = av_read_frame(fmt_ctx, packet);
+            if (r < 0) {
+                avcodec_send_packet(codec_ctx, nullptr);
+                ret = avcodec_receive_frame(codec_ctx, raw_frame);
+                if (ret == 0) {
+                    uint8_t* dst_data[4] = { dst_bgra, nullptr, nullptr, nullptr };
+                    int dst_linesize[4] = { target_width * 4, 0, 0, 0 };
+                    sws_scale(sws_ctx, raw_frame->data, raw_frame->linesize, 0,
+                              codec_ctx->height, dst_data, dst_linesize);
+                    if (raw_frame->best_effort_timestamp != AV_NOPTS_VALUE) {
+                        current_pts_sec = (double)raw_frame->best_effort_timestamp * av_q2d(stream->time_base);
+                    }
+                    if (cache) {
+                        int64_t f_idx = (int64_t)std::round(current_pts_sec * fps);
+                        cache->put(f_idx, current_pts_sec, dst_bgra, (size_t)target_width * target_height * 4);
+                    }
+                    return true;
+                }
+                return false;
+            }
+
+            if (packet->stream_index == video_stream_index) {
+                avcodec_send_packet(codec_ctx, packet);
+            }
+            av_packet_unref(packet);
+        }
+        return false;
     }
 
     void close() {
@@ -1683,9 +1869,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<bool> isLooping{false};
     std::atomic<bool> shouldSeek{false};
     std::atomic<double> targetSeekTime{0.0};
+    std::atomic<double> playbackSpeed{1.0};
     std::atomic<bool> hasDecoderVideo{false};
     std::atomic<uint64_t> lastFrameReceivedTimeMs{0};
     std::string activeVideoPath = initialVideoPath;
+    RamFrameCache ramCache(64);
 
     std::condition_variable playbackCv;
     std::mutex playbackCvMutex;
@@ -1696,6 +1884,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             hasDecoderVideo.store(true, std::memory_order_release);
             std::vector<uint8_t> initRaw(frameSize, 0);
             if (videoDecoder.decodeNextFrame(initRaw.data())) {
+                ramCache.put(0, videoDecoder.current_pts_sec, initRaw.data(), frameSize);
                 {
                     std::lock_guard<std::mutex> hlk(heldRawMutex);
                     std::memcpy(heldRawFrame.data(), initRaw.data(), frameSize);
@@ -1809,6 +1998,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
                     std::lock_guard<std::mutex> lk(decoderMutex);
                     if (videoDecoder.opened_path != cleanVPath) {
+                        ramCache.clear();
                         if (videoDecoder.open(cleanVPath, width, height)) {
                             hasDecoderVideo.store(true, std::memory_order_release);
                             activeVideoPath = cleanVPath;
@@ -1822,6 +2012,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     jsonStr.find("\"action\": \"play\"") != std::string::npos) {
                     bool loopVal = extract_bool("loop", false);
                     isLooping.store(loopVal, std::memory_order_release);
+                    double spdVal = extract_double("speed", 1.0);
+                    playbackSpeed.store(spdVal, std::memory_order_release);
                     double seekT = extract_double("time", -1.0);
                     if (seekT >= 0.0) {
                         targetSeekTime.store(seekT, std::memory_order_release);
@@ -1847,6 +2039,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     shouldSeek.store(true, std::memory_order_release);
                     playbackCv.notify_all();
                     queueCv.notify_all();
+                } else if (jsonStr.find("\"action\":\"speed\"") != std::string::npos ||
+                           jsonStr.find("\"action\": \"speed\"") != std::string::npos) {
+                    double spdVal = extract_double("speed", 1.0);
+                    playbackSpeed.store(spdVal, std::memory_order_release);
+                    playbackCv.notify_all();
                 }
 
                 // Hot-Reload sync offset — enables live slider calibration (0–16 frames)
@@ -1937,14 +2134,44 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         int64_t framesPlayed = 0;
         bool needClockReset = true;
 
+        auto pushHardwareFrame = [&]() {
+            int writeSlot = -1;
+            {
+                std::unique_lock<std::mutex> lock(queueMutex);
+                queueCv.wait(lock, [&]() {
+                    return !g_running || (!freeSlots.empty() && readyQueue.size() < 2) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                });
+                if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) return;
+                if (!freeSlots.empty()) {
+                    writeSlot = freeSlots.front();
+                    freeSlots.pop();
+                }
+            }
+
+            if (writeSlot >= 0) {
+                ColorParams activeParams;
+                {
+                    std::lock_guard<std::mutex> plk(paramsMutex);
+                    activeParams = currentParams;
+                }
+
+                RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+
+                {
+                    std::lock_guard<std::mutex> lock(queueMutex);
+                    readyQueue.push(writeSlot);
+                    queueCv.notify_all();
+                }
+            }
+        };
+
         while (g_running) {
             // 1. Check if seeking requested
             if (shouldSeek.exchange(false, std::memory_order_acq_rel)) {
                 double sTime = targetSeekTime.load(std::memory_order_acquire);
                 std::lock_guard<std::mutex> lk(decoderMutex);
                 if (hasDecoderVideo.load(std::memory_order_acquire)) {
-                    videoDecoder.seek(sTime);
-                    if (videoDecoder.decodeNextFrame(rawVideoBuf.data())) {
+                    if (videoDecoder.seekAccurate(sTime, rawVideoBuf.data(), &ramCache)) {
                         {
                             std::lock_guard<std::mutex> hlk(heldRawMutex);
                             std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
@@ -2020,92 +2247,144 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 continue;
             }
 
-            if (needClockReset) {
-                playStartTime = clock::now();
-                playStartPts = videoDecoder.current_pts_sec;
-                framesPlayed = 0;
-                needClockReset = false;
+            double curSpd = playbackSpeed.load(std::memory_order_acquire);
+            if (std::abs(curSpd) < 0.001) {
+                std::unique_lock<std::mutex> lk(playbackCvMutex);
+                playbackCv.wait_for(lk, std::chrono::milliseconds(20));
+                continue;
             }
 
-            // 3. Decode Next Video Frame
-            bool gotFrame = false;
-            double framePts = 0.0;
-            double fileFps = 25.0;
-            {
-                std::lock_guard<std::mutex> lk(decoderMutex);
-                fileFps = videoDecoder.getFramerate();
-                if (fileFps <= 1.0 || std::isnan(fileFps) || fileFps > 240.0) {
-                    fileFps = (double)timeScale / (double)frameDuration;
+            if (curSpd > 0.0) {
+                // ─── 3A. FORWARD PLAYBACK (1x, 2x, 4x shuttle) ───
+                if (needClockReset) {
+                    playStartTime = clock::now();
+                    playStartPts = videoDecoder.current_pts_sec;
+                    framesPlayed = 0;
+                    needClockReset = false;
                 }
-                gotFrame = videoDecoder.decodeNextFrame(rawVideoBuf.data());
-                framePts = videoDecoder.current_pts_sec;
-            }
 
-            if (gotFrame) {
-                framesPlayed++;
+                bool gotFrame = false;
+                double framePts = 0.0;
+                double fileFps = 25.0;
                 {
-                    std::lock_guard<std::mutex> hlk(heldRawMutex);
-                    std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
-                    hasHeldRawFrame.store(true, std::memory_order_release);
-                }
-
-                // 4. Precise Framerate Clock Pacing (Wall-Clock Synchronization)
-                double frameDur = 1.0 / fileFps;
-                double ptsElapsed = framePts - playStartPts;
-                if (ptsElapsed < 0.0 || ptsElapsed > 3600.0 || std::abs(ptsElapsed - ((double)framesPlayed * frameDur)) > 2.0) {
-                    ptsElapsed = (double)framesPlayed * frameDur;
-                }
-
-                double syncOffsetSec = syncOffsetFrames.load(std::memory_order_relaxed) * frameDur;
-                auto targetWallClock = playStartTime + std::chrono::duration<double>(ptsElapsed + syncOffsetSec);
-                auto now = clock::now();
-
-                if (targetWallClock > now) {
-                    std::unique_lock<std::mutex> plk(playbackCvMutex);
-                    playbackCv.wait_until(plk, targetWallClock, [&]() {
-                        return !g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
-                    });
-                }
-
-                if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) {
-                    continue;
-                }
-
-                // 5. Acquire Free Hardware Buffer Slot
-                int writeSlot = -1;
-                {
-                    std::unique_lock<std::mutex> lock(queueMutex);
-                    queueCv.wait(lock, [&]() {
-                        return !g_running || (!freeSlots.empty() && readyQueue.size() < 2) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
-                    });
-                    if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) continue;
-                    if (!freeSlots.empty()) {
-                        writeSlot = freeSlots.front();
-                        freeSlots.pop();
+                    std::lock_guard<std::mutex> lk(decoderMutex);
+                    fileFps = videoDecoder.getFramerate();
+                    if (fileFps <= 1.0 || std::isnan(fileFps) || fileFps > 240.0) {
+                        fileFps = (double)timeScale / (double)frameDuration;
+                    }
+                    gotFrame = videoDecoder.decodeNextFrame(rawVideoBuf.data());
+                    framePts = videoDecoder.current_pts_sec;
+                    if (gotFrame) {
+                        int64_t f_idx = (int64_t)std::round(framePts * fileFps);
+                        ramCache.put(f_idx, framePts, rawVideoBuf.data(), frameSize);
                     }
                 }
 
-                if (writeSlot >= 0) {
-                    ColorParams activeParams;
+                if (gotFrame) {
+                    framesPlayed++;
                     {
-                        std::lock_guard<std::mutex> plk(paramsMutex);
-                        activeParams = currentParams;
+                        std::lock_guard<std::mutex> hlk(heldRawMutex);
+                        std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
+                        hasHeldRawFrame.store(true, std::memory_order_release);
                     }
 
-                    RenderFrameParallel(rawVideoBuf.data(), frameDataPtrs[writeSlot], activeParams);
+                    // Precise Framerate Clock Pacing (Wall-Clock Synchronization)
+                    double frameDur = (1.0 / fileFps) / curSpd;
+                    double ptsElapsed = (framePts - playStartPts) / curSpd;
+                    if (ptsElapsed < 0.0 || ptsElapsed > 3600.0 || std::abs(ptsElapsed - ((double)framesPlayed * frameDur)) > 2.0) {
+                        ptsElapsed = (double)framesPlayed * frameDur;
+                    }
 
-                    {
-                        std::lock_guard<std::mutex> lock(queueMutex);
-                        readyQueue.push(writeSlot);
-                        queueCv.notify_all();
+                    double syncOffsetSec = syncOffsetFrames.load(std::memory_order_relaxed) * (1.0 / fileFps);
+                    auto targetWallClock = playStartTime + std::chrono::duration<double>(ptsElapsed + syncOffsetSec);
+                    auto now = clock::now();
+
+                    if (targetWallClock > now) {
+                        std::unique_lock<std::mutex> plk(playbackCvMutex);
+                        playbackCv.wait_until(plk, targetWallClock, [&]() {
+                            return !g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                        });
+                    }
+
+                    if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) {
+                        continue;
+                    }
+
+                    pushHardwareFrame();
+                } else {
+                    // EOF reached forward
+                    if (isLooping.load(std::memory_order_acquire)) {
+                        std::lock_guard<std::mutex> lk(decoderMutex);
+                        videoDecoder.seekAccurate(0.0, rawVideoBuf.data(), &ramCache);
+                        needClockReset = true;
+                    } else {
+                        isPlaying.store(false, std::memory_order_release);
+                        needClockReset = true;
                     }
                 }
             } else {
-                // EOF reached
-                if (isLooping.load(std::memory_order_acquire)) {
+                // ─── 3B. REVERSE PLAYBACK (-1x, -2x, -4x shuttle) ───
+                if (needClockReset) {
+                    playStartTime = clock::now();
+                    playStartPts = videoDecoder.current_pts_sec;
+                    framesPlayed = 0;
+                    needClockReset = false;
+                }
+
+                double absSpd = std::abs(curSpd);
+                double fileFps = 25.0;
+                bool gotFrame = false;
+                double framePts = 0.0;
+                {
                     std::lock_guard<std::mutex> lk(decoderMutex);
-                    videoDecoder.seek(0.0);
-                    needClockReset = true;
+                    fileFps = videoDecoder.getFramerate();
+                    if (fileFps <= 1.0 || std::isnan(fileFps) || fileFps > 240.0) {
+                        fileFps = (double)timeScale / (double)frameDuration;
+                    }
+                    double frameStep = (1.0 / fileFps) * absSpd;
+                    double targetRevSec = videoDecoder.current_pts_sec - frameStep;
+
+                    if (targetRevSec < 0.0) {
+                        if (isLooping.load(std::memory_order_acquire)) {
+                            targetRevSec = (videoDecoder.duration_sec > frameStep) ? (videoDecoder.duration_sec - frameStep) : 0.0;
+                            needClockReset = true;
+                        } else {
+                            targetRevSec = 0.0;
+                            isPlaying.store(false, std::memory_order_release);
+                            needClockReset = true;
+                        }
+                    }
+
+                    gotFrame = videoDecoder.seekAccurate(targetRevSec, rawVideoBuf.data(), &ramCache);
+                    framePts = videoDecoder.current_pts_sec;
+                }
+
+                if (gotFrame) {
+                    framesPlayed++;
+                    {
+                        std::lock_guard<std::mutex> hlk(heldRawMutex);
+                        std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
+                        hasHeldRawFrame.store(true, std::memory_order_release);
+                    }
+
+                    // Precise Framerate Clock Pacing for reverse
+                    double frameDur = (1.0 / fileFps) / absSpd;
+                    double expectedElapsed = (double)framesPlayed * frameDur;
+                    auto targetWallClock = playStartTime + std::chrono::duration<double>(expectedElapsed);
+                    auto now = clock::now();
+
+                    if (targetWallClock > now) {
+                        std::unique_lock<std::mutex> plk(playbackCvMutex);
+                        playbackCv.wait_until(plk, targetWallClock, [&]() {
+                            return !g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                        });
+                    }
+
+                    if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) {
+                        continue;
+                    }
+
+                    pushHardwareFrame();
                 } else {
                     isPlaying.store(false, std::memory_order_release);
                     needClockReset = true;

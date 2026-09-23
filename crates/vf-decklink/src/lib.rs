@@ -849,19 +849,27 @@ fn transport_driver_main() {
         }
 
         let whole_step = 1.0 / fps;
-        if speed == 1.0 {
-            // Native forward playback: engine runs itself; only re-issue on loop wrap.
+        if speed.abs() > 0.0 {
+            // Continuous native playback (both forward and reverse):
+            // C++ engine drives itself smoothly via internal clock + RamFrameCache.
+            // On loop wrap, re-issue play at target with speed and loop flags.
             if wrapped {
                 let _ = send_udp_packet(
                     port,
-                    &json!({"action": "play", "time": target, "video_path": vp, "loop": st.loop_playback}),
+                    &json!({
+                        "action": "play",
+                        "time": target,
+                        "speed": speed,
+                        "video_path": vp,
+                        "loop": st.loop_playback
+                    }),
                 );
                 st.ctl_pos_at_anchor = target;
                 st.ctl_anchor = Some(Instant::now());
                 st.ctl_last_target = target;
             }
         } else {
-            // Stepping mode (speed != 1 including reverse): engine paused, seek per frame.
+            // Stepping mode (speed == 0 / scrubbing): engine paused, seek per frame.
             let moved = (target - st.ctl_last_target).abs();
             if wrapped {
                 st.ctl_pos_at_anchor = target;
@@ -1556,14 +1564,14 @@ fn internal_play(st: &mut DeckLinkPlayoutState, payload: &Value) -> Value {
     if st.mode == "ffmpeg_native" {
         engage_transport_ctl(st, start_time);
         st.ctl_engaged = true;
-        if speed == 1.0 {
+        if speed.abs() > 0.0 {
             sync_grade(
                 st,
                 Some("play"),
-                Some(&json!({"time": start_time, "speed": 1.0, "video_path": vp, "loop": loop_state})),
+                Some(&json!({"time": start_time, "speed": speed, "video_path": vp, "loop": loop_state})),
             );
         } else {
-            // Stepping mode: pause the engine and hold the start frame.
+            // Speed == 0: pause the engine and hold the start frame.
             sync_grade(
                 st,
                 Some("pause"),
