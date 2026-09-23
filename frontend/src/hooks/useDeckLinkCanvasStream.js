@@ -193,5 +193,9 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
     sendCommand({ cmd: 'speed', action: 'speed', speed });
   }, [sendCommand]);
 
-  return { sendScrub, sendPlay, sendPause, sendSpeed, sendCommand, isConnected: !!wsRef.current, hasReceivedFrame: true, getLatestFrame: () => latestFrameRef.current };
+  // Live socket check (isConnected above is a render-time snapshot; this read
+  // reflects the *current* readyState so command gates never double-send).
+  const isWsOpen = () => Boolean(wsRef.current && wsRef.current.readyState === WebSocket.OPEN);
+
+  return { sendScrub, sendPlay, sendPause, sendSpeed, sendCommand, isConnected: !!wsRef.current, isWsOpen, hasReceivedFrame: true, getLatestFrame: () => latestFrameRef.current };
 }

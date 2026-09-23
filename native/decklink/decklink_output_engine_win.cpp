@@ -2008,7 +2008,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
                 }
 
-                if (jsonStr.find("\"action\":\"play\"") != std::string::npos ||
+                if (jsonStr.find("\"action\":\"stop\"") != std::string::npos ||
+                    jsonStr.find("\"action\": \"stop\"") != std::string::npos) {
+                    g_running = false;
+                    isPlaying.store(false, std::memory_order_release);
+                    playbackCv.notify_all();
+                    queueCv.notify_all();
+                    break;
+                } else if (jsonStr.find("\"action\":\"play\"") != std::string::npos ||
                     jsonStr.find("\"action\": \"play\"") != std::string::npos) {
                     bool loopVal = extract_bool("loop", false);
                     isLooping.store(loopVal, std::memory_order_release);
@@ -2113,6 +2120,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         if (bind(tcpServerSock, (sockaddr*)&saddr, sizeof(saddr)) == 0) {
             listen(tcpServerSock, 5);
         } else {
+            std::cerr << "[DeckLink Engine] Warning: Failed to bind TCP socket 9098 (WSAGetLastError: " 
+                      << WSAGetLastError() << ")" << std::endl;
             closesocket(tcpServerSock);
             tcpServerSock = INVALID_SOCKET;
         }
@@ -2416,6 +2425,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 if (PeekNamedPipe(hStdin, NULL, 0, NULL, &bytesAvail, NULL) && bytesAvail >= frameSize) {
                     // stdin has frame data
                 } else {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
                     continue;
                 }
             } else {

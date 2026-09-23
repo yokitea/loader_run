@@ -1021,6 +1021,14 @@ fn stop_internal(st: &mut DeckLinkPlayoutState) {
     st.current_video = None;
     st.ctl_engaged = false;
     st.ctl_anchor = None;
+    st.ctl_pos_at_anchor = 0.0;
+    st.ctl_last_target = 0.0;
+    // Reset shuttle state so a session that stopped at 2x/reverse (or mid-mark)
+    // does not leak speed/bounds into the next engine spawn.
+    st.speed = 1.0;
+    st.mark_in = None;
+    st.mark_out = None;
+    st.last_known_frame = 0;
 }
 
 pub fn stop_playout() -> Result<(), String> {
@@ -1186,13 +1194,13 @@ fn connect_engine() -> Result<TcpStream, String> {
     let addr = "127.0.0.1:9098"
         .parse::<std::net::SocketAddr>()
         .map_err(|e| e.to_string())?;
-    for _ in 0..30 {
-        match TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
+    for _ in 0..4 {
+        match TcpStream::connect_timeout(&addr, Duration::from_millis(50)) {
             Ok(s) => {
-                let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+                let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
                 return Ok(s);
             }
-            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => std::thread::sleep(Duration::from_millis(25)),
         }
     }
     Err("Failed to connect to engine TCP 9098".to_string())
@@ -1327,7 +1335,7 @@ fn build_ffmpeg_single(video_path: &str, mode: &str, start_time: f64) -> Command
 }
 
 fn send_single_frame(seek_time: f64) {
-    let (process_alive, split_mode, bgra_native, split_pos, left, right, still, video, is_paused, mode, udp_port) = {
+    let (process_alive, split_mode, bgra_native, split_pos, left, right, still, video, _is_paused, mode, udp_port) = {
         let st = GLOBAL_DECKLINK_STATE.lock().unwrap();
         (
             st.process.is_some(),
@@ -1347,6 +1355,13 @@ fn send_single_frame(seek_time: f64) {
         return;
     }
 
+    if let Some(v) = &video {
+        if v.exists() {
+            let _ = send_udp_packet(udp_port, &json!({"action": "seek", "time": seek_time}));
+            return;
+        }
+    }
+
     if split_mode {
         if let (Some(l), Some(r)) = (&left, &right) {
             if l.exists() && r.exists() {
@@ -1357,7 +1372,7 @@ fn send_single_frame(seek_time: f64) {
         }
     }
     if let Some(p) = &still {
-        if p.exists() && (video.is_none() || is_paused) {
+        if p.exists() {
             if render_and_send(Some(p), None, None, split_pos, bgra_native) {
                 return;
             }
@@ -1646,13 +1661,14 @@ fn internal_seek(st: &mut DeckLinkPlayoutState, payload: &Value) -> Value {
             Some("seek"),
             Some(&json!({"time": seek_time, "video_path": vp})),
         );
-        if !is_paused && st.mode == "ffmpeg_native" && st.speed == 1.0 {
-            // Scrub during native 1x playback: resume the engine instantly from the
-            // scrub target instead of leaving it paused.
+        if !is_paused && st.mode == "ffmpeg_native" && st.speed.abs() > 0.0 {
+            // Scrub during native playback at ANY speed: resume the engine from the
+            // scrub target with the current shuttle speed. Gating on speed==1.0 left
+            // the engine paused after a scrub during 2x/reverse (SDI freeze).
             sync_grade(
                 st,
                 Some("play"),
-                Some(&json!({"time": seek_time, "video_path": vp, "loop": st.loop_playback})),
+                Some(&json!({"time": seek_time, "speed": st.speed, "video_path": vp, "loop": st.loop_playback})),
             );
         }
     } else {
@@ -1695,13 +1711,18 @@ fn internal_speed(st: &mut DeckLinkPlayoutState, payload: &Value) -> Value {
             .as_deref()
             .map(|p| p.replace('\\', "/"))
             .unwrap_or_default();
-        if s == 1.0 {
+        if s.abs() > f64::EPSILON {
+            // Engine self-drives at any non-zero speed (transport_driver_main only
+            // steps when speed==0). Sending pause+seek here for 2x/4x/8x/reverse —
+            // the pre-45e5ee89 design — froze SDI on the 2nd L/J press while the
+            // Rust driver clock kept advancing. Always issue play with the speed.
             sync_grade(
                 st,
                 Some("play"),
-                Some(&json!({"time": cur, "speed": 1.0, "video_path": vp, "loop": st.loop_playback})),
+                Some(&json!({"time": cur, "speed": s, "video_path": vp, "loop": st.loop_playback})),
             );
         } else {
+            // speed == 0: hold the current frame.
             sync_grade(
                 st,
                 Some("pause"),
@@ -2105,42 +2126,17 @@ pub fn start_playout_full(payload: &Value) -> Result<Value, String> {
         if let Some(vp) = st.video_path.clone() {
             let clean_vp = vp.replace('\\', "/");
             if st.is_paused {
-                if let Some(sp) = st.still_path.clone() {
-                    if Path::new(&sp).exists() && start_time <= 0.05 {
-                        let left = st.split_left_path.clone().map(PathBuf::from);
-                        let right = st.split_right_path.clone().map(PathBuf::from);
-                        let sp_pb = PathBuf::from(&sp);
-                        let bgra = st.bgra_native;
-                        let pos = st.split_pos;
-                        let ok = render_and_send(Some(&sp_pb), left.as_ref(), right.as_ref(), pos, bgra);
-                        if !ok {
-                            pending_single = Some(start_time);
-                        }
-                        // Prime the engine decoder with the new video_path so JKL play works
-                        // immediately without engine having to open the file on first play command.
-                        let _ = send_udp_packet(
-                            st.udp_port,
-                            &json!({"action": "pause", "time": start_time, "video_path": clean_vp}),
-                        );
-                    } else {
-                        let _ = send_udp_packet(
-                            st.udp_port,
-                            &json!({"action": "pause", "time": start_time, "video_path": clean_vp}),
-                        );
-                    }
-                } else {
-                    let _ = send_udp_packet(
-                        st.udp_port,
-                        &json!({"action": "pause", "time": start_time, "video_path": clean_vp}),
-                    );
-                }
+                let _ = send_udp_packet(
+                    st.udp_port,
+                    &json!({"action": "pause", "time": start_time, "video_path": clean_vp}),
+                );
             } else {
                 let loop_state = st.loop_playback;
                 let _ = send_udp_packet(
                     st.udp_port,
                     &json!({"action": "play", "time": start_time, "video_path": clean_vp, "loop": loop_state}),
                 );
-}
+            }
         } else {
             pending_single = Some(start_time);
         }
@@ -2175,6 +2171,7 @@ pub fn start_playout_full(payload: &Value) -> Result<Value, String> {
         stop_internal(&mut st);
         std::thread::sleep(Duration::from_millis(150));
     }
+    drop(st);
 
     let engine_path = find_engine_path();
     if !engine_path.exists() {
@@ -2214,7 +2211,7 @@ pub fn start_playout_full(payload: &Value) -> Result<Value, String> {
     let sdi = Arc::new(AtomicBool::new(false));
     let errbuf = Arc::new(Mutex::new(String::new()));
 
-match stderr {
+    match stderr {
         Some(mut err_reader) => {
             let errbuf = errbuf.clone();
             std::thread::spawn(move || {
@@ -2299,6 +2296,7 @@ match stderr {
 
     if let Some(status) = premature {
         let err = errbuf.lock().unwrap().clone();
+        let mut st = GLOBAL_DECKLINK_STATE.lock().unwrap();
         kill_child(&mut st);
         return Ok(json!({
             "ok": false,
@@ -2308,6 +2306,7 @@ match stderr {
     }
     if timed_out {
         kill_local(child);
+        let mut st = GLOBAL_DECKLINK_STATE.lock().unwrap();
         kill_child(&mut st);
         return Ok(json!({
             "ok": false,
@@ -2316,6 +2315,7 @@ match stderr {
         }));
     }
 
+    let mut st = GLOBAL_DECKLINK_STATE.lock().unwrap();
     st.process = Some(child);
     st.active_device = Some(device_index);
     st.active_mode = Some(display_mode.clone());
@@ -2368,60 +2368,38 @@ match stderr {
         sync_grade(&st, None, None);
 
         let mut pending_single: Option<f64> = None;
-        if st.is_paused || st.video_path.is_none() {
-            st.is_paused = true;
-            if let Some(sp) = st.still_path.clone() {
-                if Path::new(&sp).exists() && start_time <= 0.05 {
-                    let left = st.split_left_path.clone().map(PathBuf::from);
-                    let right = st.split_right_path.clone().map(PathBuf::from);
-                    let sp_pb = PathBuf::from(&sp);
-                    let bgra = st.bgra_native;
-                    let pos = st.split_pos;
-                    let ok = render_and_send(Some(&sp_pb), left.as_ref(), right.as_ref(), pos, bgra);
-                    if !ok {
-                        pending_single = Some(start_time);
-                    }
-                    // Prime the engine decoder so JKL play works immediately after engine start.
-                    // Even though still is shown on SDI, the engine must know about the video
-                    // file now so the first UDP "play" seamlessly transitions to video.
-                    if let Some(vp) = st.video_path.clone() {
-                        let clean_vp = vp.replace('\\', "/");
-                        let _ = send_udp_packet(
-                            st.udp_port,
-                            &json!({"action": "pause", "time": start_time, "video_path": clean_vp}),
-                        );
-                    }
-                } else if let Some(vp) = st.video_path.clone() {
-                    let clean_vp = vp.replace('\\', "/");
-                    let _ = send_udp_packet(
-                        st.udp_port,
-                        &json!({"action": "pause", "time": start_time, "video_path": clean_vp}),
-                    );
-                } else {
-                    pending_single = Some(start_time);
-                }
-            } else if let Some(vp) = st.video_path.clone() {
-                let clean_vp = vp.replace('\\', "/");
+        if let Some(vp) = st.video_path.clone() {
+            let clean_vp = vp.replace('\\', "/");
+            if st.is_paused {
                 let _ = send_udp_packet(
                     st.udp_port,
                     &json!({"action": "pause", "time": start_time, "video_path": clean_vp}),
                 );
             } else {
+                st.play_start_offset = start_time;
+                let loop_state = st.loop_playback;
+                let _ = send_udp_packet(
+                    st.udp_port,
+                    &json!({"action": "play", "time": start_time, "video_path": clean_vp, "loop": loop_state}),
+                );
+            }
+        } else if let Some(sp) = st.still_path.clone() {
+            st.is_paused = true;
+            if Path::new(&sp).exists() {
+                let left = st.split_left_path.clone().map(PathBuf::from);
+                let right = st.split_right_path.clone().map(PathBuf::from);
+                let sp_pb = PathBuf::from(&sp);
+                let bgra = st.bgra_native;
+                let pos = st.split_pos;
+                let ok = render_and_send(Some(&sp_pb), left.as_ref(), right.as_ref(), pos, bgra);
+                if !ok {
+                    pending_single = Some(start_time);
+                }
+            } else {
                 pending_single = Some(start_time);
             }
         } else {
-            st.is_paused = false;
-            st.play_start_offset = start_time;
-            let loop_state = st.loop_playback;
-            let clean_vp = st
-                .video_path
-                .clone()
-                .unwrap_or_default()
-                .replace('\\', "/");
-            let _ = send_udp_packet(
-                st.udp_port,
-                &json!({"action": "play", "time": start_time, "video_path": clean_vp, "loop": loop_state}),
-);
+            pending_single = Some(start_time);
         }
 
         let is_paused_state = st.is_paused;

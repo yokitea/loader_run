@@ -3054,6 +3054,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   });
   const [selectedDeckLinkMode, setSelectedDeckLinkMode] = useState('1080p25');
   const [deckLinkLoading, setDeckLinkLoading] = useState(false);
+  const deckLinkLoadingRef = useRef(false);
+  useEffect(() => { deckLinkLoadingRef.current = deckLinkLoading; }, [deckLinkLoading]);
   const [sdiSyncOffset, setSdiSyncOffset] = useState(() => {
     try {
       const saved = localStorage.getItem('loaderflow_sdi_sync_offset');
@@ -3062,6 +3064,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     } catch (_) { return 0.0; }
   });
   const deckLinkBufferRef = useRef(null);
+  // Track (videoPath|deviceIndex) keys we already started via toggle/probe,
+  // so the auto-start effect doesn't re-fire and clobber with is_paused:true@0.
+  const sdiStartedKeyRef = useRef(null);
   const deckLinkPboBuf0Ref = useRef(null);
   const deckLinkPboBuf1Ref = useRef(null);
   const pbo0Ref = useRef(null);
@@ -3195,6 +3200,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   // ─── Automatic Native C++ Engine Hardware Integration (SpeedFlow CAMetalLayer) ───
   const isMac = typeof navigator !== 'undefined' && (navigator.platform?.toUpperCase().includes('MAC') || navigator.userAgent?.includes('Mac'));
+  const isLinux = typeof navigator !== 'undefined' && (navigator.platform?.toUpperCase().includes('LINUX') || navigator.userAgent?.includes('Linux'));
   const [nativeEngineRunning, setNativeEngineRunning] = useState(false);
   // Native CAMetalLayer hardware viewport overlay is macOS-exclusive
   // isNativeActive: true when the C++ DeckLink engine (port 8765) is driving playback.
@@ -3215,6 +3221,44 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   isNativeViewportActiveRef.current = isNativeViewportActive;
   const nativeStreamRef = useRef(nativeStream);
   nativeStreamRef.current = nativeStream;
+  // ── #1: Single-Command Transport Gate ──
+  // The engine (Rust GLOBAL_DECKLINK_STATE + C++ SDI output) is the single master
+  // clock. The GUI mirrors it via timeupdate/revHIT WS telemetry and must send each
+  // transport intent EXACTLY ONCE — over the live WS bridge when it is open, falling
+  // back to the /api/decklink/* HTTP path only while the socket is down. This kills
+  // the historical double-delivery (WS + HTTP both → same Rust play()) that made the
+  // engine re-enter play twice per keypress and patah the SDI output.
+  const sendNativeOnce = useCallback((cmd, httpFallback) => {
+    if (!isNativeActiveRef.current) return;
+    const live = nativeStreamRef.current?.isWsOpen?.();
+    if (live) {
+      try { nativeStreamRef.current.sendCommand(cmd); } catch (_) {}
+    } else if (httpFallback) {
+      httpFallback();
+    }
+  }, []);
+  const phonePlay = useCallback((payload) => {
+    apiFetch('/api/decklink/play', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  }, []);
+  const videoPathRef = useRef(null);
+  const phonePause = useCallback((time) => {
+    apiFetch('/api/decklink/pause', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ time, video_path: videoPathRef.current, still_path: null }),
+    }).catch(() => {});
+  }, []);
+  const phoneSpeed = useCallback((speed) => {
+    apiFetch('/api/decklink/speed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ speed }),
+    }).catch(() => {});
+  }, []);
   const nativePendingSeekTimeRef = useRef(null);
   const nativeSeekTimeoutRef = useRef(null);
 
@@ -3321,10 +3365,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             timecodeDisplayRef.current.textContent = formatTimecode(revTime, safeClip?.start_tc, clipFps);
           }
 
-          // Keep monotonic rAF reverse clock synchronized with DeckLink SDI engine (non-native mode only):
-          if (!isNativeActiveRef.current && typeof reversePlayheadTimeRef.current === 'number' && Math.abs(reversePlayheadTimeRef.current - revTime) > 0.08) {
-            reversePlayheadTimeRef.current = revTime;
-          }
+          // Keep monotonic rAF reverse clock synchronized with DeckLink SDI engine:
+          reversePlayheadTimeRef.current = revTime;
 
           // ── GUI Preview Mirror (Windows/Linux/WebGL) ──
           // In native mode the rAF reverse clock is DISABLED and handleShuttleReverse
@@ -3446,11 +3488,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               refVideoRef.current.play().catch(() => {});
             }
           }
-          apiFetch('/api/decklink/play', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ time: effectiveIn, speed: fwdSpeed, video_path: videoPath, loop: true, mark_in: activeMarkIn, mark_out: activeMarkOut })
-          }).catch(() => {});
         } else {
           handleShuttlePause();
           seekTo(effectiveOut, false);
@@ -3473,11 +3510,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               refVideoRef.current.play().catch(() => {});
             }
           }
-          apiFetch('/api/decklink/play', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ time: targetOut, speed: shuttleSpeedRef.current, video_path: videoPath, loop: true })
-          }).catch(() => {});
         } else {
           handleShuttlePause();
           seekTo(effectiveIn, false);
@@ -3677,6 +3709,65 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   useEffect(() => {
     probeDeckLink();
   }, [probeDeckLink]);
+
+  // ─── Single Source of Truth Reconciliation (get_status) ───
+  // Local engine flags (nativeEngineRunning / deckLinkActive / deckLinkMode) are set
+  // optimistically by start/pause handlers and can drift from the Rust engine's real
+  // state (a swallowed setState, a cancelled effect, a clip-switch remount). get_status()
+  // reads GLOBAL_DECKLINK_STATE — the ONE authoritative "is the engine streaming?" truth.
+  // Poll it periodically and rewrite local flags to match, so transport gates and the
+  // WS bridge never block on a stale false while the engine is actually running.
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    let inFlight = false;
+
+    const reconcile = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const res = await apiFetch('/api/decklink/status');
+        const d = await res.json();
+        if (disposed || !d || !d.ok) return;
+        const streaming = Boolean(d.is_streaming);
+        const sdiActive = Boolean(d.is_sdi_active);
+        const mode = (d.mode && d.mode !== 'idle') ? d.mode : null;
+
+        if (streaming) {
+          // Engine is genuinely running → never let a stale false gate block transports.
+          setNativeEngineRunning(true);
+          // "wantsActive": a start was requested this session (auto-start key) or the user
+          // already chose the SDI output. If the user deliberately toggled OFF (key nulled +
+          // deckLinkActiveRef false) we must NOT yank the switch back on while the
+          // fire-and-forget stop is still tearing the engine down.
+          const wantsActive = (sdiStartedKeyRef.current !== null) || Boolean(deckLinkActiveRef.current);
+          if (sdiActive && typeof d.device_index === 'number' && d.device_index >= 0) {
+            if (wantsActive) {
+              setDeckLinkActive(true);
+              setSelectedDeckLinkIndex(d.device_index);
+              try { localStorage.setItem('loaderflow_selected_decklink_index', String(d.device_index)); } catch (_) {}
+            }
+          } else {
+            // Virtual viewport (macOS, device<0): SDI card is NOT active, but the engine runs.
+            setDeckLinkActive(false);
+          }
+          if (mode) setDeckLinkMode(mode);
+        } else if (!deckLinkLoadingRef.current) {
+          // Engine stopped (or process reaped) and no start is in flight → converge down.
+          setNativeEngineRunning(false);
+          setDeckLinkActive(false);
+          setDeckLinkMode(null);
+        }
+      } catch (_) { /* status unavailable → keep last known flags */ } finally {
+        inFlight = false;
+      }
+    };
+
+    reconcile();
+    const timer = setInterval(reconcile, 1000);
+    return () => { disposed = true; clearInterval(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Load all clips list when split mode opens (filtered strictly to video clips)
   useEffect(() => {
@@ -4339,6 +4430,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [rawVideoPath, activeMainCandidate?.isWeb, isLiveMode, destDir]);
 
   const videoPath = rawVideoPath;
+  videoPathRef.current = videoPath;
   const hasVideo = isLiveMode || Boolean(videoPath);
   const videoUrl = (!isLiveMode && hasVideo) ? (mainPlayableOverrideUrl || activeMainCandidate?.url || videoFileUrl(videoPath)) : null;
 
@@ -4423,6 +4515,34 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         const resolvedVideo = resolveAbsPath(videoPath) || videoPath;
         const activeStill = activeStillPath ? (resolveAbsPath(activeStillPath) || activeStillPath) : null;
         const targetDevIndex = deckLinkActive ? selectedDeckLinkIndex : -1;
+
+        const startKey = `${resolvedVideo}|${targetDevIndex}`;
+        // If toggle already started this exact video+device, skip the re-fire that
+        // would clobber with is_paused:true@0 (the original "stuck still" bug).
+        if (sdiStartedKeyRef.current === startKey) {
+          console.log('[Native Viewport] Skip re-fire; start already issued for:', startKey);
+          return;
+        }
+
+        // This effect re-fires when deckLinkActive flips true (after probe, or after
+        // handleToggleDeckLink already issued its own /start). A blind second /start
+        // with is_paused:true + start_time:0.0 forces the engine back onto the still
+        // thumbnail — the "SDI stuck after first call" bug. If a live session already
+        // serves this same video, adopt it instead of restarting.
+        try {
+          const stRes = await apiFetch('/api/decklink/status');
+          const stData = await stRes.json();
+          if (stData && stData.ok && stData.is_streaming && stData.video_path) {
+            const norm = (p) => String(p).replace(/\\/g, '/').toLowerCase();
+            if (norm(stData.video_path) === norm(resolvedVideo)) {
+              sdiStartedKeyRef.current = startKey;
+              setNativeEngineRunning(true);
+              setDeckLinkMode(stData.mode || 'ffmpeg_native');
+              console.log('[Native Viewport] Adopting live SDI session (no restart)');
+              return;
+            }
+          }
+        } catch (_) { /* status unavailable → fall through to start */ }
 
         const payload = {
           device_index: targetDevIndex,
@@ -6407,7 +6527,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             still_path: (activeStill ? (resolveAbsPath(activeStill) || activeStill) : null),
             loop: isLooping,
             start_time: currentPos,
-            is_paused: !isCurrentlyPlaying,
+            is_paused: false,
             view_mode: viewMode,
             bypass: bypass,
             zebra_mode: zebraMode,
@@ -6444,7 +6564,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             throw new Error(data.detail || data.error);
           }
         } else {
-          await apiFetch('/api/decklink/stop', { method: 'POST' });
+          // Fire-and-forget through the native bridge (never await: UI must not hang
+          // on engine teardown). NOTE: do NOT pass an AbortSignal — tauriBridge routes
+          // any request carrying a signal straight to the FastAPI sidecar, which would
+          // leave the Rust SDI session running and can surface a sidecar 500.
+          apiFetch('/api/decklink/stop', { method: 'POST' }).catch(() => {});
+          sdiStartedKeyRef.current = null;
           setDeckLinkActive(false);
           setNativeEngineRunning(false);
           setDeckLinkMode(null);
@@ -6475,14 +6600,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setSelectedDeckLinkIndex(targetDev);
         try { localStorage.setItem('loaderflow_selected_decklink_index', String(targetDev)); } catch (_) {}
 
+        const resolvedStill = activeStill ? (resolveAbsPath(activeStill) || activeStill) : null;
+        // A start with neither video nor still is the websocket_push probe: the bridge
+        // would stop the Rust engine and hand ownership to the Python sidecar, killing
+        // SDI. Refuse to issue a media-less start from the toggle.
+        if (!resolvedVideo && !resolvedStill) {
+          setPlaybackToast('ℹ️ SDI needs a proxy or still — generate proxy first.');
+          setDeckLinkLoading(false);
+          setTimeout(() => setPlaybackToast(null), 3500);
+          return;
+        }
+
         const payload = {
           device_index: targetDev,
           display_mode: selectedDeckLinkMode,
           video_path: resolvedVideo,
-          still_path: (activeStill ? (resolveAbsPath(activeStill) || activeStill) : null),
+          still_path: resolvedStill,
           loop: isLooping,
           start_time: currentPos,
-          is_paused: !isCurrentlyPlaying,
+          is_paused: !(isPlayingRef.current || (videoRef.current && !videoRef.current.paused)),
           view_mode: viewMode,
           bypass: bypass,
           zebra_mode: zebraMode,
@@ -6512,6 +6648,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         });
         const data = await res.json();
         if (data.ok) {
+          // Remember this video+device was started so the auto-start effect skips its re-fire.
+          sdiStartedKeyRef.current = `${resolvedVideo}|${targetDev}`;
           setDeckLinkActive(true);
           setNativeEngineRunning(true);
           const mode = data.mode || 'ffmpeg_native';
@@ -6881,16 +7019,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   refVid.play().catch(() => {});
                 }
               }
-              if (nativeStreamRef.current) {
-                nativeStreamRef.current.sendPlay(true, effectiveIn, shuttleSpeedRef.current || 1.0, activeMarkIn, activeMarkOut);
-              }
-              if (isNativeActiveRef.current) {
-                apiFetch('/api/decklink/play', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ time: effectiveIn, speed: shuttleSpeedRef.current || 1.0, video_path: videoPath, loop: true, mark_in: activeMarkIn, mark_out: activeMarkOut })
-                }).catch(() => {});
-              }
+              sendNativeOnce(
+                { cmd: 'play', loop: true, speed: shuttleSpeedRef.current || 1.0, time: effectiveIn, mark_in: activeMarkIn, mark_out: activeMarkOut },
+                () => phonePlay({ time: effectiveIn, speed: shuttleSpeedRef.current || 1.0, video_path: videoPath, loop: true, mark_in: activeMarkIn, mark_out: activeMarkOut })
+              );
               updateProgressBar(effectiveIn);
               if (timecodeDisplayRef.current) {
                 timecodeDisplayRef.current.textContent = formatTimecode(effectiveIn, curClip?.start_tc, curFps);
@@ -6935,16 +7067,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           if (reversePlayheadTimeRef.current <= (effectiveIn + 0.02)) {
             if (isLoopingRef.current) {
               reversePlayheadTimeRef.current = effectiveOut - 0.04;
-              if (nativeStreamRef.current) {
-                nativeStreamRef.current.sendPlay(true, effectiveOut - 0.04, shuttleSpeedRef.current || -1.0, activeMarkIn, activeMarkOut);
-              }
-              if (isNativeActiveRef.current) {
-                apiFetch('/api/decklink/play', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ time: effectiveOut - 0.04, speed: shuttleSpeedRef.current || -1.0, video_path: videoPath, loop: true, mark_in: activeMarkIn, mark_out: activeMarkOut })
-                }).catch(() => {});
-              }
+              sendNativeOnce(
+                { cmd: 'play', loop: true, speed: shuttleSpeedRef.current || -1.0, time: effectiveOut - 0.04, mark_in: activeMarkIn, mark_out: activeMarkOut },
+                () => phonePlay({ time: effectiveOut - 0.04, speed: shuttleSpeedRef.current || -1.0, video_path: videoPath, loop: true, mark_in: activeMarkIn, mark_out: activeMarkOut })
+              );
             } else {
               reversePlayheadTimeRef.current = effectiveIn;
               handleShuttlePause();
@@ -7008,6 +7134,29 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               }
             } catch (_) {}
           }
+        }
+
+        // Drain pending reverse seek for native reverse mode as well:
+        if (
+          video &&
+          isNativeActiveRef.current &&
+          (isReversingRef.current || shuttleSpeedRef.current < 0) &&
+          pendingReverseSeekRef.current !== null &&
+          !isSeekingInFlightRef.current &&
+          !video.seeking
+        ) {
+          const drainTarget = pendingReverseSeekRef.current;
+          pendingReverseSeekRef.current = null;
+          isSeekingInFlightRef.current = true;
+          const absSpd = Math.abs(shuttleSpeedRef.current) || 1;
+          armReverseSeekWatchdogRef.current?.(video, absSpd);
+          try {
+            if (absSpd >= 3.5 && typeof video.fastSeek === 'function') {
+              video.fastSeek(drainTarget);
+            } else {
+              video.currentTime = drainTarget;
+            }
+          } catch (_) {}
         }
       } catch (err) {
         console.error('[QuickCDL] Render loop error:', err);
@@ -7303,16 +7452,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // Pause immediately if user grabs scrubber during playback
     if (isPlayingRef.current) {
       if (isNativeActiveRef.current) {
-        nativeStreamRef.current?.sendPause(nativeCurrentTimeRef.current);
+        sendNativeOnce({ cmd: 'pause', time: nativeCurrentTimeRef.current }, () => phonePause(nativeCurrentTimeRef.current));
       } else {
         try { videoRef.current?.pause(); } catch (_) {}
-      }
-      if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-        apiFetch('/api/decklink/pause', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ time: currentTime, video_path: videoPath, still_path: null })
-        }).catch(() => {});
+        if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
+          phonePause(currentTime);
+        }
       }
       isPlayingRef.current = false;
       setIsPlaying(false);
@@ -7439,18 +7584,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     video.playbackRate = 1.0;
     isLoopResettingRef.current = false;
 
-    // Notify DeckLink C++ Native Engine
-    if (nativeStreamRef.current) {
-      nativeStreamRef.current.sendPlay(isLoopingRef.current, currentPos, 1.0, activeMarkIn, activeMarkOut);
-    }
-
     const startDeckLinkPlayback = (exactPos) => {
-      if (isNativeActiveRef.current) {
-        apiFetch('/api/decklink/play', {
+      const pos = (typeof exactPos === 'number') ? exactPos : currentPos;
+      sendNativeOnce(
+        { cmd: 'play', loop: isLoopingRef.current, speed: 1.0, time: pos, mark_in: activeMarkIn, mark_out: activeMarkOut },
+        () => apiFetch('/api/decklink/play', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            time: (typeof exactPos === 'number') ? exactPos : currentPos,
+            time: pos,
             speed: 1.0,
             video_path: videoPath,
             still_path: null,
@@ -7478,8 +7620,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           })
         }).catch((err) => {
           console.warn('[DeckLink] Play request error:', err);
-        });
-      }
+        })
+      );
     };
 
     // Launch DeckLink SDI playback in parallel with WebKit video.play so both engines start synchronously
@@ -7564,12 +7706,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // (macOS viewport or Linux DeckLink). reversePlayheadTimeRef is kept fresh from
     // decklink_timeupdate events during native reverse, so K-mid-reverse lands accurately.
     const nativeT = (nativeCurrentTimeRef.current ?? 0);
-    const cur = wasReversing && typeof revTime === 'number' && revTime > 0
-      ? revTime
-      : (isNativeActiveRef.current
-        ? (nativeT > 0
-          ? nativeT
-          : (video && typeof video.currentTime === 'number' ? video.currentTime : 0))
+    const cur = isNativeActiveRef.current
+      ? (nativeT > 0
+        ? nativeT
+        : (typeof revTime === 'number' && revTime > 0 ? revTime : (video && typeof video.currentTime === 'number' ? video.currentTime : 0)))
+      : (wasReversing && typeof revTime === 'number' && revTime > 0
+        ? revTime
         : (video ? video.currentTime : 0));
 
     nativeCurrentTimeRef.current = cur;
@@ -7581,9 +7723,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         vDirtyRef.current = true;
       } catch (_) {}
     }
-    if (isNativeActiveRef.current) {
-      nativeStreamRef.current?.sendPause(cur);
-    }
+    sendNativeOnce({ cmd: 'pause', time: cur }, () => phonePause(cur));
     isPlayingRef.current = false;
     setIsPlaying(false);
     setCurrentTime(cur);
@@ -7592,13 +7732,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       timecodeDisplayRef.current.textContent = formatTimecode(cur, safeClip?.start_tc, clipFps);
     }
     setScopeTrigger(prev => prev + 1);
-    if (isNativeActiveRef.current) {
-      apiFetch('/api/decklink/pause', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ time: cur, video_path: videoPath, still_path: null })
-      }).catch(() => {});
-    }
     setPlaybackToast('⏸️ Paused (K)');
     setTimeout(() => setPlaybackToast(null), 1200);
   }, [stopReverseShuttle, deckLinkActive, videoPath, updateProgressBar, safeClip?.start_tc, clipFps]);
@@ -7775,16 +7908,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         setTimeout(() => { isRateChangingRef.current = false; }, 80);
 
         // Smoothly update speed on the fly without restarting playback or jumping playhead!
-        if (nativeStreamRef.current) {
-          nativeStreamRef.current.sendSpeed(newSpeed);
-        }
-        if (isNativeActiveRef.current) {
-          apiFetch('/api/decklink/speed', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ speed: newSpeed })
-          }).catch(() => {});
-        }
+        sendNativeOnce({ cmd: 'speed', action: 'speed', speed: newSpeed }, () => phoneSpeed(newSpeed));
       }
     } else {
       // Start forward playback from CURRENT playhead position (native engine clock when
@@ -7802,16 +7926,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       await playVideo(curPos);
 
       if (newSpeed > 1) {
-        if (nativeStreamRef.current) {
-          nativeStreamRef.current.sendSpeed(newSpeed);
-        }
-        if (isNativeActiveRef.current) {
-          apiFetch('/api/decklink/speed', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ speed: newSpeed })
-          }).catch(() => {});
-        }
+        sendNativeOnce({ cmd: 'speed', action: 'speed', speed: newSpeed }, () => phoneSpeed(newSpeed));
       }
     }
 
@@ -7848,16 +7963,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       // Only emit when the speed actually changed (key auto-repeat at max speed
       // must not spam the engine + HTTP on every repeat).
       if (newSpeed !== prevSpeed) {
-        if (nativeStreamRef.current) {
-          nativeStreamRef.current.sendSpeed(newSpeed);
-        }
-        if (isNativeActiveRef.current) {
-          apiFetch('/api/decklink/speed', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ speed: newSpeed })
-          }).catch(() => {});
-        }
+        sendNativeOnce({ cmd: 'speed', action: 'speed', speed: newSpeed }, () => phoneSpeed(newSpeed));
       }
     } else {
       // Initiating reverse playback from current playhead position.
@@ -7903,12 +8009,47 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
       nativeCurrentTimeRef.current = startPos;
 
-      if (isNativeActiveRef.current) {
-        // Native engine (DeckLink C++ / FFmpeg pipe) handles reverse decode directly on SDI output
-        nativeStreamRef.current?.sendPlay(isLoopingRef.current, startPos, newSpeed, activeMarkIn, activeMarkOut);
-        if (video && !video.paused) {
-          try { video.pause(); } catch (_) {}
+      sendNativeOnce(
+        { cmd: 'play', loop: isLoopingRef.current, speed: newSpeed, time: startPos, mark_in: activeMarkIn, mark_out: activeMarkOut },
+        () => {
+          const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
+          apiFetch('/api/decklink/play', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              time: startPos,
+              speed: newSpeed,
+              video_path: videoPath,
+              still_path: null,
+              loop: isLoopingRef.current,
+              mark_in: activeMarkIn,
+              mark_out: activeMarkOut,
+              view_mode: viewMode,
+              bypass: bypass,
+              zebra_mode: zebraMode,
+              log_format: logFormat,
+              exposure: exposure,
+              contrast: contrast,
+              pivot: pivot,
+              temperature: temperature,
+              tint: tint,
+              highlights: highlights,
+              shadows: shadows,
+              cdl_slope: slope,
+              cdl_offset: offset,
+              cdl_power: power,
+              cdl_saturation: saturation,
+              lut_path: absLut,
+              lut_mix: customLutMix,
+              curves: curves,
+            })
+          }).catch((err) => {
+            console.warn('[DeckLink] Reverse play request error:', err);
+          });
         }
+      );
+      if (video && !video.paused) {
+        try { video.pause(); } catch (_) {}
       }
 
       // GUI Viewport: HTML5 video reverse seek via monotonic rAF clock (ONLY when native engine is NOT active)
@@ -7951,44 +8092,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         } else {
           video.addEventListener('pause', primeSeek, { once: true });
         }
-      }
-
-      // Mirror the same reverse play command over HTTP with full grade context
-      if (isNativeActiveRef.current) {
-        const absLut = (customLutEnabled && customLutPath) ? (resolveAbsPath(customLutPath) || customLutPath) : null;
-        apiFetch('/api/decklink/play', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            time: startPos,
-            speed: newSpeed,
-            video_path: videoPath,
-            still_path: null,
-            loop: isLoopingRef.current,
-            mark_in: activeMarkIn,
-            mark_out: activeMarkOut,
-            view_mode: viewMode,
-            bypass: bypass,
-            zebra_mode: zebraMode,
-            log_format: logFormat,
-            exposure: exposure,
-            contrast: contrast,
-            pivot: pivot,
-            temperature: temperature,
-            tint: tint,
-            highlights: highlights,
-            shadows: shadows,
-            cdl_slope: slope,
-            cdl_offset: offset,
-            cdl_power: power,
-            cdl_saturation: saturation,
-            lut_path: absLut,
-            lut_mix: customLutMix,
-            curves: curves,
-          })
-        }).catch((err) => {
-          console.warn('[DeckLink] Reverse play request error:', err);
-        });
       }
     }
 
@@ -9060,7 +9163,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               isSeekingInFlightRef.current = false;
               const gl = glContextRef.current;
               if (gl && glTextureRef.current) {
-                uploadSourceTexture(gl, vid, false);
+                uploadSourceTexture(gl, vid, true);
                 renderWebGL(true);
               }
               if (pendingReverseSeekRef.current !== null) {
@@ -9081,7 +9184,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               }
             };
 
-            if (isRevMode && isNativeActiveRef.current && typeof vid.requestVideoFrameCallback === 'function') {
+            if (isLinux && isRevMode && isNativeActiveRef.current && typeof vid.requestVideoFrameCallback === 'function') {
               // Native reverse preview: WebKitGTK clears to black on seek and fires
               // 'seeked' BEFORE the decoded frame is presented. Uploading here directly
               // paints that black frame → the blank flash on SDI-ON reverse. Wait for the
@@ -9173,13 +9276,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               }
             } else {
               handleShuttlePause();
-              if (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native') {
-                apiFetch('/api/decklink/pause', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ time: duration || 0 })
-                }).catch(() => {});
-              }
             }
           }}
           onError={(e) => {

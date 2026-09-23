@@ -256,7 +256,21 @@ export async function apiFetch(input, init = {}) {
           );
         }
         if (!decklinkStartHasMedia(parsed)) {
-          // Websocket_push probe: Rust yields the session to the Python sidecar.
+          // Websocket_push probe: normally Rust yields to the Python sidecar — but
+          // NEVER kill a live media session for a media-less probe (that left SDI
+          // frozen on the still with all transport routed to a sidecar that owns
+          // no engine). If Rust is streaming video, keep ownership and no-op.
+          let rustHasMedia = false;
+          try {
+            const st = await tauriInvoke('decklink_get_status', {});
+            rustHasMedia = Boolean(st && st.is_streaming && st.video_path);
+          } catch (_) { rustHasMedia = false; }
+          if (rustHasMedia) {
+            return new Response(
+              JSON.stringify({ ok: true, status: 'active', mode: 'ffmpeg_native', retained: true }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
           try {
             await tauriInvoke('decklink_stop', {});
           } catch (_) {}
