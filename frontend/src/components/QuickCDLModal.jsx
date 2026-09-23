@@ -6323,7 +6323,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         if (uploadSourceTexture(gl, video)) {
           hasUploadedVideoRef.current = true;
         }
-      } else if (loadedImageElement && (!hasVideo || !hasUploadedVideoRef.current)) {
+      } else if (loadedImageElement && !hasVideo) {
         uploadSourceTexture(gl, loadedImageElement);
       } else if (isLiveMode) {
         try {
@@ -6682,7 +6682,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
 
       const gl = glContextRef.current;
-      if (gl && glTextureRef.current) {
+      if (gl && glTextureRef.current && (!hasVideo || !hasUploadedVideoRef.current)) {
         uploadSourceTexture(gl, img, false);
         renderWebGL();
       }
@@ -6692,7 +6692,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       console.warn('[QuickCDL] Still image load failed:', displayStillUrl, e);
     };
     img.src = displayStillUrl;
-  }, [displayStillUrl, initWebGL, renderWebGL, hasVideo, uploadSourceTexture]);
+  }, [displayStillUrl, hasVideo, initWebGL]);
 
   // ─── SpeedFlow Single Master WebGL Render Loop Architecture ───
   const initialVideoFramePaintedRef = useRef(false);
@@ -6877,7 +6877,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         // Native (DeckLink) mode: prefer engine-pushed preview frames (LFPV). The Windows
         // engine does not push preview frames, so whenever no new engine frame is available
         // we fall through to the HTML5 video texture path and keep the WebGL GUI alive.
-        const engineFrame = (ENABLE_ENGINE_PREVIEW && isNativeActiveRef.current)
+        const engineFrame = (ENABLE_ENGINE_PREVIEW && ENGINE_PUSHES_PREVIEW && isNativeActiveRef.current)
           ? (nativeStreamRef.current?.getLatestFrame?.() || null)
           : null;
         const hasNewEngineFrame = Boolean(gl && glTextureRef.current && engineFrame && engineFrame.seq !== lastNativeFrameSeqRef.current);
@@ -7119,29 +7119,6 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               }
             } catch (_) {}
           }
-        }
-
-        // Drain pending reverse seek for native reverse mode as well:
-        if (
-          video &&
-          isNativeActiveRef.current &&
-          (isReversingRef.current || shuttleSpeedRef.current < 0) &&
-          pendingReverseSeekRef.current !== null &&
-          !isSeekingInFlightRef.current &&
-          !video.seeking
-        ) {
-          const drainTarget = pendingReverseSeekRef.current;
-          pendingReverseSeekRef.current = null;
-          isSeekingInFlightRef.current = true;
-          const absSpd = Math.abs(shuttleSpeedRef.current) || 1;
-          armReverseSeekWatchdogRef.current?.(video, absSpd);
-          try {
-            if (absSpd >= 3.5 && typeof video.fastSeek === 'function') {
-              video.fastSeek(drainTarget);
-            } else {
-              video.currentTime = drainTarget;
-            }
-          } catch (_) {}
         }
       } catch (err) {
         console.error('[QuickCDL] Render loop error:', err);
@@ -9162,20 +9139,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 renderWebGL(true);
               }
               if (pendingReverseSeekRef.current !== null) {
-                const nextRev = pendingReverseSeekRef.current;
                 pendingReverseSeekRef.current = null;
-                if (isRevMode && isNativeActiveRef.current && typeof nextRev === 'number' && Math.abs(vid.currentTime - nextRev) > 0.01) {
-                  isSeekingInFlightRef.current = true;
-                  const absSpd = Math.abs(shuttleSpeedRef.current) || 1;
-                  armReverseSeekWatchdogRef.current?.(vid, absSpd);
-                  try {
-                    if (absSpd >= 3.5 && typeof vid.fastSeek === 'function') {
-                      vid.fastSeek(nextRev);
-                    } else {
-                      vid.currentTime = nextRev;
-                    }
-                  } catch (_) {}
-                }
               }
             };
 
