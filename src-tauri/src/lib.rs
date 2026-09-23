@@ -144,36 +144,44 @@ fn port_is_taken() -> bool {
 
 /// Locate the project root (the directory holding `api/main.py`).
 /// Order: LOADERFLOW_ROOT env -> executable dir (bundled app, incl. macOS Resources)
-/// -> current dir -> parent. Never falls back to a hardcoded developer path.
+/// -> nearest ancestor holding api/main.py. Never falls back to a hardcoded dev path.
 fn resolve_project_root() -> PathBuf {
     if let Ok(explicit) = std::env::var("LOADERFLOW_ROOT") {
         let candidate = PathBuf::from(explicit);
         if candidate.join("api").join("main.py").is_file() {
             return candidate;
         }
+        eprintln!("[LoaderFlow Backend] LOADERFLOW_ROOT set but api/main.py not found there: {:?}", candidate);
     }
 
-    let mut candidates: Vec<PathBuf> = Vec::new();
+    // Walk from the executable directory downward through parents so a debug
+    // binary dropped in <repo>/target/debug still resolves the repo root.
+    let mut start_dirs: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.to_path_buf());
+            start_dirs.push(dir.to_path_buf());
             // macOS bundle: <App>.app/Contents/MacOS/<bin> -> Contents/Resources
             if let Some(contents) = dir.parent() {
-                candidates.push(contents.join("Resources"));
-                candidates.push(contents.join("Resources").join("app"));
+                start_dirs.push(contents.join("Resources"));
+                start_dirs.push(contents.join("Resources").join("app"));
             }
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.clone());
-        if let Some(parent) = cwd.parent() {
-            candidates.push(parent.to_path_buf());
-        }
+        start_dirs.push(cwd.clone());
     }
 
-    for candidate in &candidates {
-        if candidate.join("api").join("main.py").is_file() {
-            return candidate.clone();
+    let mut checked: Vec<PathBuf> = Vec::new();
+    for start in &start_dirs {
+        let mut candidate = Some(start.clone());
+        while let Some(dir) = candidate {
+            if !checked.contains(&dir) {
+                checked.push(dir.clone());
+                if dir.join("api").join("main.py").is_file() {
+                    return dir;
+                }
+            }
+            candidate = dir.parent().map(PathBuf::from);
         }
     }
 

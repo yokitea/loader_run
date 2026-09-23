@@ -1,0 +1,38 @@
+{
+    "clips": [
+        {
+            "id": "clip_dji_0521",
+            "name": "DJI_0521.MOV",
+            "original_path": "test_card_DJI\\DJI_0521.MOV",
+            "ingested_path": "DJI_0521.MOV",
+            "proxy_path": "proxies\\DJI_0521_Proxy.mov",
+            "still_path": "stills\\DJI_0521_Still.jpg",
+            "checksum": "00000000000000000000000000000000",
+            "duration_seconds": 30.0,
+            "resolution": "3840x2160",
+            "fps": 25.0,
+            "fps_str": "25/1",
+            "start_tc": "10:14:05:00",
+            "end_tc": "10:14:35:00",
+            "scene": "05",
+            "take": "1",
+            "rating": "OK",
+            "notes": "Synthetic DJI-style 4K H.264 master + ProRes proxy (manual CDL proxy-playback test)",
+            "card": "test_dji_cdl",
+            "camera_brand": "DJI",
+            "log_profile": "DLOG",
+            "camera_model": "DJI Drone",
+            "clip_id": "clip_dji_0521",
+            "original_clip_name": "DJI_0521.MOV",
+            "proxy_clip_name": "proxies\\DJI_0521_Proxy.mov",
+            "metadata": {
+                "scene": "05",
+                "shot": "",
+                "take": "1",
+                "episode": "",
+                "rating": "OK",
+                "notes": "Synthetic DJI-style 4K H.264 master + ProRes proxy (manual CDL proxy-playback test)"
+            }
+        }
+    ]
+}
