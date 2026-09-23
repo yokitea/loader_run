@@ -5,6 +5,12 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 // ─── Option B: stream preview frames directly from the C++ engine (WS 8765) in native mode.
 // Set to false to roll back to the legacy HTML5 <video> seek mirror. ───
 const ENABLE_ENGINE_PREVIEW = true;
+// The minimal Windows DeckLink engine does NOT stream preview frames during
+// reverse/shuttle (only macOS does). On Windows, the GUI must keep driving the
+// HTML5 <video> seek mirror from the engine clock even while native playback is
+// active, otherwise the canvas freezes on the frame where J was first pressed.
+const IS_MAC_PLATFORM = typeof navigator !== 'undefined' && (navigator.platform?.toUpperCase().includes('MAC') || navigator.userAgent?.includes('Mac'));
+const ENGINE_PUSHES_PREVIEW = Boolean(IS_MAC_PLATFORM);
 // ─── Supported log formats (fetched from /api/color/formats) ───
 const FALLBACK_FORMATS = [
   { id: 'arri_logc3',  label: 'ARRI LogC3 (AWG3 / Alexa Mini, LF, SXT)' },
@@ -4389,7 +4395,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     if (!isTauri() || !hasVideo || !videoPath) return;
 
     // On Windows/Linux, there is no CAMetalLayer virtual viewport.
-    // Only auto-start native engine if an actual SDI hardware card is active!
+    // Only send decklink/start with video_path if an actual SDI hardware card is confirmed active.
+    // NOTE: we intentionally include deckLinkActive + selectedDeckLinkIndex in deps so this
+    // effect re-fires once probeDeckLink() finishes its async query and sets deckLinkActive=true.
+    // Without this, the effect would fire once (when the modal mounts) before the probe resolves,
+    // see deckLinkActive=false, bail out early, and never update st.video_path in the Rust state —
+    // leaving the engine permanently stuck showing the initial still thumbnail.
     if (!isMac && (!deckLinkActive || selectedDeckLinkIndex < 0)) return;
 
     let cancelled = false;
@@ -4453,7 +4464,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     return () => {
       cancelled = true;
     };
-  }, [videoPath, hasVideo]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoPath, hasVideo, deckLinkActive, selectedDeckLinkIndex]);
+
 
   // ─── Enumerate Live Video Inputs (Webcams, Capture Cards & SDI In) ───
   useEffect(() => {
@@ -6878,10 +6891,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
 
         // ─── Reverse Playback Clock (SpeedFlow Monotonic High-Precision Transport) ───
-        // When native Metal viewport is active (macOS) OR DeckLink engine is active (Linux),
-        // the native engine owns reverse decode and time synchronization.
-        // On non-native WebGL GUI (DeckLink OFF), monotonic rAF drives frame-accurate reverse seeking.
-        const isReversingActive = Boolean(!isNativeActiveRef.current && isPlayingRef.current && (isReversingRef.current || shuttleSpeedRef.current < 0) && !isNativeViewportActiveRef.current);
+        // When native Metal viewport is active (macOS) OR the engine streams native
+        // preview frames (mac/Linux Option B), the native side owns reverse decode
+        // and the preview. On WebGL GUI (DeckLink OFF, or Windows where the minimal
+        // engine does NOT push preview frames), monotonic rAF drives frame-accurate
+        // reverse seeking — the HTML5 reverse seek mirror is the smooth path there.
+        const isReversingActive = Boolean(
+          !(ENABLE_ENGINE_PREVIEW && ENGINE_PUSHES_PREVIEW && isNativeActiveRef.current)
+          && isPlayingRef.current
+          && (isReversingRef.current || shuttleSpeedRef.current < 0)
+          && !isNativeViewportActiveRef.current
+        );
         if (isReversingActive) {
           const deltaSec = lastReverseTickTimeRef.current > 0
             ? Math.min(0.1, Math.max(0.001, (nowMs - lastReverseTickTimeRef.current) / 1000.0))
@@ -7877,8 +7897,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       // GUI Viewport: HTML5 video reverse seek via monotonic rAF clock.
       // Only seek HTML5 video when native Metal viewport is NOT active, and skip it
-      // entirely in native mode when the engine streams preview frames (Option B).
-      if (!(ENABLE_ENGINE_PREVIEW && isNativeActiveRef.current) && !isNativeViewportActiveRef.current && video) {
+      // entirely in native mode only when the engine actually streams preview
+      // frames (Option B). The minimal Windows engine does not stream previews,
+      // so on Windows the HTML5 seek mirror stays engaged even during native
+      // playback — otherwise the GUI freezes at the J-start frame.
+      if (!(ENABLE_ENGINE_PREVIEW && ENGINE_PUSHES_PREVIEW && isNativeActiveRef.current) && !isNativeViewportActiveRef.current && video) {
         // Always PRIME with a real backward seek so the decoder starts immediately
         // and the rAF reverse clock continues from a clean pipeline. During playback
         // video.currentTime keeps advancing, so a target that is only sub-frame behind

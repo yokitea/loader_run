@@ -1448,8 +1448,15 @@ fn internal_play(st: &mut DeckLinkPlayoutState, payload: &Value) -> Value {
     }
 
     if let Some(vp) = payload.get("video_path").and_then(|v| v.as_str()) {
-        if Path::new(vp).exists() {
-            st.video_path = Some(vp.to_string());
+        if !vp.is_empty() {
+            // JS resolveAbsPath uses forward-slashes (e.g. "D:/project/proxies/clip.mp4").
+            // Convert to the native OS separator before calling exists() so Windows paths resolve.
+            let vp_native = vp.replace('/', std::path::MAIN_SEPARATOR_STR);
+            if Path::new(&vp_native).exists() {
+                st.video_path = Some(vp.to_string());
+            } else {
+                tlog(&format!("WARN internal_play: video_path not found on disk: {}", vp));
+            }
         }
     }
 
@@ -2101,6 +2108,12 @@ pub fn start_playout_full(payload: &Value) -> Result<Value, String> {
                         if !ok {
                             pending_single = Some(start_time);
                         }
+                        // Prime the engine decoder with the new video_path so JKL play works
+                        // immediately without engine having to open the file on first play command.
+                        let _ = send_udp_packet(
+                            st.udp_port,
+                            &json!({"action": "pause", "time": start_time, "video_path": clean_vp}),
+                        );
                     } else {
                         let _ = send_udp_packet(
                             st.udp_port,
@@ -2193,19 +2206,31 @@ pub fn start_playout_full(payload: &Value) -> Result<Value, String> {
     let sdi = Arc::new(AtomicBool::new(false));
     let errbuf = Arc::new(Mutex::new(String::new()));
 
-    match stderr {
+match stderr {
         Some(mut err_reader) => {
             let errbuf = errbuf.clone();
             std::thread::spawn(move || {
                 let mut buf = [0u8; 4096];
+                let mut pending = String::new();
                 loop {
                     match err_reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
                             let txt = String::from_utf8_lossy(&buf[..n]);
                             errbuf.lock().unwrap().push_str(&txt);
+                            pending.push_str(&txt);
+                            while let Some(pos) = pending.find('\n') {
+                                let line = pending[..pos].trim_end().to_string();
+                                pending.drain(..=pos);
+                                if !line.is_empty() {
+                                    tlog(&format!("ENG {}", line));
+                                }
+                            }
                         }
                     }
+                }
+                if !pending.trim().is_empty() {
+                    tlog(&format!("ENG {}", pending.trim()));
                 }
             });
         }
@@ -2347,6 +2372,16 @@ pub fn start_playout_full(payload: &Value) -> Result<Value, String> {
                     let ok = render_and_send(Some(&sp_pb), left.as_ref(), right.as_ref(), pos, bgra);
                     if !ok {
                         pending_single = Some(start_time);
+                    }
+                    // Prime the engine decoder so JKL play works immediately after engine start.
+                    // Even though still is shown on SDI, the engine must know about the video
+                    // file now so the first UDP "play" seamlessly transitions to video.
+                    if let Some(vp) = st.video_path.clone() {
+                        let clean_vp = vp.replace('\\', "/");
+                        let _ = send_udp_packet(
+                            st.udp_port,
+                            &json!({"action": "pause", "time": start_time, "video_path": clean_vp}),
+                        );
                     }
                 } else if let Some(vp) = st.video_path.clone() {
                     let clean_vp = vp.replace('\\', "/");
