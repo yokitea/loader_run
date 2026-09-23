@@ -81,6 +81,36 @@ function canProxyBody(body) {
   return body === null || body === undefined || typeof body === 'string';
 }
 
+/**
+ * Owners of the single DeckLink SDI session. `rust` runs the native Tauri
+ * session manager for any media-capable /start; `python` keeps the FastAPI
+ * sidecar behind websocket_push-only sessions (the live-view probe with no
+ * media payload). Every media /start hands ownership back to Rust.
+ */
+const decklinkOwner = { value: 'rust' };
+
+/** POST routes served natively while Rust owns the SDI session. Value is
+ * [tauri command, body arg name]; a null arg name ignores the body (e.g. stop).
+ * Unlisted decklink routes (push_frame, live/*) always stay on the sidecar. */
+const DECKLINK_CONTROL_ROUTES = new Map([
+  ['/api/decklink/stop', ['decklink_stop', null]],
+  ['/api/decklink/play', ['decklink_play', 'payload']],
+  ['/api/decklink/pause', ['decklink_pause', 'payload']],
+  ['/api/decklink/seek', ['decklink_seek', 'payload']],
+  ['/api/decklink/speed', ['decklink_speed', 'payload']],
+  ['/api/decklink/sync', ['decklink_sync', 'payload']],
+  ['/api/decklink/transport', ['decklink_send_transport', 'payload']],
+  ['/api/decklink/update_grade', ['decklink_update_grade', 'payload']],
+  ['/api/decklink/grade', ['decklink_update_grade', 'payload']],
+]);
+
+/** A start drives SDI output directly when it carries media; an empty start is
+ * the websocket_push probe and belongs to the Python sidecar. */
+function decklinkStartHasMedia(parsed) {
+  if (parsed.video_path || parsed.still_path) return true;
+  return parsed.split_mode && parsed.split_left_path && parsed.split_right_path;
+}
+
 export async function apiFetch(input, init = {}) {
   const path = typeof input === 'string' ? input : '';
   const method = (init && init.method) || 'GET';
@@ -92,6 +122,22 @@ export async function apiFetch(input, init = {}) {
   // directly, and never retry over HTTP.
   if (isTauri() && methodUpper === 'GET') {
     const routePath = path.split('?')[0];
+    if (decklinkOwner.value === 'rust' && !(init && init.signal)) {
+      if (routePath === '/api/decklink/status') {
+        const data = await tauriInvoke('decklink_get_status', {});
+        return new Response(JSON.stringify(data ?? { ok: false, is_streaming: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (routePath === '/api/decklink/devices') {
+        const data = await tauriInvoke('decklink_list_devices', {});
+        return new Response(JSON.stringify(data ?? { ok: false, devices: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+    }
     if (routePath === '/api/color/formats') {
       const data = await tauriInvoke('color_get_formats');
       if (!data || !Array.isArray(data.formats)) throw new Error('Invalid native color formats response');
@@ -198,6 +244,76 @@ export async function apiFetch(input, init = {}) {
   // Fully ported POST endpoints: same no-retry rule as the native GETs above.
   if (isTauri() && methodUpper === 'POST') {
     const routePath = path.split('?')[0];
+    if (decklinkOwner.value === 'rust' && !(init && init.signal)) {
+      if (routePath === '/api/decklink/start') {
+        let parsed = {};
+        try {
+          parsed = body ? JSON.parse(String(body)) : {};
+        } catch (_) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Invalid native decklink start request body', detail: '' }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (!decklinkStartHasMedia(parsed)) {
+          // Websocket_push probe: Rust yields the session to the Python sidecar.
+          try {
+            await tauriInvoke('decklink_stop', {});
+          } catch (_) {}
+          decklinkOwner.value = 'python';
+          // Fall through: the HTTP proxy below forwards to the FastAPI sidecar.
+        } else {
+          // Media start: Python hands ownership back to the Rust session manager.
+          if (decklinkOwner.value === 'python') {
+            try {
+              await fetch(`${API_BASE}/api/decklink/stop`, { method: 'POST' });
+            } catch (_) {}
+            decklinkOwner.value = 'rust';
+          }
+          try {
+            const data = await tauriInvoke('decklink_start', { payload: parsed });
+            return new Response(JSON.stringify(data), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          } catch (e) {
+            const message = String((e && e.message) || e || '');
+            return new Response(JSON.stringify({ ok: false, error: message, detail: '' }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+        }
+      } else {
+        const control = DECKLINK_CONTROL_ROUTES.get(routePath);
+        if (control) {
+          const [command, argName] = control;
+          let payload = null;
+          if (argName && body) {
+            try {
+              payload = JSON.parse(String(body));
+            } catch (_) {
+              payload = null;
+            }
+          }
+          try {
+            const data = argName
+              ? await tauriInvoke(command, { [argName]: payload })
+              : await tauriInvoke(command, {});
+            return new Response(JSON.stringify(data ?? { ok: true }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          } catch (e) {
+            const message = String((e && e.message) || e || '');
+            return new Response(JSON.stringify({ ok: false, error: message, detail: '' }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+        }
+      }
+    }
     if (routePath === '/api/project/scan_root') {
       let targetDir = null;
       try {
@@ -981,138 +1097,82 @@ export async function parseLutInfo(path) {
 // ─── vf-decklink SDI Hardware Bridge ───
 
 export async function decklinkListDevices() {
-  if (isTauri()) {
-    try {
-      const res = await tauriInvoke('decklink_list_devices', {});
-      if (Array.isArray(res)) return res;
-      if (res && Array.isArray(res.devices)) return res.devices;
-    } catch (e) {
-      console.error('[Tauri] decklink_list_devices failed:', e);
-    }
-  }
-
   try {
     const res = await apiFetch('/api/decklink/devices');
-    if (res.ok) {
+    if (res && res.ok) {
       const data = await res.json();
       if (Array.isArray(data)) return data;
       if (data && Array.isArray(data.devices)) return data.devices;
     }
   } catch (e) {
-    console.warn('[HTTP] decklinkListDevices failed:', e);
+    console.warn('[DeckLink] decklinkListDevices failed:', e);
   }
   return [];
 }
 
-export async function decklinkStart(deviceIndex = 0, displayMode = '1080p25', videoPath = null, time = 0.0) {
-  if (isTauri()) {
-    try {
-      await tauriInvoke('decklink_start', {
-        deviceIndex,
-        displayMode,
-        videoPath: videoPath || null,
-        time: typeof time === 'number' ? time : 0.0,
-      });
-      return true;
-    } catch (e) {
-      console.error('[Tauri] decklink_start failed:', e);
-      return false;
-    }
-  }
-
+export async function decklinkStart(payload = {}) {
   try {
     const res = await apiFetch('/api/decklink/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ device_index: deviceIndex, display_mode: displayMode, video_path: videoPath, time }),
+      body: JSON.stringify(payload),
     });
-    return res.ok;
-  } catch {
+    return res ? res.ok : false;
+  } catch (e) {
+    console.error('[DeckLink] decklink_start failed:', e);
     return false;
   }
 }
 
 export async function decklinkStop() {
-  if (isTauri()) {
-    try {
-      await tauriInvoke('decklink_stop', {});
-      return true;
-    } catch (e) {
-      console.error('[Tauri] decklink_stop failed:', e);
-      return false;
-    }
-  }
-
   try {
     const res = await apiFetch('/api/decklink/stop', { method: 'POST' });
-    return res.ok;
-  } catch {
+    return res ? res.ok : false;
+  } catch (e) {
+    console.error('[DeckLink] decklink_stop failed:', e);
     return false;
   }
 }
 
 export async function decklinkUpdateGrade(gradePayload) {
-  if (isTauri()) {
-    try {
-      await tauriInvoke('decklink_update_grade', { gradePayload });
-      return true;
-    } catch (e) {
-      console.error('[Tauri] decklink_update_grade failed:', e);
-      return false;
-    }
-  }
-
   try {
     const res = await apiFetch('/api/decklink/grade', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(gradePayload),
     });
-    return res.ok;
-  } catch {
+    return res ? res.ok : false;
+  } catch (e) {
+    console.error('[DeckLink] decklink_update_grade failed:', e);
     return false;
   }
 }
 
 export async function decklinkSendTransport(payload) {
-  if (isTauri()) {
-    try {
-      await tauriInvoke('decklink_send_transport', { payload });
-      return true;
-    } catch (e) {
-      console.error('[Tauri] decklink_send_transport failed:', e);
-      return false;
-    }
-  }
-
   try {
     const res = await apiFetch('/api/decklink/transport', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    return res.ok;
-  } catch {
+    return res ? res.ok : false;
+  } catch (e) {
+    console.error('[DeckLink] decklink_send_transport failed:', e);
     return false;
   }
 }
 
 export async function decklinkGetStatus() {
-  if (isTauri()) {
-    try {
-      return await tauriInvoke('decklink_get_status', {});
-    } catch (e) {
-      console.error('[Tauri] decklink_get_status failed:', e);
-    }
-  }
-
   try {
     const res = await apiFetch('/api/decklink/status');
-    if (res.ok) return await res.json();
+    if (res && res.ok) {
+      const data = await res.json();
+      if (data && typeof data === 'object') return data;
+    }
   } catch (e) {
-    console.warn('[HTTP] decklinkGetStatus failed:', e);
+    console.warn('[DeckLink] decklinkGetStatus failed:', e);
   }
-  return { is_running: false };
+  return { is_streaming: false };
 }
 
 // ─── vf-io File Checksum & MHL Bridge ───

@@ -3283,8 +3283,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // Direct 60fps DOM Sync for Native DeckLink Stream (Zero HTML Video Seek Thrashing)
   useEffect(() => {
     if (!isNativeActive) return;
+    let dbgCount = 0;
+    const dbgPing = (o) => {
+      try { nativeStreamRef.current?.sendCommand({ cmd: '_dbg', ts: Math.round(performance.now()), ...o }); } catch (_) {}
+    };
     const handleDeckLinkTime = (e) => {
       const vid = videoRef.current;
+      dbgCount += 1;
+      if (dbgCount % 10 === 1) {
+        dbgPing({ k: 'evt', t: e.detail, dt: typeof e.detail, scr: isScrubbingRef.current, spd: shuttleSpeedRef.current, rev: isReversingRef.current, nat: isNativeActiveRef.current });
+      }
       // If user is actively holding and dragging the slider, do NOT override with incoming frame position!
       if (isScrubbingRef.current) return;
 
@@ -3296,6 +3304,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       if (shuttleSpeedRef.current < 0 || isReversingRef.current) {
         if (isNativeActiveRef.current && !isScrubbingRef.current) {
           const revTime = e.detail;
+          dbgPing({ k: 'revHIT', t: revTime, dt: typeof e.detail });
           nativeCurrentTimeRef.current = revTime;
           currentMediaTimeRef.current = revTime;
           if (scrubberInputRef.current) {
@@ -6719,14 +6728,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         // This prevents the blank black frame that appears during pipeline flushes and backward seeks.
         const shouldUpload = canUpload && !isRateChangingRef.current && (vDirtyRef.current || isTimeChanged || isSrcChanged || !hasUploadedVideoRef.current);
 
-        if (ENABLE_ENGINE_PREVIEW && isNativeActiveRef.current && gl && glTextureRef.current) {
-          // Native (DeckLink) mode: preview is driven by engine frames, not HTML5 seek.
-          const f = nativeStreamRef.current?.getLatestFrame?.();
-          if (f && f.seq !== lastNativeFrameSeqRef.current) {
-            lastNativeFrameSeqRef.current = f.seq;
-            if (uploadNativeFrameTexture(gl, f)) {
-              if (renderWebGLRef.current) renderWebGLRef.current(true);
-            }
+        // Native (DeckLink) mode: prefer engine-pushed preview frames (LFPV). The Windows
+        // engine does not push preview frames, so whenever no new engine frame is available
+        // we fall through to the HTML5 video texture path and keep the WebGL GUI alive.
+        const engineFrame = (ENABLE_ENGINE_PREVIEW && isNativeActiveRef.current)
+          ? (nativeStreamRef.current?.getLatestFrame?.() || null)
+          : null;
+        const hasNewEngineFrame = Boolean(gl && glTextureRef.current && engineFrame && engineFrame.seq !== lastNativeFrameSeqRef.current);
+        if (hasNewEngineFrame) {
+          lastNativeFrameSeqRef.current = engineFrame.seq;
+          if (uploadNativeFrameTexture(gl, engineFrame)) {
+            if (renderWebGLRef.current) renderWebGLRef.current(true);
           }
         } else if (gl && glTextureRef.current) {
           if (shouldUpload) {
@@ -7518,10 +7530,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // Pause position source: prefer the native engine clock whenever it owns transport
     // (macOS viewport or Linux DeckLink). reversePlayheadTimeRef is kept fresh from
     // decklink_timeupdate events during native reverse, so K-mid-reverse lands accurately.
+    const nativeT = (nativeCurrentTimeRef.current ?? 0);
     const cur = wasReversing && typeof revTime === 'number' && revTime > 0
       ? revTime
       : (isNativeActiveRef.current
-        ? (nativeCurrentTimeRef.current ?? 0)
+        ? (nativeT > 0
+          ? nativeT
+          : (video && typeof video.currentTime === 'number' ? video.currentTime : 0))
         : (video ? video.currentTime : 0));
 
     nativeCurrentTimeRef.current = cur;

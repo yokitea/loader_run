@@ -27,6 +27,12 @@ vf-decklink = { path = "../crates/vf-decklink" }
 vf-io = { path = "../crates/vf-io" }
 dirs = "5"
 uuid = { version = "1", features = ["v4"] }
+# Native transport WebSocket bridge (ws://127.0.0.1:8765) mirroring the C++
+# engine's mac/linux command protocol so the GUI JKL/shuttle transport works on
+# Windows where the minimal engine exposes no WebSocket server.
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+tokio-tungstenite = "0.23"
+futures-util = "0.3"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

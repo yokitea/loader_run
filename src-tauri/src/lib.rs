@@ -1,4 +1,5 @@
 mod commands;
+mod decklink_ws;
 pub mod jobs;
 
 #[cfg(target_os = "macos")]
@@ -520,6 +521,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .setup(|_app| {
             ensure_python_backend();
+            decklink_ws::spawn_decklink_ws();
 
             #[cfg(target_os = "macos")]
             {
@@ -557,6 +559,11 @@ pub fn run() {
             commands::decklink::decklink_list_devices,
             commands::decklink::decklink_start,
             commands::decklink::decklink_stop,
+            commands::decklink::decklink_play,
+            commands::decklink::decklink_pause,
+            commands::decklink::decklink_seek,
+            commands::decklink::decklink_speed,
+            commands::decklink::decklink_sync,
             commands::decklink::decklink_update_grade,
             commands::decklink::decklink_send_transport,
             commands::decklink::decklink_push_frame,
