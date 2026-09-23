@@ -222,6 +222,48 @@ pub enum TransportEvent {
     Ended(f64),
 }
 
+/// A native BGRA preview frame that was just pushed to the DeckLink engine
+/// (identical bytes → SDI output, so GUI preview looks exactly like the
+/// monitor, false color included). The WebSocket bridge (Tauri side)
+/// subscribes to these and relays the raw BGRA to GUI clients so the canvas
+/// preview follows reverse/shuttle frame-by-frame on the minimal Windows
+/// engine instead of falling back to a blank HTML5 <video>.
+#[derive(Debug, Clone)]
+pub struct PreviewFrame {
+    pub width: u16,
+    pub height: u16,
+    pub flip: bool,
+    pub fmt: u8,
+    pub pts_ms: i64,
+    pub bgra: Vec<u8>,
+}
+
+lazy_static! {
+    static ref PREVIEW_SUBS: Arc<Mutex<Vec<std::sync::mpsc::Sender<PreviewFrame>>>> =
+        Arc::new(Mutex::new(Vec::new()));
+}
+
+/// Subscribe to native preview frames (BGRA, already rendered to SDI). The
+/// WebSocket 8765 bridge consumes these and forwards them as binary LFPV
+/// frames so the GUI canvas stays live during reverse/shuttle on Windows.
+pub fn subscribe_preview_frames() -> std::sync::mpsc::Receiver<PreviewFrame> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Ok(mut subs) = PREVIEW_SUBS.lock() {
+        subs.push(tx);
+    }
+    rx
+}
+
+/// Broadcast a rendered BGRA frame to every preview subscriber. Cheap (clone
+/// of the Arc-heap bytes); subscribers that are full simply drop the frame —
+/// a newer one always follows.
+pub fn broadcast_preview_frame(frame: PreviewFrame) {
+    let subs = PREVIEW_SUBS.lock().unwrap();
+    for tx in subs.iter() {
+        let _ = tx.send(frame.clone());
+    }
+}
+
 lazy_static! {
     static ref TRANSPORT_SUBS: Arc<Mutex<Vec<std::sync::mpsc::Sender<TransportEvent>>>> =
         Arc::new(Mutex::new(Vec::new()));
@@ -997,18 +1039,48 @@ pub fn send_transport(payload: &Value) -> Result<(), String> {
 }
 
 pub fn push_frame(raw_bytes: &[u8]) -> Result<(), String> {
-    let mut state = GLOBAL_DECKLINK_STATE.lock().unwrap();
-    if !state.is_streaming {
-        return Ok(());
-    }
+    // Same frame (false color BGRA) → WebSocket 8765 preview so forward/reverse
+    // GUI canvas stays live frame-by-frame, matching the SDI monitor output on
+    // the minimal engine. Cheap clone; a newer frame always supersedes it.
+    let pts_ms = (current_playback_time() * 1000.0).round() as i64;
+    let width = 1920u16;
+    let height = 1080u16;
+    let preview_raw = raw_bytes.to_vec();
+    broadcast_preview_frame(PreviewFrame {
+        width,
+        height,
+        flip: false,
+        fmt: bgra_format_byte(),
+        pts_ms,
+        bgra: preview_raw,
+    });
 
-    if let Some(ref mut proc) = state.process {
-        if let Some(ref mut stdin) = proc.stdin {
-            stdin
-                .write_all(raw_bytes)
-                .map_err(|e| format!("Failed to write frame to DeckLink stdin: {}", e))?;
-            let _ = stdin.flush();
+    // Take the engine stdin OUT of the DeckLink lock, then write — a blocking
+    // write_all to a pipe whose reader (minimal engine) is slower must never
+    // hold GLOBAL_DECKLINK_STATE, or the GUI main thread wedges ("not
+    // responding") on the next lock acquisition.
+    let mut maybe_stdin = {
+        let mut state = GLOBAL_DECKLINK_STATE.lock().unwrap();
+        if !state.is_streaming {
+            return Ok(());
         }
+        match state.process {
+            Some(ref mut proc) => proc.stdin.take(),
+            None => None,
+        }
+    };
+
+    if let Some(mut stdin) = maybe_stdin.take() {
+        let res = (|| -> std::io::Result<()> {
+            stdin.write_all(raw_bytes)?;
+            let _ = stdin.flush();
+            Ok(())
+        })();
+        let mut state = GLOBAL_DECKLINK_STATE.lock().unwrap();
+        if let Some(ref mut proc) = state.process {
+            proc.stdin = Some(stdin);
+        }
+        res.map_err(|e| format!("Failed to write frame to DeckLink stdin: {}", e))?;
     }
     Ok(())
 }
@@ -1179,6 +1251,18 @@ fn render_and_send(
     match build {
         Ok(raw) => match push_raw_to_engine(&raw) {
             Ok(_) => {
+                // Relay the exact SDI bytes (BGRA, false color included) to the
+                // WebSocket 8765 bridge so the GUI canvas preview follows
+                // reverse/shuttle frame-by-frame and matches the monitor on the
+                // minimal Windows engine. Same bytes → monitor + GUI identical.
+                broadcast_preview_frame(PreviewFrame {
+                    width: 1920,
+                    height: 1080,
+                    flip: false,
+                    fmt: bgra_format_byte(),
+                    pts_ms: (current_playback_time() * 1000.0).round() as i64,
+                    bgra: raw.clone(),
+                });
                 log::info!("[vf-decklink] Direct socket raw still sent successfully");
                 true
             }
@@ -1192,6 +1276,12 @@ fn render_and_send(
             false
         }
     }
+}
+
+fn bgra_format_byte() -> u8 {
+    // 1 = BGRA native (matches what the frontend canvas uploads as a WebGL
+    // BGRA texture; byte5 in the LFPV header is not validated by the hook).
+    1
 }
 
 fn build_ffmpeg_single(video_path: &str, mode: &str, start_time: f64) -> Command {

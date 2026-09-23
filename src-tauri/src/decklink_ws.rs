@@ -18,6 +18,13 @@
 // the vf-decklink native transport controller (frame-step stepping for
 // shuttle/reverse, native play for 1x). The engine simply hosts the SDI output.
 //
+// Two independent fan-out threads broadcast to every connected client:
+//   1. transport timeline events as JSON text (`translate_event`)
+//   2. native BGRA preview frames as binary `LFPV` blobs — the identical bytes
+//      just pushed to SDI (false color included), so reverse/shuttle preview
+//      stays frame-for-frame in sync with the monitor on the minimal Windows
+//      build (the C++ engine would normally do this).
+//
 // Event fan-out design: vf-decklink's transport events are consumed by one
 // dedicated std::thread which fans each event out to a per-connection
 // tokio::sync::mpsc queue (bounded, non-blocking try_send; a full queue just
@@ -51,16 +58,25 @@ fn wlog(msg: &str) {
     }
 }
 
-/// Registered per-connection outbound queues (owner: the fan-out thread).
-static CONN_TXS: Mutex<Vec<Arc<mpsc::Sender<String>>>> = Mutex::new(Vec::new());
+/// One outbound item on a connection queue. Transport timeline updates travel
+/// as JSON text; native BGRA preview frames (the same bytes sent to SDI, false
+/// color included) travel as a binary `LFPV` blob so reverse/shuttle preview
+/// stays frame-for-frame in sync with the monitor on the minimal Windows build.
+pub(crate) enum OutMsg {
+    Text(String),
+    Binary(Vec<u8>),
+}
 
-/// Lazily starts the fan-out thread that relays vf-decklink transport events to
-/// every connected WebSocket client.
-fn ensure_fanout() {
+/// Registered per-connection outbound queues (owner: the fan-out threads).
+static CONN_TXS: Mutex<Vec<Arc<mpsc::Sender<OutMsg>>>> = Mutex::new(Vec::new());
+
+/// Lazily starts the transport fan-out thread that relays vf-decklink transport
+/// events to every connected WebSocket client as JSON.
+fn ensure_text_fanout() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         std::thread::Builder::new()
-            .name("decklink-ws-fanout".to_string())
+            .name("decklink-text-fanout".to_string())
             .spawn(move || {
                 let ev_rx = vf_decklink::subscribe_transport_events();
                 let mut drops: u64 = 0;
@@ -73,12 +89,53 @@ fn ensure_fanout() {
                                 Err(_) => continue,
                             };
                             for tx in guard.iter() {
-                                if tx.try_send(msg.clone()).is_err() {
+                                if tx.try_send(OutMsg::Text(msg.clone())).is_err() {
                                     drops += 1;
                                     if drops % 100 == 1 {
                                         wlog(&format!("WS fanout drop total={}", drops));
                                     }
                                 }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+            .ok();
+    });
+}
+
+/// Lazily starts the preview fan-out thread that subscribes to the native BGRA
+/// frames just pushed to SDI and relays each one as a binary `LFPV` blob to
+/// every connected GUI client. A full queue simply drops the frame — a newer
+/// one always follows (false color included, byte-for-byte with the monitor).
+fn ensure_preview_fanout() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::Builder::new()
+            .name("decklink-preview-fanout".to_string())
+            .spawn(move || {
+                let prev_rx = vf_decklink::subscribe_preview_frames();
+                loop {
+                    match prev_rx.recv() {
+                        Ok(frame) => {
+                            let mut blob =
+                                Vec::with_capacity(16 + frame.width as usize * frame.height as usize * 4);
+                            blob.extend_from_slice(b"LFPV");
+                            blob.push(0); // header version
+                            blob.push(frame.fmt);
+                            blob.push(if frame.flip { 1 } else { 0 });
+                            blob.push(0); // reserved
+                            blob.extend_from_slice(&frame.width.to_le_bytes());
+                            blob.extend_from_slice(&frame.height.to_le_bytes());
+                            blob.extend_from_slice(&(frame.pts_ms as i32).to_le_bytes());
+                            blob.extend_from_slice(&frame.bgra);
+                            let guard = match CONN_TXS.lock() {
+                                Ok(g) => g,
+                                Err(_) => continue,
+                            };
+                            for tx in guard.iter() {
+                                let _ = tx.try_send(OutMsg::Binary(blob.clone()));
                             }
                         }
                         Err(_) => break,
@@ -106,6 +163,42 @@ fn translate_event(ev: &vf_decklink::TransportEvent) -> String {
     }
 }
 
+fn handle_command(text: &str) -> Option<String> {
+    let v: serde_json::Value = match serde_json::from_str(text) {
+        Ok(v) => v,
+        Err(_) => return None,
+    };
+    let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
+    match cmd {
+        "start" => {
+            match vf_decklink::start_playout_full(&v) {
+                Ok(r) => Some(json!({"event":"ack","cmd":"start","ok":true,"status":r}).to_string()),
+                Err(e) => Some(json!({"event":"ack","cmd":"start","ok":false,"error":e}).to_string()),
+            }
+        }
+        "play" => {
+            let _ = vf_decklink::play(&v);
+            Some(json!({"event":"ack","cmd":"play","ok":true}).to_string())
+        }
+        "pause" => {
+            let _ = vf_decklink::pause(&v);
+            Some(json!({"event":"ack","cmd":"pause","ok":true}).to_string())
+        }
+        "scrub" | "seek" => {
+            let _ = vf_decklink::seek(&v);
+            Some(json!({"event":"ack","cmd":"scrub","ok":true}).to_string())
+        }
+        "speed" => {
+            let _ = vf_decklink::speed(&v);
+            Some(json!({"event":"ack","cmd":"speed","ok":true}).to_string())
+        }
+        "request_frame" => {
+            Some(json!({"event":"ack","cmd":"request_frame","ok":true}).to_string())
+        }
+        _ => None,
+    }
+}
+
 async fn handle_connection(stream: tokio::net::TcpStream, peer: SocketAddr) {
     let ws = match accept_async(stream).await {
         Ok(ws) => ws,
@@ -128,7 +221,7 @@ async fn handle_connection(stream: tokio::net::TcpStream, peer: SocketAddr) {
         return;
     }
 
-    let (out_tx, mut out_rx) = mpsc::channel::<String>(512);
+    let (out_tx, mut out_rx) = mpsc::channel::<OutMsg>(512);
     let shared = Arc::new(out_tx);
     if let Ok(mut guard) = CONN_TXS.lock() {
         guard.push(shared.clone());
@@ -140,14 +233,17 @@ async fn handle_connection(stream: tokio::net::TcpStream, peer: SocketAddr) {
         while let Some(msg) = out_rx.recv().await {
             outn = outn.wrapping_add(1);
             if outn % 40 == 1 {
-                wlog(&format!(
-                    "WS out->{} #{} {}",
-                    peer,
-                    outn,
-                    msg.chars().take(60).collect::<String>()
-                ));
+                let sample = match &msg {
+                    OutMsg::Text(m) => m.chars().take(60).collect::<String>(),
+                    OutMsg::Binary(b) => format!("binary {}B", b.len()),
+                };
+                wlog(&format!("WS out->{} #{} {}", peer, outn, sample));
             }
-            if write.send(Message::Text(msg)).await.is_err() {
+            let ws_msg = match msg {
+                OutMsg::Text(m) => Message::Text(m),
+                OutMsg::Binary(b) => Message::Binary(b.into()),
+            };
+            if write.send(ws_msg).await.is_err() {
                 break;
             }
         }
@@ -161,7 +257,7 @@ async fn handle_connection(stream: tokio::net::TcpStream, peer: SocketAddr) {
             Some(Ok(Message::Text(text))) => {
                 wlog(&format!("WS in {}", text.chars().take(140).collect::<String>()));
                 if let Some(reply) = handle_command(&text) {
-                    let _ = shared.try_send(reply);
+                    let _ = shared.try_send(OutMsg::Text(reply));
                 }
             }
             Some(Ok(Message::Binary(_))) | Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {}
@@ -178,7 +274,8 @@ async fn handle_connection(stream: tokio::net::TcpStream, peer: SocketAddr) {
 }
 
 async fn run_decklink_ws_server() {
-    ensure_fanout();
+    ensure_text_fanout();
+    ensure_preview_fanout();
     let listener = match TcpListener::bind(format!("127.0.0.1:{}", WS_PORT)).await {
         Ok(l) => l,
         Err(e) => {
@@ -201,36 +298,6 @@ async fn run_decklink_ws_server() {
                 eprintln!("[DeckLink WS] Accept error: {}", e);
             }
         }
-    }
-}
-
-fn handle_command(text: &str) -> Option<String> {
-    let v: serde_json::Value = match serde_json::from_str(text) {
-        Ok(v) => v,
-        Err(_) => return None,
-    };
-    let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
-    match cmd {
-        "play" => {
-            let _ = vf_decklink::play(&v);
-            Some(json!({"event":"ack","cmd":"play","ok":true}).to_string())
-        }
-        "pause" => {
-            let _ = vf_decklink::pause(&v);
-            Some(json!({"event":"ack","cmd":"pause","ok":true}).to_string())
-        }
-        "scrub" | "seek" => {
-            let _ = vf_decklink::seek(&v);
-            Some(json!({"event":"ack","cmd":"scrub","ok":true}).to_string())
-        }
-        "speed" => {
-            let _ = vf_decklink::speed(&v);
-            Some(json!({"event":"ack","cmd":"speed","ok":true}).to_string())
-        }
-        "request_frame" => {
-            Some(json!({"event":"ack","cmd":"request_frame","ok":true}).to_string())
-        }
-        _ => None,
     }
 }
 
