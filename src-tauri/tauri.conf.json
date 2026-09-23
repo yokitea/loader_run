@@ -54,7 +54,7 @@
       "icons/icon.ico",
       "icons/icon.icns"
     ],
-    "category": "AudioVideo",
+    "category": "Video",
     "shortDescription": "Professional DIT & NLE Ingest Offloader",
     "longDescription": "Professional DIT and NLE Ingest Offloader with DeckLink SDI Playout, Color Pipeline, and High-Speed Checksum Verification.",
     "externalBin": [
