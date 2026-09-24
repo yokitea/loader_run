@@ -80,7 +80,13 @@ struct CachedFrame {
 
 class RamFrameCache {
 public:
-    explicit RamFrameCache(size_t max_frames = 64) : max_capacity(max_frames) {}
+    // max_frames = shallow cap (binds first for small outputs); max_bytes = hard
+    // RAM budget (binds first for 4K, where one BGRA frame is ~33MB). Reverse
+    // playback needs a window of at least a full GOP + the 64-frame walk window,
+    // otherwise every backward step re-walks the keyframe chain and the DeckLink
+    // ready queue starves (judder → held/still frame).
+    explicit RamFrameCache(size_t max_frames = 64, size_t max_bytes = 2304ULL << 20)
+        : max_capacity(max_frames), max_byte_capacity(max_bytes) {}
 
     void put(int64_t frame_idx, double pts, const uint8_t* data, size_t size) {
         if (!data || size == 0) return;
@@ -88,15 +94,25 @@ public:
         auto it = map.find(frame_idx);
         if (it != map.end()) {
             it->second->pts_sec = pts;
-            if (it->second->bgra.size() != size) it->second->bgra.resize(size);
+            if (it->second->bgra.size() != size) {
+                total_bytes -= it->second->bgra.size();
+                it->second->bgra.resize(size);
+                total_bytes += size;
+            }
             std::memcpy(it->second->bgra.data(), data, size);
             lru_list.splice(lru_list.begin(), lru_list, it->second);
             return;
         }
 
-        if (lru_list.size() >= max_capacity) {
+        // Evict LRU until BOTH budgets fit: frame count AND total bytes. The byte
+        // guard keeps a 4K session from ballooning (128 x 33MB = 4.2GB); at 1080p
+        // the frame cap binds first (128 x 7.9MB ~ 1.0GB), deep enough for a full
+        // GOP walk window so high-rate reverse steps serve from RAM.
+        while (!lru_list.empty() &&
+               (lru_list.size() >= max_capacity || (total_bytes + size) > max_byte_capacity)) {
             auto last = lru_list.end();
             --last;
+            total_bytes -= last->bgra.size();
             map.erase(last->frame_index);
             lru_list.pop_back();
         }
@@ -106,6 +122,7 @@ public:
         cf.pts_sec = pts;
         cf.bgra.resize(size);
         std::memcpy(cf.bgra.data(), data, size);
+        total_bytes += size;
         lru_list.push_front(std::move(cf));
         map[frame_idx] = lru_list.begin();
     }
@@ -147,10 +164,13 @@ public:
         std::lock_guard<std::mutex> lk(mtx);
         lru_list.clear();
         map.clear();
+        total_bytes = 0;
     }
 
 private:
     size_t max_capacity;
+    size_t max_byte_capacity;
+    size_t total_bytes = 0;
     std::list<CachedFrame> lru_list;
     std::unordered_map<int64_t, std::list<CachedFrame>::iterator> map;
     std::mutex mtx;
@@ -405,7 +425,14 @@ struct VideoDecoder {
         // reverse stalls at a GOP boundary). Combine a generous step budget with a
         // wall-clock cap so a pathological file can never wedge the transport thread.
         int max_decode_steps = 4000;
-        const auto seek_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(120);
+        // 450ms (was 120ms): a 64-frame cache-window walk on a long-GOP proxy can
+        // legitimately take ~200-300ms. Cutting it at 120ms returned SEEK_INCOMPLETE
+        // on every retry — reverse retries re-seek from the keyframe (current_pts is
+        // always > target going backward, so the forward-continue shortcut never
+        // applies) — which livelocked into the 3-streak stop and left DeckLink
+        // holding a still frame. Responsiveness is preserved: `cancel` (= shouldSeek)
+        // is polled every packet, so pause/seek still preempt within ~1ms.
+        const auto seek_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(450);
         while (max_decode_steps-- > 0) {
             if (cancel && cancel->load(std::memory_order_acquire)) {
                 if (out_reason) *out_reason = SEEK_INTERRUPTED;
@@ -436,7 +463,13 @@ struct VideoDecoder {
                     }
                     return true;
                 } else {
-                    if (need_av_seek && cache && (target_sec - pts) < (16 * frame_dur)) {
+                    // Walk window 64 frames (was 16): reverse steps advance absSpd
+                    // frames per output frame, so a 16-frame window forced a full
+                    // keyframe re-walk every 16/absSpd output frames — at -8x that
+                    // demanded ~GOP/4 frames of decode PER output frame and the
+                    // ready queue starved (SDI judder, then a held still). 64 covers
+                    // a typical proxy GOP: each GOP is walked once, then served RAM.
+                    if (need_av_seek && cache && (target_sec - pts) < (64 * frame_dur)) {
                         uint8_t* dst_data[4] = { dst_bgra, nullptr, nullptr, nullptr };
                         int dst_linesize[4] = { target_width * 4, 0, 0, 0 };
                         sws_scale(sws_ctx, raw_frame->data, raw_frame->linesize, 0,
@@ -1918,7 +1951,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<bool> hasDecoderVideo{false};
     std::atomic<uint64_t> lastFrameReceivedTimeMs{0};
     std::string activeVideoPath = initialVideoPath;
-    RamFrameCache ramCache(64);
+    // 128-frame window (~1.0GB at 1080p): deep enough to hold a full GOP walk
+    // window (64) plus recently-played forward frames, so -2x/-4x/-8x reverse
+    // steps hit RAM instead of re-walking the keyframe chain. Byte guard 2.25GB
+    // clamps 4K sessions (frameSize x 128 would be 4.2GB).
+    RamFrameCache ramCache(128, 2304ULL << 20);
 
     std::condition_variable playbackCv;
     std::mutex playbackCvMutex;
@@ -2543,6 +2580,12 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     // target; 3 no-progress ticks fall back to the legacy stop instead
                     // of livelocking the thread.
                     if (noteIncomplete(framePts)) {
+                        // Diagnostic: this stop is silent otherwise — the GUI keeps
+                        // its reverse mirror running while SDI holds the last frame
+                        // ("reverse rate naik → kadang jadi still"). stdout (flushed)
+                        // so the backend log-forwarder captures it, like the READY line.
+                        std::cout << "[DeckLink Engine] REVERSE STOPPED: seek-incomplete streak at t="
+                                  << framePts << "s (speed=" << curSpd << ")" << std::endl;
                         isPlaying.store(false, std::memory_order_release);
                         needClockReset.store(true, std::memory_order_release);
                     } else {
@@ -2552,6 +2595,9 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         });
                     }
                 } else {
+                    std::cout << "[DeckLink Engine] REVERSE STOPPED: seek failed (reason="
+                              << seekReason << ") at t=" << framePts << "s (speed="
+                              << curSpd << ")" << std::endl;
                     isPlaying.store(false, std::memory_order_release);
                     needClockReset.store(true, std::memory_order_release);
                 }
