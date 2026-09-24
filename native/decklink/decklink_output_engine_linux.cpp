@@ -2024,7 +2024,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<bool> isLooping{false};
     std::atomic<bool> shouldSeek{false};
     std::atomic<double> targetSeekTime{0.0};
-    std::atomic<double> syncOffsetFrames{1.0};
+    std::atomic<double> syncOffsetFrames{3.0}; // Default 3 frames playout pipeline lead compensation (~120ms at 25p). Active during playback only.
+    // Frames of lead already baked into the decoder position by a seek (macOS parity: seek applies lead, 2b nudge applies the rest).
     std::atomic<double> currentAppliedOffsetFrames{0.0};
     std::atomic<bool> hasDecoderVideo{false};
     std::string activeVideoPath = initialVideoPath;
@@ -2137,9 +2138,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             return;
         }
 
-        // Live Calibration Offset: "sync_offset_frames"
+        // Live Calibration Offset: "sync_offset_frames" (macOS parity: fallback 0.0 + clamp ±30)
         if (jsonStr.find("\"sync_offset_frames\"") != std::string::npos) {
-            double offVal = extract_double("sync_offset_frames", 1.0);
+            double offVal = extract_double("sync_offset_frames", 0.0);
+            if (offVal < -30.0) offVal = -30.0;
+            if (offVal > 30.0) offVal = 30.0;
             syncOffsetFrames.store(offVal, std::memory_order_release);
         }
 
@@ -2152,27 +2155,69 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 activeDecoder = dec;
                 activeVideoPath = newVPath;
                 hasDecoderVideo.store(true, std::memory_order_release);
+                // New clip primed at its own position — no lead baked in yet (2b re-applies on play)
+                currentAppliedOffsetFrames.store(0.0, std::memory_order_release);
                 flushHardwareQueue();
                 std::cerr << "[DeckLink Engine Linux] Switched video to: " << newVPath << std::endl;
             }
         }
 
-        // Periodic Master Clock Synchronization
-        if (jsonStr.find("\"action\":\"sync_time\"") != std::string::npos || jsonStr.find("\"action\": \"sync_time\"") != std::string::npos) {
-            double syncTime = extract_double("time", -1.0);
-            if (syncTime >= 0.0) {
-                double curPts = 0.0;
-                {
-                    std::lock_guard<std::mutex> lk(decoderMutex);
-                    if (activeDecoder) curPts = activeDecoder->current_pts_sec;
-                }
-                double drift = std::abs(curPts - syncTime);
-                if (drift > 0.15) {
-                    targetSeekTime.store(syncTime, std::memory_order_release);
-                    shouldSeek.store(true, std::memory_order_release);
-                    flushHardwareQueue();
-                    playbackCv.notify_all();
-                    queueCv.notify_all();
+        // 9. Sync & Calibration Actions (macOS parity: action:sync drift handler, decklink_output_engine.cpp :4591-4640)
+        // Accepts both "action":"sync" (POST /api/decklink/sync phase-lock heartbeat, decklink_manager.py :1331)
+        // and the legacy "action":"sync_time". Live playback drift correction:
+        //   - reverse: steer reverseFrameAccumulator (macOS :4618-4623)
+        //   - forward ahead: bounded micro-hold (<=0.8 frames) so the GUI master clock catches up
+        //   - forward behind: bounded frame skip (macOS uses a mediaFrameAccumulator nudge at :4632,
+        //     which has no hardware-clock equivalent in this queue-paced pipeline)
+        //   - |drift| > 40 frames: deferred soft-seek through playout step 1 (Linux equivalent of the
+        //     macOS inline seek at :4628; step 1 flushes the queue and re-anchors playTrackingActive)
+        // Not ported: macOS trans_type heartbeat (no transition compositor on Linux) and the vestigial
+        // masterSyncTime/hasMasterSync atomics (their consumer was reverted in 32391a9e).
+        if (jsonStr.find("\"action\":\"sync\"") != std::string::npos ||
+            jsonStr.find("\"action\": \"sync\"") != std::string::npos ||
+            jsonStr.find("\"action\":\"sync_time\"") != std::string::npos ||
+            jsonStr.find("\"action\": \"sync_time\"") != std::string::npos) {
+            double syncT = extract_double("time", -1.0);
+            std::string syncPath = extract_string("video_path");
+            if (syncT >= 0.0 && isPlaying.load(std::memory_order_relaxed) &&
+                (syncPath.empty() || syncPath == activeVideoPath)) {
+                std::lock_guard<std::mutex> lk(decoderMutex);
+                if (activeDecoder) {
+                    double fFps = activeDecoder->getFramerate();
+                    if (fFps <= 1.0 || std::isnan(fFps)) fFps = 25.0;
+                    double curSpdVal = playbackSpeed.load(std::memory_order_relaxed);
+                    bool isRevPlayout = (curSpdVal < 0.0);
+                    // Lead applies to forward playout only (macOS :4611-4613)
+                    double leadFrames = isRevPlayout ? 0.0 : syncOffsetFrames.load(std::memory_order_acquire);
+                    double effectiveSyncT = syncT + leadFrames * (1.0 / fFps);
+                    double driftFrames = (activeDecoder->current_pts_sec - effectiveSyncT) * fFps;
+                    if (std::fabs(driftFrames) > 2.0) {
+                        if (isRevPlayout) {
+                            double nudge = std::max(-0.8, std::min(0.8, driftFrames * 0.15));
+                            reverseFrameAccumulator.store(reverseFrameAccumulator.load(std::memory_order_relaxed) + nudge,
+                                                          std::memory_order_relaxed);
+                        } else if (std::fabs(driftFrames) > 40.0) {
+                            // Lead is already baked into effectiveSyncT — record it as applied so the
+                            // 2b nudge in the next loop iteration does not double-apply it.
+                            targetSeekTime.store(effectiveSyncT, std::memory_order_release);
+                            shouldSeek.store(true, std::memory_order_release);
+                            currentAppliedOffsetFrames.store(leadFrames, std::memory_order_release);
+                            flushHardwareQueue();
+                            playbackCv.notify_all();
+                            queueCv.notify_all();
+                        } else if (driftFrames > 2.0) {
+                            // Ahead: hold decode briefly (bounded 0.8 frames). Holding decoderMutex
+                            // also pauses the playout loop; queued frames absorb the stall.
+                            double holdSec = std::min(0.8, driftFrames * 0.15) / fFps;
+                            std::this_thread::sleep_for(std::chrono::duration<double>(holdSec));
+                        } else {
+                            // Behind: skip frames to catch up (bounded 4 frames per sync message)
+                            int skipFrames = (int)std::min(4.0, std::fabs(driftFrames) * 0.15);
+                            for (int i = 0; i < skipFrames; ++i) {
+                                if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) break;
+                            }
+                        }
+                    }
                 }
             }
             return;
@@ -2277,14 +2322,26 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
 
         if (isPlayAction) {
+            // Seek/play lead (macOS parity :4306-4309): forward play targets syncOffsetFrames ahead of
+            // the requested time so the frame reaches the output in phase with the GUI master clock.
+            double leadOffsetSec = 0.0;
+            if (seekT >= 0.0 && spd > 0.0) {
+                std::lock_guard<std::mutex> dlk(decoderMutex);
+                if (activeDecoder) {
+                    double leadFps = activeDecoder->getFramerate();
+                    if (leadFps <= 1.0 || std::isnan(leadFps)) leadFps = 25.0;
+                    leadOffsetSec = syncOffsetFrames.load(std::memory_order_acquire) * (1.0 / leadFps);
+                }
+            }
             bool wasPlaying = isPlaying.load(std::memory_order_relaxed);
             double curSpd = playbackSpeed.load(std::memory_order_relaxed);
             playbackSpeed.store(spd, std::memory_order_release);
             isPlaying.store(true, std::memory_order_release);
 
             // Guard against redundant play commands (e.g. duplicate WebSocket + UDP signals) wiping pre-buffered runway
+            // Compare against the lead-adjusted target so a repeated play+time after a lead seek stays redundant.
             bool isRedundant = wasPlaying && (std::abs(curSpd - spd) < 0.001) &&
-                               (seekT < 0.0 || (activeDecoder && std::abs(seekT - activeDecoder->current_pts_sec) < 0.2));
+                               (seekT < 0.0 || (activeDecoder && std::abs(seekT + leadOffsetSec - activeDecoder->current_pts_sec) < 0.2));
 
             if (!isRedundant) {
                 playTrackingActive.store(false, std::memory_order_release);
@@ -2292,7 +2349,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 mediaFrameAccumulator = 0.0;
                 reverseFrameAccumulator = 0.0;
 
-                double targetSeekPos = (seekT >= 0.0) ? seekT : (activeDecoder ? activeDecoder->current_pts_sec : 0.0);
+                double targetSeekPos = (seekT >= 0.0) ? std::max(0.0, seekT + leadOffsetSec)
+                                                      : (activeDecoder ? activeDecoder->current_pts_sec : 0.0);
                 if (seekT >= 0.0 || spd < 0.0) {
                     {
                         std::lock_guard<std::mutex> lock(wsMutex);
@@ -2429,6 +2487,12 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     playStartHardwareTick.store(hardwarePlayoutTicks.load(std::memory_order_relaxed), std::memory_order_relaxed);
                     playStartMediaPts.store(actualPts, std::memory_order_relaxed);
                     playTrackingActive.store(true, std::memory_order_release);
+                    if (seekT >= 0.0) {
+                        // Position re-primed: record the lead baked into the seek target (0 when the
+                        // seek ran without lead) so the 2b nudge never double-applies it (macOS :4574).
+                        currentAppliedOffsetFrames.store(leadOffsetSec > 0.0 ? syncOffsetFrames.load(std::memory_order_acquire) : 0.0,
+                                                          std::memory_order_release);
+                    }
                 }
 
                 flushHardwareQueue();
@@ -2448,6 +2512,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 playoutGeneration.fetch_add(1, std::memory_order_acq_rel);
                 mediaFrameAccumulator = 0.0;
                 reverseFrameAccumulator = 0.0;
+                // Paused seek targets seekT exactly (no lead) — nothing baked in yet
+                currentAppliedOffsetFrames.store(0.0, std::memory_order_release);
 
                 {
                     std::lock_guard<std::mutex> lock(wsMutex);
@@ -2532,6 +2598,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             playoutGeneration.fetch_add(1, std::memory_order_acq_rel);
             mediaFrameAccumulator = 0.0;
             reverseFrameAccumulator = 0.0;
+            // Scrub seek targets seekT exactly (no lead) — nothing baked in yet
+            currentAppliedOffsetFrames.store(0.0, std::memory_order_release);
 
             {
                 std::lock_guard<std::mutex> lock(wsMutex);
@@ -2965,6 +3033,32 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     return !g_running || isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
                 });
                 continue;
+            }
+
+            // 2b. Live Dynamic Frame Nudge when the SYNC slider is adjusted during active playback
+            // (macOS parity: decklink_output_engine.cpp :5124-5144). Advances/discards up to 4 frames
+            // per iteration so the baked-in lead converges on syncOffsetFrames without a hard seek.
+            {
+                double targetOffset = syncOffsetFrames.load(std::memory_order_acquire);
+                double appliedOffset = currentAppliedOffsetFrames.load(std::memory_order_relaxed);
+                double delta = targetOffset - appliedOffset;
+                if (delta >= 1.0) {
+                    int advanceCount = std::min(4, (int)delta);
+                    {
+                        std::lock_guard<std::mutex> lk(decoderMutex);
+                        if (activeDecoder) {
+                            for (int i = 0; i < advanceCount; ++i) {
+                                if (!activeDecoder->decodeNextFrame(rawVideoBuf.data())) break;
+                            }
+                        }
+                    }
+                    currentAppliedOffsetFrames.store(appliedOffset + (double)advanceCount, std::memory_order_relaxed);
+                } else if (delta <= -1.0) {
+                    // Negative delta: hardware is behind GUI — skip waiting, hardware will catch up
+                    // by consuming backpressure frames immediately.
+                    int delayCount = std::min(4, (int)(-delta));
+                    currentAppliedOffsetFrames.store(appliedOffset - (double)delayCount, std::memory_order_relaxed);
+                }
             }
 
             // 3. Hardware Backpressure Pacing: wait if readyQueue has >= 8 frames or no free slots
