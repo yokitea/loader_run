@@ -158,6 +158,14 @@ private:
 
 // ─── Direct In-Memory Video Decoder (FFmpeg C API) ──────────────────────────
 
+// VideoDecoder::seekAccurate() out_reason codes. A `true` return always means SEEK_OK.
+enum SeekReason {
+    SEEK_OK = 0,         // frame landed on (or nearest to) the target
+    SEEK_EOF = 1,        // decoder/file truly reached end of stream
+    SEEK_INTERRUPTED = 2, // superseded by a newer seek/pause while decoding
+    SEEK_INCOMPLETE = 3,  // decode budget/time cap hit before target (NOT eof)
+};
+
 struct VideoDecoder {
     AVFormatContext* fmt_ctx = nullptr;
     AVCodecContext* codec_ctx = nullptr;
@@ -346,8 +354,19 @@ struct VideoDecoder {
         current_pts_sec = seconds;
     }
 
-    bool seekAccurate(double target_sec, uint8_t* dst_bgra, RamFrameCache* cache = nullptr) {
-        if (!fmt_ctx || video_stream_index < 0 || !codec_ctx || !stream || !raw_frame || !packet || !sws_ctx || !dst_bgra) return false;
+    // Returns true when a frame for `target_sec` is in dst_bgra.
+    // `cancel` (optional): checked every decode step so a newer seek/pause can
+    //   preempt a long walk instead of stalling the transport thread behind it.
+    // `out_reason` (optional): on a false return distinguishes true EOF from an
+    //   interrupted seek from a budget/time-capped (incomplete) walk. Legacy
+    //   callers that ignore it keep the old "false ≈ EOF" behavior.
+    bool seekAccurate(double target_sec, uint8_t* dst_bgra, RamFrameCache* cache = nullptr,
+                      const std::atomic<bool>* cancel = nullptr, int* out_reason = nullptr) {
+        if (out_reason) *out_reason = SEEK_OK;
+        if (!fmt_ctx || video_stream_index < 0 || !codec_ctx || !stream || !raw_frame || !packet || !sws_ctx || !dst_bgra) {
+            if (out_reason) *out_reason = SEEK_EOF;
+            return false;
+        }
         double fps = getFramerate();
         if (target_sec < 0.0) target_sec = 0.0;
         if (duration_sec > 0.0 && target_sec > duration_sec) target_sec = duration_sec;
@@ -380,8 +399,22 @@ struct VideoDecoder {
             current_pts_sec = -1.0;
         }
 
-        int max_decode_steps = 300;
+        // Decode budget for the frame walk. A long-GOP proxy can legitimately need
+        // thousands of packets between the keyframe and the target, so the old 300-step
+        // cap would give up mid-file and report a false EOF (playback "ends" early or
+        // reverse stalls at a GOP boundary). Combine a generous step budget with a
+        // wall-clock cap so a pathological file can never wedge the transport thread.
+        int max_decode_steps = 4000;
+        const auto seek_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(120);
         while (max_decode_steps-- > 0) {
+            if (cancel && cancel->load(std::memory_order_acquire)) {
+                if (out_reason) *out_reason = SEEK_INTERRUPTED;
+                return false;
+            }
+            if (std::chrono::steady_clock::now() >= seek_deadline) {
+                if (out_reason) *out_reason = SEEK_INCOMPLETE;
+                return false;
+            }
             int ret = avcodec_receive_frame(codec_ctx, raw_frame);
             if (ret == 0) {
                 double pts = current_pts_sec;
@@ -413,6 +446,7 @@ struct VideoDecoder {
                 }
                 continue;
             } else if (ret == AVERROR_EOF) {
+                if (out_reason) *out_reason = SEEK_EOF;
                 return false;
             }
 
@@ -434,6 +468,8 @@ struct VideoDecoder {
                     }
                     return true;
                 }
+                // Demuxer hit end of stream and the drain produced no frame: true EOF.
+                if (out_reason) *out_reason = SEEK_EOF;
                 return false;
             }
 
@@ -442,6 +478,9 @@ struct VideoDecoder {
             }
             av_packet_unref(packet);
         }
+        // Budget/time cap reached without landing on the target: the file is NOT
+        // finished — a later call can continue from current_pts_sec.
+        if (out_reason) *out_reason = SEEK_INCOMPLETE;
         return false;
     }
 
@@ -1842,14 +1881,19 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         PrimaryLookupTables luts;
         BuildPrimaryTables(params, luts);
 
+        // Hold lutMutex for the WHOLE render. The UDP writer thread swaps/frees
+        // currentLUT under this mutex; the old code only sampled the pointer under
+        // the lock and released it before workerPool.RunParallel, so a LUT change
+        // during playback could free the table mid-slice (use-after-free crash).
+        // Lock order is renderMutex -> lutMutex; the LUT writers only ever hold
+        // lutMutex alone (their heldRawMutex scope closes before RenderFrameParallel
+        // is called), so no lock-order inversion is possible.
+        std::lock_guard<std::mutex> lutLock(lutMutex);
         const float* lutData = nullptr;
         int lutSize = 0;
-        {
-            std::lock_guard<std::mutex> lock(lutMutex);
-            if (currentLUT.size > 0 && !currentLUT.table.empty()) {
-                lutData = currentLUT.table.data();
-                lutSize = currentLUT.size;
-            }
+        if (currentLUT.size > 0 && !currentLUT.table.empty()) {
+            lutData = currentLUT.table.data();
+            lutSize = currentLUT.size;
         }
 
         const size_t totalThreads = workerPool.GetNumThreads();
@@ -2133,6 +2177,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
     }
 
+    // Handshake line expected by api/decklink_manager.py (stdout parity with
+    // the macOS engine). Reaching here means EnableVideoOutput() above
+    // succeeded — a failure exits early with code 1.
+    std::cout << "SDI Hardware Output ENABLED" << std::endl;
+
     // Signal Python: Engine is ready
     std::cout << "READY" << std::endl;
     fflush(stdout);
@@ -2147,16 +2196,26 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         clock::time_point playStartTime = clock::now();
         double playStartPts = 0.0;
         int64_t framesPlayed = 0;
+        // seekAccurate() INCOMPLETE (decode budget/time cap) progress tracking:
+        // give up only after 3 consecutive ticks where the decoder made no progress.
+        double lastWalkPts = -1.0;
+        int incompleteStreak = 0;
 
         auto pushHardwareFrame = [&]() {
             int writeSlot = -1;
             {
                 std::unique_lock<std::mutex> lock(queueMutex);
-                queueCv.wait(lock, [&]() {
+                // Bounded wait (~2 frame periods). The old untimed wait could wedge
+                // the transport thread forever if the DeckLink completion callback
+                // stopped consuming (output stopped / driver hiccup): the thread
+                // would sleep with isPlaying still true and no wakeup ever coming.
+                // On timeout the frame is simply dropped — the SDI output holds the
+                // last picture while the decoder keeps running.
+                queueCv.wait_for(lock, std::chrono::milliseconds(40), [&]() {
                     return !g_running || (!freeSlots.empty() && readyQueue.size() < 2) || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
                 });
                 if (!g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed)) return;
-                if (!freeSlots.empty()) {
+                if (!freeSlots.empty() && readyQueue.size() < 2) {
                     writeSlot = freeSlots.front();
                     freeSlots.pop();
                 }
@@ -2179,13 +2238,29 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             }
         };
 
+        // seekAccurate() budget-cap (SEEK_INCOMPLETE) bookkeeping: only give up after
+        // 3 consecutive attempts where the decoder position did not advance at all.
+        auto noteIncomplete = [&](double pts) -> bool {
+            if (lastWalkPts >= 0.0 && std::abs(pts - lastWalkPts) < 1e-9) {
+                incompleteStreak++;
+            } else {
+                incompleteStreak = 0;
+            }
+            lastWalkPts = pts;
+            if (incompleteStreak < 3) return false;
+            incompleteStreak = 0;
+            lastWalkPts = -1.0;
+            return true;
+        };
+
         while (g_running) {
             // 1. Check if seeking requested
             if (shouldSeek.exchange(false, std::memory_order_acq_rel)) {
                 double sTime = targetSeekTime.load(std::memory_order_acquire);
                 std::lock_guard<std::mutex> lk(decoderMutex);
                 if (hasDecoderVideo.load(std::memory_order_acquire)) {
-                    if (videoDecoder.seekAccurate(sTime, rawVideoBuf.data(), &ramCache)) {
+                    int seekReason = SEEK_OK;
+                    if (videoDecoder.seekAccurate(sTime, rawVideoBuf.data(), &ramCache, &shouldSeek, &seekReason)) {
                         {
                             std::lock_guard<std::mutex> hlk(heldRawMutex);
                             std::memcpy(heldRawFrame.data(), rawVideoBuf.data(), frameSize);
@@ -2246,7 +2321,22 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         playStartTime = clock::now();
                         playStartPts = videoDecoder.current_pts_sec;
                         framesPlayed = 0;
+                        lastWalkPts = -1.0;
+                        incompleteStreak = 0;
                         needClockReset.store(false, std::memory_order_release);
+                    } else if (seekReason == SEEK_INTERRUPTED) {
+                        // A newer seek/pause superseded this walk while decoding:
+                        // restart so the top of the loop re-reads shouldSeek.
+                        continue;
+                    } else if (seekReason == SEEK_INCOMPLETE && !shouldSeek.load(std::memory_order_acquire)) {
+                        // Budget/time cap mid-seek (long GOP), NOT EOF: retry the same
+                        // target while the decoder still makes progress. If it is wedged,
+                        // noteIncomplete() returns true and we fall through (legacy
+                        // behavior: the held frame stays on the previous picture).
+                        if (!noteIncomplete(videoDecoder.current_pts_sec)) {
+                            shouldSeek.store(true, std::memory_order_release);
+                            continue;
+                        }
                     }
                 }
             }
@@ -2274,11 +2364,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     playStartTime = clock::now();
                     playStartPts = videoDecoder.current_pts_sec;
                     framesPlayed = 0;
+                    lastWalkPts = -1.0;
+                    incompleteStreak = 0;
                 }
 
                 bool gotFrame = false;
                 double framePts = 0.0;
                 double fileFps = 25.0;
+                int seekReason = SEEK_OK;
                 {
                     std::lock_guard<std::mutex> lk(decoderMutex);
                     fileFps = videoDecoder.getFramerate();
@@ -2300,7 +2393,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                             }
                         }
 
-                        gotFrame = videoDecoder.seekAccurate(targetFwdSec, rawVideoBuf.data(), &ramCache);
+                        gotFrame = videoDecoder.seekAccurate(targetFwdSec, rawVideoBuf.data(), &ramCache, &shouldSeek, &seekReason);
                         framePts = videoDecoder.current_pts_sec;
                     } else {
                         gotFrame = videoDecoder.decodeNextFrame(rawVideoBuf.data());
@@ -2340,8 +2433,33 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
 
                     pushHardwareFrame();
+                } else if (seekReason == SEEK_INTERRUPTED) {
+                    // Superseded by a newer seek/pause: restart so the top of the loop
+                    // re-reads shouldSeek instead of treating this as end-of-stream.
+                    continue;
+                } else if (seekReason == SEEK_INCOMPLETE) {
+                    // Decode budget/time cap (long GOP) — NOT end of file. Keep the
+                    // transport alive as long as the decoder still makes progress
+                    // toward the target; only after 3 no-progress ticks fall back to
+                    // the legacy terminal handling instead of livelocking.
+                    if (noteIncomplete(framePts)) {
+                        if (isLooping.load(std::memory_order_acquire)) {
+                            std::lock_guard<std::mutex> lk(decoderMutex);
+                            videoDecoder.seekAccurate(0.0, rawVideoBuf.data(), &ramCache);
+                            needClockReset.store(true, std::memory_order_release);
+                        } else {
+                            isPlaying.store(false, std::memory_order_release);
+                            needClockReset.store(true, std::memory_order_release);
+                        }
+                    } else {
+                        // Brief interruptible pause so a seek/pause can preempt the retry.
+                        std::unique_lock<std::mutex> plk(playbackCvMutex);
+                        playbackCv.wait_for(plk, std::chrono::milliseconds(5), [&]() {
+                            return !g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                        });
+                    }
                 } else {
-                    // EOF reached forward
+                    // True EOF (seekReason == SEEK_EOF, or decodeNextFrame ran out).
                     if (isLooping.load(std::memory_order_acquire)) {
                         std::lock_guard<std::mutex> lk(decoderMutex);
                         videoDecoder.seekAccurate(0.0, rawVideoBuf.data(), &ramCache);
@@ -2357,12 +2475,15 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     playStartTime = clock::now();
                     playStartPts = videoDecoder.current_pts_sec;
                     framesPlayed = 0;
+                    lastWalkPts = -1.0;
+                    incompleteStreak = 0;
                 }
 
                 double absSpd = std::abs(curSpd);
                 double fileFps = 25.0;
                 bool gotFrame = false;
                 double framePts = 0.0;
+                int seekReason = SEEK_OK;
                 {
                     std::lock_guard<std::mutex> lk(decoderMutex);
                     fileFps = videoDecoder.getFramerate();
@@ -2383,7 +2504,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         }
                     }
 
-                    gotFrame = videoDecoder.seekAccurate(targetRevSec, rawVideoBuf.data(), &ramCache);
+                    gotFrame = videoDecoder.seekAccurate(targetRevSec, rawVideoBuf.data(), &ramCache, &shouldSeek, &seekReason);
                     framePts = videoDecoder.current_pts_sec;
                 }
 
@@ -2413,6 +2534,23 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
 
                     pushHardwareFrame();
+                } else if (seekReason == SEEK_INTERRUPTED) {
+                    // Superseded by a newer seek/pause: re-read shouldSeek at loop top.
+                    continue;
+                } else if (seekReason == SEEK_INCOMPLETE) {
+                    // Budget/time cap mid-reverse (long-GOP keyframe walk) — NOT EOF.
+                    // Keep stepping as long as the decoder makes progress toward the
+                    // target; 3 no-progress ticks fall back to the legacy stop instead
+                    // of livelocking the thread.
+                    if (noteIncomplete(framePts)) {
+                        isPlaying.store(false, std::memory_order_release);
+                        needClockReset.store(true, std::memory_order_release);
+                    } else {
+                        std::unique_lock<std::mutex> plk(playbackCvMutex);
+                        playbackCv.wait_for(plk, std::chrono::milliseconds(5), [&]() {
+                            return !g_running || !isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
+                        });
+                    }
                 } else {
                     isPlaying.store(false, std::memory_order_release);
                     needClockReset.store(true, std::memory_order_release);
@@ -2491,8 +2629,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             int writeSlot = -1;
             {
                 std::unique_lock<std::mutex> lock(queueMutex);
-                queueCv.wait(lock, [&]() { return !g_running || !freeSlots.empty(); });
-                if (!g_running || freeSlots.empty()) break;
+                // Bounded wait: a stalled completion callback must not wedge the
+                // feeder (and with it the upstream pipeline) forever — drop this
+                // frame after 100 ms instead and keep draining the feed.
+                queueCv.wait_for(lock, std::chrono::milliseconds(100), [&]() {
+                    return !g_running || !freeSlots.empty();
+                });
+                if (!g_running) break;
+                if (freeSlots.empty()) continue;
                 writeSlot = freeSlots.front();
                 freeSlots.pop();
             }
