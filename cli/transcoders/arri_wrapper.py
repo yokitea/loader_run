@@ -6,6 +6,23 @@ import uuid
 import sys
 import shutil
 
+if os.name == "nt":
+    _CREATE_NO_WINDOW = 0x08000000
+
+    def _hidden_startupinfo():
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = subprocess.SW_HIDE
+        return si
+
+    _NO_WINDOW = {
+        "creationflags": _CREATE_NO_WINDOW,
+        "startupinfo": _hidden_startupinfo(),
+    }
+else:
+    _CREATE_NO_WINDOW = 0
+    _NO_WINDOW = {}
+
 # Typical default paths for art-cmd
 if sys.platform.startswith("win"):
     ART_CMD_PATHS = [
@@ -104,7 +121,7 @@ def is_arri_file(file_path, manufacturer=None):
             ffprobe_bin = get_ffprobe_path()
             # Quick probe for ARRI tags
             cmd = [ffprobe_bin, "-v", "error", "-show_entries", "format_tags=company_name,com.apple.proapps.manufacturer", "-of", "default=nw=1:nk=1", file_path]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=3, **_NO_WINDOW)
             if "ARRI" in result.stdout.upper():
                 return True
         except Exception:
@@ -130,7 +147,7 @@ def get_arri_info(file_path):
         "--skip-audio", "--skip-look"
     ]
     
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, **_NO_WINDOW)
     if res.returncode != 0:
         raise RuntimeError(f"art-cmd export failed: {res.stderr}")
         
@@ -207,7 +224,7 @@ def extract_arri_still(file_path, frame_number, output_jpg):
     ]
 
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, **_NO_WINDOW)
         if res.returncode != 0:
             print(f"art-cmd failed to extract still: {res.stderr[-500:]}")
             return False
@@ -247,7 +264,7 @@ def extract_arri_still(file_path, frame_number, output_jpg):
             "-q:v", "2",
             output_jpg
         ]
-        res_ff = subprocess.run(ffmpeg_cmd, capture_output=True, text=True)
+        res_ff = subprocess.run(ffmpeg_cmd, capture_output=True, text=True, **_NO_WINDOW)
         if res_ff.returncode == 0 and os.path.exists(output_jpg):
             return True
         print(f"FFmpeg still conversion failed: {res_ff.stderr[-300:]}")
@@ -304,7 +321,7 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
             "--deflip"
         ]
         print(f"[ARRI Wrapper] Running art-cmd (Flat LogC4, Metal GPU: {render_platform}): {' '.join(cmd)}")
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, **_NO_WINDOW)
         if res.returncode != 0 or not os.path.exists(intermediate_file):
             # Try LogC3 for ALEXA Mini LF / older cameras
             if os.path.exists(intermediate_base):
@@ -322,7 +339,7 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
                 "--deflip"
             ]
             print(f"[ARRI Wrapper] Running fallback art-cmd (Flat LogC3, Metal GPU: {render_platform}): {' '.join(cmd_c3)}")
-            res = subprocess.run(cmd_c3, capture_output=True, text=True)
+            res = subprocess.run(cmd_c3, capture_output=True, text=True, **_NO_WINDOW)
             if res.returncode != 0 and not os.path.exists(intermediate_file):
                 raise RuntimeError(f"art-cmd flat decode failed with code {res.returncode}:\n{res.stderr}")
     else:
@@ -343,7 +360,7 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
 
         print(f"[ARRI Wrapper] Running art-cmd (Embedded Look, Metal GPU: {render_platform}): {' '.join(cmd)}")
         
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, **_NO_WINDOW)
 
         # If --embedded-look fails because clip has no embedded look in metadata, fallback to standard Rec709 target colorspace
         needs_fallback = False
@@ -379,7 +396,7 @@ def transcode_arri(input_path, output_proxy_path, quality="proxy", auto_cst=Fals
                 fallback_cmd.extend(["--arri-look-file", str(lut_path)])
                 
             print(f"[ARRI Wrapper] Running fallback art-cmd (Rec.709 baseline, Metal GPU: {render_platform}): {' '.join(fallback_cmd)}")
-            res_fb = subprocess.run(fallback_cmd, capture_output=True, text=True)
+            res_fb = subprocess.run(fallback_cmd, capture_output=True, text=True, **_NO_WINDOW)
             if res_fb.returncode != 0 and not os.path.exists(intermediate_file):
                 raise RuntimeError(f"art-cmd failed with code {res_fb.returncode}:\n{res_fb.stderr}")
 
@@ -430,7 +447,7 @@ def extract_single_frame(input_path, output_jpg_path, frame_index):
         # No --letterbox-size: caller (ingest thumbnail pipeline) applies its own scaling
     ]
     
-    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, **_NO_WINDOW)
     
     # Locate the generated MXF file
     orig_name = os.path.splitext(os.path.basename(input_path))[0]
@@ -458,7 +475,7 @@ def extract_single_frame(input_path, output_jpg_path, frame_index):
         "-vframes", "1",
         output_jpg_path
     ]
-    subprocess.run(ff_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    subprocess.run(ff_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, **_NO_WINDOW)
     
     # Cleanup
     shutil.rmtree(temp_mxf_dir)

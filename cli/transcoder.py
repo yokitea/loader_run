@@ -8,6 +8,23 @@ import time
 import queue
 import threading
 
+if os.name == "nt":
+    _CREATE_NO_WINDOW = 0x08000000
+
+    def _hidden_startupinfo():
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = subprocess.SW_HIDE
+        return si
+
+    _NO_WINDOW = {
+        "creationflags": _CREATE_NO_WINDOW,
+        "startupinfo": _hidden_startupinfo(),
+    }
+else:
+    _CREATE_NO_WINDOW = 0
+    _NO_WINDOW = {}
+
 def get_ffmpeg_path() -> str:
     """Resolve the bundled or system ffmpeg binary."""
     try:
@@ -122,7 +139,7 @@ def get_audio_channel_and_duration(audio_path: str):
         from api.config_manager import get_ffprobe_path
         ffprobe = get_ffprobe_path()
         probe_cmd = [ffprobe, "-v", "error", "-show_entries", "stream=channels,codec_type:format=duration", "-of", "json", audio_path]
-        res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=5)
+        res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=5, **_NO_WINDOW)
         if res.returncode == 0:
             import json
             pdata = json.loads(res.stdout)
@@ -145,7 +162,7 @@ def has_drawtext():
     global _has_drawtext_cache
     if _has_drawtext_cache is None:
         try:
-            res = subprocess.run([get_ffmpeg_path(), "-filters"], capture_output=True, text=True)
+            res = subprocess.run([get_ffmpeg_path(), "-filters"], capture_output=True, text=True, **_NO_WINDOW)
             _has_drawtext_cache = "drawtext" in res.stdout
             if not _has_drawtext_cache:
                 print("WARNING: FFMPEG build does not support 'drawtext'. Text overlays will be skipped.", file=sys.stderr)
@@ -206,7 +223,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             # so the 3D LUT operates on the original Log signal without double-CST gamma distortion.
             braw_cst = False if lut_path else auto_cst
             decode_cmd = get_braw_decode_command(input_path, auto_cst=braw_cst)
-            raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=get_braw_spawn_env())
+            raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=get_braw_spawn_env(), **_NO_WINDOW)
             
             cmd.extend([
                 "-f", "rawvideo",
@@ -279,7 +296,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             env[lib_env_key] = lib_path + ":" + env.get(lib_env_key, "")
 
             
-            raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+            raw_decoder = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, **_NO_WINDOW)
             
             cmd.extend([
                 "-f", "rawvideo",
@@ -317,7 +334,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             import json as _json
             _probe_cmd = [get_ffmpeg_path().replace("ffmpeg", "ffprobe"), "-v", "quiet", "-select_streams", "v:0",
                           "-show_entries", "stream=codec_name,pix_fmt", "-of", "json", input_path]
-            _probe_result = subprocess.run(_probe_cmd, capture_output=True, text=True, timeout=5)
+            _probe_result = subprocess.run(_probe_cmd, capture_output=True, text=True, timeout=5, **_NO_WINDOW)
             _probe_data = _json.loads(_probe_result.stdout)
             _streams = _probe_data.get("streams", [{}])
             if _streams:
@@ -556,20 +573,21 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
     
     try:
         preexec_fn = None
-        creationflags = 0
+        creationflags = _CREATE_NO_WINDOW
         
         stdin = raw_decoder.stdout if raw_decoder else None
         
         if thermal_safe:
             if sys.platform.startswith("win"):
-                creationflags = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS
+                creationflags |= 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS
             else:
                 preexec_fn = lambda: os.nice(15)
                 
         # If we have a progress callback, we need to read stderr, otherwise pipe it to DEVNULL
         stderr_target = subprocess.PIPE if progress_callback else subprocess.DEVNULL
+        startupinfo = _hidden_startupinfo() if os.name == "nt" else None
                 
-        proc = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.DEVNULL, stderr=stderr_target, preexec_fn=preexec_fn, creationflags=creationflags, text=True, bufsize=1)
+        proc = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.DEVNULL, stderr=stderr_target, preexec_fn=preexec_fn, creationflags=creationflags, startupinfo=startupinfo, text=True, bufsize=1)
         
         if raw_decoder and raw_decoder.stdout:
             raw_decoder.stdout.close()
@@ -797,7 +815,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     if all_filters:
         cmd_full = base_cmd + ["-vf", ",".join(all_filters)] + quality_args + [still_path]
         try:
-            subprocess.run(cmd_full, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            subprocess.run(cmd_full, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, **_NO_WINDOW)
             return _finish_still(still_path)
         except (subprocess.CalledProcessError, FileNotFoundError):
             pass
@@ -807,7 +825,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
         lut_and_scale = f"{lut_filter},scale=in_color_matrix=bt709:out_color_matrix=bt709"
         cmd_lut_only = base_cmd + ["-vf", lut_and_scale] + quality_args + [still_path]
         try:
-            subprocess.run(cmd_lut_only, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            subprocess.run(cmd_lut_only, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, **_NO_WINDOW)
             return _finish_still(still_path)
         except (subprocess.CalledProcessError, FileNotFoundError):
             pass
@@ -816,7 +834,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     if has_drawtext():
         cmd_text_only = base_cmd + ["-vf", ",".join(drawtext_filters)] + quality_args + [still_path]
         try:
-            subprocess.run(cmd_text_only, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            subprocess.run(cmd_text_only, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, **_NO_WINDOW)
             return _finish_still(still_path)
         except (subprocess.CalledProcessError, FileNotFoundError):
             pass
@@ -824,7 +842,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     # --- Attempt 4: Plain grab with -ss ---
     cmd_plain = base_cmd + quality_args + [still_path]
     try:
-        subprocess.run(cmd_plain, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        subprocess.run(cmd_plain, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, **_NO_WINDOW)
         return _finish_still(still_path)
     except (subprocess.CalledProcessError, FileNotFoundError):
         pass
@@ -832,7 +850,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     # --- Attempt 5: Fallback to first frame without -ss (in case seeking failed) ---
     cmd_first_frame = [get_ffmpeg_path(), "-y", "-i", proxy_path, "-vframes", "1"] + quality_args + [still_path]
     try:
-        subprocess.run(cmd_first_frame, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        subprocess.run(cmd_first_frame, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, **_NO_WINDOW)
         return _finish_still(still_path)
     except (subprocess.CalledProcessError, FileNotFoundError):
         return None

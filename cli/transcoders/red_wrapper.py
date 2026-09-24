@@ -4,6 +4,23 @@ import json
 import subprocess
 from pathlib import Path
 
+if os.name == "nt":
+    _CREATE_NO_WINDOW = 0x08000000
+
+    def _hidden_startupinfo():
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = subprocess.SW_HIDE
+        return si
+
+    _NO_WINDOW = {
+        "creationflags": _CREATE_NO_WINDOW,
+        "startupinfo": _hidden_startupinfo(),
+    }
+else:
+    _CREATE_NO_WINDOW = 0
+    _NO_WINDOW = {}
+
 class RedTranscoderUnavailable(Exception):
     """Raised when a runnable RED SDK transcoder cannot be resolved on this platform."""
 
@@ -150,7 +167,8 @@ def get_r3d_info(r3d_path: str):
         [str(transcoder_path), "--info", "--libpath", str(lib_path), r3d_path],
         capture_output=True,
         text=True,
-        check=True
+        check=True,
+        **_NO_WINDOW
     )
     
     # Parse JSON output
@@ -200,7 +218,8 @@ def transcode_r3d_to_prores(r3d_path: str, output_path: str, resolution="half"):
     decoder = subprocess.Popen(
         decode_cmd,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE
+        stderr=subprocess.PIPE,
+        **_NO_WINDOW
     )
     
     # Subprocess for ffmpeg encoding (reads raw frames from stdin)
@@ -240,7 +259,8 @@ def transcode_r3d_to_prores(r3d_path: str, output_path: str, resolution="half"):
         stdin=decoder.stdout,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True
+        text=True,
+        **_NO_WINDOW
     )
     
     # Allow decoder to receive a SIGPIPE if encoder exits
@@ -313,6 +333,7 @@ def extract_single_frame(r3d_path: str, output_jpg_path: str, frame_index: int, 
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=env,
+        **_NO_WINDOW
     )
 
     # Scale + letterbox to 1920×1080 (matches proxy pipeline sizing)
@@ -339,6 +360,7 @@ def extract_single_frame(r3d_path: str, output_jpg_path: str, frame_index: int, 
         stdin=decoder.stdout,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
+        **_NO_WINDOW
     )
 
     if decoder.stdout:

@@ -3,6 +3,23 @@ import sys
 import subprocess
 from pathlib import Path
 
+if os.name == "nt":
+    _CREATE_NO_WINDOW = 0x08000000
+
+    def _hidden_startupinfo():
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = subprocess.SW_HIDE
+        return si
+
+    _NO_WINDOW = {
+        "creationflags": _CREATE_NO_WINDOW,
+        "startupinfo": _hidden_startupinfo(),
+    }
+else:
+    _CREATE_NO_WINDOW = 0
+    _NO_WINDOW = {}
+
 
 def _braw_binary_error(bin_path):
     """Return an error string if bin_path is not a runnable braw_transcoder for this platform, else None.
@@ -117,7 +134,7 @@ def get_braw_info(braw_path):
         raise FileNotFoundError("braw_transcoder executable not found.")
         
     cmd = [transcoder_path, "--info", braw_path]
-    result = subprocess.run(cmd, capture_output=True, text=True, env=get_braw_spawn_env())
+    result = subprocess.run(cmd, capture_output=True, text=True, env=get_braw_spawn_env(), **_NO_WINDOW)
     if result.returncode != 0:
         raise RuntimeError(f"braw_transcoder failed: {result.stderr}")
         
@@ -212,8 +229,8 @@ def transcode_braw(input_path, output_proxy_path, clip_info, auto_cst=False):
         ]
     
     try:
-        braw_proc = subprocess.Popen(braw_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=get_braw_spawn_env())
-        ffmpeg_proc = subprocess.Popen(ffmpeg_cmd, stdin=braw_proc.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        braw_proc = subprocess.Popen(braw_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=get_braw_spawn_env(), **_NO_WINDOW)
+        ffmpeg_proc = subprocess.Popen(ffmpeg_cmd, stdin=braw_proc.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **_NO_WINDOW)
         
         # Allow braw_proc to receive a SIGPIPE if ffmpeg exits
         braw_proc.stdout.close()
@@ -258,12 +275,13 @@ def extract_single_frame(input_path, output_jpg_path, frame_index, auto_cst=Fals
         output_jpg_path
     ]
     
-    braw_proc = subprocess.Popen(braw_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=get_braw_spawn_env())
+    braw_proc = subprocess.Popen(braw_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=get_braw_spawn_env(), **_NO_WINDOW)
     ffmpeg_proc = subprocess.Popen(
         ffmpeg_cmd,
         stdin=braw_proc.stdout,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE
+        stderr=subprocess.PIPE,
+        **_NO_WINDOW
     )
     
     if braw_proc.stdout:

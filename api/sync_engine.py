@@ -1,8 +1,26 @@
 import os
+import sys
 import struct
 import subprocess
 import json
 import wave
+
+if os.name == "nt":
+    _CREATE_NO_WINDOW = 0x08000000
+
+    def _hidden_startupinfo():
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = subprocess.SW_HIDE
+        return si
+
+    _NO_WINDOW = {
+        "creationflags": _CREATE_NO_WINDOW,
+        "startupinfo": _hidden_startupinfo(),
+    }
+else:
+    _CREATE_NO_WINDOW = 0
+    _NO_WINDOW = {}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # TIMECODE UTILITIES
@@ -108,7 +126,7 @@ def read_video_timecode(video_path):
             ffprobe_bin, "-v", "quiet", "-print_format", "json",
             "-show_streams", "-show_format", video_path
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=20, **_NO_WINDOW)
         if result.returncode != 0:
             return None, None, 0.0
 
@@ -162,7 +180,7 @@ def extract_audio_for_sync(video_path, output_wav_path, sample_rate=8000):
         output_wav_path
     ]
     try:
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, **_NO_WINDOW)
         return True
     except (subprocess.CalledProcessError, FileNotFoundError, Exception) as e:
         print(f"Audio extract error [{video_path}]: {e}")

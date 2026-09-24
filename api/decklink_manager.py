@@ -36,6 +36,23 @@ from pydantic import BaseModel
 logger = logging.getLogger("decklink")
 router = APIRouter(prefix="/api/decklink", tags=["decklink"])
 
+if os.name == "nt":
+    _CREATE_NO_WINDOW = 0x08000000
+
+    def _hidden_startupinfo():
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = subprocess.SW_HIDE
+        return si
+
+    _NO_WINDOW = {
+        "creationflags": _CREATE_NO_WINDOW,
+        "startupinfo": _hidden_startupinfo(),
+    }
+else:
+    _CREATE_NO_WINDOW = 0
+    _NO_WINDOW = {}
+
 ENGINE_BIN = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "native", "decklink", "decklink_output_engine"
@@ -414,7 +431,7 @@ def get_engine_binary() -> str:
     if os.path.exists(native_dir):
         if sys.platform == "win32" and os.path.exists(os.path.join(native_dir, "compile_win.bat")):
             try:
-                subprocess.run(["cmd.exe", "/c", "compile_win.bat"], cwd=native_dir, capture_output=True, check=True)
+                subprocess.run(["cmd.exe", "/c", "compile_win.bat"], cwd=native_dir, capture_output=True, check=True, **_NO_WINDOW)
                 if os.path.exists(cand_dev):
                     return cand_dev
             except Exception as e:
@@ -824,9 +841,8 @@ def _send_single_frame_to_engine(seek_time: float):
     )
 
     ffmpeg_cmd = _build_ffmpeg_cmd(source_media, state.active_mode or "1080p25", req, single_frame=True)
-    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     try:
-        subprocess.run(ffmpeg_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0, creationflags=creationflags)
+        subprocess.run(ffmpeg_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0, **_NO_WINDOW)
         logger.info(f"[DeckLink] Single frame rendered from '{os.path.basename(source_media)}' at t={seek_time:.3f}s (mode={state.view_mode}, split={state.split_mode}, pos={state.split_pos}%)")
     except Exception as e:
         logger.error(f"[DeckLink] Failed to render single frame: {e}")
@@ -879,12 +895,11 @@ def _restart_ffmpeg_only(seek_time: float = 0.0):
     logger.info(f"[DeckLink] FFmpeg restart t={seek_time:.3f}s (mode={state.view_mode}, exp={state.exposure})")
 
     # Output to Unix domain socket (Mac) or TCP loopback (Windows)
-    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     ffmpeg_proc = subprocess.Popen(
         ffmpeg_cmd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        creationflags=creationflags
+        **_NO_WINDOW
     )
     state.ffmpeg_proc = ffmpeg_proc
     state.is_paused = False
@@ -914,7 +929,7 @@ def _stop_all_procs():
                     pass
             if sys.platform == "win32" and pid:
                 try:
-                    subprocess.run(["taskkill", "/F", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    subprocess.run(["taskkill", "/F", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_NO_WINDOW)
                 except Exception:
                     pass
             setattr(state, attr, None)
@@ -943,7 +958,7 @@ def cleanup_orphaned_decklink_engines():
     """Kill lingering decklink_output_engine processes from previous crash/exit."""
     if sys.platform == "win32":
         try:
-            subprocess.run(["taskkill", "/F", "/IM", "decklink_output_engine.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["taskkill", "/F", "/IM", "decklink_output_engine.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_NO_WINDOW)
         except Exception:
             pass
     else:
@@ -972,7 +987,7 @@ async def get_decklink_devices():
         return {"ok": False, "error": "DeckLink engine binary not compiled.", "devices": []}
 
     try:
-        res = subprocess.run([bin_path, "--list"], capture_output=True, text=True, timeout=5)
+        res = subprocess.run([bin_path, "--list"], capture_output=True, text=True, timeout=5, **_NO_WINDOW)
         if res.returncode != 0:
             # Self-healing: If execution failed (e.g. dyld library mismatch after system FFmpeg upgrade), attempt recompilation
             base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -982,7 +997,7 @@ async def get_decklink_devices():
                     logger.warning(f"[DeckLink] Engine execution failed ({res.stderr.strip()}). Auto-recompiling with local system libraries...")
                     subprocess.run(["make", "-C", native_dir, "clean"], capture_output=True)
                     subprocess.run(["make", "-C", native_dir], capture_output=True, check=True)
-                    res = subprocess.run([bin_path, "--list"], capture_output=True, text=True, timeout=5)
+                    res = subprocess.run([bin_path, "--list"], capture_output=True, text=True, timeout=5, **_NO_WINDOW)
                 except Exception as compile_err:
                     logger.error(f"[DeckLink] Auto-recompilation attempt failed: {compile_err}")
 
@@ -1138,7 +1153,8 @@ def start_decklink_output(req: StartDeckLinkRequest):
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                bufsize=0
+                bufsize=0,
+                **_NO_WINDOW
             )
 
             # Tunggu READY signal
@@ -1854,7 +1870,8 @@ def start_live_feed(req: StartLiveFeedRequest):
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    bufsize=0
+                    bufsize=0,
+                    **_NO_WINDOW
                 )
                 ready = False
                 for _ in range(30):
@@ -2104,7 +2121,7 @@ def stream_ip_camera_mjpeg(rtsp_url: Optional[str] = None):
             "-f", "mpjpeg",
             "-"
         ]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **_NO_WINDOW)
         try:
             while True:
                 chunk = os.read(proc.stdout.fileno(), 32768)

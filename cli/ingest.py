@@ -11,6 +11,23 @@ import math
 import uuid
 from api.config_manager import get_ffmpeg_path
 
+if os.name == "nt":
+    _CREATE_NO_WINDOW = 0x08000000
+
+    def _hidden_startupinfo():
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = subprocess.SW_HIDE
+        return si
+
+    _NO_WINDOW = {
+        "creationflags": _CREATE_NO_WINDOW,
+        "startupinfo": _hidden_startupinfo(),
+    }
+else:
+    _CREATE_NO_WINDOW = 0
+    _NO_WINDOW = {}
+
 # --- Timecode Helpers ---
 
 def parse_fps(fps_str):
@@ -343,7 +360,7 @@ def extract_metadata(file_path, ingest_type="camera"):
         file_path
     ]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True, **_NO_WINDOW)
         data = json.loads(result.stdout)
     except (subprocess.CalledProcessError, FileNotFoundError, json.JSONDecodeError) as e:
         print(f"Warning: Failed to run ffprobe on {file_path}. Details: {e}", file=sys.stderr)
@@ -840,7 +857,7 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     ]
     
     try:
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, **_NO_WINDOW)
         return still_path
     except Exception as e:
         print(f"Warning: Failed to grab still from proxy {proxy_path}: {e}", file=sys.stderr)
@@ -916,7 +933,7 @@ def extract_quick_thumbnail(video_path, still_path, duration_seconds, camera_bra
                     "-vf", vf_filter,
                     still_path
                 ]
-                result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **_NO_WINDOW)
                 if result.returncode == 0 and os.path.exists(still_path) and os.path.getsize(still_path) > 0:
                     return True
                 # Log ffmpeg error for debugging

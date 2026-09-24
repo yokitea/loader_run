@@ -37,6 +37,48 @@ if sys.platform.startswith("win"):
         except Exception:
             pass
 
+# Suppress black console windows (conhost.exe) on Windows for all child subprocesses (ffmpeg, ffprobe, decklink, SDK tools, etc.)
+if os.name == "nt":
+    import subprocess
+    _orig_popen_init = subprocess.Popen.__init__
+
+    def _silent_popen_init(self, *args, **kwargs):
+        # Allow GUI applications like Windows Explorer to launch their UI normally
+        cmd_head = ""
+        if args and len(args) > 0 and args[0]:
+            cmd_arg = args[0]
+            if isinstance(cmd_arg, (list, tuple)) and len(cmd_arg) > 0:
+                cmd_head = str(cmd_arg[0]).lower()
+            elif isinstance(cmd_arg, str):
+                cmd_head = cmd_arg.split()[0].lower() if cmd_arg.strip() else ""
+        elif "args" in kwargs and kwargs["args"]:
+            cmd_arg = kwargs["args"]
+            if isinstance(cmd_arg, (list, tuple)) and len(cmd_arg) > 0:
+                cmd_head = str(cmd_arg[0]).lower()
+            elif isinstance(cmd_arg, str):
+                cmd_head = cmd_arg.split()[0].lower() if cmd_arg.strip() else ""
+
+        is_gui_app = any(cmd_head.endswith(x) for x in ("explorer.exe", "explorer"))
+
+        if not is_gui_app:
+            if "creationflags" not in kwargs:
+                kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+            else:
+                kwargs["creationflags"] |= 0x08000000
+
+            if "startupinfo" not in kwargs or kwargs["startupinfo"] is None:
+                si = subprocess.STARTUPINFO()
+                si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                si.wShowWindow = subprocess.SW_HIDE
+                kwargs["startupinfo"] = si
+            else:
+                kwargs["startupinfo"].dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                kwargs["startupinfo"].wShowWindow = subprocess.SW_HIDE
+
+        _orig_popen_init(self, *args, **kwargs)
+
+    subprocess.Popen.__init__ = _silent_popen_init
+
 _orig_stdout = sys.__stdout__ or sys.stdout
 _orig_stderr = sys.__stderr__ or sys.stderr
 
