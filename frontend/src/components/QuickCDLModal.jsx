@@ -3455,15 +3455,56 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
 
       if (vid && isPlayingRef.current && !isNativeViewportActiveRef.current) {
+        const now = performance.now();
+
+        // ── Forward wedged-seek recovery (mirror of the reverse watchdog) ──
+        // A seek on the WebView2 pipeline can stay `seeking` indefinitely while the C++
+        // engine keeps playing SDI. With the play() guard below (and the PLL's
+        // !vid.seeking checks) such a wedge would freeze the GUI picture permanently in
+        // FORWARD playback too. Release it with a throttled restart seek (max 1 per 3s,
+        // never a storm) so the picture always recovers instead of freezing.
+        if (vid.seeking) {
+          if (!seekingSinceRef.current) seekingSinceRef.current = now;
+        } else {
+          seekingSinceRef.current = 0;
+        }
+        const forwardSeekStuckMs = (vid.seeking && seekingSinceRef.current) ? (now - seekingSinceRef.current) : 0;
+        const isForwardSeekWedged = forwardSeekStuckMs > REVERSE_STUCK_SEEK_MS;
+        const forwardRealignThrottleOk = (now - (lastForwardHardRealignTimeRef.current || 0)) > 3000;
+        if (isForwardSeekWedged && forwardRealignThrottleOk) {
+          const rescueFps = (typeof clipFps === 'number' && clipFps > 0) ? clipFps : 24;
+          const rescueTarget = (typeof newTime === 'number' && isFinite(newTime))
+            ? Math.max(0.001, newTime + (1 / rescueFps))
+            : null;
+          lastForwardHardRealignTimeRef.current = now;
+          seekingSinceRef.current = now;
+          wedgedSeekRecoveriesRef.current += 1;
+          revDbg('forward-wedged-seek-restart', {
+            stuckMs: Math.round(forwardSeekStuckMs),
+            target: rescueTarget,
+            newTime,
+            vidT: vid.currentTime,
+            rs: vid.readyState,
+            ns: vid.networkState,
+            err: vid.error ? vid.error.code : null,
+          });
+          if (rescueTarget !== null) {
+            // A different target guarantees a real new decode; assigning the same value
+            // would be a no-op and leave the pipeline wedged.
+            try { vid.currentTime = rescueTarget; } catch (_) {}
+          }
+        }
+
         // Forward playback: Both engines run freely at native speed with zero pipeline flushes.
-        if (vid.paused && shuttleSpeedRef.current >= 0 && !vid.seeking) {
+        // `!vid.seeking` avoids a seek storm from repeated play() calls, but a WEDGED seek
+        // must not be able to block resumption forever (see recovery above).
+        if (vid.paused && shuttleSpeedRef.current >= 0 && (!vid.seeking || isForwardSeekWedged)) {
           vid.play().catch(() => {});
         }
         // Phase-Locked Loop (PLL) drift sync locks HTML5 video to DeckLink SDI frame-for-frame
         const curSpd = shuttleSpeedRef.current > 0 ? shuttleSpeedRef.current : 1.0;
         const diff = newTime - vid.currentTime; // positive: DeckLink ahead, GUI behind
         const absDiff = Math.abs(diff);
-        const now = performance.now();
         const elapsedSincePlayStart = now - (forwardPlayStartTimeRef.current || 0);
         const elapsedSinceLastRealign = now - (lastForwardHardRealignTimeRef.current || 0);
 
@@ -3473,11 +3514,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           vid.currentTime = newTime;
           vid.playbackRate = curSpd;
         } else if (absDiff > 0.04) {
-          // Subtle drift: micro-adjust playbackRate smoothly so they glide into identical phase without seeking
+          // Subtle drift: micro-adjust playbackRate smoothly so they glide into identical
+          // phase without seeking. Mid-size offsets steer harder (12% vs 6%) so a
+          // startup-buffering or skipped-frame desync converges in a few seconds instead
+          // of tens of seconds — still ZERO seeks (no seek storm, no pipeline flush).
+          const steerGain = absDiff > 0.3 ? 0.12 : 0.06;
           if (diff > 0) {
-            vid.playbackRate = curSpd * 1.06;
+            vid.playbackRate = curSpd * (1 + steerGain);
           } else {
-            vid.playbackRate = curSpd * 0.94;
+            vid.playbackRate = curSpd * (1 - steerGain);
           }
         } else {
           // In phase within 1 frame (<= 40ms): nominal speed
