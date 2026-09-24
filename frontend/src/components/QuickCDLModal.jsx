@@ -3106,6 +3106,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const lastReverseTickTimeRef = useRef(0);
   const pendingReverseSeekRef = useRef(null);
   const lastReqReverseFrameRef = useRef(-1);
+  // Timestamp of the last reverse preview seek ISSUED to the DOM <video> — opens the
+  // throttle window when the native engine owns frame-accurate SDI output.
+  const lastPreviewSeekAtRef = useRef(0);
   const isSeekingInFlightRef = useRef(false);
   const seekingInFlightTimeoutRef = useRef(null);
   // Counts consecutive reverse seeks that never completed (no 'seeked' arrived before
@@ -7259,7 +7262,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             video && video.seeking && isNativeActiveRef.current && seekingStuckMs > REVERSE_STUCK_SEEK_MS
           );
 
-          if (video && targetFrame !== lastReqReverseFrameRef.current) {
+          // Preview-mirror throttle: with the native engine driving frame-accurate
+          // SDI, the DOM <video> only mirrors — the rAF clock mints a new target
+          // frame 25/50/100/200 times per second at -1x/-2x/-4x/-8x, and a backward
+          // seek per target churned the WebView2 pipeline (whole-GUI jank). Issue at
+          // most one preview seek per 50ms while native owns the output; the frame
+          // check is left untouched while throttled so the NEWEST target is picked
+          // up when the window opens (coalesced catch-up, never a stale backlog).
+          const previewThrottleOk = !isNativeActiveRef.current
+            || (nowMs - (lastPreviewSeekAtRef.current || 0)) >= 50;
+          if (video && previewThrottleOk && targetFrame !== lastReqReverseFrameRef.current) {
+            lastPreviewSeekAtRef.current = nowMs;
             lastReqReverseFrameRef.current = targetFrame;
             if ((isSeekingInFlightRef.current || video.seeking) && !isSeekWedged) {
               pendingReverseSeekRef.current = targetSec;
@@ -7286,7 +7299,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
               }
               armReverseSeekWatchdogRef.current?.(video, absSpd);
               try {
-                if (absSpd >= 3.5 && typeof video.fastSeek === 'function') {
+                // fastSeek = jump to the nearest keyframe (no full-GOP decode walk).
+                // Under native/SDI the engine owns frame accuracy, so the mirror may
+                // use it at ANY rate — the precise backward currentTime assignment
+                // below 3.5x walks the proxy GOP on the WebView pipeline and is the
+                // GUI hitch seen on J-press and slow reverse.
+                if ((absSpd >= 3.5 || isNativeActiveRef.current)
+                    && typeof video.fastSeek === 'function') {
                   video.fastSeek(targetSec);
                 } else {
                   video.currentTime = targetSec;
@@ -7305,7 +7324,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             isSeekingInFlightRef.current = true;
             armReverseSeekWatchdogRef.current?.(video, absSpd);
             try {
-              if (absSpd >= 3.5 && typeof video.fastSeek === 'function') {
+              // Same mirror policy as the direct issue path above: keyframe-granular
+              // fastSeek whenever native owns the accurate output.
+              if ((absSpd >= 3.5 || isNativeActiveRef.current)
+                  && typeof video.fastSeek === 'function') {
                 video.fastSeek(drainTarget);
               } else {
                 video.currentTime = drainTarget;
@@ -8294,7 +8316,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
             lastReqReverseFrameRef.current = Math.round(primeTarget * primeFps);
           }
           try {
-            if (Math.abs(newSpeed) >= 3.5 && typeof video.fastSeek === 'function') {
+            // Mirror-only path (native owns SDI accuracy): fastSeek even at -1x/-2x.
+            // The precise backward prime seek is a full-GOP decode on the WebView
+            // pipeline — that was the whole-GUI stutter at the instant J was pressed.
+            if ((Math.abs(newSpeed) >= 3.5 || isNativeActiveRef.current)
+                && typeof video.fastSeek === 'function') {
               video.fastSeek(primeTarget);
             } else {
               video.currentTime = primeTarget;
