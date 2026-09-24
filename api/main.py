@@ -6878,9 +6878,10 @@ def resolve_playable_video(path: str, dest_dir: Optional[str] = None):
         }
 
     cached_mp4 = get_cached_web_compatible_video(target_path)
+    is_valid_mp4 = bool(cached_mp4 and cached_mp4.lower().endswith(".mp4") and os.path.exists(cached_mp4))
     return {
         "compatible": False,
-        "local_path": cached_mp4,
+        "local_path": cached_mp4 if is_valid_mp4 else None,
         "web_url": f"http://127.0.0.1:8000/api/file/web_video?path={urllib.parse.quote(target_path)}{dest_param}"
     }
 

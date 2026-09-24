@@ -9,6 +9,17 @@ use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+#[inline]
+pub fn silent_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum DeckLinkDisplayMode {
     Hd1080p2398,
@@ -400,7 +411,7 @@ pub fn list_devices() -> Result<Value, String> {
         }));
     }
 
-    let output = Command::new(&engine_path)
+    let output = silent_command(&engine_path)
         .arg("--list")
         .output()
         .map_err(|e| format!("Failed to execute {:?}: {}", engine_path, e))?;
@@ -423,7 +434,7 @@ pub fn list_devices_session() -> Value {
         return json!({"ok": false, "error": "DeckLink engine binary not compiled.", "devices": []});
     }
 
-    let output = Command::new(&engine_path)
+    let output = silent_command(&engine_path)
         .arg("--list")
         .output()
         .map_err(|e| format!("Failed to execute {:?}: {}", engine_path, e));
@@ -983,7 +994,7 @@ fn kill_child(st: &mut DeckLinkPlayoutState) {
     }
     #[cfg(windows)]
     {
-        let _ = Command::new("taskkill")
+        let _ = silent_command("taskkill")
             .args(["/F", "/IM", "decklink_output_engine.exe"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1303,7 +1314,7 @@ fn bgra_format_byte() -> u8 {
 fn build_ffmpeg_single(video_path: &str, mode: &str, start_time: f64) -> Command {
     let fps = display_mode_to_fps(mode);
     let is_image = is_image_path(video_path);
-    let mut cmd = Command::new(get_ffmpeg());
+    let mut cmd = silent_command(get_ffmpeg());
     cmd.args(["-hide_banner", "-loglevel", "warning"]);
     if !is_image && start_time >= 0.0 {
         let ss = format!("{:.3}", start_time);
@@ -2175,7 +2186,7 @@ pub fn start_playout_full(payload: &Value) -> Result<Value, String> {
         ));
     }
 
-    let mut cmd = Command::new(&engine_path);
+    let mut cmd = silent_command(&engine_path);
     cmd.arg("--stream")
         .arg(device_index.to_string())
         .arg(&display_mode);

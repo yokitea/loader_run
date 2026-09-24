@@ -805,12 +805,13 @@ export async function resolvePlayableMedia(filePath, destDir) {
       if (data.compatible) {
         return { url: videoFileUrl(data.local_path), localPath: data.local_path, isFallback: false };
       } else {
-        const fallbackUrl = (data.local_path && isTauri())
+        const isLocalMp4 = Boolean(data.local_path && String(data.local_path).toLowerCase().endsWith('.mp4'));
+        const fallbackUrl = (isLocalMp4 && isTauri())
           ? videoFileUrl(data.local_path)
           : (data.web_url || `http://127.0.0.1:8000/api/file/web_video?path=${encodeURIComponent(cleanPath)}${destParam}`);
         return {
           url: fallbackUrl,
-          localPath: data.local_path || filePath,
+          localPath: isLocalMp4 ? data.local_path : filePath,
           isFallback: true
         };
       }

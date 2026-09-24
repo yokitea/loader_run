@@ -2809,6 +2809,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const glCurveTextureRef = useRef(null);
   const vaoRef = useRef(null);
   const lastSeekStartTimeRef = useRef(0);
+  const lastDeckLinkPlayAttemptRef = useRef(0);
 
   // ─── Canvas Test Chart Pattern Accessor ───
   const getTestChartCanvas = useCallback(() => {
@@ -3496,10 +3497,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         }
 
         // Forward playback: Both engines run freely at native speed with zero pipeline flushes.
-        // `!vid.seeking` avoids a seek storm from repeated play() calls, but a WEDGED seek
-        // must not be able to block resumption forever (see recovery above).
+        // Throttle vid.play() so an unplayable or loading video doesn't flood the main UI thread with 60fps Promise rejections.
         if (vid.paused && shuttleSpeedRef.current >= 0 && (!vid.seeking || isForwardSeekWedged)) {
-          vid.play().catch(() => {});
+          if (now - (lastDeckLinkPlayAttemptRef.current || 0) > 1200) {
+            lastDeckLinkPlayAttemptRef.current = now;
+            vid.play().catch(() => {});
+          }
         }
         // Phase-Locked Loop (PLL) drift sync locks HTML5 video to DeckLink SDI frame-for-frame
         const curSpd = shuttleSpeedRef.current > 0 ? shuttleSpeedRef.current : 1.0;
@@ -4495,6 +4498,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     generatingProxyRef.current = false;
     setProxyGenFailed(false);
   }, [safeClip?.id, safeClip?.name]);
+
+  // Clear playable override when advancing candidate so next candidate url can be used
+  useEffect(() => {
+    setMainPlayableOverrideUrl(null);
+  }, [mainCandidateIdx]);
 
   const activeMainCandidate = mainVideoCandidates[mainCandidateIdx] || null;
   const rawVideoPath = activeMainCandidate?.path || getVideoPath();
@@ -6972,8 +6980,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         const currentSrc = (video?.src || video?.currentSrc || '');
         const hasMedia = Boolean(video && (video.videoWidth > 0 || video.readyState >= 1) && currentSrc);
         const isSrcChanged = currentSrc !== lastUploadedVideoSrcRef.current;
-        const isSeeking = Boolean(video?.seeking || isSeekingRef.current || (isReversingRef.current && isSeekingInFlightRef.current));
-        const canUpload = hasMedia && !isSeeking && (video.readyState >= 2 || (video.readyState >= 1 && video.videoWidth > 0));
+        const isSeekingWedged = Boolean(
+          (seekingSinceRef.current && (performance.now() - seekingSinceRef.current) > REVERSE_STUCK_SEEK_MS) ||
+          (isSeekingInFlightRef.current && seekingInFlightTimeoutRef.current === null)
+        );
+        const isSeeking = !isSeekingWedged && Boolean(video?.seeking || isSeekingRef.current || (isReversingRef.current && isSeekingInFlightRef.current));
+        const canUpload = hasMedia && (!isSeeking || isSeekingWedged) && (video.readyState >= 2 || (video.readyState >= 1 && video.videoWidth > 0));
         const isPausedOrSeeking = Boolean(video?.paused || isSeeking || isReversingRef.current);
         const isTimeChanged = video ? (
           (isPausedOrSeeking && Math.abs(video.currentTime - lastUploadedVideoTimeRef.current) > 0.001) ||
@@ -7797,10 +7809,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         if (e.name === 'AbortError') return;
         // Never let a stale play() rejection stop an in-progress reverse shuttle.
         if (isReversingRef.current || shuttleSpeedRef.current < 0) return;
-        isPlayingRef.current = false;
-        setIsPlaying(false);
+        if (!isNativeActiveRef.current) {
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+        }
         if (e.name === 'NotSupportedError' || e.message?.toLowerCase().includes('not supported')) {
           console.warn('[QuickCDL] video.play() NotSupportedError on candidate', mainCandidateIdx, ':', activeMainCandidate?.label, '— advancing candidate');
+          setMainPlayableOverrideUrl(null);
           if (mainCandidateIdx < mainVideoCandidates.length - 1) {
             setMainCandidateIdx(prev => prev + 1);
             return;

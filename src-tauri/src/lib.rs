@@ -56,6 +56,17 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+#[inline]
+pub fn silent_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
 /// Loopback endpoint of the FastAPI sidecar. Must stay in sync with the
 /// frontend (`http://127.0.0.1:8000/...` in App.jsx / tauriBridge.js).
 const BACKEND_PORT: u16 = 8000;
@@ -281,7 +292,7 @@ fn ensure_python_backend() {
 
     #[cfg(windows)]
     {
-        let _ = Command::new("taskkill")
+        let _ = silent_command("taskkill")
             .args(["/F", "/IM", "decklink_output_engine.exe"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -336,6 +347,11 @@ fn ensure_python_backend() {
         // Own process group: lets stop_python_backend() signal uvicorn AND the
         // ffmpeg/transcode children it spawns instead of orphaning them.
         command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW: prevent CMD terminal popup
     }
 
     match command.spawn() {
@@ -406,12 +422,12 @@ fn stop_python_backend() {
                 #[cfg(not(unix))]
                 {
                     // Tree-kill the python process and any children (uvicorn, ffmpeg, decklink_output_engine)
-                    let _ = Command::new("taskkill")
+                    let _ = silent_command("taskkill")
                         .args(["/F", "/T", "/PID", &pid.to_string()])
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .status();
-                    let _ = Command::new("taskkill")
+                    let _ = silent_command("taskkill")
                         .args(["/F", "/IM", "decklink_output_engine.exe"])
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
@@ -433,7 +449,7 @@ fn stop_python_backend() {
 
                 #[cfg(windows)]
                 {
-                    let _ = Command::new("taskkill")
+                    let _ = silent_command("taskkill")
                         .args(["/F", "/IM", "decklink_output_engine.exe"])
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
@@ -486,7 +502,10 @@ fn invoke_backend(req: BackendRequest) -> Result<serde_json::Value, String> {
     let url = format!("http://127.0.0.1:{}{}", BACKEND_PORT, req.path);
     let method = reqwest::Method::from_bytes(req.method.trim().to_uppercase().as_bytes())
         .map_err(|e| format!("invalid http method: {}", e))?;
-    let client = reqwest::blocking::Client::new();
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap_or_else(|_| reqwest::blocking::Client::new());
     let mut builder = client.request(method, &url);
     if let Some(headers) = &req.headers {
         for (key, value) in headers {
@@ -606,7 +625,7 @@ pub fn run() {
                 let _ = vf_decklink::stop_playout();
                 #[cfg(windows)]
                 {
-                    let _ = Command::new("taskkill")
+                    let _ = silent_command("taskkill")
                         .args(["/F", "/IM", "decklink_output_engine.exe"])
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
@@ -624,7 +643,7 @@ pub fn run() {
             let _ = vf_decklink::stop_playout();
             #[cfg(windows)]
             {
-                let _ = Command::new("taskkill")
+                let _ = silent_command("taskkill")
                     .args(["/F", "/IM", "decklink_output_engine.exe"])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())

@@ -292,8 +292,9 @@ pub fn kill_pid(pid: u32) {
     }
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("taskkill")
-            .args(&["/F", "/PID", &pid.to_string()])
-            .output();
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("taskkill");
+        cmd.creation_flags(0x08000000);
+        let _ = cmd.args(&["/F", "/PID", &pid.to_string()]).output();
     }
 }

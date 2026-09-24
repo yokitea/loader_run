@@ -278,9 +278,13 @@ def get_engine_path(engine_name):
         # Windows fallback
         user_dir = os.path.join(app_dir, "engines", engine_name)
         target = "art-cmd.exe" if engine_name == "arri" else f"{engine_name}_transcoder.exe"
-        p = os.path.join(user_dir, target)
-        if os.path.exists(p):
-            return p
+        candidates = [
+            os.path.join(user_dir, target),
+            os.path.join(user_dir, "bin", target),
+        ]
+        for candidate in candidates:
+            if os.path.exists(candidate):
+                return candidate
     else:
         # Linux paths
         user_dir = os.path.join(app_dir, "engines", engine_name)
@@ -376,11 +380,14 @@ async def autodetect_engine(engine_name: str):
                 return {"status": "success", "engine": "braw", "path": target_bin}
 
         win_paths = [
+            r"C:\Program Files (x86)\Blackmagic Design\Blackmagic RAW\Blackmagic RAW SDK\Win\Libraries\BlackmagicRawAPI.dll",
+            r"C:\Program Files (x86)\Blackmagic Design\Blackmagic RAW\Blackmagic RAW Player\BlackmagicRawAPI\BlackmagicRawAPI.dll",
+            r"C:\Program Files (x86)\Blackmagic Design\Blackmagic RAW\Blackmagic RAW Speed Test\BlackmagicRawAPI\BlackmagicRawAPI.dll",
             r"C:\Program Files\Blackmagic Design\DaVinci Resolve\BlackmagicRawAPI.dll",
             r"C:\Program Files\Blackmagic Design\Blackmagic RAW\Blackmagic RAW Player\BlackmagicRawAPI.dll",
             r"C:\Program Files\Blackmagic Design\Blackmagic RAW\BlackmagicRawAPI.dll",
             r"C:\Program Files\Blackmagic Design\Blackmagic RAW SDK\Windows\Libraries\BlackmagicRawAPI.dll",
-            r"C:\Program Files\Blackmagic Design\Blackmagic RAW SDK\Windows\Libraries\BlackmagicRawAPI.dll"
+            r"C:\Program Files\Blackmagic Design\Blackmagic RAW SDK\Win\Libraries\BlackmagicRawAPI.dll"
         ]
         found_win_path = next((p for p in win_paths if os.path.exists(p)), None)
         
@@ -389,8 +396,11 @@ async def autodetect_engine(engine_name: str):
             bundled_braw = get_bundled_transcoder("braw")
             if bundled_braw:
                 shutil.copy2(bundled_braw, target_bin)
-                # Copy DLL next to it
-                shutil.copy2(found_win_path, os.path.join(engine_dir, "BlackmagicRawAPI.dll"))
+                # Copy DLL and companion libraries next to it
+                src_dir = os.path.dirname(found_win_path)
+                for fname in os.listdir(src_dir):
+                    if fname.lower().endswith(".dll"):
+                        shutil.copy2(os.path.join(src_dir, fname), os.path.join(engine_dir, fname))
                 config["engines"]["braw"] = target_bin
                 save_config(config)
                 return {"status": "success", "engine": "braw", "path": target_bin}
@@ -455,9 +465,14 @@ async def autodetect_engine(engine_name: str):
                 return {"status": "success", "engine": "red", "path": target_bin}
 
         win_paths = [
+            r"C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Libraries\REDR3D-x64.dll",
+            r"C:\Program Files\REDCINE-X Professional\REDR3D-x64.dll",
             r"C:\Program Files\REDCINE-X Professional\REDR3D.dll",
+            r"C:\Program Files\RED R3D SDK\Redistributable\win\REDR3D-x64.dll",
             r"C:\Program Files\RED R3D SDK\REDR3D.dll",
+            r"C:\Program Files\RED\REDR3D-x64.dll",
             r"C:\Program Files\RED\REDR3D.dll",
+            r"C:\Program Files\RED\REDCINE-X Professional\REDR3D-x64.dll",
             r"C:\Program Files\RED\REDCINE-X Professional\REDR3D.dll"
         ]
         found_win_path = next((p for p in win_paths if os.path.exists(p)), None)
@@ -467,7 +482,10 @@ async def autodetect_engine(engine_name: str):
             bundled_red = get_bundled_transcoder("red")
             if bundled_red:
                 shutil.copy2(bundled_red, target_bin)
-                shutil.copy2(found_win_path, os.path.join(engine_dir, "REDR3D.dll"))
+                src_dir = os.path.dirname(found_win_path)
+                for fname in os.listdir(src_dir):
+                    if fname.lower().endswith(".dll") and ("red" in fname.lower() or "rcx" in fname.lower()):
+                        shutil.copy2(os.path.join(src_dir, fname), os.path.join(engine_dir, fname))
                 config["engines"]["red"] = target_bin
                 save_config(config)
                 return {"status": "success", "engine": "red", "path": target_bin}
@@ -520,8 +538,14 @@ async def autodetect_engine(engine_name: str):
             ]
         elif sys.platform.startswith("win"):
             arri_paths = [
-                os.path.expandvars(r"%ProgramFiles%\ARRI\ARRI Reference Tool\art-cmd.exe"),
+                os.path.join(app_dir, "engines", "arri", "art-cmd.exe"),
+                os.path.join(app_dir, "engines", "arri", "bin", "art-cmd.exe"),
                 os.path.expandvars(r"%LocalAppData%\LoaderFlow\engines\arri\art-cmd.exe"),
+                os.path.expandvars(r"%LocalAppData%\LoaderFlow\engines\arri\bin\art-cmd.exe"),
+                os.path.expandvars(r"%ProgramFiles%\ARRI\ARRI Reference Tool\art-cmd.exe"),
+                os.path.expandvars(r"%ProgramFiles%\ARRI\ARRI Reference Tool\bin\art-cmd.exe"),
+                os.path.expandvars(r"%ProgramFiles(x86)%\ARRI\ARRI Reference Tool\art-cmd.exe"),
+                os.path.expandvars(r"%ProgramFiles(x86)%\ARRI\ARRI Reference Tool\bin\art-cmd.exe"),
                 os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "ARRI", "art-cmd_windows", "bin", "art-cmd.exe")),
                 os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_windows", "bin", "art-cmd.exe")),
             ]
@@ -597,6 +621,21 @@ def _process_extracted_engine(engine_name: str, engine_dir: str):
                 target_bin = os.path.join(engine_dir, os.listdir(found_lib_dir)[0])
 
     elif engine_name == "braw":
+        # On Windows, Blackmagic RAW SDK archive often contains an MSI installer (e.g. "Install Blackmagic RAW 5.1.msi")
+        if sys.platform.startswith("win"):
+            for root, dirs, files in os.walk(engine_dir):
+                for f in files:
+                    if f.lower().endswith(".msi"):
+                        msi_file = os.path.join(root, f)
+                        temp_unpack = os.path.join(engine_dir, "_unpacked_msi")
+                        os.makedirs(temp_unpack, exist_ok=True)
+                        try:
+                            cmd = f'msiexec /a "{msi_file}" /qn TARGETDIR="{temp_unpack}"'
+                            subprocess.run(cmd, shell=True, capture_output=True, timeout=30)
+                        except Exception as e:
+                            print(f"[EngineManager] MSI unpack failed: {e}", file=sys.stderr)
+                        break
+
         target_lib = "BlackmagicRawAPI.dll" if sys.platform.startswith("win") else ("BlackmagicRawAPI.framework" if sys.platform.startswith("darwin") else "libBlackmagicRawAPI.so")
         found_lib = None
         for root, dirs, files in os.walk(engine_dir):
@@ -629,7 +668,14 @@ def _process_extracted_engine(engine_name: str, engine_dir: str):
                     shutil.copytree(found_lib, dest_framework)
                     subprocess.run(["install_name_tool", "-add_rpath", "@loader_path/sdk/BlackmagicRawAPI.framework/Versions/A", target_bin], capture_output=True)
                 elif sys.platform.startswith("win"):
-                    shutil.copy2(found_lib, os.path.join(engine_dir, "BlackmagicRawAPI.dll"))
+                    src_dir = os.path.dirname(found_lib)
+                    for fname in os.listdir(src_dir):
+                        if fname.lower().endswith(".dll"):
+                            shutil.copy2(os.path.join(src_dir, fname), os.path.join(engine_dir, fname))
+                    # Clean up temp unpacked MSI tree
+                    temp_unpack = os.path.join(engine_dir, "_unpacked_msi")
+                    if os.path.exists(temp_unpack):
+                        shutil.rmtree(temp_unpack, ignore_errors=True)
                 elif sys.platform.startswith("linux"):
                     src_dir = os.path.dirname(found_lib)
                     for fname in os.listdir(src_dir):
@@ -660,6 +706,11 @@ def pick_and_install_engine(engine_name: str, file_path: Optional[str] = None):
     if engine_name not in ["arri", "red", "braw"]:
         raise HTTPException(status_code=400, detail="Unknown engine")
         
+    if file_path:
+        import urllib.parse
+        file_path = urllib.parse.unquote(file_path).strip('"\'')
+        file_path = os.path.normpath(file_path)
+
     if file_path and os.path.exists(file_path):
         zip_path = file_path
     else:
