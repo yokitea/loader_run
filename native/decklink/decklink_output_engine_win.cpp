@@ -365,7 +365,7 @@ struct VideoDecoder {
         }
 
         bool need_av_seek = true;
-        if (current_pts_sec >= 0.0 && current_pts_sec <= target_sec && (target_sec - current_pts_sec) < 1.0) {
+        if (current_pts_sec >= 0.0 && current_pts_sec <= target_sec && (target_sec - current_pts_sec) < 2.5) {
             need_av_seek = false;
         }
 
@@ -403,7 +403,7 @@ struct VideoDecoder {
                     }
                     return true;
                 } else {
-                    if (cache && (target_sec - pts) < (16 * frame_dur)) {
+                    if (need_av_seek && cache && (target_sec - pts) < (16 * frame_dur)) {
                         uint8_t* dst_data[4] = { dst_bgra, nullptr, nullptr, nullptr };
                         int dst_linesize[4] = { target_width * 4, 0, 0, 0 };
                         sws_scale(sws_ctx, raw_frame->data, raw_frame->linesize, 0,
@@ -1870,6 +1870,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<bool> shouldSeek{false};
     std::atomic<double> targetSeekTime{0.0};
     std::atomic<double> playbackSpeed{1.0};
+    std::atomic<bool> needClockReset{true};
     std::atomic<bool> hasDecoderVideo{false};
     std::atomic<uint64_t> lastFrameReceivedTimeMs{0};
     std::string activeVideoPath = initialVideoPath;
@@ -2012,6 +2013,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     jsonStr.find("\"action\": \"stop\"") != std::string::npos) {
                     g_running = false;
                     isPlaying.store(false, std::memory_order_release);
+                    needClockReset.store(true, std::memory_order_release);
                     playbackCv.notify_all();
                     queueCv.notify_all();
                     break;
@@ -2021,6 +2023,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     isLooping.store(loopVal, std::memory_order_release);
                     double spdVal = extract_double("speed", 1.0);
                     playbackSpeed.store(spdVal, std::memory_order_release);
+                    needClockReset.store(true, std::memory_order_release);
                     double seekT = extract_double("time", -1.0);
                     if (seekT >= 0.0) {
                         targetSeekTime.store(seekT, std::memory_order_release);
@@ -2037,6 +2040,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         shouldSeek.store(true, std::memory_order_release);
                     }
                     isPlaying.store(false, std::memory_order_release);
+                    needClockReset.store(true, std::memory_order_release);
                     playbackCv.notify_all();
                     queueCv.notify_all();
                 } else if (jsonStr.find("\"action\":\"seek\"") != std::string::npos ||
@@ -2044,12 +2048,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     double seekT = extract_double("time", 0.0);
                     targetSeekTime.store(seekT, std::memory_order_release);
                     shouldSeek.store(true, std::memory_order_release);
+                    needClockReset.store(true, std::memory_order_release);
                     playbackCv.notify_all();
                     queueCv.notify_all();
                 } else if (jsonStr.find("\"action\":\"speed\"") != std::string::npos ||
                            jsonStr.find("\"action\": \"speed\"") != std::string::npos) {
                     double spdVal = extract_double("speed", 1.0);
                     playbackSpeed.store(spdVal, std::memory_order_release);
+                    needClockReset.store(true, std::memory_order_release);
                     playbackCv.notify_all();
                 }
 
@@ -2141,7 +2147,6 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         clock::time_point playStartTime = clock::now();
         double playStartPts = 0.0;
         int64_t framesPlayed = 0;
-        bool needClockReset = true;
 
         auto pushHardwareFrame = [&]() {
             int writeSlot = -1;
@@ -2241,14 +2246,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         playStartTime = clock::now();
                         playStartPts = videoDecoder.current_pts_sec;
                         framesPlayed = 0;
-                        needClockReset = false;
+                        needClockReset.store(false, std::memory_order_release);
                     }
                 }
             }
 
             // 2. Wait when paused or idle
             if (!isPlaying.load(std::memory_order_acquire) || !hasDecoderVideo.load(std::memory_order_acquire)) {
-                needClockReset = true;
+                needClockReset.store(true, std::memory_order_release);
                 std::unique_lock<std::mutex> lk(playbackCvMutex);
                 playbackCv.wait_for(lk, std::chrono::milliseconds(20), [&]() {
                     return !g_running || isPlaying.load(std::memory_order_relaxed) || shouldSeek.load(std::memory_order_relaxed);
@@ -2264,12 +2269,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             }
 
             if (curSpd > 0.0) {
-                // ─── 3A. FORWARD PLAYBACK (1x, 2x, 4x shuttle) ───
-                if (needClockReset) {
+                // ─── 3A. FORWARD PLAYBACK (1x, 2x, 4x, 8x shuttle) ───
+                if (needClockReset.exchange(false, std::memory_order_acq_rel)) {
                     playStartTime = clock::now();
                     playStartPts = videoDecoder.current_pts_sec;
                     framesPlayed = 0;
-                    needClockReset = false;
                 }
 
                 bool gotFrame = false;
@@ -2281,11 +2285,30 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     if (fileFps <= 1.0 || std::isnan(fileFps) || fileFps > 240.0) {
                         fileFps = (double)timeScale / (double)frameDuration;
                     }
-                    gotFrame = videoDecoder.decodeNextFrame(rawVideoBuf.data());
-                    framePts = videoDecoder.current_pts_sec;
-                    if (gotFrame) {
-                        int64_t f_idx = (int64_t)std::round(framePts * fileFps);
-                        ramCache.put(f_idx, framePts, rawVideoBuf.data(), frameSize);
+                    if (curSpd > 1.05) {
+                        double frameStep = (1.0 / fileFps) * curSpd;
+                        double targetFwdSec = videoDecoder.current_pts_sec + frameStep;
+
+                        if (videoDecoder.duration_sec > 0.0 && targetFwdSec >= videoDecoder.duration_sec) {
+                            if (isLooping.load(std::memory_order_acquire)) {
+                                targetFwdSec = 0.0;
+                                needClockReset.store(true, std::memory_order_release);
+                            } else {
+                                targetFwdSec = videoDecoder.duration_sec;
+                                isPlaying.store(false, std::memory_order_release);
+                                needClockReset.store(true, std::memory_order_release);
+                            }
+                        }
+
+                        gotFrame = videoDecoder.seekAccurate(targetFwdSec, rawVideoBuf.data(), &ramCache);
+                        framePts = videoDecoder.current_pts_sec;
+                    } else {
+                        gotFrame = videoDecoder.decodeNextFrame(rawVideoBuf.data());
+                        framePts = videoDecoder.current_pts_sec;
+                        if (gotFrame) {
+                            int64_t f_idx = (int64_t)std::round(framePts * fileFps);
+                            ramCache.put(f_idx, framePts, rawVideoBuf.data(), frameSize);
+                        }
                     }
                 }
 
@@ -2298,14 +2321,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
 
                     // Precise Framerate Clock Pacing (Wall-Clock Synchronization)
-                    double frameDur = (1.0 / fileFps) / curSpd;
-                    double ptsElapsed = (framePts - playStartPts) / curSpd;
-                    if (ptsElapsed < 0.0 || ptsElapsed > 3600.0 || std::abs(ptsElapsed - ((double)framesPlayed * frameDur)) > 2.0) {
-                        ptsElapsed = (double)framesPlayed * frameDur;
-                    }
-
+                    // The display rate to the DeckLink output is 1 display frame per hardware VSYNC (1.0 / fileFps).
+                    double frameDur = 1.0 / fileFps;
+                    double expectedElapsed = (double)framesPlayed * frameDur;
                     double syncOffsetSec = syncOffsetFrames.load(std::memory_order_relaxed) * (1.0 / fileFps);
-                    auto targetWallClock = playStartTime + std::chrono::duration<double>(ptsElapsed + syncOffsetSec);
+                    auto targetWallClock = playStartTime + std::chrono::duration<double>(expectedElapsed + syncOffsetSec);
                     auto now = clock::now();
 
                     if (targetWallClock > now) {
@@ -2325,19 +2345,18 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     if (isLooping.load(std::memory_order_acquire)) {
                         std::lock_guard<std::mutex> lk(decoderMutex);
                         videoDecoder.seekAccurate(0.0, rawVideoBuf.data(), &ramCache);
-                        needClockReset = true;
+                        needClockReset.store(true, std::memory_order_release);
                     } else {
                         isPlaying.store(false, std::memory_order_release);
-                        needClockReset = true;
+                        needClockReset.store(true, std::memory_order_release);
                     }
                 }
             } else {
-                // ─── 3B. REVERSE PLAYBACK (-1x, -2x, -4x shuttle) ───
-                if (needClockReset) {
+                // ─── 3B. REVERSE PLAYBACK (-1x, -2x, -4x, -8x shuttle) ───
+                if (needClockReset.exchange(false, std::memory_order_acq_rel)) {
                     playStartTime = clock::now();
                     playStartPts = videoDecoder.current_pts_sec;
                     framesPlayed = 0;
-                    needClockReset = false;
                 }
 
                 double absSpd = std::abs(curSpd);
@@ -2356,11 +2375,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     if (targetRevSec < 0.0) {
                         if (isLooping.load(std::memory_order_acquire)) {
                             targetRevSec = (videoDecoder.duration_sec > frameStep) ? (videoDecoder.duration_sec - frameStep) : 0.0;
-                            needClockReset = true;
+                            needClockReset.store(true, std::memory_order_release);
                         } else {
                             targetRevSec = 0.0;
                             isPlaying.store(false, std::memory_order_release);
-                            needClockReset = true;
+                            needClockReset.store(true, std::memory_order_release);
                         }
                     }
 
@@ -2377,7 +2396,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     }
 
                     // Precise Framerate Clock Pacing for reverse
-                    double frameDur = (1.0 / fileFps) / absSpd;
+                    double frameDur = 1.0 / fileFps;
                     double expectedElapsed = (double)framesPlayed * frameDur;
                     auto targetWallClock = playStartTime + std::chrono::duration<double>(expectedElapsed);
                     auto now = clock::now();
@@ -2396,7 +2415,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                     pushHardwareFrame();
                 } else {
                     isPlaying.store(false, std::memory_order_release);
-                    needClockReset = true;
+                    needClockReset.store(true, std::memory_order_release);
                 }
             }
         }
