@@ -438,12 +438,16 @@ export async function apiFetch(input, init = {}) {
   }
 
   try {
+    // Long-running sidecar calls (SDK archive extraction / MSI unpack) can ask
+    // for a longer budget than the native default; see BackendRequest::timeout_secs.
+    const timeoutSecs = init && init.timeoutSecs != null ? Number(init.timeoutSecs) : NaN;
     const inv = await tauriInvoke('invoke_backend', {
       req: {
         path,
         method,
         body: body ? String(body) : null,
         headers: normalizeProxyHeaders(headers),
+        ...(Number.isFinite(timeoutSecs) && timeoutSecs > 0 ? { timeout_secs: timeoutSecs } : {}),
       },
     });
     if (inv && typeof inv.status === 'number') {

@@ -10,6 +10,26 @@ from fastapi import APIRouter, UploadFile, File, HTTPException
 
 router = APIRouter()
 
+# Windows: the sidecar itself is spawned with CREATE_NO_WINDOW, so it owns no
+# console to hand down. Any console child (msiexec runs through `shell=True`,
+# i.e. cmd.exe) would otherwise be given a brand-new visible console and flash
+# a black window over the UI mid-install.
+if os.name == "nt":
+    _CREATE_NO_WINDOW = 0x08000000
+
+    def _hidden_startupinfo():
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = subprocess.SW_HIDE
+        return si
+
+    _NO_WINDOW = {
+        "creationflags": _CREATE_NO_WINDOW,
+        "startupinfo": _hidden_startupinfo(),
+    }
+else:
+    _NO_WINDOW = {}
+
 def get_base_path():
     if getattr(sys, 'frozen', False):
         return sys._MEIPASS
@@ -344,7 +364,10 @@ def list_engines():
     return status
 
 @router.post("/api/engines/autodetect")
-async def autodetect_engine(engine_name: str):
+def autodetect_engine(engine_name: str):
+    # Synchronous on purpose: FastAPI runs `def` handlers in its threadpool, so
+    # the directory walk below no longer blocks the event loop while other
+    # requests (status polling, Settings refresh) wait behind it.
     app_dir = get_app_dir()
     engine_dir = os.path.join(app_dir, "engines", engine_name)
     os.makedirs(engine_dir, exist_ok=True)
@@ -631,7 +654,10 @@ def _process_extracted_engine(engine_name: str, engine_dir: str):
                         os.makedirs(temp_unpack, exist_ok=True)
                         try:
                             cmd = f'msiexec /a "{msi_file}" /qn TARGETDIR="{temp_unpack}"'
-                            subprocess.run(cmd, shell=True, capture_output=True, timeout=30)
+                            # 300s: a cold administrative unpack on a spinning/
+                            # contended disk can outgrow 30s, and TimeoutExpired
+                            # would abort an otherwise-valid install.
+                            subprocess.run(cmd, shell=True, capture_output=True, timeout=300, **_NO_WINDOW)
                         except Exception as e:
                             print(f"[EngineManager] MSI unpack failed: {e}", file=sys.stderr)
                         break
@@ -755,10 +781,14 @@ def pick_and_install_engine(engine_name: str, file_path: Optional[str] = None):
             save_config(config)
             return {"status": "success", "engine": engine_name, "path": found_target}
             
-    # 3. Wipe old installation and extract archive
-    if os.path.exists(engine_dir):
-        shutil.rmtree(engine_dir)
-    os.makedirs(engine_dir, exist_ok=True)
+    # 3. Extract into a STAGING directory and only replace the live install once
+    #    the archive has been fully validated. Wiping `engine_dir` up front meant
+    #    any failed install destroyed a previously working SDK and left config
+    #    pointing at a path that no longer existed.
+    staging_dir = engine_dir + ".staging"
+    if os.path.exists(staging_dir):
+        shutil.rmtree(staging_dir, ignore_errors=True)
+    os.makedirs(staging_dir, exist_ok=True)
     
     # Extract
     try:
@@ -766,53 +796,82 @@ def pick_and_install_engine(engine_name: str, file_path: Optional[str] = None):
             try:
                 import tarfile
                 with tarfile.open(zip_path, "r:*") as tar_ref:
-                    tar_ref.extractall(engine_dir)
+                    tar_ref.extractall(staging_dir)
             except Exception:
                 if not sys.platform.startswith("win"):
-                    cmd = ["tar", "-xzf" if zip_path.lower().endswith((".tar.gz", ".tgz")) else "-xf", zip_path, "-C", engine_dir]
-                    subprocess.run(cmd, check=True)
+                    cmd = ["tar", "-xzf" if zip_path.lower().endswith((".tar.gz", ".tgz")) else "-xf", zip_path, "-C", staging_dir]
+                    subprocess.run(cmd, check=True, **_NO_WINDOW)
                 else:
                     raise
         elif zip_path.lower().endswith(".zip"):
             try:
                 with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-                    zip_ref.extractall(engine_dir)
+                    zip_ref.extractall(staging_dir)
             except Exception:
                 if not sys.platform.startswith("win"):
-                    subprocess.run(["unzip", "-q", "-o", zip_path, "-d", engine_dir], check=True)
+                    subprocess.run(["unzip", "-q", "-o", zip_path, "-d", staging_dir], check=True, **_NO_WINDOW)
                 else:
                     raise
         else:
             # Fallback for other archive types (7z, gz, etc.)
             try:
                 with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-                    zip_ref.extractall(engine_dir)
+                    zip_ref.extractall(staging_dir)
             except Exception:
                 import tarfile
                 with tarfile.open(zip_path, "r:*") as tar_ref:
-                    tar_ref.extractall(engine_dir)
+                    tar_ref.extractall(staging_dir)
         
         # On Linux/macOS: fix symlinks that might have been extracted as text files
         if not sys.platform.startswith("win"):
-            for root_dir, _, files in os.walk(engine_dir):
-                for file in files:
-                    file_path = os.path.join(root_dir, file)
-                    if not os.path.islink(file_path) and os.path.getsize(file_path) < 200:
+            for root_dir, _, files in os.walk(staging_dir):
+                for name in files:
+                    link_src = os.path.join(root_dir, name)
+                    if not os.path.islink(link_src) and os.path.getsize(link_src) < 200:
                         try:
-                            with open(file_path, "r", encoding="utf-8") as f:
+                            with open(link_src, "r", encoding="utf-8") as f:
                                 content = f.read().strip()
                             if "\n" not in content and "\0" not in content and len(content) > 0:
                                 target_path = os.path.join(root_dir, content)
                                 if os.path.exists(target_path):
-                                    os.remove(file_path)
-                                    os.symlink(content, file_path)
+                                    os.remove(link_src)
+                                    os.symlink(content, link_src)
                         except Exception:
                             pass
-        return _process_extracted_engine(engine_name, engine_dir)
+        return _promote_engine_install(engine_name, engine_dir, staging_dir)
+    except HTTPException:
+        # _process_extracted_engine already rmtree'd the staging dir; the live
+        # install is untouched, so surface its 400 verbatim.
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
     except Exception as e:
-        if os.path.exists(engine_dir):
-            shutil.rmtree(engine_dir)
+        shutil.rmtree(staging_dir, ignore_errors=True)
         raise HTTPException(status_code=500, detail=str(e))
+
+def _promote_engine_install(engine_name: str, engine_dir: str, staging_dir: str) -> dict:
+    """Swap a validated staged install into place and rebase its config path.
+
+    `_process_extracted_engine` records absolute paths under `staging_dir`, so
+    the recorded path has to be rewritten onto the final `engine_dir` after the
+    swap -- otherwise config would keep pointing at a directory we just removed.
+    """
+    result = _process_extracted_engine(engine_name, staging_dir)
+
+    if os.path.exists(engine_dir):
+        shutil.rmtree(engine_dir, ignore_errors=True)
+    os.replace(staging_dir, engine_dir)
+
+    config = get_config()
+    staged = (config.get("engines") or {}).get(engine_name)
+    base = os.path.abspath(staging_dir)
+    if staged and os.path.abspath(staged).startswith(base):
+        rebased = os.path.join(engine_dir, os.path.relpath(staged, staging_dir))
+        if os.path.exists(rebased):
+            config.setdefault("engines", {})[engine_name] = rebased
+            save_config(config)
+            result["path"] = rebased
+
+    return result
 
 @router.post("/api/engines/install")
 async def install_engine(engine_name: str, file: UploadFile = File(...)):

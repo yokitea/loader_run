@@ -6,6 +6,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
   const [engines, setEngines] = useState(null);
   const [installing, setInstalling] = useState(null);
   const [error, setError] = useState(null);
+  const [success, setSuccess] = useState(null);
   const fileInputRef = useRef(null);
   const [activeUploadEngine, setActiveUploadEngine] = useState(null);
   const [showQuickGuide, setShowQuickGuide] = useState(false);
@@ -127,15 +128,24 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
     setActiveUploadEngine(engineName);
     setInstalling(engineName);
     setError(null);
+    setSuccess(null);
     try {
       const res = await apiFetch(`/api/engines/pick_and_install?engine_name=${engineName}&file_path=${encodeURIComponent(selectedPath)}`, {
-        method: 'POST'
+        method: 'POST',
+        // SDK install extracts a 30-60 MB archive (plus an MSI admin unpack for
+        // BRAW). Give the sidecar real room -- a timed-out POST is never retried,
+        // so a short budget surfaced a red error even on a successful install.
+        timeoutSecs: 300
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.detail || "Failed to install engine from file");
       }
+      if (data.status === 'cancelled') {
+        throw new Error(data.message || 'No file selected');
+      }
       await fetchEngines();
+      setSuccess(`${engineName.toUpperCase()} SDK installed successfully.`);
     } catch (err) {
       console.error(err);
       setError(err.message);
@@ -153,15 +163,18 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
   const handleAutoDetect = async (engineName) => {
     setInstalling(engineName + "_auto");
     setError(null);
+    setSuccess(null);
     try {
       const res = await apiFetch(`/api/engines/autodetect?engine_name=${engineName}`, {
-        method: 'POST'
+        method: 'POST',
+        timeoutSecs: 120
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.detail || `Failed to auto-detect ${engineName} SDK`);
       }
       await fetchEngines();
+      setSuccess(`${engineName.toUpperCase()} SDK detected successfully.`);
     } catch (err) {
       console.error(err);
       setError(err.message);
@@ -221,6 +234,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
           </p>
 
           {error && <div style={styles.errorBox}>{error}</div>}
+          {success && <div style={styles.successBox}>{success}</div>}
 
           <div style={styles.engineList}>
             {/* ARRI */}
@@ -256,7 +270,17 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
                     </button>
                   </>
                 ) : (
-                  <button style={styles.btnSuccess} disabled>Ready</button>
+                  <>
+                    <button style={styles.btnSuccess} disabled>Ready</button>
+                    <button 
+                      style={installing === 'arri' ? styles.btnDisabled : styles.btnSecondary} 
+                      onClick={() => triggerFileUpload('arri')}
+                      disabled={installing === 'arri'}
+                      title="Re-install or point LoaderFlow at a different ARRI SDK"
+                    >
+                      {installing === 'arri' ? 'Locating...' : 'Change SDK'}
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -293,7 +317,17 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
                     </button>
                    </>
                 ) : (
-                  <button style={styles.btnSuccess} disabled>Ready</button>
+                  <>
+                    <button style={styles.btnSuccess} disabled>Ready</button>
+                    <button 
+                      style={installing === 'braw' ? styles.btnDisabled : styles.btnSecondary} 
+                      onClick={() => triggerFileUpload('braw')}
+                      disabled={installing === 'braw'}
+                      title="Re-install or point LoaderFlow at a different BRAW SDK archive"
+                    >
+                      {installing === 'braw' ? 'Locating...' : 'Change SDK'}
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -330,7 +364,17 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
                     </button>
                   </>
                 ) : (
-                  <button style={styles.btnSuccess} disabled>Ready</button>
+                  <>
+                    <button style={styles.btnSuccess} disabled>Ready</button>
+                    <button 
+                      style={installing === 'red' ? styles.btnDisabled : styles.btnSecondary} 
+                      onClick={() => triggerFileUpload('red')}
+                      disabled={installing === 'red'}
+                      title="Re-install or point LoaderFlow at a different RED SDK archive"
+                    >
+                      {installing === 'red' ? 'Locating...' : 'Change SDK'}
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -660,6 +704,10 @@ const styles = {
   },
   errorBox: {
     backgroundColor: 'rgba(239, 68, 68, 0.1)', border: '1px solid #ef4444', color: '#ef4444',
+    padding: '12px', borderRadius: '8px', marginBottom: '16px', fontSize: '14px'
+  },
+  successBox: {
+    backgroundColor: 'rgba(34, 197, 94, 0.1)', border: '1px solid #22c55e', color: '#4ade80',
     padding: '12px', borderRadius: '8px', marginBottom: '16px', fontSize: '14px'
   },
   engineList: {

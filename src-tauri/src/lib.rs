@@ -495,15 +495,37 @@ pub struct BackendRequest {
     pub body: Option<String>,
     #[serde(default)]
     pub headers: Option<std::collections::HashMap<String, String>>,
+    /// Per-request timeout in seconds. SDK installs extract a 30-60 MB archive
+    /// (plus an MSI administrative unpack for BRAW), which legitimately takes
+    /// longer than the default budget.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
 }
 
-#[tauri::command]
+/// Default loopback timeout for proxied FastAPI calls. A timed-out POST is
+/// never retried (the sidecar may already have executed it), so a short budget
+/// turned a successful SDK install into a visible error in the UI.
+const BACKEND_PROXY_DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Hard ceiling for a caller-supplied `timeout_secs`.
+const BACKEND_PROXY_MAX_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// `async` opts this blocking command out of the main thread. Tauri runs
+/// synchronous commands on the main thread, so the blocking round-trip below
+/// used to freeze the whole webview for its entire duration -- every button
+/// that triggered it looked dead until it returned (tauri-apps/tauri#4996).
+#[tauri::command(async)]
 fn invoke_backend(req: BackendRequest) -> Result<serde_json::Value, String> {
+    let timeout = req
+        .timeout_secs
+        .map(Duration::from_secs)
+        .unwrap_or(BACKEND_PROXY_DEFAULT_TIMEOUT)
+        .min(BACKEND_PROXY_MAX_TIMEOUT)
+        .max(Duration::from_secs(1));
     let url = format!("http://127.0.0.1:{}{}", BACKEND_PORT, req.path);
     let method = reqwest::Method::from_bytes(req.method.trim().to_uppercase().as_bytes())
         .map_err(|e| format!("invalid http method: {}", e))?;
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .timeout(timeout)
         .build()
         .unwrap_or_else(|_| reqwest::blocking::Client::new());
     let mut builder = client.request(method, &url);
