@@ -1713,14 +1713,8 @@ fn internal_speed(st: &mut DeckLinkPlayoutState, payload: &Value) -> Value {
             .unwrap_or_default();
         if s.abs() > f64::EPSILON {
             // Engine self-drives at any non-zero speed (transport_driver_main only
-            // steps when speed==0). Sending pause+seek here for 2x/4x/8x/reverse —
-            // the pre-45e5ee89 design — froze SDI on the 2nd L/J press while the
-            // Rust driver clock kept advancing. Always issue play with the speed.
-            sync_grade(
-                st,
-                Some("play"),
-                Some(&json!({"time": cur, "speed": s, "video_path": vp, "loop": st.loop_playback})),
-            );
+            // steps when speed==0). The UDP action: "speed" packet above already seamlessly
+            // updates the playback rate in the engine without flushing buffers or seeking.
         } else {
             // speed == 0: hold the current frame.
             sync_grade(

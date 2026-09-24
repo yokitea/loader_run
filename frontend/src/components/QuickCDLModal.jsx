@@ -3118,6 +3118,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const lastShuttleKeyRef = useRef({});
   // Guard against blank frame caused by GStreamer pipeline flush on playbackRate change
   const isRateChangingRef = useRef(false);
+  // Forward PLL playback drift timing guards
+  const forwardPlayStartTimeRef = useRef(0);
+  const lastForwardHardRealignTimeRef = useRef(0);
   // ─── Reverse mirror health (SDI ON) ───
   // Timestamp of the start of the CURRENT continuous `video.seeking === true` streak, plus
   // the counters/records used by the wedged-seek recovery and the field diagnostics.
@@ -3453,28 +3456,32 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       if (vid && isPlayingRef.current && !isNativeViewportActiveRef.current) {
         // Forward playback: Both engines run freely at native speed with zero pipeline flushes.
-        if (vid.paused && shuttleSpeedRef.current >= 0) {
+        if (vid.paused && shuttleSpeedRef.current >= 0 && !vid.seeking) {
           vid.play().catch(() => {});
         }
         // Phase-Locked Loop (PLL) drift sync locks HTML5 video to DeckLink SDI frame-for-frame
         const curSpd = shuttleSpeedRef.current > 0 ? shuttleSpeedRef.current : 1.0;
         const diff = newTime - vid.currentTime; // positive: DeckLink ahead, GUI behind
         const absDiff = Math.abs(diff);
+        const now = performance.now();
+        const elapsedSincePlayStart = now - (forwardPlayStartTimeRef.current || 0);
+        const elapsedSinceLastRealign = now - (lastForwardHardRealignTimeRef.current || 0);
 
-        if (absDiff > 0.35) {
-          // Significant desync: hard realign
+        if (absDiff > 1.5 && !vid.seeking && elapsedSincePlayStart > 2000 && elapsedSinceLastRealign > 3000) {
+          // Significant desync outside startup buffering grace window: hard realign throttled to at most once per 3s
+          lastForwardHardRealignTimeRef.current = now;
           vid.currentTime = newTime;
           vid.playbackRate = curSpd;
         } else if (absDiff > 0.04) {
-          // Subtle drift: micro-adjust playbackRate so they glide into identical phase
+          // Subtle drift: micro-adjust playbackRate smoothly so they glide into identical phase without seeking
           if (diff > 0) {
-            vid.playbackRate = curSpd * 1.04;
+            vid.playbackRate = curSpd * 1.06;
           } else {
-            vid.playbackRate = curSpd * 0.96;
+            vid.playbackRate = curSpd * 0.94;
           }
         } else {
-          // In phase within 1 frame: nominal speed
-          if (Math.abs(vid.playbackRate - curSpd) > 0.001) {
+          // In phase within 1 frame (<= 40ms): nominal speed
+          if (Math.abs(vid.playbackRate - curSpd) > 0.005) {
             vid.playbackRate = curSpd;
           }
         }
@@ -3494,6 +3501,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           nativeStreamRef.current?.sendPlay(true, effectiveIn, fwdSpeed, activeMarkIn, activeMarkOut);
           if (vid) {
             vid.currentTime = effectiveIn;
+            forwardPlayStartTimeRef.current = performance.now();
+            lastForwardHardRealignTimeRef.current = performance.now();
           }
           if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
             syncRefPlayback(effectiveIn, true);
@@ -7657,6 +7666,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
     nativeCurrentTimeRef.current = currentPos;
     video.playbackRate = 1.0;
+    forwardPlayStartTimeRef.current = performance.now();
+    lastForwardHardRealignTimeRef.current = performance.now();
     isLoopResettingRef.current = false;
 
     const startDeckLinkPlayback = (exactPos) => {
@@ -7988,6 +7999,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
     if (video) {
       video.playbackRate = newSpeed;
+      forwardPlayStartTimeRef.current = performance.now();
+      lastForwardHardRealignTimeRef.current = performance.now();
     }
 
     const isAlreadyPlayingForward = isPlayingRef.current && prevSpeed > 0;
