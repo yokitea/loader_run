@@ -50,3 +50,8 @@ src-tauri/target/
 /build-dir/
 /dist/*.flatpak
 /flatpak/*.flatpak
+
+# Vendored per-arch FFmpeg bottles for universal mac engine builds (fetched, not committed)
+native/decklink/deps/
+native/decklink/build-x86_64/
+native/decklink/build-arm64/

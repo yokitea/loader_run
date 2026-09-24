@@ -275,9 +275,16 @@ def get_ffprobe_path():
     base_dir = Path(__file__).parent.parent
     exe_suffix = ".exe" if sys.platform.startswith("win") else ""
     exe = f"ffprobe{exe_suffix}"
+    # H6: only accept PATH hits that pass arch/OS validation — repo-root
+    # bin/ffprobe is Linux ELF and must not be chosen on mac.
     which_p = shutil.which(exe)
     if which_p and os.path.exists(which_p):
-        return which_p
+        try:
+            from api.config_manager import _is_runnable_binary as _chk
+            if _chk(which_p):
+                return which_p
+        except Exception:
+            pass
     return "ffprobe"
 
 def extract_metadata(file_path, ingest_type="camera"):

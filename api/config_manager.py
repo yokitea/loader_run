@@ -36,8 +36,14 @@ def get_base_path():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def get_bundled_transcoder(name):
+    """Return a bundled red/braw transcoder path that is runnable on THIS host, or None.
+
+    H7: the repo historically tracks Linux ELF builds as `red_transcoder`/`braw_transcoder`.
+    Callers that blindly shutil.copy2 them onto a mac engine dir deploy a dead binary.
+    Filter with _is_runnable_binary (defined below) so only a host-valid artifact is returned.
+    """
     base_name = f"{name}_transcoder" + (".exe" if os.name == 'nt' else "")
-    
+
     # Try standard paths
     paths_to_try = [
         os.path.join(get_base_path(), "cli", "transcoders", name, base_name),
@@ -47,33 +53,151 @@ def get_bundled_transcoder(name):
     ]
     for p in paths_to_try:
         if os.path.exists(p):
+            try:
+                if not _is_runnable_binary(p):
+                    continue
+            except Exception:
+                pass
             return p
     return None
 
+def _binary_cpu_archs(path: str) -> Optional[set]:
+    """H6: return CPU arch set tagged with format for Mach-O / ELF binaries.
+
+    Returns e.g. {"macho", "x86_64"}, {"fat", "x86_64", "arm64"},
+    {"elf", "x86_64"}, {"pe"} — or None if unreadable/unknown magic.
+    Format tag is required so darwin rejects ELF and linux rejects Mach-O.
+    """
+    try:
+        with open(path, "rb") as f:
+            data = f.read(64)
+    except Exception:
+        return None
+    if len(data) < 20:
+        return None
+
+    # Mach-O (single arch)
+    magic_be = data[:4]
+    # 64-bit LE on-disk magic: cf fa ed fe ; 64-bit BE: fe ed fa cf
+    # 32-bit variants also accepted for completeness
+    macho_magics = {
+        b"\xcf\xfa\xed\xfe": ("<", True),   # MH_MAGIC_64 little-endian
+        b"\xfe\xed\xfa\xcf": (">", True),   # MH_MAGIC_64 big-endian
+        b"\xce\xfa\xed\xfe": ("<", False),  # MH_MAGIC
+        b"\xfe\xed\xfa\xce": (">", False),  # MH_CIGAM
+    }
+    if magic_be in macho_magics:
+        endian, is64 = macho_magics[magic_be]
+        import struct
+        raw = struct.unpack(endian + "I", data[4:8])[0]
+        if raw in (0x01000007, 7):
+            return {"macho", "x86_64"}
+        if raw in (0x0100000C, 12):
+            return {"macho", "arm64"}
+        # Unknown macho cputype — accept (don't reject unknown valid binaries)
+        return {"macho", "unknown"}
+
+    # Mach-O universal / fat
+    if magic_be in (b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"):
+        endian = ">" if magic_be == b"\xca\xfe\xba\xbe" else "<"
+        import struct
+        nfat = struct.unpack(endian + "I", data[4:8])[0]
+        archs = {"fat"}
+        # Each fat_arch is 20 bytes starting at offset 8
+        # Re-read full headers
+        try:
+            with open(path, "rb") as f:
+                hdr = f.read(8 + nfat * 20)
+        except Exception:
+            return None
+        for i in range(nfat):
+            off = 8 + i * 20
+            if off + 8 > len(hdr):
+                break
+            cputype = struct.unpack(endian + "I", hdr[off:off + 4])[0]
+            if cputype == 0x01000007:
+                archs.add("x86_64")
+            elif cputype == 0x0100000C:
+                archs.add("arm64")
+            elif cputype == 7:
+                archs.add("x86")
+            elif cputype == 12:
+                archs.add("arm")
+        if len(archs) == 1:  # only "fat", no arch parsed
+            archs.add("unknown")
+        return archs
+
+    # ELF
+    if data[:4] == b"\x7fELF":
+        # e_machine at offset 18, 2 bytes, endian from EI_DATA (offset 5)
+        ei_data = data[5]
+        endian = "<" if ei_data == 1 else ">"
+        import struct
+        e_machine = struct.unpack(endian + "H", data[18:20])[0]
+        if e_machine == 0x3E:  # EM_X86_64
+            return {"elf", "x86_64"}
+        if e_machine == 0xB7:  # EM_AARCH64
+            return {"elf", "arm64"}
+        if e_machine == 0x03:  # EM_386
+            return {"elf", "x86"}
+        if e_machine == 0x28:  # EM_ARM
+            return {"elf", "arm"}
+        return {"elf", "unknown"}
+
+    # PE (Windows) — treat as runnable on Windows hosts only (checked by caller platform)
+    if data[:2] == b"MZ":
+        return {"pe"}
+
+    return None
+
+
+def _host_arch() -> str:
+    import platform
+    m = platform.machine().lower()
+    if m in ("arm64", "aarch64"):
+        return "arm64"
+    if m in ("x86_64", "amd64"):
+        return "x86_64"
+    if m in ("i386", "i686", "x86"):
+        return "x86"
+    return m
+
+
 def _is_runnable_binary(path: str) -> bool:
-    """Validate that a candidate binary exists, is executable, and matches current OS architecture."""
+    """Validate that a candidate binary exists, is executable, and matches current OS architecture.
+
+    H6: previously only checked Mach-O/ELF magic bytes — wrong-arch binaries
+    (e.g. x86_64-only evermeet ffprobe on arm64, or Linux ELF on mac) passed.
+    """
     if not path or not os.path.exists(path) or os.path.isdir(path):
         return False
     if not os.access(path, os.X_OK):
         return False
+
+    host = _host_arch()
+    info = _binary_cpu_archs(path)
+    if info is None:
+        return False
+
+    if sys.platform.startswith("darwin"):
+        # Only Mach-O (incl. fat/universal) is runnable on macOS
+        if "macho" not in info and "fat" not in info:
+            return False  # ELF / PE / unknown magic
+        if "unknown" in info and len(info) <= 2:  # {"macho","unknown"} or {"fat","unknown"}
+            return True
+        return host in info
+
     if sys.platform.startswith("linux"):
-        try:
-            with open(path, "rb") as f:
-                header = f.read(4)
-                return header == b"\x7fELF"
-        except Exception:
-            return False
-    elif sys.platform.startswith("darwin"):
-        try:
-            with open(path, "rb") as f:
-                header = f.read(4)
-                return header in (
-                    b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
-                    b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
-                    b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"
-                )
-        except Exception:
-            return False
+        # Only ELF is runnable on Linux
+        if "elf" not in info:
+            return False  # Mach-O / PE / etc.
+        if "unknown" in info and len(info) <= 2:
+            return True
+        return host in info
+
+    if sys.platform.startswith("win"):
+        return "pe" in info
+
     return True
 
 def get_ffmpeg_path() -> str:
@@ -247,20 +371,30 @@ def save_config(config):
         json.dump(config, f, indent=4)
 
 def get_engine_path(engine_name):
+    def _ok(p: Optional[str]) -> bool:
+        # H7: engine path must exist AND be runnable on this host (format+arch),
+        # not merely present — otherwise list_engines reports installed for ELF-on-mac etc.
+        if not p or not os.path.exists(p):
+            return False
+        try:
+            return _is_runnable_binary(p)
+        except Exception:
+            return True  # fall back to exists-only if checker unavailable
+
     # 1. Config Check (from UI Upload)
     config = get_config()
     if config.get("engines", {}).get(engine_name):
         p = config["engines"][engine_name]
-        if os.path.exists(p):
+        if _ok(p):
             return p
-            
+
     # 2. System/User Folder Check
     app_dir = get_app_dir()
-    
+
     if sys.platform.startswith("darwin"):
         mac_system_dir = "/Library/Application Support/LoaderFlow/SDKs"
         mac_user_dir = os.path.join(app_dir, "engines")
-        
+
         if engine_name == "arri":
             paths = [
                 "/Applications/ARRI Reference Tool.app/Contents/MacOS/art-cmd",
@@ -290,9 +424,9 @@ def get_engine_path(engine_name):
             ]
         else:
             paths = []
-            
+
         for p in paths:
-            if os.path.exists(p):
+            if _ok(p):
                 return p
     elif sys.platform.startswith("win"):
         # Windows fallback
@@ -303,7 +437,7 @@ def get_engine_path(engine_name):
             os.path.join(user_dir, "bin", target),
         ]
         for candidate in candidates:
-            if os.path.exists(candidate):
+            if _ok(candidate):
                 return candidate
     else:
         # Linux paths
@@ -325,9 +459,9 @@ def get_engine_path(engine_name):
             os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "ARRI", "art-cmd_1.0.0_rhel8_gcc85_x64", "bin", target)),
         ]
         for p in linux_paths:
-            if os.path.exists(p):
+            if _ok(p):
                 return p
-            
+
     # 3. Local App Bundle Check (Fallback)
     base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "cli", "transcoders"))
     if engine_name == "arri":
@@ -337,14 +471,14 @@ def get_engine_path(engine_name):
             p = os.path.join(base_dir, "..", "..", "ARRI", "art-cmd_windows", "bin", "art-cmd.exe")
         else:
             p = os.path.join(base_dir, "..", "..", "ARRI", "art-cmd_linux", "bin", "art-cmd")
-        if os.path.exists(p):
+        if _ok(p):
             return p
     elif engine_name == "red":
         # RED and BRAW are no longer bundled by default, must be installed via UI.
         pass
     elif engine_name == "braw":
         pass
-            
+
     return None
 
 @router.get("/api/engines")
@@ -680,7 +814,11 @@ def _process_extracted_engine(engine_name: str, engine_dir: str):
         if found_lib:
             target_bin = os.path.join(engine_dir, "braw_transcoder" + (".exe" if os.name == 'nt' else ""))
             bundled_braw = get_bundled_transcoder("braw")
-            
+            # H7: same guard as RED — never copy a foreign-OS/arch binary into engine dir
+            if bundled_braw and not _is_runnable_binary(bundled_braw):
+                print(f"WARNING: bundled BRAW transcoder {bundled_braw} is not a runnable binary on this platform; skipping copy. BRAW raw decode will be unavailable.", file=sys.stderr)
+                bundled_braw = None
+
             if bundled_braw:
                 shutil.copy2(bundled_braw, target_bin)
                 if not sys.platform.startswith("win"):
@@ -755,6 +893,20 @@ def pick_and_install_engine(engine_name: str, file_path: Optional[str] = None):
     # 1. If user selected a direct executable (e.g. art-cmd binary)
     if os.path.isfile(zip_path):
         base_fn = os.path.basename(zip_path).lower()
+        # H7: any dropped engine executable must be runnable on this host
+        # (covers art-cmd, red_transcoder, braw_transcoder drops).
+        if engine_name in ("arri", "red", "braw") or base_fn in ("art-cmd", "art-cmd.exe"):
+            try:
+                if not _is_runnable_binary(zip_path):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"{os.path.basename(zip_path)} is not runnable on this platform "
+                               f"(wrong OS format or CPU architecture)."
+                    )
+            except HTTPException:
+                raise
+            except Exception:
+                pass
         if engine_name == "arri" and base_fn in ("art-cmd", "art-cmd.exe"):
             if not sys.platform.startswith("win"):
                 os.chmod(zip_path, 0o755)

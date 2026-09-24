@@ -5,8 +5,8 @@
 | Platform | File | Status |
 |---|---|---|
 | Windows | `native/decklink/decklink_output_engine_win.cpp` | ✅ SUDAH diterapkan & ter-compile (batch reverse-perf) |
-| macOS | `native/decklink/decklink_output_engine.cpp` | ⬜ BELUM — lihat §3 (mayoritas TIDAK perlu port) |
-| Linux | `native/decklink/decklink_output_engine_linux.cpp` | ⬜ BELUM — lihat §3 (mayoritas TIDAK perlu port) |
+| macOS | `native/decklink/decklink_output_engine.cpp` | ✅ M5: log `REVERSE STOPPED` di reverse-EOF (`isRealEof`); W1–W3 N/A (cache sudah 600, tanpa deadline streak-stop) |
+| Linux | `native/decklink/decklink_output_engine_linux.cpp` | ✅ M5: log `REVERSE STOPPED` di reverse-EOF (else non-loop); W1–W3 N/A (cache sudah 600) |
 
 Gejala yang diperbaiki (di Windows + DeckLink Quad 2):
 
@@ -93,14 +93,22 @@ Kemungkinan besar tidak ada yang harus diubah — cukup VERIFIKASI (§4).
 
 ## 4. Verifikasi di tiap mesin
 
-1. **Compile** — 0 error (macOS: toolchain mesin; Linux: `BUILD_LINUX.md` /
-   `BUILD_ROCKY_LINUX.md`).
+### M6 — verifikasi kode (2026-09-24, di repo ini)
+
+- W1 (window walk 16→64): **N/A** — mac/linux tidak punya `need_av_seek` / `(16 * frame_dur)` (situs itu hanya di win).
+- W2 (cache 64→128 + byte cap): **sebagian** — base sudah 600; M4 menambah dual-budget `maxByteCap` 6GB di mac+linux `put()` (cap 4K, 1080p tetap 600).
+- W3 (deadline 120→450 + `SEEK_INCOMPLETE`): **N/A** — `max_decode_steps` / `seek_deadline` / `SEEK_INCOMPLETE` hanya di win; mac/linux preroll pakai `abortFlag` poll tanpa streak-stop.
+- W4 (log `REVERSE STOPPED`): **di-port** — mac di reverse-EOF `isRealEof`; linux di else non-loop; kedua situs hanya log saat `curSpd < 0`.
+- `ramCache.put`: mac 11 situs / linux 13 situs (termasuk GOP/keyframe walk di seek preroll) — jendela walk sudah terisi, bukan hanya frame target.
+
+1. **Compile** — 0 error (macOS universal EXIT=0 + smoke `--list`; Linux `g++ -fsyntax-only` EXIT=0; 2026-09-24).
 2. **Ramp reverse di SDI**: play → J (-1) → J (-2) → J (-4) → J (-8), tahan beberapa
    detik di tiap rate → gambar terus bergerak, **tidak pernah membeku (still)**.
    Rate tertinggi boleh judder ringan (decode budget) tapi tidak boleh berhenti.
 3. **Jank GUI saat tekan J**: tekan J pertama kali — UI tidak boleh tersendat
    (perbaikan frontend-nya ada di `QuickCDLModal.jsx`, ikut repo, tidak perlu port).
-4. **Log**: konsol tidak menampilkan `[DeckLink Engine] REVERSE STOPPED` (jika W4 di-port).
+4. **Log**: konsol **harus** menampilkan `[DeckLink Engine] REVERSE STOPPED` bila reverse
+   berhenti di awal clip (M5); bila berhenti tanpa log di situs itu = bug baru.
 5. **Lompat balik**: hentikan reverse di tengah clip, putar maju, ulangi — konsisten.
 
 ---

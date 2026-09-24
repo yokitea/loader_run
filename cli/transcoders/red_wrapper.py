@@ -33,11 +33,24 @@ _TRANSCODER_STATUS = {"resolved": False, "path": None, "error": None}
 
 
 def _validate_platform_binary(bin_path: Path):
-    """Return an error string if `bin_path` is not a runnable binary for this platform, else None."""
+    """Return an error string if `bin_path` is not a runnable binary for this platform, else None.
+
+    H7: prefer full format+arch validation (_is_runnable_binary); magic-only as fallback
+    so an x86_64 ELF / arm64 Mach-O cannot slip through on the wrong CPU.
+    """
     if bin_path is None or not bin_path.exists():
         return f"RED transcoder not found at {bin_path}. Build it from cli/transcoders/red/red_transcoder.cpp with the RED R3D SDK for this platform."
     if not os.access(str(bin_path), os.X_OK):
         return f"RED transcoder at {bin_path} is not executable"
+    try:
+        from api.config_manager import _is_runnable_binary
+        if not _is_runnable_binary(str(bin_path)):
+            return (f"RED transcoder at {bin_path} is not runnable on {sys.platform} "
+                    f"(wrong OS format or CPU architecture). Rebuild red_transcoder for "
+                    f"this platform from cli/transcoders/red/red_transcoder.cpp.")
+        return None
+    except Exception:
+        pass
     try:
         with open(bin_path, "rb") as f:
             magic = f.read(4)
@@ -146,8 +159,13 @@ def _find_r3d_lib_path(transcoder_path: Path) -> Path:
                 if fname in files:
                     return Path(root)
 
-    # Last resort fallback
-    platform_subdir_fb = "win" if is_win else "mac"
+    # Last resort fallback (H7: linux was missing — pointed only at mac Redistributable)
+    if is_win:
+        platform_subdir_fb = "win"
+    elif is_mac:
+        platform_subdir_fb = "mac"
+    else:
+        platform_subdir_fb = "linux"
     return Path(__file__).parent.parent.parent / "RED" / "R3DSDK" / "R3DSDKv9_2_1" / "Redistributable" / platform_subdir_fb
 
 def get_r3d_info(r3d_path: str):

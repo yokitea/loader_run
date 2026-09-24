@@ -2209,6 +2209,21 @@ async def websocket_scopes(websocket: WebSocket):
     finally:
         _scope_clients.discard(websocket)
 
+@app.post("/api/scopes/close")
+async def scopes_close():
+    """Broadcast a close command to every connected scopes webview.
+
+    BroadcastChannel does not cross separate WKWebView processes, so the
+    FastAPI WS hub is the reliable dual-monitor close path.
+    """
+    payload = json.dumps({"type": "close", "cmd": "close"})
+    for client in list(_scope_clients):
+        try:
+            await client.send_text(payload)
+        except Exception:
+            _scope_clients.discard(client)
+    return {"ok": True, "clients": len(_scope_clients)}
+
 @app.websocket("/ws/progress")
 async def websocket_progress(websocket: WebSocket):
     await websocket.accept()

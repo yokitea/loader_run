@@ -78,12 +78,17 @@ private:
     std::mutex mtx;
     size_t maxFrames;
     size_t frameByteSize;
+    // M4: hard RAM budget (dual with frame count). At 1080p the 600-frame cap
+    // binds first (~4.9GB); at 4K (≈33MB/frame) 600 would be ~20GB without this.
+    size_t maxByteCap;
+    size_t totalBytes = 0;
     std::list<RamCachedFrame> lruList;
     std::unordered_map<std::string, std::list<RamCachedFrame>::iterator> indexMap;
 
 public:
-    RamFrameCache(size_t maxCount = 600, size_t fSize = 1920 * 1080 * 4)
-        : maxFrames(maxCount), frameByteSize(fSize) {}
+    RamFrameCache(size_t maxCount = 600, size_t fSize = 1920 * 1080 * 4,
+                  size_t byteCap = 6ULL << 30)
+        : maxFrames(maxCount), frameByteSize(fSize), maxByteCap(byteCap) {}
 
     static std::string makeKey(const std::string& path, int64_t frameIdx) {
         return path + "#" + std::to_string(frameIdx);
@@ -145,14 +150,18 @@ public:
             return;
         }
 
-        if (lruList.size() >= maxFrames) {
+        // M4: evict until BOTH budgets fit — frame count AND total bytes.
+        while (!lruList.empty() &&
+               (lruList.size() >= maxFrames || (totalBytes + frameByteSize) > maxByteCap)) {
             auto last = std::prev(lruList.end());
             indexMap.erase(last->key);
+            if (totalBytes >= frameByteSize) totalBytes -= frameByteSize;
             last->key = k;
             last->frameIndex = frameIdx;
             last->pts = pts;
             if (last->bgra.size() != frameByteSize) last->bgra.resize(frameByteSize);
             std::memcpy(last->bgra.data(), srcBgra, frameByteSize);
+            totalBytes += frameByteSize;
             lruList.splice(lruList.begin(), lruList, last);
             indexMap[k] = lruList.begin();
             return;
@@ -165,6 +174,7 @@ public:
         entry.pts = pts;
         entry.bgra.resize(frameByteSize);
         std::memcpy(entry.bgra.data(), srcBgra, frameByteSize);
+        totalBytes += frameByteSize;
         indexMap[k] = lruList.begin();
     }
 
@@ -183,6 +193,7 @@ public:
         std::lock_guard<std::mutex> lock(mtx);
         indexMap.clear();
         lruList.clear();
+        totalBytes = 0; // M4
     }
 };
 
@@ -1770,6 +1781,20 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         }
 
         std::atomic<bool> isRestartingPlayout{false};
+        // M2: owned restart thread — a raw .detach() captures `this` (stack
+        // ScheduledCallback) and can outlive RunStream. joinRestartThread()
+        // runs at cleanup after callbackActive=false.
+        std::thread restartThread;
+        std::mutex restartMx;
+
+        void joinRestartThread() {
+            std::thread t;
+            {
+                std::lock_guard<std::mutex> lk(restartMx);
+                t = std::move(restartThread);
+            }
+            if (t.joinable()) t.join();
+        }
 
         HRESULT ScheduledPlaybackHasStopped() override {
             if (!active->load(std::memory_order_relaxed)) return S_OK;
@@ -1777,27 +1802,33 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 return S_OK;
             }
             std::cerr << "[DeckLink Engine] Warning: Scheduled playback stopped. Restarting scheduled playout..." << std::endl;
-            std::thread([this]() {
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
-                if (!active->load(std::memory_order_relaxed)) {
+            std::thread prev;
+            {
+                std::lock_guard<std::mutex> lk(restartMx);
+                prev = std::move(restartThread);
+                restartThread = std::thread([this]() {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    if (!active->load(std::memory_order_relaxed)) {
+                        isRestartingPlayout.store(false, std::memory_order_release);
+                        return;
+                    }
+                    int held = displayedIdx->load(std::memory_order_relaxed);
+                    if (held < 0 || held >= numBufs) held = 0;
+                    {
+                        std::lock_guard<std::mutex> lock(*qMutex);
+                        for (int i = 0; i < numBufs; ++i) inFlightArr[i] = 0;
+                        inFlightArr[held] = 4;
+                    }
+                    int64_t t = 0;
+                    for (int i = 0; i < 4; ++i, t += fd) {
+                        output->ScheduleVideoFrame(frames[held], (BMDTimeValue)t, fd, ts);
+                    }
+                    nextTime->store(t, std::memory_order_relaxed);
+                    output->StartScheduledPlayback(0, ts, 1.0);
                     isRestartingPlayout.store(false, std::memory_order_release);
-                    return;
-                }
-                int held = displayedIdx->load(std::memory_order_relaxed);
-                if (held < 0 || held >= numBufs) held = 0;
-                {
-                    std::lock_guard<std::mutex> lock(*qMutex);
-                    for (int i = 0; i < numBufs; ++i) inFlightArr[i] = 0;
-                    inFlightArr[held] = 4;
-                }
-                int64_t t = 0;
-                for (int i = 0; i < 4; ++i, t += fd) {
-                    output->ScheduleVideoFrame(frames[held], (BMDTimeValue)t, fd, ts);
-                }
-                nextTime->store(t, std::memory_order_relaxed);
-                output->StartScheduledPlayback(0, ts, 1.0);
-                isRestartingPlayout.store(false, std::memory_order_release);
-            }).detach();
+                });
+            }
+            if (prev.joinable()) prev.join();
             return S_OK;
         }
         HRESULT QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
@@ -1858,14 +1889,21 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     auto RenderFrameParallel = [&](const uint8_t* srcBuf, uint8_t* dstBuf, const ColorParams& params) {
         std::lock_guard<std::mutex> renderLock(renderMutex);
 
+        // M3: Hold lutMutex until the end of the render (port of the Windows UAF fix —
+        // see decklink_output_engine_win.cpp RenderFrameParallel). The UDP command
+        // thread reloads currentLUT under this mutex (currentLUT.load in the color
+        // payload handler, ~line 2210); the old code sampled the pointer under a
+        // scope that ended before workerPool.RunParallel, so a LUT change during
+        // playback could free the table mid-slice (use-after-free crash).
+        // Lock order is renderMutex -> lutMutex; the writer only holds lutMutex
+        // alone (the paramsMutex scope closes first), so no lock-order inversion.
+        // lutMutex is NOT recursive — do not re-lock it inside this scope.
         const float* lutData = nullptr;
         int lutSize = 0;
-        {
-            std::lock_guard<std::mutex> lock(lutMutex);
-            if (currentLUT.size > 0 && !currentLUT.table.empty()) {
-                lutData = currentLUT.table.data();
-                lutSize = currentLUT.size;
-            }
+        std::lock_guard<std::mutex> lutLock(lutMutex);
+        if (currentLUT.size > 0 && !currentLUT.table.empty()) {
+            lutData = currentLUT.table.data();
+            lutSize = currentLUT.size;
         }
 
         // Fast-path: Identity / Bypass check skips expensive multithreaded float math entirely
@@ -1911,7 +1949,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::mutex decoderMutex;
     DecoderCache decoderCache(12);
     std::shared_ptr<VideoDecoder> activeDecoder = nullptr;
-    RamFrameCache ramCache(600, frameSize); // Flame-Style In-Memory LRU Frame Store (~4.9 GB in 1080p BGRA)
+    RamFrameCache ramCache(600, frameSize, 6ULL << 30); // M4: 600-frame depth + 6GB byte cap (4K guard)
 
     std::vector<uint8_t> cmdRawBuf(frameSize, 0);
     std::atomic<uint64_t> playoutGeneration{0};
@@ -1919,19 +1957,31 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     std::atomic<double> playStartMediaPts{0.0};
     std::atomic<bool> playTrackingActive{false};
 
-    // Dedicated background thread for pre-filling ramCache with GOPs below current reverse position
+    // Dedicated background thread for pre-filling ramCache with GOPs below current reverse position.
+    // Epoch is a launch counter so each relaunch invalidates the previous thread; we always
+    // JOIN (never detach) — detached threads capture & of RunStream locals and would UAF, and
+    // an un-joined joinable std::thread at scope exit calls std::terminate.
     std::atomic<uint64_t> reversePreCacheGen{0};
+    std::atomic<uint64_t> reversePreCacheEpoch{0};
     std::thread reversePreCacheThread;
 
     auto launchReversePreCache = [&](const std::string& filePath, double targetT,
                                      int outW, int outH, double fileFps,
                                      uint64_t curGen) {
+        const uint64_t myEpoch =
+            reversePreCacheEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
         reversePreCacheGen.store(curGen, std::memory_order_release);
 
         if (reversePreCacheThread.joinable())
-            reversePreCacheThread.detach();
+            reversePreCacheThread.join(); // exits on epoch/gen mismatch
 
-        reversePreCacheThread = std::thread([&, filePath, targetT, outW, outH, fileFps, curGen]() {
+        reversePreCacheThread = std::thread([&, filePath, targetT, outW, outH, fileFps, curGen, myEpoch]() {
+            auto stillValid = [&]() {
+                return g_running &&
+                       reversePreCacheEpoch.load(std::memory_order_acquire) == myEpoch &&
+                       reversePreCacheGen.load(std::memory_order_acquire) == curGen &&
+                       playoutGeneration.load(std::memory_order_acquire) == curGen;
+            };
             auto bgDecoder = std::make_shared<VideoDecoder>();
             if (!bgDecoder->open(filePath, outW, outH)) return;
 
@@ -1939,15 +1989,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
             double segEnd = targetT;
 
             while (segEnd > 0.001) {
-                if (reversePreCacheGen.load(std::memory_order_acquire) != curGen ||
-                    playoutGeneration.load(std::memory_order_acquire) != curGen) {
-                    return;
-                }
+                if (!stillValid()) return;
 
                 bgDecoder->seekKeyframeOnly(segEnd);
 
-                if (reversePreCacheGen.load(std::memory_order_acquire) != curGen ||
-                    playoutGeneration.load(std::memory_order_acquire) != curGen) return;
+                if (!stillValid()) return;
 
                 if (!bgDecoder->decodeNextFrame(bgBuf.data())) break;
                 double gopStart = bgDecoder->current_pts_sec;
@@ -1958,10 +2004,7 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                 }
 
                 while (true) {
-                    if (reversePreCacheGen.load(std::memory_order_acquire) != curGen ||
-                        playoutGeneration.load(std::memory_order_acquire) != curGen) {
-                        return;
-                    }
+                    if (!stillValid()) return;
                     if (!bgDecoder->decodeNextFrame(bgBuf.data())) break;
                     int64_t idx = (int64_t)std::round(bgDecoder->current_pts_sec * fileFps);
                     ramCache.put(filePath, idx, bgDecoder->current_pts_sec, bgBuf.data());
@@ -2039,7 +2082,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     };
 
     // ─── Unified JSON Command Handler (for both WebSocket and UDP) ─────────
+    // H2: WS callback thread and udpThread both enter handleCommandJson concurrently.
+    // Serialize command processing so compound updates never interleave from two sources.
+    std::mutex commandMutex;
+
     auto handleCommandJson = [&](const std::string& jsonStr) {
+        if (jsonStr.empty()) return;
+        std::lock_guard<std::mutex> cmdLock(commandMutex);
+
         auto extract_string = [&](const std::string& key, const std::string& defVal = "") -> std::string {
             std::string pattern = "\"" + key + "\"";
             size_t pos = jsonStr.find(pattern);
@@ -2601,10 +2651,16 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
         if (msg->type == ix::WebSocketMessageType::Open) {
             wsClientCount.fetch_add(1, std::memory_order_relaxed);
             std::cout << "[DeckLink Engine] WebSocket GUI Client connected on 8765." << std::endl;
-            int held = displayedIndex.load(std::memory_order_relaxed);
-            if (held < 0 || held >= NUM_BUFFERS) held = 0;
-            double curTime = slotPts[held];
-            if (curTime <= 0.0 && activeDecoder) curTime = activeDecoder->current_pts_sec;
+            double curTime = 0.0;
+            int held = 0;
+            {
+                // H2: snapshot under commandMutex so Open cannot tear-read while a command mutates state
+                std::lock_guard<std::mutex> cmdLock(commandMutex);
+                held = displayedIndex.load(std::memory_order_relaxed);
+                if (held < 0 || held >= NUM_BUFFERS) held = 0;
+                curTime = slotPts[held];
+                if (curTime <= 0.0 && activeDecoder) curTime = activeDecoder->current_pts_sec;
+            }
             std::string initStream = "{\"event\":\"timeupdate\",\"type\":\"timeupdate\",\"time\":" + std::to_string(curTime) + "}";
             clientWs.sendUtf8Text(initStream);
             if (frameDataPtrs[held]) {
@@ -3238,6 +3294,11 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
                         }
                     }
                 } else {
+                    // M5: never stop reverse silently — match Windows REVERSE STOPPED.
+                    if (curSpd < 0.0) {
+                        std::cerr << "[DeckLink Engine] REVERSE STOPPED: hit start of clip (t="
+                                  << framePts << ", speed=" << curSpd << ")" << std::endl;
+                    }
                     isPlaying.store(false, std::memory_order_release);
                     mediaFrameAccumulator.store(0.0);
                     reverseFrameAccumulator.store(0.0);
@@ -3365,7 +3426,14 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     if (videoPlaybackThread.joinable()) videoPlaybackThread.join();
     if (udpThread.joinable()) udpThread.join();
 
+    // Abort + join reverse pre-cache before scope exit (std::terminate if left joinable).
+    reversePreCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
+    reversePreCacheGen.store(~0ULL, std::memory_order_release);
+    if (reversePreCacheThread.joinable()) reversePreCacheThread.join();
+
     callbackActive.store(false, std::memory_order_release);
+    // M2: join ScheduledPlaybackHasStopped restart thread before callback dies.
+    callback.joinRestartThread();
     deckLinkOutput->StopScheduledPlayback(0, nullptr, timeScale);
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 

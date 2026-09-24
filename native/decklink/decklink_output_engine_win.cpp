@@ -1642,6 +1642,21 @@ struct ScheduledCallback : public IDeckLinkVideoOutputCallback {
     BMDTimeScale                         ts           = 0;
     int                                  numBufs      = 0;
 
+    // M2: re-entrancy guard + owned restart thread — a raw .detach() captures
+    // `this` (this stack/member ScheduledCallback) and can outlive RunStream.
+    std::atomic<bool> isRestartingPlayout{false};
+    std::thread restartThread;
+    std::mutex restartMx;
+
+    void joinRestartThread() {
+        std::thread t;
+        {
+            std::lock_guard<std::mutex> lk(restartMx);
+            t = std::move(restartThread);
+        }
+        if (t.joinable()) t.join();
+    }
+
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, LPVOID* ppv) override {
         if (!ppv) return E_POINTER;
         if (iid == IID_IUnknown || iid == IID_IDeckLinkVideoOutputCallback) {
@@ -1715,24 +1730,37 @@ struct ScheduledCallback : public IDeckLinkVideoOutputCallback {
 
     HRESULT STDMETHODCALLTYPE ScheduledPlaybackHasStopped() override {
         if (!active->load(std::memory_order_relaxed)) return S_OK;
+        if (isRestartingPlayout.exchange(true, std::memory_order_acq_rel)) {
+            return S_OK; // M2: already restarting — do not stack threads
+        }
         std::cerr << "[DeckLink Engine] Warning: Scheduled playback stopped. Restarting scheduled playout..." << std::endl;
-        std::thread([this]() {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            if (!active->load(std::memory_order_relaxed)) return;
-            int held = displayedIdx->load(std::memory_order_relaxed);
-            if (held < 0 || held >= numBufs) held = 0;
-            {
-                std::lock_guard<std::mutex> lock(*qMutex);
-                for (int i = 0; i < numBufs; ++i) inFlightArr[i] = 0;
-                inFlightArr[held] = 4;
-            }
-            int64_t t = 0;
-            for (int i = 0; i < 4; ++i, t += fd) {
-                output->ScheduleVideoFrame(frames[held], (BMDTimeValue)t, fd, ts);
-            }
-            nextTime->store(t, std::memory_order_relaxed);
-            output->StartScheduledPlayback(0, ts, 1.0);
-        }).detach();
+        std::thread prev;
+        {
+            std::lock_guard<std::mutex> lk(restartMx);
+            prev = std::move(restartThread);
+            restartThread = std::thread([this]() {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                if (!active->load(std::memory_order_relaxed)) {
+                    isRestartingPlayout.store(false, std::memory_order_release);
+                    return;
+                }
+                int held = displayedIdx->load(std::memory_order_relaxed);
+                if (held < 0 || held >= numBufs) held = 0;
+                {
+                    std::lock_guard<std::mutex> lock(*qMutex);
+                    for (int i = 0; i < numBufs; ++i) inFlightArr[i] = 0;
+                    inFlightArr[held] = 4;
+                }
+                int64_t t = 0;
+                for (int i = 0; i < 4; ++i, t += fd) {
+                    output->ScheduleVideoFrame(frames[held], (BMDTimeValue)t, fd, ts);
+                }
+                nextTime->store(t, std::memory_order_relaxed);
+                output->StartScheduledPlayback(0, ts, 1.0);
+                isRestartingPlayout.store(false, std::memory_order_release);
+            });
+        }
+        if (prev.joinable()) prev.join();
         return S_OK;
     }
 };
@@ -2719,6 +2747,8 @@ static int RunStream(int targetDeviceIndex, const std::string& modeStr, bool noF
     if (udpThread.joinable()) udpThread.join();
 
     callbackActive.store(false, std::memory_order_release);
+    // M2: join ScheduledPlaybackHasStopped restart thread before callback dies.
+    callback.joinRestartThread();
     deckLinkOutput->StopScheduledPlayback(0, nullptr, timeScale);
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 

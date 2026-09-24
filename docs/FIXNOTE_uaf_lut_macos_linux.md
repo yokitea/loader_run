@@ -5,8 +5,8 @@
 | Platform | File | Status |
 |---|---|---|
 | Windows | `native/decklink/decklink_output_engine_win.cpp` | ✅ SUDAH diterapkan & ter-compile (fix #2 audit) |
-| macOS | `native/decklink/decklink_output_engine.cpp` | ⬜ BELUM — eksekusi manual di mesin Mac |
-| Linux | `native/decklink/decklink_output_engine_linux.cpp` | ⬜ BELUM — eksekusi manual di mesin Linux |
+| macOS | `native/decklink/decklink_output_engine.cpp` | ✅ SUDAH diterapkan & ter-compile (universal, 2026-09-24) |
+| Linux | `native/decklink/decklink_output_engine_linux.cpp` | ✅ SUDAH diterapkan & ter-compile (M3, 2026-09-24) — catatan sebelumnya keliru menandai ✅ padahal blok OLD masih ada |
 
 Catatan ini copy-paste ready: blok **OLD** = kode yang ada sekarang, blok **NEW** = ganti persis.
 Nomor baris per 2026-09-24 dan bisa bergeser — cari berdasarkan teks (`const float* lutData`), bukan angka.

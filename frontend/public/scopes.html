@@ -457,22 +457,31 @@
       }
     }, 1000);
 
+    // Force-close this Tauri webview without bundler-resolved npm imports
+    // (static scopes.html cannot `import('@tauri-apps/api/...')`).
+    function forceCloseSelf() {
+      try {
+        const internals = window.__TAURI_INTERNALS__;
+        if (internals && typeof internals.invoke === 'function') {
+          const label = (internals.metadata
+            && internals.metadata.currentWindow
+            && internals.metadata.currentWindow.label) || 'scopes';
+          Promise.resolve(internals.invoke('plugin:window|destroy', { label }))
+            .catch(() => {
+              try { window.close(); } catch (_) {}
+            });
+          return;
+        }
+      } catch (_) {}
+      try { window.close(); } catch (_) {}
+    }
+
     // 1. BroadcastChannel Listener (Same-process fast path)
     try {
       const channel = new BroadcastChannel('loaderflow_scopes_channel');
       channel.onmessage = (event) => {
         if (event.data?.type === 'close' || event.data?.cmd === 'close') {
-          try {
-            if (window.__TAURI_INTERNALS__) {
-              import('@tauri-apps/api/webviewWindow').then(({ getCurrentWebviewWindow }) => {
-                getCurrentWebviewWindow().close();
-              }).catch(() => window.close());
-            } else {
-              window.close();
-            }
-          } catch (_) {
-            window.close();
-          }
+          forceCloseSelf();
           return;
         }
         handleIncomingFrame(event.data);
@@ -491,7 +500,7 @@
           try {
             const data = JSON.parse(event.data);
             if (data?.type === 'close' || data?.cmd === 'close') {
-              try { window.close(); } catch (_) {}
+              forceCloseSelf();
               return;
             }
             handleIncomingFrame(data);

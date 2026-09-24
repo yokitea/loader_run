@@ -451,8 +451,17 @@ def _get_ffmpeg() -> str:
         from api.config_manager import get_ffmpeg_path
         return get_ffmpeg_path()
     except Exception:
+        # H7: only accept exists if arch/format checkable; bare shutil.which can
+        # return a foreign-OS binary earlier on PATH.
+        def _ok(p: str) -> bool:
+            try:
+                from api.config_manager import _is_runnable_binary
+                return _is_runnable_binary(p)
+            except Exception:
+                return Path(p).exists()
+
         ffmpeg = shutil.which("ffmpeg")
-        if ffmpeg:
+        if ffmpeg and _ok(ffmpeg):
             return ffmpeg
         repo_root = Path(__file__).resolve().parent.parent
         for cand in [
@@ -462,7 +471,7 @@ def _get_ffmpeg() -> str:
             Path("/opt/homebrew/bin/ffmpeg"),
             Path("/usr/bin/ffmpeg")
         ]:
-            if cand.exists():
+            if _ok(str(cand)):
                 return str(cand)
         return "ffmpeg"
 

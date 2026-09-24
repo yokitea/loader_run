@@ -332,7 +332,10 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         _input_pix_fmt = ""
         try:
             import json as _json
-            _probe_cmd = [get_ffmpeg_path().replace("ffmpeg", "ffprobe"), "-v", "quiet", "-select_streams", "v:0",
+            # H6: resolve ffprobe properly — string-replace on ffmpeg path breaks
+            # when ffmpeg path contains "ffmpeg" in directory names or arch suffixes.
+            from api.config_manager import get_ffprobe_path as _get_ffprobe
+            _probe_cmd = [_get_ffprobe(), "-v", "quiet", "-select_streams", "v:0",
                           "-show_entries", "stream=codec_name,pix_fmt", "-of", "json", input_path]
             _probe_result = subprocess.run(_probe_cmd, capture_output=True, text=True, timeout=5, **_NO_WINDOW)
             _probe_data = _json.loads(_probe_result.stdout)

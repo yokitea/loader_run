@@ -53,11 +53,20 @@ def _art_cmd_binary_error(bin_path):
     Mirrors red_wrapper._validate_platform_binary / braw_wrapper._braw_binary_error so a
     foreign-platform artifact (e.g. the macOS art-cmd) is rejected up front on Linux
     instead of failing every transcode with `Exec format error`.
+    H7: prefer full format+arch check (_is_runnable_binary) over magic-only.
     """
     if bin_path is None or not os.path.exists(bin_path):
         return f"art-cmd not found at {bin_path}"
     if not os.access(bin_path, os.X_OK):
         return f"art-cmd at {bin_path} is not executable"
+    try:
+        from api.config_manager import _is_runnable_binary
+        if not _is_runnable_binary(str(bin_path)):
+            return (f"art-cmd at {bin_path} is not runnable on {sys.platform} "
+                    f"(wrong OS format or CPU architecture).")
+        return None
+    except Exception:
+        pass
     try:
         with open(bin_path, "rb") as f:
             magic = f.read(4)

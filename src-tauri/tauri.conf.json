@@ -4,8 +4,14 @@
   "version": "1.2.0",
   "identifier": "com.loaderflow.studio",
   "build": {
-    "beforeDevCommand": "cd frontend && npm run dev",
-    "beforeBuildCommand": "cd frontend && npm run build",
+    "beforeDevCommand": {
+      "script": "cd frontend && npm run dev",
+      "wait": false
+    },
+    "beforeBuildCommand": {
+      "script": "bash scripts/rebuild_engine.sh && cd frontend && npm run build",
+      "cwd": ".."
+    },
     "devUrl": "http://127.0.0.1:5173",
     "frontendDist": "../frontend/dist"
   },

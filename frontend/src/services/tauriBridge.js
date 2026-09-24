@@ -661,25 +661,32 @@ export const appShell = {
 
   close_scopes_external: async () => {
     try {
-      // 1. Broadcast immediate close command to scopes window
+      // 1. BroadcastChannel — same-process fast path only (does NOT cross
+      //    separate WKWebView processes on macOS dual-monitor setups).
       try {
         const bc = new BroadcastChannel('loaderflow_scopes_channel');
         bc.postMessage({ type: 'close', cmd: 'close' });
         bc.close();
       } catch (_) {}
 
-      // 2. Tauri native window close & destroy
-      const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-      const win = await WebviewWindow.getByLabel('scopes');
-      if (win) {
-        try {
-          await win.close();
-        } catch (_) {
+      // 2. WS hub broadcast — reliable inter-process path for scopes.html
+      try {
+        fetch(`${API_BASE}/api/scopes/close`, { method: 'POST' }).catch(() => {});
+      } catch (_) {}
+
+      // 3. Force-destroy native window. close() only emits CloseRequested and
+      //    can resolve without tearing the webview down; destroy() always does.
+      try {
+        const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+        const win = await WebviewWindow.getByLabel('scopes');
+        if (win) {
           try {
             await win.destroy();
-          } catch (_) {}
+          } catch (_) {
+            try { await win.close(); } catch (_) {}
+          }
         }
-      }
+      } catch (_) {}
     } catch (e) {
       console.error('[Tauri] close_scopes_external failed:', e);
     }

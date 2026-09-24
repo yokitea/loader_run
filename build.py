@@ -46,8 +46,11 @@ def download_ffmpeg():
     ffmpeg_exe = "ffmpeg" if (is_mac or is_linux) else "ffmpeg.exe"
     
     # Check if existing ffmpeg directory contains a valid binary for current OS
+    # H6: validate BOTH ffmpeg and ffprobe (arch + runnable), not just ffmpeg.
     if os.path.exists(final_path):
         target_binary = os.path.join(final_path, "bin", ffmpeg_exe)
+        ffprobe_exe = "ffprobe" if (is_mac or is_linux) else "ffprobe.exe"
+        target_ffprobe = os.path.join(final_path, "bin", ffprobe_exe)
         is_valid = False
         if os.path.exists(target_binary):
             try:
@@ -55,7 +58,13 @@ def download_ffmpeg():
                 is_valid = True
             except Exception:
                 is_valid = False
-                
+        if is_valid and (is_mac or is_linux):
+            # H6: evermeet (old) shipped x86_64-only ffprobe on mac — re-download if arch wrong
+            try:
+                subprocess.run([target_ffprobe, "-version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            except Exception:
+                is_valid = False
+
         if is_valid:
             print(f"FFmpeg binary for {sys.platform} is already valid.")
             return
@@ -93,10 +102,17 @@ def download_ffmpeg():
         os.remove(zip_path)
         
         # Download ffprobe for Mac/Linux
+        # H6: evermeet.cx only ships x86_64 macOS builds — use eugeneware
+        # arch-aware assets (same source as ffmpeg) so arm64 hosts get arm64.
         print(f"Downloading FFprobe for {'Mac' if is_mac else 'Linux'}...")
         if is_mac:
-            ffprobe_url = "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip"
-            ffprobe_zip = "ffprobe.zip"
+            import platform
+            arch = platform.machine().lower()
+            if 'arm' in arch or 'aarch64' in arch:
+                ffprobe_url = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-arm64.gz"
+            else:
+                ffprobe_url = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-x64.gz"
+            ffprobe_zip = "ffprobe.gz"
         else:
             import platform
             arch = platform.machine().lower()
@@ -105,22 +121,23 @@ def download_ffmpeg():
             else:
                 ffprobe_url = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-linux-x64.gz"
             ffprobe_zip = "ffprobe.gz"
-            
+
         req_ff = urllib.request.Request(ffprobe_url, headers={'User-Agent': 'Mozilla/5.0'})
         try:
             with urllib.request.urlopen(req_ff, timeout=60, context=context) as response, open(ffprobe_zip, 'wb') as out_file:
                 shutil.copyfileobj(response, out_file)
-            
-            if is_mac:
-                with zipfile.ZipFile(ffprobe_zip, 'r') as zip_ref:
-                    zip_ref.extract("ffprobe", path=os.path.join(final_path, "bin"))
-            else:
-                dest_ffprobe = os.path.join(final_path, "bin", "ffprobe")
-                with gzip.open(ffprobe_zip, 'rb') as f_in, open(dest_ffprobe, 'wb') as f_out:
-                    shutil.copyfileobj(f_in, f_out)
-                    
-            os.chmod(os.path.join(final_path, "bin", "ffprobe"), 0o755)
+
+            dest_ffprobe = os.path.join(final_path, "bin", "ffprobe")
+            with gzip.open(ffprobe_zip, 'rb') as f_in, open(dest_ffprobe, 'wb') as f_out:
+                shutil.copyfileobj(f_in, f_out)
+
+            os.chmod(dest_ffprobe, 0o755)
             os.remove(ffprobe_zip)
+            # H6: post-download sanity — fail loudly if wrong-arch / non-runnable
+            try:
+                subprocess.run([dest_ffprobe, "-version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            except Exception as ve:
+                print(f"Warning: downloaded ffprobe not runnable on this host: {ve}")
         except Exception as e:
             print(f"Warning: Failed to download/extract ffprobe: {e}")
     else:
@@ -592,17 +609,18 @@ def main():
                             print(f"  Warning removing {full_f}: {e}")
                         continue
                 
-                # Detect Linux ELF binaries (e.g. .so without darwin in name)
-                if lower_f.endswith(".so") and "darwin" not in lower_f:
-                    try:
-                        with open(full_f, "rb") as fb:
-                            magic = fb.read(4)
-                            if magic == b"\x7fELF":
-                                os.remove(full_f)
-                                print(f"  Pruned Linux ELF binary: {os.path.relpath(full_f, app_bundle_path)}")
-                                pruned_count += 1
-                    except Exception:
-                        pass
+                # H7: prune any Linux ELF from the mac app bundle — including
+                # extensionless engine binaries under cli/transcoders (red_transcoder,
+                # braw_transcoder) that the old .so-only check missed.
+                try:
+                    with open(full_f, "rb") as fb:
+                        magic = fb.read(4)
+                    if magic == b"\x7fELF":
+                        os.remove(full_f)
+                        print(f"  Pruned Linux ELF binary: {os.path.relpath(full_f, app_bundle_path)}")
+                        pruned_count += 1
+                except Exception:
+                    pass
                         
         # Ensure dot_clean removes any exFAT AppleDouble attributes
         subprocess.run(["dot_clean", "-m", app_bundle_path], capture_output=True)

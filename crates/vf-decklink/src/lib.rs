@@ -368,34 +368,63 @@ fn home_dir() -> PathBuf {
     PathBuf::new()
 }
 
+/// Windows PE engine names are only runnable on Windows. On macOS/Linux a
+/// leftover `.exe` (e.g. `target/debug/decklink_output_engine.exe`) must never
+/// win the first-existing race — executing it fails with "cannot execute binary
+/// file" and leaves the UI with zero DeckLink devices ("GPU MODE (NO SDI)").
+fn engine_name_candidates(base: &Path) -> Vec<PathBuf> {
+    let mut names = Vec::new();
+    if cfg!(windows) {
+        names.push(base.join("decklink_output_engine.exe"));
+        names.push(base.join("bin").join("decklink_output_engine.exe"));
+        names.push(base.join("bin").join("decklink_output_engine-x86_64-pc-windows-msvc.exe"));
+    }
+    // Native (and Tauri externalBin triple) names first on non-Windows so the
+    // Mach-O/ELF engine is preferred over any co-located Windows binary.
+    if !cfg!(windows) {
+        names.push(base.join("decklink_output_engine"));
+        names.push(base.join("bin").join("decklink_output_engine"));
+        names.push(base.join("bin").join("decklink_output_engine_mac"));
+        names.push(base.join("bin").join("decklink_output_engine_linux"));
+        names.push(base.join("bin").join("decklink_output_engine-x86_64-unknown-linux-gnu"));
+        names.push(base.join("bin").join("decklink_output_engine-x86_64-apple-darwin"));
+        names.push(base.join("bin").join("decklink_output_engine-aarch64-apple-darwin"));
+        names.push(base.join("bin").join("decklink_output_engine-universal-apple-darwin"));
+        names.push(base.join("decklink_output_engine-x86_64-apple-darwin"));
+        names.push(base.join("decklink_output_engine-aarch64-apple-darwin"));
+        names.push(base.join("decklink_output_engine-universal-apple-darwin"));
+    }
+    names
+}
+
 pub fn get_engine_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
 
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
-            candidates.push(exe_dir.join("decklink_output_engine.exe"));
-            candidates.push(exe_dir.join("bin").join("decklink_output_engine.exe"));
-            candidates.push(exe_dir.join("bin").join("decklink_output_engine-x86_64-pc-windows-msvc.exe"));
-            candidates.push(exe_dir.join("decklink_output_engine"));
-            candidates.push(exe_dir.join("bin").join("decklink_output_engine"));
-            candidates.push(exe_dir.join("bin").join("decklink_output_engine_mac"));
-            candidates.push(exe_dir.join("bin").join("decklink_output_engine_linux"));
-            candidates.push(exe_dir.join("bin").join("decklink_output_engine-x86_64-unknown-linux-gnu"));
+            candidates.extend(engine_name_candidates(exe_dir));
+            // macOS .app bundle: sidecar may land in Contents/MacOS or Contents/Resources
+            if let Some(parent) = exe_dir.parent() {
+                let resources = parent.join("Resources");
+                let macos_dir = exe_dir.to_path_buf();
+                for base in [resources.clone(), resources.join("bin"), macos_dir.clone()] {
+                    candidates.extend(engine_name_candidates(&base));
+                }
+            }
         }
     }
 
     let workspace_root = workspace_root();
+    for base in [
+        workspace_root.join("native").join("decklink"),
+        workspace_root.join("src-tauri").join("bin"),
+        workspace_root.join("native_decklink"),
+    ] {
+        candidates.extend(engine_name_candidates(&base));
+    }
     candidates.extend([
-        workspace_root.join("native").join("decklink").join("decklink_output_engine.exe"),
-        workspace_root.join("src-tauri").join("bin").join("decklink_output_engine.exe"),
-        workspace_root.join("src-tauri").join("bin").join("decklink_output_engine-x86_64-pc-windows-msvc.exe"),
-        workspace_root.join("native").join("decklink").join("decklink_output_engine"),
-        workspace_root.join("src-tauri").join("bin").join("decklink_output_engine"),
-        workspace_root.join("src-tauri").join("bin").join("decklink_output_engine_mac"),
-        workspace_root.join("src-tauri").join("bin").join("decklink_output_engine_linux"),
-        workspace_root.join("src-tauri").join("bin").join("decklink_output_engine-x86_64-unknown-linux-gnu"),
-        workspace_root.join("native_decklink").join("decklink_output_engine.exe"),
-        workspace_root.join("native_decklink").join("decklink_output_engine"),
+        workspace_root.join("native").join("decklink").join("build-x86_64").join("decklink_output_engine"),
+        workspace_root.join("native").join("decklink").join("build-arm64").join("decklink_output_engine"),
         PathBuf::from("native/decklink/decklink_output_engine.exe"),
         PathBuf::from("native/decklink/decklink_output_engine"),
         PathBuf::from("src-tauri/bin/decklink_output_engine.exe"),
@@ -403,7 +432,21 @@ pub fn get_engine_candidates() -> Vec<PathBuf> {
         PathBuf::from("src-tauri/bin/decklink_output_engine"),
         PathBuf::from("src-tauri/bin/decklink_output_engine_linux"),
         PathBuf::from("src-tauri/bin/decklink_output_engine-x86_64-unknown-linux-gnu"),
+        PathBuf::from("src-tauri/bin/decklink_output_engine-x86_64-apple-darwin"),
+        PathBuf::from("src-tauri/bin/decklink_output_engine-aarch64-apple-darwin"),
+        PathBuf::from("src-tauri/bin/decklink_output_engine-universal-apple-darwin"),
     ]);
+
+    // Final guard: never hand a Windows PE path to exec on Unix even if a
+    // relative-path candidate above ends with `.exe`.
+    if !cfg!(windows) {
+        candidates.retain(|p| {
+            !p
+                .extension()
+                .map(|e| e.eq_ignore_ascii_case("exe"))
+                .unwrap_or(false)
+        });
+    }
 
     candidates
 }
