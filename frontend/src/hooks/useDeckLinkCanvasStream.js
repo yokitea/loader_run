@@ -73,19 +73,30 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
     let cancelled = false;
     let reconnectTimer = null;
     let retryCount = 0;
+    // Socket of the CURRENT connect() attempt, assigned the moment the WebSocket is
+    // constructed — wsRef.current is only set on open, so cleanup needs this handle
+    // to close a socket that is still CONNECTING (otherwise it survives the effect
+    // teardown, reconnects forever and dispatches stale decklink_* events into the
+    // next run).
+    let activeSocket = null;
 
     const connect = () => {
       if (cancelled) return;
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
+      activeSocket = ws;
 
       ws.onopen = () => {
-        if (cancelled) return;
+        if (cancelled) {
+          try { ws.close(); } catch (_) {}
+          return;
+        }
         wsRef.current = ws;
         retryCount = 0;
       };
 
       ws.onmessage = (event) => {
+        if (cancelled) return;
         const raw = event.data;
 
         // ── Binary preview frame (Option B: engine → GUI, header 'LFPV') ──
@@ -133,6 +144,7 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
       };
 
       ws.onclose = () => {
+        if (activeSocket === ws) activeSocket = null;
         if (wsRef.current === ws) wsRef.current = null;
         if (!cancelled) {
           const delay = retryCount < 6 ? 200 : 1500;
@@ -147,6 +159,13 @@ export function useDeckLinkCanvasStream(_unusedCanvasRef = null, isEnabled = tru
     return () => {
       cancelled = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      // Close the in-flight socket too: previously only wsRef.current was closed,
+      // and that is only assigned on open — a still-CONNECTING socket at teardown
+      // was orphaned with live handlers.
+      if (activeSocket) {
+        try { activeSocket.close(); } catch (_) {}
+        activeSocket = null;
+      }
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;

@@ -3122,6 +3122,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // Forward PLL playback drift timing guards
   const forwardPlayStartTimeRef = useRef(0);
   const lastForwardHardRealignTimeRef = useRef(0);
+  // Dwell gate for PLL playbackRate writes: rewriting the rate on every 33ms
+  // timeupdate tick churned the WebView2 decode pipeline (preview judder).
+  const lastPllRateWriteRef = useRef(0);
   // ─── Reverse mirror health (SDI ON) ───
   // Timestamp of the start of the CURRENT continuous `video.seeking === true` streak, plus
   // the counters/records used by the wedged-seek recovery and the field diagnostics.
@@ -3366,6 +3369,17 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [filePickerOpen, isMac]);
 
+  // M7: latest-closure bridge for the timeupdate/seek_ack/ended listeners below.
+  // hasVideo/syncRefPlayback/handleShuttlePause/seekTo are declared LATER in this
+  // component body, so naming them in that effect's deps array would throw a
+  // temporal-dead-zone error at render time. This dep-less effect refills the ref
+  // after every render; the listeners read the current closures through it — no
+  // stale handlers and no listener re-subscription churn.
+  const deckLinkLatestRef = useRef(null);
+  useEffect(() => {
+    deckLinkLatestRef.current = { hasVideo, syncRefPlayback, handleShuttlePause, seekTo };
+  });
+
   // Direct 60fps DOM Sync for Native DeckLink Stream (Zero HTML Video Seek Thrashing)
   useEffect(() => {
     if (!isNativeActive) return;
@@ -3445,7 +3459,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       // Update GUI progress bar from DeckLink time when paused/stopped, or on macOS Metal viewport.
       // During active playback on Linux/WebGL, the master render loop keeps the progress bar in
       // perfect sync with the video frames being rendered.
-      if (!isPlayingRef.current || !hasVideo || isNativeViewportActiveRef.current) {
+      if (!isPlayingRef.current || !deckLinkLatestRef.current.hasVideo || isNativeViewportActiveRef.current) {
         if (scrubberInputRef.current && !isScrubbingRef.current) {
           scrubberInputRef.current.value = newTime;
         }
@@ -3516,20 +3530,30 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           lastForwardHardRealignTimeRef.current = now;
           vid.currentTime = newTime;
           vid.playbackRate = curSpd;
+          lastPllRateWriteRef.current = now;
         } else if (absDiff > 0.04) {
           // Subtle drift: micro-adjust playbackRate smoothly so they glide into identical
           // phase without seeking. Mid-size offsets steer harder (12% vs 6%) so a
           // startup-buffering or skipped-frame desync converges in a few seconds instead
           // of tens of seconds — still ZERO seeks (no seek storm, no pipeline flush).
-          const steerGain = absDiff > 0.3 ? 0.12 : 0.06;
-          if (diff > 0) {
-            vid.playbackRate = curSpd * (1 + steerGain);
-          } else {
-            vid.playbackRate = curSpd * (1 - steerGain);
+          // Dwell: at most ONE rate write per ~120ms — writing on every 33ms tick
+          // churned the WebView2 pipeline.
+          if (now - (lastPllRateWriteRef.current || 0) >= 120) {
+            lastPllRateWriteRef.current = now;
+            const steerGain = absDiff > 0.3 ? 0.12 : 0.06;
+            if (diff > 0) {
+              vid.playbackRate = curSpd * (1 + steerGain);
+            } else {
+              vid.playbackRate = curSpd * (1 - steerGain);
+            }
           }
-        } else {
-          // In phase within 1 frame (<= 40ms): nominal speed
-          if (Math.abs(vid.playbackRate - curSpd) > 0.005) {
+        } else if (absDiff <= 0.02) {
+          // In phase within half a frame (<= 20ms): restore nominal speed (same
+          // dwell gate). Between 20 and 40ms the deadband holds the last rate so
+          // steer/nominal cannot oscillate on consecutive ticks (hysteresis).
+          if (Math.abs(vid.playbackRate - curSpd) > 0.005
+              && now - (lastPllRateWriteRef.current || 0) >= 120) {
+            lastPllRateWriteRef.current = now;
             vid.playbackRate = curSpd;
           }
         }
@@ -3537,54 +3561,38 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
       // Dual Playback Reference Clip Sync
       if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
-        syncRefPlayback(newTime, false);
+        deckLinkLatestRef.current.syncRefPlayback(newTime, false);
       }
 
       // Forward Loop / Stop Boundary: trigger only when reaching effectiveOut
       if (isPlayingRef.current && shuttleSpeedRef.current >= 0 && newTime >= (effectiveOut - 0.03)) {
         if (isLoopingRef.current) {
-          const frameIndex = effectiveIn * (clipFps || 24);
-          nativeStreamRef.current?.sendScrub(frameIndex, true);
-          const fwdSpeed = shuttleSpeedRef.current > 0 ? shuttleSpeedRef.current : 1.0;
-          nativeStreamRef.current?.sendPlay(true, effectiveIn, fwdSpeed, activeMarkIn, activeMarkOut);
+          // Engine-side wrap is owned solely by the Rust transport driver
+          // (transport_step_bounds re-issues play at mark_out -> mark_in from its own
+          // clock). Sending sendScrub/sendPlay here raced that wrap and double-
+          // restarted the SDI output every loop — the GUI only wraps its mirror
+          // and reference clip below.
           if (vid) {
             vid.currentTime = effectiveIn;
             forwardPlayStartTimeRef.current = performance.now();
             lastForwardHardRealignTimeRef.current = performance.now();
           }
           if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
-            syncRefPlayback(effectiveIn, true);
+            deckLinkLatestRef.current.syncRefPlayback(effectiveIn, true);
             if (refVideoRef.current && refVideoRef.current.paused) {
               refVideoRef.current.play().catch(() => {});
             }
           }
         } else {
-          handleShuttlePause();
-          seekTo(effectiveOut, false);
+          deckLinkLatestRef.current.handleShuttlePause();
+          deckLinkLatestRef.current.seekTo(effectiveOut, false);
         }
       }
 
-      // Reverse Loop / Stop Boundary at effectiveIn
-      if (isPlayingRef.current && shuttleSpeedRef.current < 0 && newTime <= (effectiveIn + 0.03)) {
-        if (isLoopingRef.current) {
-          const targetOut = effectiveOut - 0.04;
-          const frameIndex = targetOut * (clipFps || 24);
-          nativeStreamRef.current?.sendScrub(frameIndex, true);
-          nativeStreamRef.current?.sendPlay(true, targetOut, shuttleSpeedRef.current);
-          if (vid) {
-            vid.currentTime = targetOut;
-          }
-          if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
-            syncRefPlayback(targetOut, true);
-            if (refVideoRef.current && refVideoRef.current.paused) {
-              refVideoRef.current.play().catch(() => {});
-            }
-          }
-        } else {
-          handleShuttlePause();
-          seekTo(effectiveIn, false);
-        }
-      }
+      // Reverse loop/stop boundary is intentionally NOT handled here: the reverse
+      // branch of this handler returns early (the monotonic rAF clock owns the
+      // reverse playhead on WebGL/Windows), so the old block below was unreachable
+      // dead code that could still double-send engine 'play' commands.
     };
 
     const handleDeckLinkSeekAck = (e) => {
@@ -3610,9 +3618,13 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     };
 
     const handleDeckLinkEnded = () => {
+      // Windows/WEBGL: the engine preview is NOT pushed by the engine, so the
+      // GUI's monotonic rAF clock owns the reverse transport.
+      const hasNativePreview = Boolean(
+        isNativeViewportActiveRef.current ||
+        (isNativeActiveRef.current && ENABLE_ENGINE_PREVIEW && ENGINE_PUSHES_PREVIEW)
+      );
       if (isReversingRef.current || shuttleSpeedRef.current < 0) {
-        // The engine's own loop wrap can emit 'ended'; that must NOT kill the GUI
-        // reverse clock (isPlayingRef gates the reverse rAF clock).
         revDbg('evt-ended', {
           spd: shuttleSpeedRef.current,
           rev: isReversingRef.current,
@@ -3620,9 +3632,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           rp: Number((reversePlayheadTimeRef.current ?? -1).toFixed(3)),
           vidT: videoRef.current ? Number(videoRef.current.currentTime.toFixed(3)) : null,
         });
+        // 'decklink_playback_ended' fires for BOTH 'ended' and 'paused' WS events.
+        // While the GUI still owns reverse transport, an engine boundary event must
+        // NOT kill isPlayingRef — it gates the reverse rAF clock; the rAF boundary
+        // handler stops the shuttle cleanly by itself.
+        if (isPlayingRef.current && !hasNativePreview) {
+          return;
+        }
       }
+      // Forward/idle stop (or reverse under engine-owned preview): fully reset the
+      // shuttle so the next L starts at 1x instead of resuming a stale speed, and
+      // pause the mirror so the GUI picture does not keep running after SDI stops.
+      stopReverseShuttle();
+      shuttleSpeedRef.current = 0;
       isPlayingRef.current = false;
       setIsPlaying(false);
+      const vid = videoRef.current;
+      if (vid && !vid.paused) {
+        try { vid.pause(); } catch (_) {}
+      }
     };
 
     window.addEventListener('decklink_timeupdate', handleDeckLinkTime);
@@ -3633,7 +3661,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       window.removeEventListener('decklink_seek_ack', handleDeckLinkSeekAck);
       window.removeEventListener('decklink_playback_ended', handleDeckLinkEnded);
     };
-  }, [isNativeActive, clipFps, duration, clipDuration, safeClip?.start_tc]);
+    // M7: complete the dep set with every non-ref value these handlers read that
+    // is declared ABOVE this effect. The four later-declared values (hasVideo,
+    // syncRefPlayback, handleShuttlePause, seekTo) cannot appear here — they would
+    // hit the temporal dead zone at render time — so they flow through
+    // deckLinkLatestRef instead. Before this, the listeners held stale closures:
+    // e.g. toggling split-screen mid-playback was invisible to the ref-sync block
+    // until some unrelated dep changed. formatTimecode is module-scope (stable);
+    // refs and setState setters are exempt.
+  }, [isNativeActive, clipFps, duration, clipDuration, safeClip?.start_tc,
+    splitScreenMode, refClip, updateProgressBar, revDbg, stopReverseShuttle]);
 
   // Request current held frame from Native Engine when activated
   useEffect(() => {
@@ -7122,10 +7159,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                   refVid.play().catch(() => {});
                 }
               }
-              sendNativeOnce(
-                { cmd: 'play', loop: true, speed: shuttleSpeedRef.current || 1.0, time: effectiveIn, mark_in: activeMarkIn, mark_out: activeMarkOut },
-                () => phonePlay({ time: effectiveIn, speed: shuttleSpeedRef.current || 1.0, video_path: videoPath, loop: true, mark_in: activeMarkIn, mark_out: activeMarkOut })
-              );
+              // Engine wrap is owned by the Rust transport driver (it re-issues play
+              // at mark_in from its own clock) — a second 'play' from here raced that
+              // wrap and double-restarted the SDI output every loop. The GUI only
+              // wraps its mirror + UI at the boundary.
               updateProgressBar(effectiveIn);
               if (timecodeDisplayRef.current) {
                 timecodeDisplayRef.current.textContent = formatTimecode(effectiveIn, curClip?.start_tc, curFps);
@@ -7172,11 +7209,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
           if (reversePlayheadTimeRef.current <= (effectiveIn + 0.02)) {
             if (isLoopingRef.current) {
+              // Engine-side reverse wrap is owned by the Rust transport driver
+              // (transport_step_bounds re-issues play at mark_out); the GUI only
+              // wraps its monotonic reverse clock here — a second 'play' from rAF
+              // raced the driver and double-restarted the SDI output every loop.
               reversePlayheadTimeRef.current = effectiveOut - 0.04;
-              sendNativeOnce(
-                { cmd: 'play', loop: true, speed: shuttleSpeedRef.current || -1.0, time: effectiveOut - 0.04, mark_in: activeMarkIn, mark_out: activeMarkOut },
-                () => phonePlay({ time: effectiveOut - 0.04, speed: shuttleSpeedRef.current || -1.0, video_path: videoPath, loop: true, mark_in: activeMarkIn, mark_out: activeMarkOut })
-              );
             } else {
               reversePlayheadTimeRef.current = effectiveIn;
               handleShuttlePause();
@@ -8385,6 +8422,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     return currentTime || 0;
   }, [currentTime]);
 
+  // Push updated In/Out to the Rust transport driver while playing. The driver is
+  // the sole loop-wrap authority (transport_step_bounds) and only reads marks from
+  // play payloads — without this, changing a mark mid-play would keep wrapping at
+  // the stale mark until the next shuttle start.
+  const pushMarksToTransport = useCallback((newIn, newOut) => {
+    if (!isNativeActiveRef.current || !isPlayingRef.current) return;
+    const t = getPlaybackTime();
+    const speed = shuttleSpeedRef.current || 1.0;
+    const loop = isLoopingRef.current;
+    sendNativeOnce(
+      { cmd: 'play', loop, speed, time: t, mark_in: newIn, mark_out: newOut },
+      () => phonePlay({ time: t, speed, video_path: videoPath, loop, mark_in: newIn, mark_out: newOut })
+    );
+  }, [getPlaybackTime, videoPath]);
+
   const handleSetMarkIn = useCallback(() => {
     triggerFeedback('in');
     const time = getPlaybackTime();
@@ -8406,10 +8458,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setMarkOut(newOut);
     }
     persistMarks(safeIn, newOut);
+    pushMarksToTransport(safeIn, newOut);
     updateProgressBar(time);
     setPlaybackToast(`[ IN Point: ${formatTimecode(safeIn, clip?.start_tc, clipFps)}`);
     setTimeout(() => setPlaybackToast(null), 2500);
-  }, [getPlaybackTime, clipFps, duration, clipDuration, clip?.start_tc, persistMarks, updateProgressBar]);
+  }, [getPlaybackTime, clipFps, duration, clipDuration, clip?.start_tc, persistMarks, pushMarksToTransport, updateProgressBar]);
 
   const handleSetMarkOut = useCallback(() => {
     triggerFeedback('out');
@@ -8432,10 +8485,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       setMarkIn(newIn);
     }
     persistMarks(newIn, safeOut);
+    pushMarksToTransport(newIn, safeOut);
     updateProgressBar(time);
     setPlaybackToast(`OUT ] Point: ${formatTimecode(safeOut, clip?.start_tc, clipFps)}`);
     setTimeout(() => setPlaybackToast(null), 2500);
-  }, [getPlaybackTime, clipFps, duration, clipDuration, clip?.start_tc, persistMarks, updateProgressBar]);
+  }, [getPlaybackTime, clipFps, duration, clipDuration, clip?.start_tc, persistMarks, pushMarksToTransport, updateProgressBar]);
 
   const handleClearMarks = useCallback(() => {
     markInRef.current = null;
@@ -8443,10 +8497,11 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     setMarkIn(null);
     setMarkOut(null);
     persistMarks(null, null);
+    pushMarksToTransport(null, null);
     updateProgressBar(getPlaybackTime());
     setPlaybackToast('⌧ Cleared In/Out Points');
     setTimeout(() => setPlaybackToast(null), 2500);
-  }, [persistMarks, updateProgressBar, getPlaybackTime]);
+  }, [persistMarks, pushMarksToTransport, updateProgressBar, getPlaybackTime]);
 
   const handleJumpToMarkIn = useCallback(() => {
     const activeMarkIn = markInRef.current;
@@ -8783,20 +8838,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         if (splitScreenMode) handleMatchShot();
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
-        if (e.repeat) {
-          const now = performance.now();
-          if (now - (lastShuttleKeyRef.current.k || 0) < 250) return;
-          lastShuttleKeyRef.current.k = now;
-        }
+        // M1: stamp on EVERY press (not only auto-repeats): the first repeat of a
+        // new hold must be measured from the real press, not a stale stamp left by
+        // the previous hold. The gate still only throttles OS auto-repeat (~4/s).
+        const now = performance.now();
+        if (e.repeat && now - (lastShuttleKeyRef.current.k || 0) < 250) return;
+        lastShuttleKeyRef.current.k = now;
         isKPressedRef.current = true;
         handleShuttlePause();
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'j' || e.key === 'J')) {
         e.preventDefault();
-        if (e.repeat) {
-          const now = performance.now();
-          if (now - (lastShuttleKeyRef.current.j || 0) < 250) return;
-          lastShuttleKeyRef.current.j = now;
-        }
+        // M1: stamp every press, throttle only auto-repeat — see K branch.
+        const now = performance.now();
+        if (e.repeat && now - (lastShuttleKeyRef.current.j || 0) < 250) return;
+        lastShuttleKeyRef.current.j = now;
         if (isKPressedRef.current) {
           stepFrame(-1);
           setPlaybackToast('|◀ Step -1 frame');
@@ -8804,13 +8859,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         } else {
           handleShuttleReverse();
         }
-      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'l' || e.key === 'L')) {
+      // M3: exclude Shift — with Shift held e.key is 'L', so this branch used to
+      // swallow Shift+L and the loop-toggle branch below was unreachable dead code.
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'l' || e.key === 'L')) {
         e.preventDefault();
-        if (e.repeat) {
-          const now = performance.now();
-          if (now - (lastShuttleKeyRef.current.l || 0) < 250) return;
-          lastShuttleKeyRef.current.l = now;
-        }
+        // M1: stamp every press, throttle only auto-repeat — see K branch.
+        const now = performance.now();
+        if (e.repeat && now - (lastShuttleKeyRef.current.l || 0) < 250) return;
+        lastShuttleKeyRef.current.l = now;
         if (isKPressedRef.current) {
           stepFrame(1);
           setPlaybackToast('▶| Step +1 frame');
@@ -8843,11 +8899,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       }
     };
 
+    // M4: a keyup is lost when the window blurs while K is held (alt-tab /
+    // click-away mid-shuttle), leaving isKPressedRef stuck true so J/L degenerate
+    // into frame-steps forever. Clear the latch on window blur.
+    const handleWindowBlur = () => {
+      isKPressedRef.current = false;
+    };
+
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleWindowBlur);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleWindowBlur);
     };
   }, [exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, notes, logFormat, destDir, clipId, duration, isPlaying, hasVideo, customLutEnabled, customLutMix, splitScreenMode, handleMatchShot, handleSetMarkIn, handleSetMarkOut, handleClearMarks, handleJumpToMarkIn, handleJumpToMarkOut, handleFirstFrame, handleLastFrame, handleSetThumbnailPoster, handleExtractSpeedFlowStills, markIn, markOut, persistMarks, togglePlayPause, handleShuttlePause, handleShuttleForward, handleShuttleReverse, stepFrame, seekTo, clipFps]);
 
