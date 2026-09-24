@@ -58,7 +58,26 @@ if os.name == "nt":
             elif isinstance(cmd_arg, str):
                 cmd_head = cmd_arg.split()[0].lower() if cmd_arg.strip() else ""
 
-        is_gui_app = any(cmd_head.endswith(x) for x in ("explorer.exe", "explorer"))
+        full_cmd_str = ""
+        if args and len(args) > 0 and args[0]:
+            cmd_arg = args[0]
+            if isinstance(cmd_arg, (list, tuple)):
+                full_cmd_str = " ".join(str(x) for x in cmd_arg).lower()
+            elif isinstance(cmd_arg, str):
+                full_cmd_str = cmd_arg.lower()
+        elif "args" in kwargs and kwargs["args"]:
+            cmd_arg = kwargs["args"]
+            if isinstance(cmd_arg, (list, tuple)):
+                full_cmd_str = " ".join(str(x) for x in cmd_arg).lower()
+            elif isinstance(cmd_arg, str):
+                full_cmd_str = cmd_arg.lower()
+
+        is_gui_app = any(cmd_head.endswith(x) for x in ("explorer.exe", "explorer")) or \
+                     "openfiledialog" in full_cmd_str or \
+                     "folderbrowserdialog" in full_cmd_str or \
+                     "osascript" in cmd_head or \
+                     "zenity" in cmd_head or \
+                     "kdialog" in cmd_head
 
         if not is_gui_app:
             if "creationflags" not in kwargs:

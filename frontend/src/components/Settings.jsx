@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { apiFetch } from '../services/tauriBridge';
+import { apiFetch, isTauri, tauriInvoke } from '../services/tauriBridge';
 import FilePicker from './FilePicker';
 
 export default function Settings({ onClose, lang, toggleLanguage, destDir, currentTheme, setCurrentTheme, themesList, isStudio }) {
@@ -156,6 +156,27 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
   };
 
   const triggerFileUpload = async (engineName) => {
+    // 1. In Tauri: open real native OS file dialog directly (Explorer on Windows, Finder on macOS)
+    try {
+      if (isTauri()) {
+        const selected = await tauriInvoke('pick_file_dialog', {
+          title: `Select ${engineName.toUpperCase()} SDK Archive (.zip) or Executable`,
+          filterName: `${engineName.toUpperCase()} SDK Archive / Binary`,
+          extensions: ['zip', 'tar.gz', 'tgz', 'tar', 'exe', 'app', '7z', 'msi']
+        });
+        if (selected) {
+          await installEngineFromPath(engineName, selected);
+          return;
+        } else {
+          // User cancelled native file dialog
+          return;
+        }
+      }
+    } catch (err) {
+      console.warn("Tauri native file picker failed, falling back to in-app picker:", err);
+    }
+
+    // 2. Fallback for non-Tauri / browser mode
     setActivePickerEngine(engineName);
     setFilePickerOpen(true);
   };
@@ -266,7 +287,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
                       onClick={() => triggerFileUpload('arri')}
                       disabled={installing === 'arri'}
                     >
-                      {installing === 'arri' ? 'Locating...' : 'Locate SDK/App'}
+                      {installing === 'arri' ? 'Installing...' : 'Locate SDK/App'}
                     </button>
                   </>
                 ) : (
@@ -278,7 +299,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
                       disabled={installing === 'arri'}
                       title="Re-install or point LoaderFlow at a different ARRI SDK"
                     >
-                      {installing === 'arri' ? 'Locating...' : 'Change SDK'}
+                      {installing === 'arri' ? 'Installing...' : 'Change SDK'}
                     </button>
                   </>
                 )}
@@ -313,7 +334,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
                       onClick={() => triggerFileUpload('braw')}
                       disabled={installing === 'braw'}
                     >
-                      {installing === 'braw' ? 'Locating...' : 'Locate SDK ZIP'}
+                      {installing === 'braw' ? 'Installing...' : 'Locate SDK ZIP'}
                     </button>
                    </>
                 ) : (
@@ -325,7 +346,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
                       disabled={installing === 'braw'}
                       title="Re-install or point LoaderFlow at a different BRAW SDK archive"
                     >
-                      {installing === 'braw' ? 'Locating...' : 'Change SDK'}
+                      {installing === 'braw' ? 'Installing...' : 'Change SDK'}
                     </button>
                   </>
                 )}
@@ -360,7 +381,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
                       onClick={() => triggerFileUpload('red')}
                       disabled={installing === 'red'}
                     >
-                      {installing === 'red' ? 'Locating...' : 'Locate SDK ZIP'}
+                      {installing === 'red' ? 'Installing...' : 'Locate SDK ZIP'}
                     </button>
                   </>
                 ) : (
@@ -372,7 +393,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
                       disabled={installing === 'red'}
                       title="Re-install or point LoaderFlow at a different RED SDK archive"
                     >
-                      {installing === 'red' ? 'Locating...' : 'Change SDK'}
+                      {installing === 'red' ? 'Installing...' : 'Change SDK'}
                     </button>
                   </>
                 )}

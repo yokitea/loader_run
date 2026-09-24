@@ -302,6 +302,63 @@ pub fn scan_root(
     Ok(ScanResult { projects })
 }
 
+#[tauri::command]
+pub async fn pick_file_dialog(
+    title: Option<String>,
+    filter_name: Option<String>,
+    extensions: Option<Vec<String>>,
+    default_path: Option<String>,
+) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(ref t) = title {
+            dialog = dialog.set_title(t);
+        }
+        if let Some(ref dp) = default_path {
+            let p = Path::new(dp);
+            if p.exists() {
+                dialog = dialog.set_directory(p);
+            }
+        } else if let Some(downloads) = dirs::download_dir() {
+            if downloads.exists() {
+                dialog = dialog.set_directory(&downloads);
+            }
+        }
+        if let Some(ref exts) = extensions {
+            let ext_slices: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+            let name = filter_name.as_deref().unwrap_or("Supported Files");
+            dialog = dialog.add_filter(name, &ext_slices);
+        }
+        let res = dialog.pick_file();
+        Ok(res.map(|p| p.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn pick_folder_dialog(
+    title: Option<String>,
+    default_path: Option<String>,
+) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(ref t) = title {
+            dialog = dialog.set_title(t);
+        }
+        if let Some(ref dp) = default_path {
+            let p = Path::new(dp);
+            if p.exists() {
+                dialog = dialog.set_directory(p);
+            }
+        }
+        let res = dialog.pick_folder();
+        Ok(res.map(|p| p.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

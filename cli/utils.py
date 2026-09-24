@@ -381,8 +381,15 @@ def native_choose_file(prompt="Select File", allowed_extensions=None):
             if allowed_extensions:
                 ext_patterns = ";".join([f"*.{ext.lstrip('.')}" for ext in allowed_extensions])
                 filter_str = f"Supported Files ({ext_patterns})|{ext_patterns}|All files (*.*)|*.*"
-            ps_cmd = f'[System.Reflection.Assembly]::LoadWithPartialName("System.windows.forms") | Out-Null; $f = New-Object System.Windows.Forms.OpenFileDialog; $f.Title = "{prompt}"; $f.Filter = "{filter_str}"; if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ $f.FileName }}'
-            res = subprocess.run(["powershell", "-Command", ps_cmd], capture_output=True, text=True, timeout=180)
+            ps_cmd = (
+                '[System.Reflection.Assembly]::LoadWithPartialName("System.Windows.Forms") | Out-Null; '
+                '$f = New-Object System.Windows.Forms.OpenFileDialog; '
+                f'$f.Title = "{prompt}"; '
+                f'$f.Filter = "{filter_str}"; '
+                '$f.RestoreDirectory = $true; '
+                'if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $f.FileName }'
+            )
+            res = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps_cmd], capture_output=True, text=True, timeout=180)
             if res.returncode == 0 and res.stdout.strip():
                 return res.stdout.strip()
             return None

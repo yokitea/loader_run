@@ -597,6 +597,8 @@ pub fn run() {
             // Native Filesystem commands
             commands::filesystem::list_directory,
             commands::filesystem::scan_root,
+            commands::filesystem::pick_file_dialog,
+            commands::filesystem::pick_folder_dialog,
             // vf-color commands
             commands::color::list_luts,
             commands::color::get_lut_status,
