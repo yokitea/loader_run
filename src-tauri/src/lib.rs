@@ -509,12 +509,17 @@ const BACKEND_PROXY_DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Hard ceiling for a caller-supplied `timeout_secs`.
 const BACKEND_PROXY_MAX_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// `async` opts this blocking command out of the main thread. Tauri runs
-/// synchronous commands on the main thread, so the blocking round-trip below
-/// used to freeze the whole webview for its entire duration -- every button
-/// that triggered it looked dead until it returned (tauri-apps/tauri#4996).
-#[tauri::command(async)]
-fn invoke_backend(req: BackendRequest) -> Result<serde_json::Value, String> {
+/// An async command keeps the round-trip off the main thread (Tauri runs
+/// synchronous commands there, so a blocking variant used to freeze the whole
+/// webview for its entire duration -- every button that triggered it looked
+/// dead until it returned; tauri-apps/tauri#4996).
+///
+/// The HTTP call itself must stay async, too: `reqwest::blocking` builds a
+/// nested tokio runtime, and dropping it on Tauri's async worker thread
+/// panics with "Cannot drop a runtime in a context where blocking is not
+/// allowed" on every single proxied request.
+#[tauri::command]
+async fn invoke_backend(req: BackendRequest) -> Result<serde_json::Value, String> {
     let timeout = req
         .timeout_secs
         .map(Duration::from_secs)
@@ -524,10 +529,10 @@ fn invoke_backend(req: BackendRequest) -> Result<serde_json::Value, String> {
     let url = format!("http://127.0.0.1:{}{}", BACKEND_PORT, req.path);
     let method = reqwest::Method::from_bytes(req.method.trim().to_uppercase().as_bytes())
         .map_err(|e| format!("invalid http method: {}", e))?;
-    let client = reqwest::blocking::Client::builder()
+    let client = reqwest::Client::builder()
         .timeout(timeout)
         .build()
-        .unwrap_or_else(|_| reqwest::blocking::Client::new());
+        .map_err(|e| format!("backend proxy client build failed: {}", e))?;
     let mut builder = client.request(method, &url);
     if let Some(headers) = &req.headers {
         for (key, value) in headers {
@@ -543,9 +548,10 @@ fn invoke_backend(req: BackendRequest) -> Result<serde_json::Value, String> {
     }
     let response = builder
         .send()
+        .await
         .map_err(|e| format!("backend proxy request failed: {}", e))?;
     let status = response.status().as_u16();
-    let text = response.text().unwrap_or_default();
+    let text = response.text().await.unwrap_or_default();
     let parsed: serde_json::Value = serde_json::from_str(&text)
         .unwrap_or_else(|_| serde_json::Value::String(text));
     Ok(serde_json::json!({ "status": status, "body": parsed }))

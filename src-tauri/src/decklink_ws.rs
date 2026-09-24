@@ -169,31 +169,46 @@ fn handle_command(text: &str) -> Option<String> {
         Err(_) => return None,
     };
     let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
+    // Honest ack: forward the transport call's own {"ok": bool, "error"?} verdict
+    // instead of the old unconditional `"ok": true`, which lied about failures
+    // like "Not streaming" / "No video file available". Failures are traced to
+    // the transport log for post-mortems.
+    fn ack(cmd: &str, mut r: serde_json::Value) -> String {
+        let ok = r.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+        if !ok {
+            wlog(&format!(
+                "WS ack FAIL cmd={} err={}",
+                cmd,
+                r.get("error").and_then(|e| e.as_str()).unwrap_or("?")
+            ));
+        }
+        if let Some(obj) = r.as_object_mut() {
+            obj.insert("event".to_string(), json!("ack"));
+            obj.insert("cmd".to_string(), json!(cmd));
+        }
+        r.to_string()
+    }
     match cmd {
-        "start" => {
-            match vf_decklink::start_playout_full(&v) {
-                Ok(r) => Some(json!({"event":"ack","cmd":"start","ok":true,"status":r}).to_string()),
-                Err(e) => Some(json!({"event":"ack","cmd":"start","ok":false,"error":e}).to_string()),
+        "start" => match vf_decklink::start_playout_full(&v) {
+            Ok(r) => Some(json!({"event":"ack","cmd":"start","ok":true,"status":r}).to_string()),
+            Err(e) => {
+                wlog(&format!("WS ack FAIL cmd=start err={}", e));
+                Some(json!({"event":"ack","cmd":"start","ok":false,"error":e}).to_string())
             }
-        }
-        "play" => {
-            let _ = vf_decklink::play(&v);
-            Some(json!({"event":"ack","cmd":"play","ok":true}).to_string())
-        }
-        "pause" => {
-            let _ = vf_decklink::pause(&v);
-            Some(json!({"event":"ack","cmd":"pause","ok":true}).to_string())
-        }
-        "scrub" | "seek" => {
-            let _ = vf_decklink::seek(&v);
-            Some(json!({"event":"ack","cmd":"scrub","ok":true}).to_string())
-        }
-        "speed" => {
-            let _ = vf_decklink::speed(&v);
-            Some(json!({"event":"ack","cmd":"speed","ok":true}).to_string())
-        }
+        },
+        "play" => Some(ack(cmd, vf_decklink::play(&v))),
+        "pause" => Some(ack(cmd, vf_decklink::pause(&v))),
+        "scrub" | "seek" => Some(ack(cmd, vf_decklink::seek(&v))),
+        "speed" => Some(ack(cmd, vf_decklink::speed(&v))),
         "request_frame" => {
-            Some(json!({"event":"ack","cmd":"request_frame","ok":true}).to_string())
+            // Re-send the cached last SDI frame so the GUI canvas is not blank
+            // right after connect; honest reply when nothing was rendered yet.
+            let r = if vf_decklink::rebroadcast_last_preview() {
+                json!({"ok": true, "rebroadcast": true})
+            } else {
+                json!({"ok": false, "error": "No preview frame captured yet"})
+            };
+            Some(ack(cmd, r))
         }
         _ => None,
     }
@@ -276,11 +291,23 @@ async fn handle_connection(stream: tokio::net::TcpStream, peer: SocketAddr) {
 async fn run_decklink_ws_server() {
     ensure_text_fanout();
     ensure_preview_fanout();
-    let listener = match TcpListener::bind(format!("127.0.0.1:{}", WS_PORT)).await {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("[DeckLink WS] Failed to bind {}: {}", WS_PORT, e);
-            return;
+    // Retry instead of giving up silently: a transiently occupied port (stale
+    // process, second instance) used to disable the native transport bridge for
+    // the WHOLE session with only one console line nobody sees — GUI scrubs then
+    // go nowhere (sendScrub has no HTTP fallback). Log on the first failure and
+    // every ~30 s afterwards to keep the log readable.
+    let mut bind_attempt: u32 = 0;
+    let listener = loop {
+        match TcpListener::bind(format!("127.0.0.1:{}", WS_PORT)).await {
+            Ok(l) => break l,
+            Err(e) => {
+                bind_attempt += 1;
+                if bind_attempt == 1 || bind_attempt % 15 == 0 {
+                    eprintln!("[DeckLink WS] Failed to bind {}: {} (retrying)", WS_PORT, e);
+                    wlog(&format!("WS bind {} failed: {} (retrying)", WS_PORT, e));
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
         }
     };
     let loc = listener.local_addr().unwrap();

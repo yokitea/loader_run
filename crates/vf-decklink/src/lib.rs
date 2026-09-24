@@ -253,6 +253,12 @@ lazy_static! {
     static ref PREVIEW_SUBS: Arc<Mutex<Vec<std::sync::mpsc::Sender<PreviewFrame>>>> =
         Arc::new(Mutex::new(Vec::new()));
 }
+// Most recent broadcast frame, kept so a `request_frame` client can receive
+// the current SDI picture on demand (the minimal Windows engine has no
+// request_frame action of its own).
+lazy_static! {
+    static ref LAST_PREVIEW: Mutex<Option<PreviewFrame>> = Mutex::new(None);
+}
 
 /// Subscribe to native preview frames (BGRA, already rendered to SDI). The
 /// WebSocket 8765 bridge consumes these and forwards them as binary LFPV
@@ -269,9 +275,29 @@ pub fn subscribe_preview_frames() -> std::sync::mpsc::Receiver<PreviewFrame> {
 /// of the Arc-heap bytes); subscribers that are full simply drop the frame —
 /// a newer one always follows.
 pub fn broadcast_preview_frame(frame: PreviewFrame) {
-    let subs = PREVIEW_SUBS.lock().unwrap();
-    for tx in subs.iter() {
-        let _ = tx.send(frame.clone());
+    {
+        let subs = PREVIEW_SUBS.lock().unwrap();
+        for tx in subs.iter() {
+            let _ = tx.send(frame.clone());
+        }
+    }
+    // Cache the original (it used to be dropped here — no extra copy per frame)
+    // so a later `request_frame` can re-send the current picture on demand.
+    if let Ok(mut last) = LAST_PREVIEW.lock() {
+        *last = Some(frame);
+    }
+}
+
+/// Re-send the last frame pushed to SDI to every preview subscriber.
+/// Returns false when nothing has been rendered yet (honest `request_frame`).
+pub fn rebroadcast_last_preview() -> bool {
+    let cached = LAST_PREVIEW.lock().ok().and_then(|g| g.clone());
+    match cached {
+        Some(f) => {
+            broadcast_preview_frame(f);
+            true
+        }
+        None => false,
     }
 }
 
