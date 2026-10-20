@@ -64,8 +64,9 @@ pub fn generate_fcp7_xml(clips: &[TimelineClip], opts: &Fcp7XmlOptions) -> Strin
 
     // V1 Track
     xml.push_str("        <track>\n");
-    let mut clip_idx = 1;
-    for clip in clips.iter().filter(|c| c.track == "V1" || c.track.is_empty()) {
+    for (clip_idx, clip) in
+        (1..).zip(clips.iter().filter(|c| c.track == "V1" || c.track.is_empty()))
+    {
         let src_in = ((clip.sourceIn / 1000.0) * safe_fps).round() as i64;
         let src_out = ((clip.sourceOut / 1000.0) * safe_fps).round() as i64;
         let rec_start = ((clip.timelineStart / 1000.0) * safe_fps).round() as i64;
@@ -87,7 +88,6 @@ pub fn generate_fcp7_xml(clips: &[TimelineClip], opts: &Fcp7XmlOptions) -> Strin
         xml.push_str(&format!("              <pathurl>{}</pathurl>\n", escape_xml(&clip.videoPath)));
         xml.push_str("            </file>\n");
         xml.push_str("          </clipitem>\n");
-        clip_idx += 1;
     }
     xml.push_str("        </track>\n");
 

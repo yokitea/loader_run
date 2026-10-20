@@ -30,7 +30,6 @@ pub fn generate_cmx3600_edl(clips: &[TimelineClip], opts: &EdlExportOptions) -> 
     out.push_str(&format!("TITLE: {}\n", opts.title.to_uppercase()));
     out.push_str(&format!("FCM: {}\n\n", if is_df { "DROP FRAME" } else { "NON-DROP FRAME" }));
 
-    let mut event_num = 1;
     let start_rec = Timecode::parse(&opts.start_record_tc, safe_fps)
         .unwrap_or_else(|_| Timecode::from_frames(safe_fps.round() as i64 * 3600, safe_fps));
     let mut current_record_frames = start_rec.to_frames();
@@ -42,7 +41,7 @@ pub fn generate_cmx3600_edl(clips: &[TimelineClip], opts: &EdlExportOptions) -> 
         .collect();
     v_clips.sort_by(|a, b| a.timelineStart.partial_cmp(&b.timelineStart).unwrap_or(std::cmp::Ordering::Equal));
 
-    for clip in v_clips {
+    for (event_num, clip) in (1..).zip(v_clips) {
         let src_in_frames = ((clip.sourceIn / 1000.0) * safe_fps).round() as i64;
         let src_out_frames = ((clip.sourceOut / 1000.0) * safe_fps).round() as i64;
         let dur_frames = (src_out_frames - src_in_frames).max(1);
@@ -76,7 +75,6 @@ pub fn generate_cmx3600_edl(clips: &[TimelineClip], opts: &EdlExportOptions) -> 
         }
 
         out.push('\n');
-        event_num += 1;
         current_record_frames += dur_frames;
     }
 

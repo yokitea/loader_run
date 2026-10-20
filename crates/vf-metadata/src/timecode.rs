@@ -117,7 +117,7 @@ impl Timecode {
     /// Parses a standard string such as "01:00:00:00" or "01:00:00;00"
     pub fn parse(s: &str, fps: f64) -> Result<Self, String> {
         let is_df = s.contains(';');
-        let parts: Vec<&str> = s.split(|c| c == ':' || c == ';').collect();
+        let parts: Vec<&str> = s.split([':', ';']).collect();
         if parts.len() != 4 {
             return Err(format!("Invalid timecode format (expected HH:MM:SS:FF or HH:MM:SS;FF): {}", s));
         }
