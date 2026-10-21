@@ -1331,6 +1331,127 @@ async def color_braw_export_sidecar(body: BRAWExportRequest):
 
 
 
+# ─── Cross-process project lock (shared with SpeedFlow) ──────────────────────
+# Lock directory: <project>/.flow_metadata.lock/
+# Owner file: .flow_metadata.lock/owner.json
+# {
+#   "pid": 1234,
+#   "host": "hostname",
+#   "actor": "LoaderFlow" | "SpeedFlow",
+#   "acquired_at": 1790000000
+# }
+# Stale after 120 seconds. Compatible with SpeedFlow's ProjectLock.
+
+import socket
+import errno
+
+LOCK_DIR_NAME = ".flow_metadata.lock"
+LOCK_STALE_AFTER = 120  # seconds
+
+class LockOwner:
+    def __init__(self, pid: int, host: str, actor: str, acquired_at: int):
+        self.pid = pid
+        self.host = host
+        self.actor = actor
+        self.acquired_at = acquired_at
+    
+    def to_dict(self):
+        return {
+            "pid": self.pid,
+            "host": self.host,
+            "actor": self.actor,
+            "acquired_at": self.acquired_at
+        }
+    
+    @classmethod
+    def from_dict(cls, d: dict):
+        return cls(
+            pid=d.get("pid", 0),
+            host=d.get("host", ""),
+            actor=d.get("actor", ""),
+            acquired_at=d.get("acquired_at", 0)
+        )
+
+def _get_lock_dir(dest_dir: str) -> str:
+    return os.path.join(dest_dir, LOCK_DIR_NAME)
+
+def _read_owner(lock_dir: str) -> Optional[LockOwner]:
+    owner_path = os.path.join(lock_dir, "owner.json")
+    try:
+        with open(owner_path, "r", encoding="utf-8") as f:
+            return LockOwner.from_dict(json.load(f))
+    except Exception:
+        return None
+
+def _is_lock_stale(lock_dir: str) -> bool:
+    owner = _read_owner(lock_dir)
+    now = int(time.time())
+    if owner:
+        if now - owner.acquired_at > LOCK_STALE_AFTER:
+            return True
+    # Fallback: check directory mtime
+    try:
+        stat = os.stat(lock_dir)
+        if now - int(stat.st_mtime) > LOCK_STALE_AFTER:
+            return True
+    except Exception:
+        pass
+    return False
+
+def _describe_owner(lock_dir: str) -> str:
+    owner = _read_owner(lock_dir)
+    if owner:
+        return f"{owner.actor} (pid {owner.pid}, host {owner.host}, since {owner.acquired_at})"
+    return "an unknown writer"
+
+def _acquire_project_lock(dest_dir: str, actor: str = "LoaderFlow", timeout_sec: float = 5.0):
+    """
+    Acquire the cross-process project lock.
+    Returns lock_dir path on success, None on failure (timeout).
+    """
+    lock_dir = _get_lock_dir(dest_dir)
+    deadline = time.time() + timeout_sec
+    
+    while True:
+        try:
+            os.makedirs(lock_dir, exist_ok=False)
+            # Lock directory created - write owner.json
+            owner = LockOwner(
+                pid=os.getpid(),
+                host=socket.gethostname(),
+                actor=actor,
+                acquired_at=int(time.time())
+            )
+            owner_path = os.path.join(lock_dir, "owner.json")
+            with open(owner_path, "w", encoding="utf-8") as f:
+                json.dump(owner.to_dict(), f)
+            return lock_dir
+        except OSError as e:
+            if e.errno == errno.EEXIST:
+                # Lock exists - check if stale
+                if _is_lock_stale(lock_dir):
+                    print(f"[Lock] Breaking stale lock held by {_describe_owner(lock_dir)}")
+                    try:
+                        shutil.rmtree(lock_dir)
+                    except Exception:
+                        pass
+                    continue
+                if time.time() >= deadline:
+                    print(f"[Lock] Timeout waiting for lock held by {_describe_owner(lock_dir)}")
+                    return None
+                time.sleep(0.025)  # 25ms retry
+            else:
+                raise
+
+def _release_project_lock(lock_dir: Optional[str]):
+    """Release the project lock by removing the lock directory."""
+    if lock_dir and os.path.exists(lock_dir):
+        try:
+            shutil.rmtree(lock_dir)
+        except Exception:
+            pass
+
+# Backward-compatible process-local lock (for non-project operations)
 metadata_lock = threading.Lock()
 
 class PowerAssertionGuard:
@@ -1392,8 +1513,8 @@ def _cleanup_power_guard():
 
 def save_metadata_atomic(dest_dir: str, data: dict, filename: str = "metadata.json") -> bool:
     """
-    Thread-safe, crash-resilient atomic writer for metadata.json and audio_metadata.json.
-    Writes to a unique .tmp file, flushes/syncs, and atomically replaces the target file.
+    Cross-process, crash-resilient atomic writer for metadata.json and audio_metadata.json.
+    Uses a lock directory (.flow_metadata.lock/) with owner.json to coordinate with SpeedFlow.
     """
     if isinstance(data, str) and isinstance(filename, dict):
         filename, data = data, filename
@@ -1402,21 +1523,36 @@ def save_metadata_atomic(dest_dir: str, data: dict, filename: str = "metadata.js
     try:
         os.makedirs(dest_dir, exist_ok=True)
         target_path = os.path.join(dest_dir, filename)
-        tmp_path = os.path.join(dest_dir, f".{filename}.tmp_{os.getpid()}_{threading.get_ident()}_{int(time.time()*1000)}")
         
-        with metadata_lock:
+        # Acquire cross-process lock
+        lock = _acquire_project_lock(dest_dir, actor="LoaderFlow", timeout_sec=5)
+        if lock is None:
+            return False
+        
+        try:
+            # Write to unique temp file
+            tmp_path = os.path.join(dest_dir, f".{filename}.tmp_{os.getpid()}_{threading.get_ident()}_{int(time.time()*1000)}")
+            
+            # Backup existing file
             if os.path.exists(target_path):
                 try:
                     bak_path = target_path + ".bak"
                     shutil.copy2(target_path, bak_path)
                 except Exception:
                     pass
+            
+            # Write temp file with sync
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=4, ensure_ascii=False)
                 f.flush()
                 os.fsync(f.fileno())
+            
+            # Atomic replace
             os.replace(tmp_path, target_path)
             return True
+        finally:
+            # Release lock
+            _release_project_lock(lock)
     except Exception as e:
         print(f"[Error] Failed to atomically save {filename} at {dest_dir}: {e}", file=sys.stderr)
         try:
