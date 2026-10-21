@@ -142,6 +142,20 @@ class LoggerWriter:
             except Exception:
                 pass
 
+    def isatty(self):
+        return self.fallback_stream is not None and hasattr(self.fallback_stream, 'isatty') and self.fallback_stream.isatty()
+
+    def fileno(self):
+        if self.fallback_stream and hasattr(self.fallback_stream, 'fileno'):
+            return self.fallback_stream.fileno()
+        raise OSError("No fileno")
+
+    def __getattr__(self, name):
+        # Delegate other attributes to fallback_stream if available
+        if self.fallback_stream and hasattr(self.fallback_stream, name):
+            return getattr(self.fallback_stream, name)
+        raise AttributeError(f"'LoggerWriter' object has no attribute '{name}'")
+
 sys.stdout = LoggerWriter(logging.info, _orig_stdout)
 sys.stderr = LoggerWriter(logging.error, _orig_stderr)
 
