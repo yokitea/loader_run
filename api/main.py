@@ -2068,6 +2068,13 @@ class MoveClipRequest(BaseModel):
     target_dir: str
     clip_ids: list[str]
 
+class CommitRequest(BaseModel):
+    dest_dir: str
+    # If true, also move root Inbox/ variant to proper locations
+    promote_root_inbox: bool = True
+    # If true, skip clips that are already in correct location
+    skip_committed: bool = True
+
 class InitProjectRequest(BaseModel):
     target_dir: str
     project_metadata: dict
@@ -3428,6 +3435,42 @@ def update_tag(req: TagRequest):
     save_metadata_atomic(req.dest_dir, data, "metadata.json")
     return {"status": "success"}
 
+# ─── Bulk Rating Update ──────────────────────────────────────────────────────
+# Updates rating for multiple clips at once. Useful for rough-cut preparation.
+class BulkRatingRequest(BaseModel):
+    dest_dir: str
+    # List of clip_ids to update
+    clip_ids: list[str]
+    # Rating to apply: "OK", "ALT", "NG", or numeric "1"-"5"
+    rating: str
+
+@app.post("/api/clips/bulk_rating")
+def bulk_update_rating(req: BulkRatingRequest):
+    metadata_path = os.path.join(req.dest_dir, "metadata.json")
+    if not os.path.exists(metadata_path):
+        raise HTTPException(status_code=404, detail="metadata.json not found")
+
+    data = load_metadata_safe(req.dest_dir, "metadata.json")
+    clips = data.get("clips", [])
+    rating = req.rating.upper()
+    
+    if rating not in ("OK", "ALT", "NG", "1", "2", "3", "4", "5"):
+        raise HTTPException(status_code=400, detail=f"Invalid rating: {req.rating}")
+
+    updated = 0
+    for c in clips:
+        c_id = c.get("id") or c.get("clip_id") or f"{c.get('card')}|{c.get('name')}"
+        if c_id in req.clip_ids:
+            c["rating"] = rating
+            if isinstance(c.get("metadata"), dict):
+                c["metadata"]["rating"] = rating
+            updated += 1
+
+    if updated > 0:
+        save_metadata_atomic(req.dest_dir, data, "metadata.json")
+
+    return {"status": "success", "updated": updated}
+
 @app.post("/api/clip/delete")
 def delete_clip(req: DeleteClipRequest):
     metadata_path = os.path.join(req.dest_dir, "metadata.json")
@@ -3773,6 +3816,195 @@ def create_episode(req: CreateEpisodeRequest):
         return {"status": "success", "new_dir": new_dir}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+# ─── Project Commit ──────────────────────────────────────────────────────────
+# Moves staged clips (with scene set) from _inbox/ or root Inbox/ to their
+# final episode/scene folders. This is the explicit "commit" action that
+# LoaderFlow operators trigger after tagging scenes/episodes.
+# SpeedFlow calls this after its own commit preview (⌘↵) to sync both apps.
+@app.post("/api/project/commit")
+def commit_project(req: CommitRequest):
+    metadata_path = os.path.join(req.dest_dir, "metadata.json")
+    if not os.path.exists(metadata_path):
+        raise HTTPException(status_code=404, detail="metadata.json not found")
+
+    data = load_metadata_safe(req.dest_dir, "metadata.json")
+    clips = data.get("clips", [])
+    project_meta = data.get("project_metadata", {})
+    project_prefix = get_canonical_project_prefix(req.dest_dir, project_meta)
+    project_type = project_meta.get("project_type", "movie")
+
+    moved_count = 0
+    errors = []
+
+    # 1) Handle root Inbox/ variant (optional)
+    if req.promote_root_inbox:
+        root_inbox_raw = os.path.join(req.dest_dir, "Inbox", "ingested_raw")
+        root_inbox_proxy = os.path.join(req.dest_dir, "Inbox", "proxies")
+        root_inbox_stills = os.path.join(req.dest_dir, "Inbox", "stills")
+        
+        for tree_name, root_inbox_tree in [("ingested_raw", root_inbox_raw), ("proxies", root_inbox_proxy), ("stills", root_inbox_stills)]:
+            if os.path.isdir(root_inbox_tree):
+                for card_dir in os.listdir(root_inbox_tree):
+                    card_path = os.path.join(root_inbox_tree, card_dir)
+                    if not os.path.isdir(card_path):
+                        continue
+                    for root, _, files in os.walk(card_path):
+                        for f in files:
+                            src_file = os.path.join(root, f)
+                            # Find matching clip in metadata
+                            matched_clip = None
+                            for c in clips:
+                                if c.get("name") == f or c.get("proxy_path", "").endswith(f) or c.get("ingested_path", "").endswith(f):
+                                    if c.get("card") == card_dir:
+                                        matched_clip = c
+                                        break
+                            if not matched_clip:
+                                continue
+                            scene = matched_clip.get("scene")
+                            if not scene:
+                                continue
+                            
+                            ep_clean = None
+                            episode = matched_clip.get("episode_folder") or matched_clip.get("episode")
+                            if project_type == "series" and episode:
+                                ep_str = str(episode).strip()
+                                if ep_str.startswith("Episode_"):
+                                    ep_clean = ep_str
+                                elif ep_str.startswith("Eps_"):
+                                    ep_clean = f"Episode_{ep_str[4:]}"
+                                else:
+                                    ep_clean = f"Episode_{ep_str}"
+                            
+                            clip_prefix = matched_clip.get("original_prefix") or project_prefix
+                            scene_folder = f"{clip_prefix}_Scene_{scene}" if clip_prefix else f"Scene_{scene}"
+                            
+                            if tree_name == "ingested_raw":
+                                target_tree = os.path.join(req.dest_dir, "ingested_raw")
+                            elif tree_name == "proxies":
+                                target_tree = os.path.join(req.dest_dir, "proxies")
+                            else:
+                                target_tree = os.path.join(req.dest_dir, "stills")
+                            
+                            target_base = os.path.join(target_tree, card_dir)
+                            if ep_clean:
+                                target_base = os.path.join(target_base, ep_clean)
+                            target_base = os.path.join(target_base, scene_folder)
+                            
+                            target_file = os.path.join(target_base, f)
+                            robust_move(src_file, target_file)
+                            
+                            if tree_name == "ingested_raw":
+                                matched_clip["ingested_path"] = target_file
+                            elif tree_name == "proxies":
+                                matched_clip["proxy_path"] = target_file
+                                matched_clip["proxy_path_symlink"] = target_file
+                            else:
+                                matched_clip["still_path"] = target_file
+                                matched_clip["preview_still_path"] = target_file
+                            moved_count += 1
+
+    # 2) Move clips with scene set from _inbox/ to episode/scene folders
+    for c in clips:
+        scene = c.get("scene")
+        if not scene or req.skip_committed:
+            continue
+
+        card = c.get("card")
+        episode = c.get("episode_folder") or c.get("episode")
+        if not card:
+            errors.append(f"Clip {c.get('name')} has no card")
+            continue
+
+        card_folder = f"{project_prefix}_{card}" if project_prefix and not card.startswith(project_prefix) else card
+        ep_clean = None
+        if project_type == "series" and episode:
+            ep_str = str(episode).strip()
+            if ep_str.startswith("Episode_"):
+                ep_clean = ep_str
+            elif ep_str.startswith("Eps_"):
+                ep_clean = f"Episode_{ep_str[4:]}"
+            else:
+                ep_clean = f"Episode_{ep_str}"
+
+        clip_prefix = c.get("original_prefix") or project_prefix
+        scene_folder = f"{clip_prefix}_Scene_{scene}" if clip_prefix else f"Scene_{scene}"
+        shot = c.get("shot")
+        isolate = c.get("isolate_shot", False)
+        shot_folder = None
+        if isolate and shot:
+            shot_folder = f"{clip_prefix}_Shot_{shot}" if clip_prefix else f"Shot_{shot}"
+
+        def build_target(tree_name):
+            base = os.path.join(req.dest_dir, tree_name, card_folder)
+            if ep_clean:
+                base = os.path.join(base, ep_clean)
+            base = os.path.join(base, scene_folder)
+            if shot_folder:
+                base = os.path.join(base, shot_folder)
+            return base
+
+        raw_target_dir = build_target("ingested_raw")
+        proxy_target_dir = build_target("proxies")
+        stills_target_dir = build_target("stills")
+
+        moved_any = False
+        for field, target_dir in [
+            ("ingested_path", raw_target_dir),
+            ("proxy_path", proxy_target_dir),
+            ("proxy_path_symlink", proxy_target_dir),
+            ("still_path", stills_target_dir),
+            ("preview_still_path", stills_target_dir),
+            ("ingest_still_path", stills_target_dir),
+            ("log_still", stills_target_dir),
+            ("lut1_still", stills_target_dir),
+            ("lut2_still", stills_target_dir),
+        ]:
+            src = c.get(field)
+            if src and not os.path.isabs(src):
+                src = os.path.join(req.dest_dir, src)
+            if src and os.path.exists(src):
+                filename = os.path.basename(src)
+                dst = os.path.join(target_dir, filename)
+                robust_move(src, dst)
+                c[field] = dst
+                moved_any = True
+
+        for dict_field in ["still_paths", "preview_still_paths", "stills"]:
+            if isinstance(c.get(dict_field), dict):
+                for key, src in c[dict_field].items():
+                    if src and not os.path.isabs(src):
+                        src = os.path.join(req.dest_dir, src)
+                    if src and os.path.exists(src):
+                        filename = os.path.basename(src)
+                        dst = os.path.join(stills_target_dir, filename)
+                        robust_move(src, dst)
+                        c[dict_field][key] = dst
+                        moved_any = True
+
+        if moved_any:
+            moved_count += 1
+
+    # 3) Prune empty _inbox directories
+    for tree_name in ["ingested_raw", "proxies", "stills"]:
+        tree_root = os.path.join(req.dest_dir, tree_name)
+        if os.path.isdir(tree_root):
+            for card_dir in os.listdir(tree_root):
+                inbox_dir = os.path.join(tree_root, card_dir, "_inbox")
+                if os.path.isdir(inbox_dir):
+                    try:
+                        from cli.utils import prune_empty_directories
+                        prune_empty_directories(inbox_dir)
+                        if not os.listdir(inbox_dir):
+                            os.rmdir(inbox_dir)
+                    except Exception:
+                        pass
+
+    # 4) Save updated metadata
+    if moved_count > 0:
+        save_metadata_atomic(req.dest_dir, data, "metadata.json")
+
+    return {"status": "success", "moved_count": moved_count, "errors": errors}
 
 def effective_proxy_quality(quality: Optional[str]) -> str:
     """Resolve the built-in 'proxy'/None default to a concrete codec quality.
