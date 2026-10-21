@@ -332,6 +332,7 @@ class CDLBatchApplyRequest(BaseModel):
     clip_ids: Optional[List[str]] = []
     scene: Optional[str] = None
     card: Optional[str] = None
+    episode: Optional[str] = None  # series scene scope: Episode_5 vs Episode_6
     slope: Optional[List[float]] = [1.0, 1.0, 1.0]
     offset: Optional[List[float]] = [0.0, 0.0, 0.0]
     power: Optional[List[float]] = [1.0, 1.0, 1.0]
@@ -852,6 +853,25 @@ async def color_batch_apply(body: CDLBatchApplyRequest):
         
         target_clips = []
         target_clip_names = []
+
+        def _episode_matches(clip) -> bool:
+            """A scene number is not unique across a series; scope it to the episode."""
+            wanted = str(body.episode or "").strip()
+            if not wanted:
+                return True
+            current = str(clip.get("episode_folder") or clip.get("episode") or "").strip()
+            if not current:
+                return False
+
+            def normalise(value: str) -> str:
+                if value.startswith("Episode_"):
+                    return value
+                if value.startswith("Eps_"):
+                    return f"Episode_{value[4:]}"
+                return f"Episode_{value}"
+
+            return normalise(current) == normalise(wanted)
+
         for c in clips:
             c_name = c.get("name", "")
             c_id = c.get("id", "")
@@ -862,7 +882,7 @@ async def color_batch_apply(body: CDLBatchApplyRequest):
             if body.target_type == "clip_ids" and (c_name in (body.clip_ids or []) or c_id in (body.clip_ids or [])):
                 matched = True
             elif body.target_type == "scene" and body.scene and c_scene == str(body.scene).strip():
-                matched = True
+                matched = _episode_matches(c)
             elif body.target_type == "card" and body.card and c_card == str(body.card).strip():
                 matched = True
             elif body.target_type == "all":
@@ -914,13 +934,9 @@ async def color_batch_apply(body: CDLBatchApplyRequest):
         # Save to session_looks.json
         save_session_looks_batch(dest_dir, batch_looks)
         
-        # Save to metadata.json
-        meta_path = os.path.join(dest_dir, "metadata.json")
-        try:
-            with open(meta_path, "w", encoding="utf-8") as f:
-                json.dump(meta, f, indent=2, ensure_ascii=False)
-        except Exception as me:
-            logger.warning(f"[ColorEngine] Could not update metadata.json in batch_apply: {me}")
+        # Save to metadata.json through the atomic writer. A plain open(...,"w") can leave a
+        # truncated document if the process dies, and it races a second writer.
+        save_metadata_atomic(dest_dir, meta, "metadata.json")
 
         return {
             "ok": True,
@@ -1956,9 +1972,18 @@ def scan_project_root(req: ScanRootRequest):
         except Exception:
             pass
             
-    # 2. If root has no metadata, scan immediate subdirectories (Series Episodes)
+    # 2. If root has no metadata, scan immediate subdirectories (legacy separate projects).
+    # A series is one root metadata.json with Episode_N folders inside each card; it is not a
+    # parent folder of per-episode metadata files. `speedflow/` is SF's tree and is never a
+    # LoaderFlow project.
     try:
-        subdirs = [os.path.join(target_dir, d) for d in os.listdir(target_dir) if os.path.isdir(os.path.join(target_dir, d))]
+        subdirs = [
+            os.path.join(target_dir, d)
+            for d in os.listdir(target_dir)
+            if os.path.isdir(os.path.join(target_dir, d))
+            and d not in ("speedflow", ".git", "__pycache__", "node_modules")
+            and not d.startswith(".")
+        ]
         for d in sorted(subdirs):
             meta_path = os.path.join(d, "metadata.json")
             if os.path.isfile(meta_path):
@@ -2557,7 +2582,8 @@ def get_clip_raw_metadata(path: str, dest_dir: Optional[str] = None, clip_name: 
             
             # 3. Walk dest_dir for the file with matching basename
             if not resolved and base:
-                for root, _, files in os.walk(dest_dir):
+                for root, dirs, files in os.walk(dest_dir):
+                    dirs[:] = [d for d in dirs if d != "speedflow"]
                     if base in files:
                         resolved = os.path.join(root, base)
                         break
@@ -3133,8 +3159,14 @@ def scan_database(project_root: str):
         
     all_clips = []
     
-    # Recursively find all metadata.json
+    # Recursively find all metadata.json. `speedflow/` is SpeedFlow's own tree: it may hold a
+    # project file or a journal, but it is never LoaderFlow media or a LoaderFlow project.
     for root_dir, dirs, files in os.walk(project_root):
+        dirs[:] = [
+            d for d in dirs
+            if d not in ("speedflow", ".git", "__pycache__", "node_modules")
+            and not d.startswith(".")
+        ]
         if "metadata.json" in files:
             try:
                 data = load_metadata_safe(root_dir, "metadata.json")
@@ -3229,6 +3261,12 @@ def update_tag(req: TagRequest):
                         c["episode_folder"] = f"Episode_{ep_clean}"
                 else:
                     c["episode_folder"] = None
+
+                # The metadata mirror is rebuilt above before the episode block, so without
+                # this line the shoot list and reports keep the old episode even though the
+                # top-level tag changed.
+                if isinstance(c.get("metadata"), dict):
+                    c["metadata"]["episode"] = c.get("episode", "")
 
             
             found = True
@@ -4015,9 +4053,9 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 if ep_clean:
                     proxy_base_parts.append(ep_clean)
                     stills_base_parts.append(ep_clean)
-                elif project_type == "series":
-                    proxy_base_parts.append("_inbox")
-                    stills_base_parts.append("_inbox")
+                # Do NOT add episode-level _inbox here. If no episode, staging is handled
+                # at scene level (clip goes to _inbox under card) or root Inbox/ variant.
+                # Adding it here caused double _inbox (Card/_inbox/_inbox) when scene also missing.
                     
                 curr_proxy_dir = os.path.join(*proxy_base_parts)
                 curr_stills_dir = os.path.join(*stills_base_parts)
@@ -4184,7 +4222,9 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 embedded_lut_path = None
                 raw_lut1_source = None
                 c_lut = None
-                c_mode = None
+                # Default to "auto" so per-camera CST is used unless explicitly overridden.
+                # This prevents the global LUT from being applied to all clips (e.g., ARRI LUT on BRAW/RED).
+                c_mode = "auto"
                 if card_lut_map and card:
                     c_lut = card_lut_map.get(card)
                     if isinstance(c_lut, dict):
@@ -4203,8 +4243,11 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             raw_lut1_source = c_lut.strip()
                             embedded_lut_path = c_lut.strip()
                             
-                # Fallback 1: global LUT 1 if card-level LUT is not explicitly set (and c_mode is not explicitly 'none')
-                if not embedded_lut_path and lut and c_mode != "none":
+                # Fallback 1: global LUT 1 ONLY when card-level LUT is explicitly set to manual mode.
+                # c_mode defaults to "auto" (per-camera CST). Global LUT applies only for
+                # "manual"/"selected"/"custom" modes. "auto" uses per-camera CST (Fallback 2).
+                # "none" means no LUT at all.
+                if not embedded_lut_path and lut and c_mode in ("manual", "selected", "custom"):
                     raw_lut1_source = lut
                     embedded_lut_path = clean_lut1
 
@@ -4482,9 +4525,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 if ep_clean:
                     proxy_base_parts.append(ep_clean)
                     stills_base_parts.append(ep_clean)
-                elif project_type == "series":
-                    proxy_base_parts.append("_inbox")
-                    stills_base_parts.append("_inbox")
+                # Do NOT add episode-level _inbox here. If no episode, staging is handled
+                # at scene level (clip goes to _inbox under card) or root Inbox/ variant.
                     
                 curr_proxy_dir = os.path.join(*proxy_base_parts)
                 curr_stills_dir = os.path.join(*stills_base_parts)
@@ -7093,6 +7135,7 @@ def optimize_stills(req: OptimizeStillsRequest):
 
     converted_count = 0
     for root, dirs, files in os.walk(req.dest_dir):
+        dirs[:] = [d for d in dirs if d != "speedflow"]
         for f in files:
             if f.endswith('.png') and ('_Still' in f or '_RawThumb' in f or '_temp' in f):
                 png_path = os.path.join(root, f)
@@ -7100,6 +7143,7 @@ def optimize_stills(req: OptimizeStillsRequest):
                     converted_count += 1
                     
     for root, dirs, files in os.walk(req.dest_dir):
+        dirs[:] = [d for d in dirs if d != "speedflow"]
         for f in files:
             if f.endswith('.json'):
                 json_path = os.path.join(root, f)

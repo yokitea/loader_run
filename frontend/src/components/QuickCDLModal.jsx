@@ -226,6 +226,20 @@ export const isCameraIdtLut = (lutPathOrName) => {
   return idtPatterns.some(pat => s.includes(pat));
 };
 
+// A LoaderFlow proxy is already developed to a Rec.709 display baseline, and a baked LUT
+// name means the same thing for a still/export. A camera IDT on top of that is a double
+// transform: the BRAW proxy turns neon blue/yellow when its Gen5 Film-to-Video LUT is applied
+// a second time. Keep this decision in one place so the loader guard, the initial bind and the
+// Auto IDT button cannot disagree.
+export const hasDevelopedSource = (clip) => Boolean(
+  clip?.proxy_path ||
+  clip?.proxy_path_symlink ||
+  clip?.proxy_video_path ||
+  clip?.lut1_name ||
+  clip?.has_baked_lut ||
+  clip?.proxy_lut
+);
+
 // ─── Timecode & Duration Math Helpers ───
 function parseClipDuration(clip, fps = 24) {
   if (!clip) return 0;
@@ -4427,6 +4441,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
       handleUnloadCube();
       return;
     }
+    // A camera IDT maps Log/RAW to Rec.709. LoaderFlow's proxy has already had that transform
+    // baked in (and, when lut1_name is present, the selected LUT is already in the proxy).
+    // Applying it again is what makes a correctly exposed BRAW shot turn neon.
+    if (isCameraIdtLut(lutPath) && hasDevelopedSource(safeClip)) {
+      setPlaybackToast('⚠️ Proxy sudah Rec.709 · IDT kamera tidak diterapkan (hindari double transform)');
+      setTimeout(() => setPlaybackToast(null), 5000);
+      return;
+    }
     userExplicitlyUnloadedLutRef.current = false;
     try {
       const res = await apiFetch(`/api/file?path=${encodeURIComponent(lutPath)}`);
@@ -5487,8 +5509,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
         const d = await r.json();
         if (d.luts) {
           setAvailableLuts(d.luts);
-          // If no custom LUT loaded yet and not saved in look, auto-apply matching IDT LUT (unless proxy already has baked LUT)
-          const hasBakedProxy = Boolean(safeClip?.proxy_path && (safeClip?.lut1_name || safeClip?.has_baked_lut || safeClip?.proxy_lut));
+          // If no custom LUT loaded yet and not saved in look, auto-apply matching IDT LUT.
+          // **Never on a proxy.** LoaderFlow already developed it; a camera IDT here is the
+          // BRAW double-transform bug (BMD Gen5 Film-to-Video applied to a Rec.709 proxy).
+          const hasBakedProxy = hasDevelopedSource(safeClip);
           if (!hasBakedProxy && !customLutPathRef.current && !savedLookLoadedRef.current && !userExplicitlyUnloadedLutRef.current) {
             const curFmt = logFormatRef.current;
             const camStr = `${clip?.camera_brand || ''} ${clip?.camera_model || ''} ${clip?.camera || ''} ${clip?.log_profile || ''} ${clip?.card || ''} ${clip?.name || ''} ${clip?.original_path || ''}`.toUpperCase();
@@ -5644,7 +5668,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     // 1. Clip does NOT already have a proxy (all proxies in LoaderFlow are already developed to Rec.709 baseline)
     // 2. No saved custom look exists and user hasn't explicitly unloaded
     const curLuts = availableLutsRef.current || availableLuts;
-    const isAlreadyRec709 = Boolean(safeClip?.proxy_path || safeClip?.proxy_video_path || safeClip?.lut1_name || safeClip?.has_baked_lut || safeClip?.proxy_lut);
+    const isAlreadyRec709 = hasDevelopedSource(safeClip);
     if (!isAlreadyRec709 && !hasCustomLut && !userExplicitlyUnloadedLutRef.current && detected && curLuts && curLuts.length > 0) {
       const match = findFactoryLutMatch(detected, curLuts, camStr);
       if (match) {
@@ -9263,13 +9287,19 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const handleBatchApply = async (targetType) => {
     try {
       setBatchApplying(targetType);
-      const label = targetType === 'scene' ? `Scene ${clip.scene || '-'}` : (targetType === 'card' ? `Card ${clip.card || '-'}` : 'All Clips');
+      const episodeLabel = clip.episode_folder || (clip.episode ? `Episode_${clip.episode}` : '');
+      const label = targetType === 'scene'
+        ? `${episodeLabel ? `${episodeLabel} · ` : ''}Scene ${clip.scene || '-'}`
+        : (targetType === 'card' ? `Card ${clip.card || '-'}` : 'All Clips');
       setPlaybackToast(`⚡ Applying Look to entire ${label}...`);
       const payload = {
         ...buildCDLPayload(),
         target_type: targetType,
         scene: clip.scene || '',
         card: clip.card || '',
+        // A scene number is not unique across a series. Scene scope must carry the
+        // episode; card/clip/all ignore this field.
+        episode: episodeLabel,
       };
       const res = await apiFetch('/api/color/batch_apply', {
         method: 'POST',
@@ -12431,10 +12461,12 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 const match = findFactoryLutMatch(fmt, availableLuts, clipCam);
                 if (!match) return null;
                 const isCurrentMatch = customLutEnabled && customLutPath === match.path;
+                const sourceDeveloped = hasDevelopedSource(safeClip);
                 return (
                   <button
                     type="button"
                     onClick={() => handleSelectLutPath(match.path)}
+                    disabled={sourceDeveloped}
                     style={{
                       padding: '4px 8px',
                       fontSize: '0.68rem',
@@ -12442,17 +12474,20 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                       borderRadius: '5px',
                       border: isCurrentMatch ? '1px solid #10b981' : '1px solid rgba(56, 189, 248, 0.4)',
                       background: isCurrentMatch ? 'rgba(16, 185, 129, 0.15)' : 'rgba(56, 189, 248, 0.12)',
-                      color: isCurrentMatch ? '#34d399' : '#38bdf8',
-                      cursor: 'pointer',
+                      color: sourceDeveloped ? '#94a3b8' : (isCurrentMatch ? '#34d399' : '#38bdf8'),
+                      cursor: sourceDeveloped ? 'not-allowed' : 'pointer',
+                      opacity: sourceDeveloped ? 0.6 : 1,
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
                       transition: 'all 0.15s ease'
                     }}
-                    title={`1-Click auto-detect and apply official Rec.709 IDT for ${fmt.toUpperCase()}`}
+                    title={sourceDeveloped
+                      ? 'Proxy is already display-referred (Rec.709). Applying a camera IDT would double-transform it.'
+                      : `1-Click auto-detect and apply official Rec.709 IDT for ${fmt.toUpperCase()}`}
                   >
                     <span>⚡ Auto IDT ({fmt.toUpperCase()} ➔ Rec.709)</span>
-                    <span style={{ fontSize: '0.6rem', opacity: 0.85 }}>{isCurrentMatch ? '✓ ACTIVE' : 'Apply'}</span>
+                    <span style={{ fontSize: '0.6rem', opacity: 0.85 }}>{sourceDeveloped ? 'Proxy Rec.709' : (isCurrentMatch ? '✓ ACTIVE' : 'Apply')}</span>
                   </button>
                 );
               })()}
