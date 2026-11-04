@@ -9,7 +9,7 @@ import ProjectMergeModal from './components/ProjectMergeModal'
 import PDFCoverModal from './components/PDFCoverModal'
 import ObserverPortalModal from './components/ObserverPortalModal'
 import { loadMetadata as loadMetadataTauri } from './services/tauriMetadata'
-import { isTauri, tauriInvoke, fileUrl, appShell, apiFetch, workspaceApiUrl } from './services/tauriBridge'
+import { isTauri, tauriInvoke, tauriListen, fileUrl, appShell, apiFetch, workspaceApiUrl } from './services/tauriBridge'
 
 // ─── Modal Error Boundary Guard (Zero Blank Screen) ───
 class ModalErrorBoundary extends React.Component {
@@ -1441,6 +1441,7 @@ function App() {
   const [playingClip, setPlayingClip] = useState(null)
   const [floatingPreviewClip, setFloatingPreviewClip] = useState(null) // macOS-style floating preview window
   const [colorInspectorClip, setColorInspectorClip] = useState(null)  // Quick CDL & Stop False Color Modal
+  const [nativeQuickCdlActive, setNativeQuickCdlActive] = useState(false) // SpeedFlow Native Quick CDL Modal Scrim
   const [sessionLooks, setSessionLooks] = useState({})                 // CDL looks saved for this project
   const [stillsStructure, setStillsStructure] = useState(localStorage.getItem("stillsStructure") || "by_card")
   const [ingestType, setIngestType] = useState('camera') // 'camera' or 'sound'
@@ -1466,6 +1467,27 @@ function App() {
       return () => clearTimeout(timer);
     }
   }, [openingLiveGradeClipId]);
+
+  // Synchronize look updates when SpeedFlow Native Quick CDL commits changes
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten;
+    tauriListen('quick-cdl://committed', (event) => {
+      console.log('[Native Quick CDL] Committed event received:', event.payload);
+      const effectiveDir = destDir || (event.payload && event.payload.project_dir);
+      if (effectiveDir) {
+        loadMetadata(effectiveDir);
+        apiFetch(`/api/color/looks?dest_dir=${encodeURIComponent(effectiveDir)}`)
+          .then(r => r.json())
+          .then(d => { if (d.looks) setSessionLooks(d.looks); })
+          .catch(() => {});
+      }
+    }).then(u => { unlisten = u; });
+
+    return () => {
+      if (typeof unlisten === 'function') unlisten();
+    };
+  }, [destDir]);
 
   const isClipGraded = useCallback((clip, looks) => {
     if (!clip || !looks) return false;
@@ -3026,6 +3048,45 @@ function App() {
     }
   }
 
+  const launchQuickCdl = async (targetClip) => {
+    if (!targetClip) return;
+    if (isTauri()) {
+      setNativeQuickCdlActive(true);
+      try {
+        const effectiveDir = destDir || targetClip.dest_dir || targetClip.project_dir || '';
+        const clipId = targetClip.id || targetClip.name;
+        const res = await tauriInvoke('open_native_quick_cdl', {
+          projectDir: effectiveDir,
+          clipId: clipId,
+          subclipIndex: targetClip.subclip_index || 0,
+          inFrame: targetClip.in_frame ?? null,
+          outFrame: targetClip.out_frame ?? null,
+          decklinkDevice: 0,
+        });
+        if (res && res.status === 'saved') {
+          if (effectiveDir) {
+            loadMetadata(effectiveDir);
+            apiFetch(`/api/color/looks?dest_dir=${encodeURIComponent(effectiveDir)}`)
+              .then(r => r.json())
+              .then(d => { if (d.looks) setSessionLooks(d.looks); })
+              .catch(() => {});
+          }
+        }
+      } catch (err) {
+        console.error('Failed opening Native Quick CDL modal:', err);
+        await showAlert('Quick CDL Error: ' + err);
+      } finally {
+        setNativeQuickCdlActive(false);
+      }
+    } else {
+      const clipKey = targetClip.id || targetClip.name;
+      setOpeningLiveGradeClipId(clipKey);
+      setTimeout(() => {
+        setColorInspectorClip(targetClip);
+      }, 40);
+    }
+  };
+
   const handleLiveGradeClick = async (clip) => {
     if (!systemEdition?.is_studio) return;
     
@@ -3087,13 +3148,9 @@ function App() {
                     // Find the updated clip in freshMetadata
                     if (freshMetadata && freshMetadata.clips) {
                       const updatedClip = freshMetadata.clips.find(c => (c.id === clip.id) || (c.name === clip.name && c.card === clip.card));
-                      if (updatedClip) {
-                        setColorInspectorClip(updatedClip);
-                      } else {
-                        setColorInspectorClip(clip); // fallback
-                      }
+                      launchQuickCdl(updatedClip || clip);
                     } else {
-                      setColorInspectorClip(clip);
+                      launchQuickCdl(clip);
                     }
                     return;
                   } else if (state.overall_status === 'error' || state.status === 'error' || state.overall_status === 'cancelled' || state.status === 'cancelled') {
@@ -3119,12 +3176,7 @@ function App() {
         }
       }
     } else {
-      // Immediate visual feedback on clicked thumbnail
-      setOpeningLiveGradeClipId(clipKey);
-      // Yield to browser rendering loop so thumbnail spinner paints before heavy modal mount
-      setTimeout(() => {
-        setColorInspectorClip(clip);
-      }, 40);
+      launchQuickCdl(clip);
     }
   };
 
@@ -8219,6 +8271,18 @@ function App() {
             }}
           />
         </ModalErrorBoundary>
+      )}
+
+      {/* ─── SpeedFlow Native Quick CDL Modal Scrim ─── */}
+      {nativeQuickCdlActive && (
+        <div className="fixed inset-0 z-[9999] bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center select-none animate-fadeIn">
+          <div className="bg-[#121417] border border-[#2a2e37] rounded-lg p-6 shadow-2xl flex flex-col items-center max-w-md text-center">
+            <div className="w-8 h-8 border-2 border-amber-500 border-t-transparent rounded-full animate-spin mb-4" />
+            <div className="text-amber-400 font-mono text-sm tracking-wider uppercase mb-1">SpeedFlow Native Quick CDL Active</div>
+            <div className="text-zinc-400 text-xs">DeckLink SDI Playout & Hardware Grading Cockpit Engaged</div>
+            <div className="text-zinc-600 text-[11px] mt-3">Press Esc in SpeedFlow or click Done to return</div>
+          </div>
+        </div>
       )}
 
       {/* ─── Project Consolidate & Merge Modal (Multi-SSD) ─── */}

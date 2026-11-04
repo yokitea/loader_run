@@ -64,7 +64,9 @@ impl Timecode {
         let m = total_frames % frames_per_10min;
 
         let adjusted_frames = if m > drop_frames {
-            total_frames + (drop_frames * 9 * d) + drop_frames * ((m - drop_frames) / frames_per_min)
+            total_frames
+                + (drop_frames * 9 * d)
+                + drop_frames * ((m - drop_frames) / frames_per_min)
         } else {
             total_frames + (drop_frames * 9 * d)
         };
@@ -101,10 +103,15 @@ impl Timecode {
             let is_5994 = (self.fps - 59.94).abs() < 0.02;
             let drop_frames = if is_5994 { 4 } else { 2 };
             let total_minutes = (self.hours as i64 * 60) + self.minutes as i64;
-            let total_frames = ((self.hours as i64 * 3600) + (self.minutes as i64 * 60) + self.seconds as i64) * nominal_fps + self.frames as i64;
+            let total_frames =
+                ((self.hours as i64 * 3600) + (self.minutes as i64 * 60) + self.seconds as i64)
+                    * nominal_fps
+                    + self.frames as i64;
             total_frames - (drop_frames * (total_minutes - (total_minutes / 10)))
         } else {
-            ((self.hours as i64 * 3600) + (self.minutes as i64 * 60) + self.seconds as i64) * nominal_fps + self.frames as i64
+            ((self.hours as i64 * 3600) + (self.minutes as i64 * 60) + self.seconds as i64)
+                * nominal_fps
+                + self.frames as i64
         }
     }
 
@@ -117,15 +124,26 @@ impl Timecode {
     /// Parses a standard string such as "01:00:00:00" or "01:00:00;00"
     pub fn parse(s: &str, fps: f64) -> Result<Self, String> {
         let is_df = s.contains(';');
-        let parts: Vec<&str> = s.split(|c| c == ':' || c == ';').collect();
+        let parts: Vec<&str> = s.split([':', ';']).collect();
         if parts.len() != 4 {
-            return Err(format!("Invalid timecode format (expected HH:MM:SS:FF or HH:MM:SS;FF): {}", s));
+            return Err(format!(
+                "Invalid timecode format (expected HH:MM:SS:FF or HH:MM:SS;FF): {}",
+                s
+            ));
         }
 
-        let h: u32 = parts[0].parse().map_err(|e| format!("Invalid hours: {}", e))?;
-        let m: u32 = parts[1].parse().map_err(|e| format!("Invalid minutes: {}", e))?;
-        let sec: u32 = parts[2].parse().map_err(|e| format!("Invalid seconds: {}", e))?;
-        let f: u32 = parts[3].parse().map_err(|e| format!("Invalid frames: {}", e))?;
+        let h: u32 = parts[0]
+            .parse()
+            .map_err(|e| format!("Invalid hours: {}", e))?;
+        let m: u32 = parts[1]
+            .parse()
+            .map_err(|e| format!("Invalid minutes: {}", e))?;
+        let sec: u32 = parts[2]
+            .parse()
+            .map_err(|e| format!("Invalid seconds: {}", e))?;
+        let f: u32 = parts[3]
+            .parse()
+            .map_err(|e| format!("Invalid frames: {}", e))?;
 
         Ok(Self {
             hours: h,

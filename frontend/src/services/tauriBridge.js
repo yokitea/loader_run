@@ -28,6 +28,17 @@ export async function tauriInvoke(cmd, args) {
   return null;
 }
 
+export async function tauriListen(event, callback) {
+  if (!isTauri()) return () => {};
+  try {
+    const { listen } = await import('@tauri-apps/api/event');
+    return await listen(event, callback);
+  } catch (err) {
+    console.error(`[Tauri] Failed to listen to ${event}:`, err);
+    return () => {};
+  }
+}
+
 /**
  * Central API transport for the FastAPI sidecar.
  *

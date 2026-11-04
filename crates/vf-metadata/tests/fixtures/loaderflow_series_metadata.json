@@ -1,0 +1,199 @@
+{
+  "title": "PKM Pendekar Kayu Mahoni",
+  "last_edited_by": "LoaderFlow",
+  "last_edited_time": "2026-09-02 18:00:00",
+  "project_metadata": {
+    "project_title": "PKM Pendekar Kayu Mahoni",
+    "project_type": "series",
+    "project_code": "PKM",
+    "project_prefix": "PKM",
+    "episode": "",
+    "director": "Test Director",
+    "dop": "Test DOP",
+    "unknown_project_key": {
+      "keep": true
+    }
+  },
+  "clips": [
+    {
+      "id": "ep5-sc4-t1",
+      "clip_id": "ep5-sc4-t1",
+      "name": "A001_C001.mov",
+      "original_clip_name": "A001_C001.mov",
+      "card": "PKM_Card_17",
+      "episode": "5",
+      "episode_folder": "Episode_5",
+      "scene": "4",
+      "shot": "1",
+      "take": "1",
+      "rating": "OK",
+      "notes": "wide",
+      "ingested_path": "E:/PKM_Pendekar_Kayu_Mahoni\\ingested_raw\\PKM_Card_17\\Episode_5\\PKM_Scene_4\\A001_C001.mov",
+      "proxy_path": "E:/PKM_Pendekar_Kayu_Mahoni\\proxies\\PKM_Card_17\\Episode_5\\PKM_Scene_4\\A001_C001_Proxy.mov",
+      "still_path": "E:/PKM_Pendekar_Kayu_Mahoni\\stills\\PKM_Card_17\\Episode_5\\PKM_Scene_4\\A001_C001_Still.jpg",
+      "ingest_still_path": "E:/PKM_Pendekar_Kayu_Mahoni\\stills\\PKM_Card_17\\_inbox\\A001_C001_RawThumb.jpg",
+      "fps": 25,
+      "duration_seconds": 10,
+      "mark_in": 1,
+      "mark_out": 5,
+      "metadata": {
+        "scene": "4",
+        "shot": "1",
+        "take": "1",
+        "episode": "5",
+        "rating": "OK",
+        "notes": "wide",
+        "keep_me": "loader annotation"
+      },
+      "cdl": {
+        "slope": [1.0, 1.0, 1.0],
+        "offset": [0.0, 0.0, 0.0],
+        "power": [1.0, 1.0, 1.0],
+        "saturation": 1.0
+      },
+      "still_paths": {
+        "lut1": "E:/PKM_Pendekar_Kayu_Mahoni\\stills\\PKM_Card_17\\Episode_5\\PKM_Scene_4\\A001_C001_lut1.jpg"
+      },
+      "_episode": "5",
+      "_project_prefix": "PKM",
+      "unknown_clip_key": {
+        "keep": ["this", "too"]
+      }
+    },
+    {
+      "id": "ep6-sc1-t1",
+      "clip_id": "ep6-sc1-t1",
+      "name": "A001_C002.mov",
+      "original_clip_name": "A001_C002.mov",
+      "card": "PKM_Card_17",
+      "episode": "6",
+      "episode_folder": "Episode_6",
+      "scene": "1",
+      "shot": "1",
+      "take": "1",
+      "rating": "ALT",
+      "notes": "jumping shot on the same card",
+      "ingested_path": "E:/PKM_Pendekar_Kayu_Mahoni\\ingested_raw\\PKM_Card_17\\Episode_6\\PKM_Scene_1\\A001_C002.mov",
+      "proxy_path": "E:/PKM_Pendekar_Kayu_Mahoni\\proxies\\PKM_Card_17\\Episode_6\\PKM_Scene_1\\A001_C002_Proxy.mov",
+      "still_path": "E:/PKM_Pendekar_Kayu_Mahoni\\stills\\PKM_Card_17\\Episode_6\\PKM_Scene_1\\A001_C002_Still.jpg",
+      "fps": 25,
+      "duration_seconds": 8,
+      "mark_in": 0,
+      "mark_out": 8,
+      "metadata": {
+        "scene": "1",
+        "shot": "1",
+        "take": "1",
+        "episode": "6",
+        "rating": "ALT",
+        "notes": "jumping shot on the same card"
+      },
+      "_episode": "6"
+    },
+    {
+      "id": "ep6-sc2-t1",
+      "clip_id": "ep6-sc2-t1",
+      "name": "B002_C001.mov",
+      "original_clip_name": "B002_C001.mov",
+      "card": "PKM_Card_19",
+      "episode": "6",
+      "episode_folder": "Episode_6",
+      "scene": "2",
+      "shot": "1",
+      "take": "1",
+      "rating": "NG",
+      "notes": "rejected take",
+      "ingested_path": "E:/PKM_Pendekar_Kayu_Mahoni\\ingested_raw\\PKM_Card_19\\Episode_6\\PKM_Scene_2\\B002_C001.mov",
+      "proxy_path": "E:/PKM_Pendekar_Kayu_Mahoni\\proxies\\PKM_Card_19\\Episode_6\\PKM_Scene_2\\B002_C001_Proxy.mov",
+      "still_path": "E:/PKM_Pendekar_Kayu_Mahoni\\stills\\PKM_Card_19\\Episode_6\\PKM_Scene_2\\B002_C001_Still.jpg",
+      "fps": 25,
+      "duration_seconds": 7,
+      "mark_in": 0,
+      "mark_out": 7,
+      "metadata": {
+        "scene": "2",
+        "shot": "1",
+        "take": "1",
+        "episode": "6",
+        "rating": "NG",
+        "notes": "rejected take"
+      },
+      "_episode": "6"
+    },
+    {
+      "id": "ep5-staged",
+      "clip_id": "ep5-staged",
+      "name": "C003_C001.mov",
+      "original_clip_name": "C003_C001.mov",
+      "card": "PKM_Card_19",
+      "episode": "5",
+      "episode_folder": "Episode_5",
+      "scene": "",
+      "shot": "",
+      "take": "",
+      "rating": "",
+      "notes": "",
+      "ingested_path": "E:/PKM_Pendekar_Kayu_Mahoni\\ingested_raw\\PKM_Card_19\\C003_C001.mov",
+      "proxy_path": "E:/PKM_Pendekar_Kayu_Mahoni\\proxies\\PKM_Card_19\\Episode_5\\_inbox\\C003_C001_Proxy.mov",
+      "still_path": "E:/PKM_Pendekar_Kayu_Mahoni\\stills\\PKM_Card_19\\_inbox\\C003_C001_RawThumb.jpg",
+      "ingest_still_path": "E:/PKM_Pendekar_Kayu_Mahoni\\stills\\PKM_Card_19\\_inbox\\C003_C001_RawThumb.jpg",
+      "fps": 25,
+      "duration_seconds": 6,
+      "metadata": {
+        "scene": "",
+        "shot": "",
+        "take": "",
+        "episode": "5",
+        "rating": "",
+        "notes": ""
+      },
+      "_episode": "5"
+    },
+    {
+      "id": "root-inbox-clip",
+      "clip_id": "root-inbox-clip",
+      "name": "D004_C001.mov",
+      "original_clip_name": "D004_C001.mov",
+      "card": "PKM_Card_20",
+      "episode": "",
+      "episode_folder": null,
+      "scene": "",
+      "shot": "",
+      "take": "",
+      "rating": "",
+      "notes": "",
+      "ingested_path": "E:/PKM_Pendekar_Kayu_Mahoni\\Inbox\\ingested_raw\\PKM_Card_20\\D004_C001.mov",
+      "proxy_path": "E:/PKM_Pendekar_Kayu_Mahoni\\Inbox\\proxies\\PKM_Card_20\\D004_C001_Proxy.mov",
+      "still_path": "E:/PKM_Pendekar_Kayu_Mahoni\\Inbox\\stills\\PKM_Card_20\\D004_C001_RawThumb.jpg",
+      "fps": 25,
+      "duration_seconds": 5,
+      "metadata": {
+        "scene": "",
+        "shot": "",
+        "take": "",
+        "episode": "",
+        "rating": "",
+        "notes": ""
+      },
+      "_episode": ""
+    }
+  ],
+  "timeline_sequence": [
+    {
+      "id": 1,
+      "name": "A001_C001.mov",
+      "videoPath": "E:/PKM_Pendekar_Kayu_Mahoni\\proxies\\PKM_Card_17\\Episode_5\\PKM_Scene_4\\A001_C001_Proxy.mov",
+      "sourceIn": 1000,
+      "sourceOut": 5000,
+      "timelineStart": 0,
+      "timelineEnd": 4000,
+      "track": "V1",
+      "fps": 25,
+      "rating": "OK",
+      "mediaId": "ep5-sc4-t1"
+    }
+  ],
+  "unknown_top_level": {
+    "keep": ["a", "b"]
+  }
+}

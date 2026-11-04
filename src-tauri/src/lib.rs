@@ -625,6 +625,7 @@ pub fn run() {
             commands::decklink::decklink_send_transport,
             commands::decklink::decklink_push_frame,
             commands::decklink::decklink_get_status,
+            commands::decklink::open_native_quick_cdl,
             // vf-io fast hashing & MHL commands
             commands::io::hash_file_checksum,
             commands::io::generate_mhl,
