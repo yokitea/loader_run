@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts2 from './quickcdl/hooks/useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts2';
 import useBlackmagicDeckLinkSDIBroadcastOutputState from './quickcdl/hooks/useBlackmagicDeckLinkSDIBroadcastOutputState';
 import useNLEJKLShuttlePlaybackState from './quickcdl/hooks/useNLEJKLShuttlePlaybackState';
 import useReverseMirrorHealthSDI from './quickcdl/hooks/useReverseMirrorHealthSDI';
@@ -329,26 +330,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [isSettingThumb, setIsSettingThumb] = useState(false);
   const [isExtractingSf, setIsExtractingSf] = useState(false);
   // ─── Momentary Visual Feedback for Button Clicks & Keyboard Shortcuts ───
-  const [activeFeedbackBtn, setActiveFeedbackBtn] = useState(null); // 'in' | 'out' | 'thumb' | 'sf' | 'loop' | 'play'
-  const feedbackTimerRef = useRef(null);
-
-  const triggerFeedback = useCallback((key) => {
-    setActiveFeedbackBtn(key);
-    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-    feedbackTimerRef.current = setTimeout(() => {
-      setActiveFeedbackBtn(null);
-    }, 450);
-  }, []);
-
-  const markInRef = useRef(markIn);
-  const { isLoopingRef, isPlayingRef, markOutRef } = useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts(
+  const { activeFeedbackBtn, isLoopingRef, isPlayingRef, isScrubbingRef, markInRef, startRVFCRef,
+    triggerFeedback } = useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts2(
   );
-  const isScrubbingRef = useRef(false);
-  const scrubTrackRectRef = useRef(null);
-  const lastScrubberPctRef = useRef(-1);
-  const isLoopResettingRef = useRef(false);
-  const lastReportedTimeRef = useRef(0);
-  const startRVFCRef = useRef(null);
 
   // ─── Blackmagic DeckLink SDI Broadcast Output State ───
   const { deckLinkActive, deckLinkBufferRef, deckLinkDevices, deckLinkInFlightRef, deckLinkLoading,
