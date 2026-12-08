@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useBlock from './quickcdl/hooks/useBlock';
 import useCanvasTestChartPatternAccessor from './quickcdl/hooks/useCanvasTestChartPatternAccessor';
 import useCloseHandlerStopCameraStreamDeckLinkCloseScopeMonitor from './quickcdl/hooks/useCloseHandlerStopCameraStreamDeckLinkCloseScopeMonitor';
 import useUpload1DColorCurvesTextureBufferIntoWebGLPipelineZeroAllocSu from './quickcdl/hooks/useUpload1DColorCurvesTextureBufferIntoWebGLPipelineZeroAllocSu';
@@ -101,21 +102,9 @@ export { findFactoryLutMatch, isCameraIdtLut };
 // ─── SMPTE Cinema Test Pattern Generator for On-Set Fallback / Demo Mode ───
 export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isLiveFeed = false }) {
   const isLiveMode = Boolean(isLiveFeed || clip?.is_live_feed);
-  const safeClip = useMemo(() => {
-    return clip || {
-      id: 'live_feed',
-      name: 'LIVE CAMERA FEED',
-      scene: '1',
-      shot: '1',
-      take: '1',
-      camera_brand: 'LIVE',
-      camera_model: 'SDI / USB IN',
-      card: 'LIVE',
-      is_live_feed: true,
-      fps: 25.0,
-      duration_seconds: 0
-    };
-  }, [clip]);
+  useBlock(
+    { clip }
+  );
 
   // ─── Live Camera Video In & On-Set Slate State ───
   const { inputDevices, isGrabbingStill, selectedInputDeviceId, sessionLooks, setSelectedInputDeviceId,
