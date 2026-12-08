@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useMark3PointStateMarkMarkOutSetThumbnailPoster from './quickcdl/hooks/useMark3PointStateMarkMarkOutSetThumbnailPoster';
 import useSpeedFlowSingleMasterWebGLRenderLoopArchitecture2 from './quickcdl/hooks/useSpeedFlowSingleMasterWebGLRenderLoopArchitecture2';
 import useRunEVAnalysis3 from './quickcdl/hooks/useRunEVAnalysis3';
 import useLiveCameraVideoSetSlateState from './quickcdl/hooks/useLiveCameraVideoSetSlateState';
@@ -201,12 +202,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   );
 
   // ─── Mark 3-Point State (Mark In, Mark Out, Set Thumbnail Poster) ───
-  const [markIn, setMarkIn] = useState(clipMarkIn);
-  const [markOut, setMarkOut] = useState(clipMarkOut);
-  const [thumbnailTime, setThumbnailTime] = useState(safeClip?.thumbnail_time !== undefined && safeClip?.thumbnail_time !== null ? Number(safeClip.thumbnail_time) : null);
-  const [isUpdatingMarks, setIsUpdatingMarks] = useState(false);
-  const [isSettingThumb, setIsSettingThumb] = useState(false);
-  const [isExtractingSf, setIsExtractingSf] = useState(false);
+  const { isExtractingSf, isSettingThumb, markIn, markOut, thumbnailTime } = useMark3PointStateMarkMarkOutSetThumbnailPoster(
+  );
   // ─── Momentary Visual Feedback for Button Clicks & Keyboard Shortcuts ───
   const { activeFeedbackBtn, isLoopingRef, isPlayingRef, isScrubbingRef, markInRef, startRVFCRef,
     triggerFeedback } = useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts2(
