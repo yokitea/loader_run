@@ -263,3 +263,107 @@ punya sesi grafis). Build adalah gate otomatis; sisanya manusia di depan layar.
 
 Fase 0 + Fase 1 di satu commit kecil. Itu membuktikan alat ekstraksinya bekerja
 pada file ini sebelum menyentuh React sama sekali.
+
+---
+
+## 10. Checklist kerja per fase
+
+Cara pakai: kerjakan satu kotak, jalankan gate, centang, commit. **Satu commit per
+fase**, judul `refactor(quickcdl): <fase> ...`.
+
+### Fase 0 — baseline
+- [ ] `cd frontend && npm ci` (sekali per mesin).
+- [ ] `npm run build` → catat output "built in …" dan hash file:
+      `git hash-object frontend/src/components/QuickCDLModal.jsx`.
+- [ ] `node --test frontend/src/services/tauriBridge.test.js` → 8/8.
+- [ ] Simpan daftar cek manual §6 di issue/tiket sesi.
+- Gate: build hijau. Commit: tidak perlu (tidak ada perubahan file).
+
+### Fase 1 — helper murni
+- [ ] Buat `frontend/src/components/quickcdl/lib/`.
+- [ ] `constants.js`: `ENABLE_ENGINE_PREVIEW`, `IS_MAC_PLATFORM`,
+      `ENGINE_PUSHES_PREVIEW`, `DEBUG_REVERSE`, `REVERSE_STUCK_SEEK_MS`,
+      `FALLBACK_FORMATS`, `LOG_FORMAT_INDEX`, `VS_SOURCE`, `FS_SOURCE`.
+- [ ] `timecode.js`: `parseClipDuration`, `formatTimecode`, `formatDuration`,
+      `parseClipFps`, `formatDisplayFps`.
+- [ ] `media.js`: `isHighResMaster`, `getVideoFrameRate`, `getBestDeckLinkMode`,
+      `parseCubeFile`, `isValidScopeSource`.
+- [ ] `lut.js`: `findFactoryLutMatch`, `isCameraIdtLut`.
+- [ ] `curves.js`: `DEFAULT_CURVES`, `evaluateCurveSpline`, `hasActiveCurves`,
+      `buildSplineLUT`.
+- [ ] `testPattern.js`: `drawCinemaTestPattern`.
+- [ ] Di `QuickCDLModal.jsx`: hapus definisi lama, import dari modul baru,
+      **re-export** `findFactoryLutMatch` dan `isCameraIdtLut`:
+      `export { findFactoryLutMatch, isCameraIdtLut } from './quickcdl/lib/lut'`.
+- Gate: build + test bridge. Exit: file turun ~450 baris.
+
+### Fase 2 — widget mandiri
+Urut dari yang paling mandiri (jangan ubah isi komponen, hanya pindah + props):
+- [ ] `widgets/ExportCustomNameModal.jsx` (136) — props: `isOpen, type,
+      initialName, notes, onClose, onConfirm, isExporting`.
+- [ ] `widgets/PrimarySlider.jsx` (79) — props: `label, value, min, max, step,
+      defaultValue, unit, color, trackGradient, displayValue, onDisplayChange,
+      onChange, onReset`.
+- [ ] `widgets/ColorWheel.jsx` (143) — props: `label, color, rgb, master,
+      minMaster, maxMaster, stepMaster, onRGBChange, onMasterChange, onReset`.
+- [ ] `widgets/ColorCurveEditor.jsx` (391) — props: `curves, onChange`.
+- [ ] `widgets/VideoScopes.jsx` (1.000) — props persis seperti signature sekarang
+      (24 props; salin dari baris 743), tanpa mengubah isi.
+- Gate: build per widget. Exit: file turun ~1.750 baris.
+
+### Fase 3 — section JSX daun
+Aturan: section menerima props eksplisit; handler bersama tetap di induk.
+- [ ] `sections/FooterBar.jsx` (~172).
+- [ ] `sections/SessionLookBank.jsx` (~72).
+- [ ] `sections/ScopesSection.jsx` (~34) + `sections/NotesSection.jsx` (~27).
+- [ ] `sections/TelemetryPanel.jsx` (~150).
+- [ ] `sections/TopControlBar.jsx` (~612).
+- Gate: build per section + cek manual §6 baris terkait. Exit: file turun ~1.000.
+
+### Fase 4 — per tab (dengan context)
+- [ ] `model/GradeContext.jsx`: isi `{ grade, setGrade, clip, disabled, fps }`
+      (hanya nilai grade, bukan seluruh app).
+- [ ] `sections/GradeConsole.jsx`: tab bar + Exposure/WB + Saturation.
+- [ ] Pindahkan JSX tab apa adanya ke `tabs/WheelsTab.jsx`, `tabs/PrimariesTab.jsx`,
+      `tabs/NumbersTab.jsx`, `tabs/CurvesTab.jsx`; ganti akses state dengan
+      `useGradeContext()`.
+- [ ] **Jangan** memindahkan `useState`/`useEffect` apa pun di fase ini.
+- Gate: build + cek manual 4 tab. Exit: tab baris 12132–12319 pindah semua.
+
+### Fase 5 — reference & transport
+- [ ] `sections/ReferencePanel.jsx` (~670): props dikelompokkan per objek
+      (`refView`, `lookBank`, `sync`), bukan 40 argumen.
+- [ ] `sections/TransportBar.jsx` (~490).
+- Gate: build + cek manual split-screen dan transport.
+
+### Fase 6 — hooks per domain (hanya setelah 3–5 stabil)
+Satu domain per commit, urut dari yang paling sedikit efek samping:
+- [ ] `hooks/useGradeDocument.js` (grade, marks, save/export).
+- [ ] `hooks/useScopes.js` (trigger, WebGL scopes).
+- [ ] `hooks/useReferenceViewer.js` (ref clip, split screen, look bank).
+- [ ] `hooks/usePlaybackEngine.js` (playing, currentTime, WS engine).
+- [ ] `hooks/useDeckLink.js` (devices, mode, on/off, SDI offset).
+- Per commit: bandingkan urutan hook dengan baseline (lihat §7), build, uji
+  manual macOS.
+- Exit: `QuickCDLModal.jsx` < 1.500 baris.
+
+---
+
+## 11. Template commit
+
+```
+refactor(quickcdl): <fase> <ringkasan singkat>
+
+<apa yang dipindah dan ke mana, satu paragraf>
+Tidak ada perubahan perilaku: <bukti, mis. "hanya props eksplisit" /
+"urutan hook tidak berubah">.
+
+Gate: npm run build (frontend) + node --test tauriBridge.test.js
+```
+
+## 12. Kalau sesi berhenti di tengah fase
+
+Tulis di handoff: fase terakhir yang hijau, commit hash, dan file yang sedang
+dipindah. Jangan tinggalkan `QuickCDLModal.jsx` dalam keadaan setengah
+diekspor tanpa commit - build adalah satu-satunya penjaga, jadi build harus
+hijau sebelum berhenti.
