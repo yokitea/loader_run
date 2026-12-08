@@ -13,6 +13,12 @@ from typing import Optional
 
 from api.config_manager import get_config
 
+
+def get_base_path():
+    if getattr(sys, 'frozen', False):
+        return sys._MEIPASS
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 def resolve_dest_path(p: str, dest_dir: str) -> str:
     r"""
     Volume-Agnostic Path Resolver:

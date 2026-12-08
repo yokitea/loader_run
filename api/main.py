@@ -1,5 +1,11 @@
 import os
 import sys
+
+# **The package imports below need the repo root on sys.path.** Started as a
+# module (`uvicorn api.main:app`) it already is; executed as a script
+# (`python api/main.py`) sys.path[0] is api/ and `import api.*` would fail. This
+# is the one bootstrap, and it is idempotent.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import re
 import shutil
 
@@ -18,9 +24,41 @@ from api.routers.speedflow import router as speedflow_router
 from api.project_helpers import cleanup_empty_quarantine, find_triad_assets, robust_move
 from api.routers.project import router as project_router
 from api.routers.metadata import router as metadata_router
-from api.paths import get_lut_library_dir, resolve_dest_path, resolve_lut_file_path
+from api.paths import (
+    get_base_path,
+    get_lut_library_dir,
+    resolve_dest_path,
+    resolve_lut_file_path,
+)
 from api.routers.tag import router as tag_router
 from api.routers.clip import router as clip_router
+from api.runtime_state import (
+    PowerAssertionGuard,
+    global_io_state,
+    job_cancel_events,
+    job_progress,
+    safe_hardware_sync,
+    update_global_io,
+)
+from api.web_cache import (
+    _browser_compatibility_cache,
+    _prewarm_web_cache,
+    _resolve_web_cache_dir,
+    _web_video_cache_lock,
+    build_web_compatible_cmd,
+    get_cached_web_compatible_video,
+    is_video_browser_compatible,
+    stream_prores_on_the_fly,
+    web_compat_cache_key,
+    web_compat_cache_path,
+)
+from api.media_services import (
+    effective_proxy_quality,
+    find_auto_cst_lut,
+    get_canonical_project_prefix,
+    verify_license_access,
+)
+from api.report_helpers import _get_filtered_report_data, _resolve_reports_dir
 from api.edition import APP_EDITION, APP_VERSION, _IS_STUDIO, _detect_edition
 from api.metadata_io import load_metadata_safe, metadata_lock, save_metadata_atomic
 from api.models import (
@@ -130,6 +168,13 @@ class LoggerWriter:
         self.fallback_stream = fallback_stream
         self._in_write = False
 
+    # **A stream that cannot say what it is.** uvicorn asks
+    # `sys.stdout.isatty()` when it configures its log formatter, and this
+    # wrapper replaced stdout without answering. Not a tty is the honest
+    # answer: the output is a log line either way.
+    def isatty(self):
+        return False
+
     def write(self, message):
         if not message.strip():
             return
@@ -158,36 +203,10 @@ class LoggerWriter:
 sys.stdout = LoggerWriter(logging.info, _orig_stdout)
 sys.stderr = LoggerWriter(logging.error, _orig_stderr)
 
-job_progress = {}
-job_cancel_events = {}
 
-global_io_state = {
-    "state": "idle",       # "idle" | "writing" | "flushing"
-    "active_op": "",       # "Ingest" | "Transcode" | "Organize"
-    "description": "",
-    "progress": 0,
-    "last_updated": time.time()
-}
 
-def update_global_io(state: str, active_op: str = "", description: str = "", progress: float = 0):
-    global_io_state["state"] = state
-    global_io_state["active_op"] = active_op
-    global_io_state["description"] = description
-    global_io_state["progress"] = progress
-    global_io_state["last_updated"] = time.time()
 
-def safe_hardware_sync():
-    """Forces operating system kernel to flush all dirty buffers to physical storage media (USB/SATA)."""
-    try:
-        if hasattr(os, 'sync'):
-            os.sync()
-    except Exception as e:
-        print(f"Notice: Hardware sync: {e}")
 
-def get_base_path():
-    if getattr(sys, 'frozen', False):
-        return sys._MEIPASS
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Add project root to path
 sys.path.append(get_base_path())
@@ -881,86 +900,10 @@ async def color_braw_export_sidecar(body: BRAWExportRequest):
 
 
 
-class PowerAssertionGuard:
-    """
-    Prevents macOS from entering idle sleep / system sleep / disk sleep during critical operations
-    (Ingest, Transcode, Audio Sync, Delivery Export) using native Apple caffeinate.
-    Thread-safe reference counting: caffeinate stays active as long as at least 1 job is running.
-    """
-    _proc = None
-    _active_count = 0
-    _lock = threading.Lock()
-
-    @classmethod
-    def acquire(cls, job_name: str = "Task"):
-        with cls._lock:
-            cls._active_count += 1
-            if not sys.platform.startswith("darwin"):
-                return
-            if cls._proc is None or cls._proc.poll() is not None:
-                try:
-                    # -i: prevent idle sleep, -m: prevent disk sleep, -s: prevent system sleep on AC
-                    cls._proc = subprocess.Popen(
-                        ["/usr/bin/caffeinate", "-i", "-m", "-s"],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        start_new_session=True
-                    )
-                    print(f"[PowerGuard] macOS Caffeinate Sleep Prevention ACTIVATED for {job_name} (pid={cls._proc.pid})")
-                except Exception as e:
-                    print(f"[PowerGuard] Notice: Could not start caffeinate: {e}", file=sys.stderr)
-
-    @classmethod
-    def release(cls, job_name: str = "Task"):
-        with cls._lock:
-            cls._active_count = max(0, cls._active_count - 1)
-            if not sys.platform.startswith("darwin"):
-                return
-            if cls._active_count == 0 and cls._proc is not None:
-                try:
-                    if cls._proc.poll() is None:
-                        cls._proc.terminate()
-                        try:
-                            cls._proc.wait(timeout=1.0)
-                        except subprocess.TimeoutExpired:
-                            cls._proc.kill()
-                    print(f"[PowerGuard] macOS Caffeinate Sleep Prevention RELEASED ({job_name} ended)")
-                except Exception as e:
-                    print(f"[PowerGuard] Notice: Error releasing caffeinate: {e}", file=sys.stderr)
-                finally:
-                    cls._proc = None
-
-@atexit.register
-def _cleanup_power_guard():
-    if PowerAssertionGuard._proc is not None:
-        try:
-            PowerAssertionGuard._proc.terminate()
-        except Exception:
-            pass
 
 
 
-def get_canonical_project_prefix(dest_dir: str, pm: dict = None, req_prefix: str = None) -> str:
-    """
-    Guarantees consistent canonical project prefix extraction.
-    Checks explicit req_prefix -> project_metadata (project_prefix / project_code) -> directory name heuristic.
-    """
-    if req_prefix and req_prefix.strip():
-        return req_prefix.strip()
-    if pm is None:
-        try:
-            data = load_metadata_safe(dest_dir, "metadata.json")
-            pm = data.get("project_metadata", {})
-        except Exception:
-            pm = {}
-    prefix = (pm.get("project_prefix") or pm.get("project_code") or "").strip()
-    if not prefix and dest_dir:
-        folder_name = os.path.basename(os.path.normpath(dest_dir))
-        if "_" in folder_name:
-            cand = folder_name.split("_")[0].strip()
-            if cand and len(cand) <= 8 and cand.isupper():
-                prefix = cand
-    return prefix
+
 
 
 try:
@@ -1071,75 +1014,6 @@ def init_lut_directories():
 
 init_lut_directories()
 
-def find_auto_cst_lut(camera_brand: str, log_profile: str = "") -> Optional[str]:
-    if sys.platform == "darwin":
-        base_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs")
-    else:
-        base_dir = os.path.expanduser("~/Videos/LoaderFlow_LUTs")
-    if not camera_brand:
-        return None
-    
-    brand = str(camera_brand).upper()
-    log = str(log_profile or "").upper()
-    
-    target_dir = None
-    if "ARRI" in brand: target_dir = os.path.join(base_dir, "ARRI")
-    elif "BLACKMAGIC" in brand or "BRAW" in brand: target_dir = os.path.join(base_dir, "BLACKMAGIC")
-    elif "RED" in brand or "R3D" in brand: target_dir = os.path.join(base_dir, "RED")
-    elif "SONY" in brand: target_dir = os.path.join(base_dir, "SONY")
-    elif "CANON" in brand: target_dir = os.path.join(base_dir, "CANON")
-    elif "PANASONIC" in brand: target_dir = os.path.join(base_dir, "PANASONIC")
-    elif "DJI" in brand: target_dir = os.path.join(base_dir, "DJI")
-    elif "FUJI" in brand: target_dir = os.path.join(base_dir, "FUJIFILM")
-    elif "GOPRO" in brand: target_dir = os.path.join(base_dir, "GOPRO")
-    elif "NIKON" in brand: target_dir = os.path.join(base_dir, "NIKON")
-    
-    if not target_dir or not os.path.exists(target_dir):
-        return None
-        
-    # Support standard FFmpeg lut3d extensions
-    allowed_exts = (".cube", ".dat", ".3dl")
-    luts = [f for f in os.listdir(target_dir) if f.lower().endswith(allowed_exts)]
-    
-    # 1. Match with log profile if available
-    for lut in luts:
-        lut_lower = lut.lower()
-        if "SONY" in brand and "SLOG3" in log:
-            if "slog3" in lut_lower and ("sgamut3cine" in lut_lower or "sgamut3.cine" in lut_lower or "sgamut3" in lut_lower):
-                return os.path.join(target_dir, lut)
-        elif "ARRI" in brand:
-            if "logc" in lut_lower or "arrilogc" in lut_lower or "alexa" in lut_lower or "rec709" in lut_lower:
-                return os.path.join(target_dir, lut)
-        elif "BLACKMAGIC" in brand or "BRAW" in brand:
-            if "film" in lut_lower or "video" in lut_lower or "gen5" in lut_lower or "gen4" in lut_lower:
-                return os.path.join(target_dir, lut)
-        elif "RED" in brand or "R3D" in brand:
-            if "log3g10" in lut_lower or "redlog" in lut_lower or "r3d" in lut_lower:
-                return os.path.join(target_dir, lut)
-        elif "CANON" in brand:
-            if "clog" in lut_lower or "canon" in lut_lower:
-                return os.path.join(target_dir, lut)
-        elif "PANASONIC" in brand:
-            if "vlog" in lut_lower or "panasonic" in lut_lower:
-                return os.path.join(target_dir, lut)
-        elif "DJI" in brand:
-            if "dlog" in lut_lower or "d-log" in lut_lower:
-                return os.path.join(target_dir, lut)
-        elif "FUJI" in brand:
-            if "flog" in lut_lower or "f-log" in lut_lower:
-                return os.path.join(target_dir, lut)
-        elif "NIKON" in brand:
-            if "nlog" in lut_lower or "n-log" in lut_lower:
-                return os.path.join(target_dir, lut)
-        elif "GOPRO" in brand:
-            if "gopro" in lut_lower or "flat" in lut_lower or "protune" in lut_lower:
-                return os.path.join(target_dir, lut)
-                
-    # 2. Fallback to first valid LUT in the brand folder
-    if luts:
-        return os.path.join(target_dir, luts[0])
-        
-    return None
 
 
 @app.post("/api/reports/export")
@@ -1201,17 +1075,6 @@ from fastapi import Depends
 from cli.license_manager import get_license_status, install_license
 
 
-def verify_license_access():
-    try:
-        status = get_license_status()
-        if status and status.get("is_trial") and status.get("trial_expired"):
-            raise HTTPException(status_code=403, detail="TRIAL_EXPIRED")
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.warning(f"License verification check fallback: {e}")
-        return True
-    return True
 
 @app.get("/api/license/status")
 def api_license_status():
@@ -2059,32 +1922,8 @@ def move_clips(req: MoveClipRequest):
 
 
 
-def effective_proxy_quality(quality: Optional[str]) -> str:
-    """Resolve the built-in 'proxy'/None default to a concrete codec quality.
-
-    Linux/Windows (Chromium/WebKitGTK) cannot decode ProRes/DNxHD natively, so the default
-    proxy is H.264 MP4 — instantly browser-playable with zero on-open web-cache transcode.
-    macOS keeps ProRes (AVFoundation hardware decode) with identical 'proxy' semantics.
-    """
-    q = (quality or "proxy").strip().lower()
-    if q in ("proxy", "default", "", "none"):
-        return "h264_proxy" if not sys.platform.startswith("darwin") else "prores_proxy"
-    return q
 
 
-def _prewarm_web_cache(proxy_path: Optional[str]) -> None:
-    """Build the H.264 web-playback cache in the same pass so the GUI never transcodes on open.
-
-    Only codecs browsers cannot decode natively (ProRes/DNxHD/HEVC) are pre-warmed. H.264
-    output is browser-compatible and served directly, so no cache is needed there.
-    """
-    if not proxy_path or not os.path.exists(proxy_path):
-        return
-    try:
-        if not is_video_browser_compatible(proxy_path):
-            get_cached_web_compatible_video(proxy_path)
-    except Exception as e:
-        logger.warning(f"[WebCachePrewarm] pre-warm failed for {proxy_path}: {e}")
 
 def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
     PowerAssertionGuard.acquire(f"Single Transcode {job_id}")
@@ -4535,87 +4374,7 @@ def auto_sync_audio(req: SyncAutoRequest, background_tasks: BackgroundTasks):
 
 
 
-def _get_filtered_report_data(req: GenerateReportRequest):
-    metadata_path = os.path.join(req.dest_dir, "metadata.json")
-    if not os.path.exists(metadata_path):
-        raise HTTPException(status_code=404, detail="metadata.json not found")
-        
-    data = load_metadata_safe(req.dest_dir, "metadata.json")
-        
-    clips = data.get("clips", [])
-    project_metadata = dict(data.get("project_metadata", {}))
-    project_metadata["dest_dir"] = req.dest_dir
-    project_metadata["_project_dir"] = req.dest_dir
 
-    for c in clips:
-        # Fallback logic mirroring the UI: card -> path -> camera_brand -> Unknown_Card
-        if not c.get("card"):
-            ingest_path = c.get("ingested_path", "")
-            if ingest_path:
-                parts = ingest_path.replace("\\", "/").split("/")
-                for i, p in enumerate(parts):
-                    # Match only ingested_raw or ingested_audio like UI, so we don't accidentally grab 'ingested_raw' as the card name if inside _inbox/
-                    if p in ("ingested_raw", "ingested_audio") and i + 1 < len(parts):
-                        c["card"] = parts[i+1]
-                        break
-            
-            # If still not found, try camera_brand
-            if not c.get("card") or c.get("card") == "PRIVATE":
-                brand = c.get("camera_brand")
-                c["card"] = brand if brand else "Unknown_Card"
-
-    if req.episode_filter:
-        clips = [c for c in clips if str(c.get("episode", "")).strip() == req.episode_filter.strip()]
-        project_metadata = dict(project_metadata)
-        project_metadata["_report_episode"] = req.episode_filter
-
-    if getattr(req, "scene_filter", None):
-        sf_clean = str(req.scene_filter).strip().lower()
-        clips = [c for c in clips if str(c.get("scene", "")).strip().lower() == sf_clean]
-        project_metadata = dict(project_metadata)
-        project_metadata["_report_scene"] = req.scene_filter
-
-    if getattr(req, "card_filter", None):
-        cf_clean = str(req.card_filter).strip().lower()
-        clips = [c for c in clips if str(c.get("card", "")).strip().lower() == cf_clean]
-        project_metadata = dict(project_metadata)
-        project_metadata["_report_card"] = req.card_filter
-
-    tanggal_str = None
-    target_date = None
-
-    if req.report_type == 'daily':
-        if not req.report_date:
-            raise HTTPException(status_code=400, detail="report_date is required for daily report")
-        from datetime import datetime
-        try:
-            target_date = datetime.strptime(req.report_date[:10], "%Y-%m-%d").date()
-        except Exception:
-            raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
-            
-        from cli.exporters import _format_tanggal_indonesia, _resolve_shooting_date
-        tanggal_str = _format_tanggal_indonesia(target_date)
-        
-        daily_clips = []
-        for c in clips:
-            sd = _resolve_shooting_date(c, project_metadata)
-            clip_date = None
-            for fmt in ("%d %B %Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
-                try:
-                    clip_date = datetime.strptime(sd, fmt).date()
-                    break
-                except Exception:
-                    continue
-            if clip_date == target_date:
-                daily_clips.append(c)
-        clips = daily_clips
-
-    return clips, project_metadata, target_date, tanggal_str
-
-def _resolve_reports_dir(dest_dir: str, episode_filter: Optional[str] = None, project_type: Optional[str] = None):
-    r_dir = os.path.join(dest_dir, "reports")
-    os.makedirs(r_dir, exist_ok=True)
-    return r_dir
 
 @app.post("/api/reports/generate_html")
 def generate_report_html_endpoint(req: GenerateReportRequest):
@@ -5103,188 +4862,20 @@ def pick_lut_file():
     return {"path": None}
 
 
-def stream_prores_on_the_fly(path: str):
-    import subprocess
-    from fastapi.responses import StreamingResponse
-    from cli.transcoder import get_ffmpeg_path
-    
-    def stream_generator():
-        cmd = [
-            get_ffmpeg_path(), "-i", path,
-            "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-crf", "35", "-b:v", "0",
-            "-vf", "scale=-2:540",
-            "-c:a", "libvorbis",
-            "-f", "webm",
-            "pipe:1"
-        ]
-        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        try:
-            while True:
-                data = process.stdout.read(8192)
-                if not data:
-                    break
-                yield data
-        finally:
-            process.stdout.close()
-            try:
-                process.kill()
-                process.wait()
-            except:
-                pass
-                
-    return StreamingResponse(stream_generator(), media_type="video/webm")
-
-_browser_compatibility_cache = {}
-
-def is_video_browser_compatible(fpath: str) -> bool:
-    """Checks whether a video container/codec can be decoded natively by WebKit/AVFoundation/Browsers."""
-    if not os.path.exists(fpath):
-        return True
-    ext = os.path.splitext(fpath)[1].lower()
-    if ext not in ('.mov', '.mp4', '.m4v', '.webm', '.mxf', '.mkv', '.avi', '.ts'):
-        return False
-    if ext in ('.mxf', '.mkv', '.avi', '.ts'):
-        return False
-
-    mtime = os.path.getmtime(fpath)
-    cache_key = (fpath, mtime)
-    if cache_key in _browser_compatibility_cache:
-        return _browser_compatibility_cache[cache_key]
-
-    try:
-        from cli.ingest import get_ffprobe_path
-        ffprobe = get_ffprobe_path()
-        r = subprocess.run(
-            [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", fpath],
-            capture_output=True, text=True, timeout=3
-        )
-        codec = r.stdout.strip().lower()
-        if not codec:
-            _browser_compatibility_cache[cache_key] = False
-            return False
-
-        # Formats that browsers cannot decode
-        if any(unsupported in codec for unsupported in ('dnxhd', 'dnxhr', 'rawvideo', 'v210', 'cfhd')):
-            _browser_compatibility_cache[cache_key] = False
-            return False
-
-        # HEVC / H.265 and ProRes are not supported by Chromium / WebKit on Linux or Windows HTML5 video
-        if not sys.platform.startswith("darwin"):
-            if 'hevc' in codec or 'h265' in codec or 'prores' in codec:
-                _browser_compatibility_cache[cache_key] = False
-                return False
-        else:
-            if 'prores' not in codec and 'h264' not in codec and 'hevc' not in codec and 'avc' not in codec:
-                _browser_compatibility_cache[cache_key] = False
-                return False
-
-        # Standard H.264 / AVC or VP8/VP9/AV1
-        if any(c in codec for c in ('h264', 'avc', 'vp8', 'vp9', 'av01', 'av1')):
-            _browser_compatibility_cache[cache_key] = True
-            return True
-
-        res = (ext in ('.mp4', '.m4v') and sys.platform.startswith("darwin"))
-        _browser_compatibility_cache[cache_key] = res
-        return res
-    except Exception as e:
-        logger.warning(f"[is_video_browser_compatible] ffprobe check fallback for {fpath}: {e}")
-        if not sys.platform.startswith("darwin") and ext in ('.mov', '.mxf', '.mp4', '.m4v'):
-            _browser_compatibility_cache[cache_key] = False
-            return False
-        _browser_compatibility_cache[cache_key] = True
-        return True
 
 
-_web_video_cache_lock = threading.Lock()
 
 
-def _resolve_web_cache_dir() -> str:
-    """Persistent web-compatible cache directory (survives across app launches).
-
-    On Flatpak this resolves to ~/.var/app/com.loaderflow.studio/cache/loaderflow/web_proxy_cache
-    (writable + persistent), unlike the sandbox /tmp which is wiped on every launch — which
-    previously forced a full re-transcode of every ProRes proxy at each app start.
-    """
-    cache_home = os.environ.get("XDG_CACHE_HOME")
-    if not cache_home:
-        cache_home = os.path.join(os.path.expanduser("~"), ".cache")
-    cache_dir = os.path.join(cache_home, "loaderflow", "web_proxy_cache")
-    try:
-        os.makedirs(cache_dir, exist_ok=True)
-    except Exception:
-        pass
-    return cache_dir
 
 
-def build_web_compatible_cmd(fpath: str, out_path: str, extra_flags: Optional[list] = None) -> list:
-    from cli.transcoder import get_ffmpeg_path
-    cmd = [
-        get_ffmpeg_path(), "-y", "-i", fpath,
-        # Downscale to ~1280 before encode: 2-4x faster + much smaller cache than full-res.
-        "-vf", "scale='min(1280,iw)':-2",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "25",
-        # Short GOP (24) + no B-frames + fastdecode tune: reverse-shuttle friendly seeks
-        "-g", "24", "-bf", "0", "-tune", "fastdecode",
-        "-c:a", "aac", "-b:a", "128k",
-        "-dn", "-sn",
-    ]
-    if extra_flags:
-        cmd.extend(extra_flags)
-    cmd.append(out_path)
-    return cmd
 
 
-def web_compat_cache_key(fpath: str) -> str:
-    import hashlib
-    mtime = os.path.getmtime(fpath) if os.path.exists(fpath) else 0
-    # faststart (non-fragmented) outputs only — WebKit's media loader does not play the
-    # earlier empty_moov / fragmented outputs, which caused the player to fall back to raw.
-    return hashlib.md5(f"webcompat_fast_v1|{fpath}_{mtime}".encode("utf-8")).hexdigest()
 
 
-def web_compat_cache_path(fpath: str):
-    """Returns the cached H.264 MP4 path for fpath if it exists and is valid, else None."""
-    out_mp4 = os.path.join(_resolve_web_cache_dir(), f"{web_compat_cache_key(fpath)}.mp4")
-    if os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 1024:
-        return out_mp4
-    return None
 
 
-def get_cached_web_compatible_video(fpath: str) -> str:
-    """Fast-transcodes unplayable video (ProRes, DNxHD, HEVC on non-macOS, MXF, etc.) to a web-compatible H.264 MP4.
 
-    Output is a non-fragmented MP4 with the moov box moved to the front (+faststart) so the
-    WebKit media loader can play it on first byte. The full transcode runs first (a few seconds
-    with the fast 720p profile), then the file is served from the persistent cache — instant on
-    every subsequent request, including across app launches.
-    """
-    cached = web_compat_cache_path(fpath)
-    if cached:
-        return cached
 
-    from cli.transcoder import get_ffmpeg_path
-    cache_dir = _resolve_web_cache_dir()
-    base_h = f"{web_compat_cache_key(fpath)}.batch"
-    tmp_mp4 = os.path.join(cache_dir, f"{base_h}.tmp.mp4")
-    out_mp4 = os.path.join(cache_dir, f"{web_compat_cache_key(fpath)}.mp4")
-
-    with _web_video_cache_lock:
-        cached = web_compat_cache_path(fpath)
-        if cached:
-            return cached
-        cmd = build_web_compatible_cmd(fpath, tmp_mp4, ["-movflags", "+faststart"])
-        try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            if os.path.exists(tmp_mp4) and os.path.getsize(tmp_mp4) > 1024:
-                os.replace(tmp_mp4, out_mp4)
-                return out_mp4
-        except Exception as e:
-            logger.warning(f"[WebVideoCache] Fast-transcode fallback for {fpath}: {e}")
-        finally:
-            if os.path.exists(tmp_mp4):
-                try: os.remove(tmp_mp4)
-                except: pass
-        return out_mp4 if os.path.exists(out_mp4) else fpath
 
 
 @app.api_route("/api/file/web_video", methods=["GET", "HEAD"])
