@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useCloseHandlerStopCameraStreamDeckLinkCloseScopeMonitor from './quickcdl/hooks/useCloseHandlerStopCameraStreamDeckLinkCloseScopeMonitor';
 import useUpload1DColorCurvesTextureBufferIntoWebGLPipelineZeroAllocSu from './quickcdl/hooks/useUpload1DColorCurvesTextureBufferIntoWebGLPipelineZeroAllocSu';
 import useDimensionAwareDirectWebGLTextureUploaderSpeedFlowZeroCopyTex from './quickcdl/hooks/useDimensionAwareDirectWebGLTextureUploaderSpeedFlowZeroCopyTex';
 import useOptionBUploadRawPreviewFrameReceivedCEngineWS8765 from './quickcdl/hooks/useOptionBUploadRawPreviewFrameReceivedCEngineWS8765';
@@ -264,49 +265,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   );
 
   // ─── Close handler: stop Camera Stream + DeckLink + close scope monitor ───
-  const handleClose = useCallback(() => {
-    // 0. Stop live webcam / capture card tracks & IP camera
-    if (ipCamImgRef.current) {
-      try { ipCamImgRef.current.src = ''; } catch (e) {}
-    }
-    if (liveStreamRef.current) {
-      try {
-        liveStreamRef.current.getTracks().forEach(t => t.stop());
-      } catch (e) {}
-      liveStreamRef.current = null;
-    }
-    if (videoRef.current) {
-      try {
-        if (videoRef.current.srcObject) {
-          videoRef.current.srcObject.getTracks().forEach(t => t.stop());
-          videoRef.current.srcObject = null;
-        }
-        videoRef.current.pause();
-      } catch (e) {}
-    }
-    if (refVideoRef.current) {
-      try {
-        refVideoRef.current.pause();
-        refVideoRef.current.src = '';
-      } catch (e) {}
-    }
-
-    // 1. Stop DeckLink engine in background (non-blocking, fire-and-forget)
-    apiFetch('/api/decklink/stop', { method: 'POST' }).catch(() => {});
-
-    // 2. Close external scope monitor window (2nd monitor)
-    try {
-      appShell.close_scopes_external();
-    } catch (e) { /* silent */ }
-
-    // 3. Hide Native Metal Viewport
-    try {
-      hideNativeViewport();
-    } catch (e) { /* silent */ }
-
-    // 4. Close modal immediately
-    onClose();
-  }, [onClose]);
+  const { handleClose } = useCloseHandlerStopCameraStreamDeckLinkCloseScopeMonitor(
+    { onClose }
+  );
 
   // ─── Auto-Match DeckLink Output Framerate & Sync Duration to Active Clip ───
   const { probeDeckLink } = useAutoMatchDeckLinkOutputFramerateSyncDurationActiveClip2(
