@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useSpeedFlowNativeCAMetalLayerHardwareViewportSync from './quickcdl/hooks/useSpeedFlowNativeCAMetalLayerHardwareViewportSync';
 import useAutoMatchDeckLinkOutputFramerateSyncDurationActiveClip from './quickcdl/hooks/useAutoMatchDeckLinkOutputFramerateSyncDurationActiveClip';
 import useSingleSourceTruthReconciliationGetStatus from './quickcdl/hooks/useSingleSourceTruthReconciliationGetStatus';
 import useAutoStartNativeViewportEngineTauriVirtualViewportDeckLinkSDI from './quickcdl/hooks/useAutoStartNativeViewportEngineTauriVirtualViewportDeckLinkSDI';
@@ -594,64 +595,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, []);
 
   // ─── SpeedFlow Native CAMetalLayer Hardware Viewport Sync ───
-  useEffect(() => {
-    if (!isTauri() || !isMac) return;
-
-    if (!isNativeViewportActive) {
-      hideNativeViewport();
-      return;
-    }
-
-    const el = viewportContainerRef.current;
-    if (!el) return;
-
-    const updateRect = () => {
-      if (!el) return;
-      if (!isNativeViewportActiveRef.current) {
-        hideNativeViewport();
-        return;
-      }
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        syncNativeViewportRect(rect);
-      }
-    };
-
-    updateRect();
-    const raf1 = requestAnimationFrame(updateRect);
-    const t1 = setTimeout(updateRect, 80);
-    const t2 = setTimeout(updateRect, 300);
-
-    const ro = new ResizeObserver(() => {
-      updateRect();
-    });
-    ro.observe(el);
-
-    window.addEventListener('resize', updateRect);
-    return () => {
-      cancelAnimationFrame(raf1);
-      clearTimeout(t1);
-      clearTimeout(t2);
-      ro.disconnect();
-      window.removeEventListener('resize', updateRect);
-      if (!isNativeViewportActiveRef.current) {
-        hideNativeViewport();
-      }
-    };
-  }, [isNativeViewportActive, splitScreenMode, isMac]);
-
-  // Hide native Metal viewport when child modal dialogs (such as FilePicker) are open
-  useEffect(() => {
-    if (!isMac) return;
-    if (filePickerOpen) {
-      hideNativeViewport();
-    } else if (isNativeViewportActiveRef.current && viewportContainerRef.current) {
-      const rect = viewportContainerRef.current.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        syncNativeViewportRect(rect);
-      }
-    }
-  }, [filePickerOpen, isMac]);
+  useSpeedFlowNativeCAMetalLayerHardwareViewportSync(
+  );
 
   // M7: latest-closure bridge for the timeupdate/seek_ack/ended listeners below.
   // hasVideo/syncRefPlayback/handleShuttlePause/seekTo are declared LATER in this
