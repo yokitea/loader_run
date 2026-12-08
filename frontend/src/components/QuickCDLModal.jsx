@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useAutoMatchDeckLinkOutputFramerateSyncDurationActiveClip2 from './quickcdl/hooks/useAutoMatchDeckLinkOutputFramerateSyncDurationActiveClip2';
 import useAbsolutePathResolutionHelper from './quickcdl/hooks/useAbsolutePathResolutionHelper';
 import useMediaPathResolution from './quickcdl/hooks/useMediaPathResolution';
 import useReferenceClipSecondaryWebGL2PipelineDualVideoSplitScreen from './quickcdl/hooks/useReferenceClipSecondaryWebGL2PipelineDualVideoSplitScreen';
@@ -960,45 +961,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [onClose]);
 
   // ─── Auto-Match DeckLink Output Framerate & Sync Duration to Active Clip ───
-  useAutoMatchDeckLinkOutputFramerateSyncDurationActiveClip(
+  const { probeDeckLink } = useAutoMatchDeckLinkOutputFramerateSyncDurationActiveClip2(
     { clip }
   );
-
-  // Probe available DeckLink devices on modal mount
-  const probeDeckLink = useCallback(async () => {
-    try {
-      // 1. Query native Rust IPC for instant hardware listing
-      const nativeDevs = await decklinkListDevices();
-      if (Array.isArray(nativeDevs) && nativeDevs.length > 0) {
-        setDeckLinkDevices(nativeDevs);
-      }
-
-      // 2. Query FastAPI for active session telemetry
-      const r = await apiFetch('/api/decklink/devices');
-      const d = await r.json();
-      if (d.ok && Array.isArray(d.devices)) {
-        setDeckLinkDevices(d.devices);
-        if (d.active_session && d.active_session.is_streaming && typeof d.active_session.device_index === 'number' && d.active_session.device_index >= 0) {
-          setDeckLinkActive(true);
-          const mode = d.active_session.mode || (d.active_session.video_path ? 'ffmpeg_native' : 'websocket_push');
-          setDeckLinkMode(mode);
-          setSelectedDeckLinkIndex(d.active_session.device_index);
-          try { localStorage.setItem('loaderflow_selected_decklink_index', String(d.active_session.device_index)); } catch (_) {}
-          if (d.active_session.display_mode) {
-            setSelectedDeckLinkMode(d.active_session.display_mode);
-          }
-        } else {
-          setDeckLinkActive(false);
-        }
-      }
-    } catch (e) {
-      console.log('DeckLink probe:', e);
-    }
-  }, []);
-
-  useEffect(() => {
-    probeDeckLink();
-  }, [probeDeckLink]);
 
   // ─── Single Source of Truth Reconciliation (get_status) ───
   // Local engine flags (nativeEngineRunning / deckLinkActive / deckLinkMode) are set
