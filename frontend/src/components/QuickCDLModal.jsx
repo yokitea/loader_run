@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useTransportControlsShortcutsDirectWebGL2GPUStream from './quickcdl/hooks/useTransportControlsShortcutsDirectWebGL2GPUStream';
 import useLutTextureUpload from './quickcdl/hooks/useLutTextureUpload';
 import useColorCurvesMasterRGBCurves from './quickcdl/hooks/useColorCurvesMasterRGBCurves';
 import useASCCDL3WayWheelsSOP from './quickcdl/hooks/useASCCDL3WayWheelsSOP';
@@ -1125,76 +1126,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [deckLinkActive, customLutEnabled, customLutPath, resolveAbsPath, isRawOrLog, logStillPath, stillPath, clipFps, bypass, zebraMode, logFormat, exposure, contrast, pivot, temperature, tint, highlights, shadows, slope, offset, power, saturation, customLutMix, curves, videoPath, sdiSyncOffset, isLooping]);
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
-  const seekTo = useCallback((seconds, isDragging = false) => {
-    const vid = videoRef.current;
-    const maxDur = (typeof duration === 'number' && isFinite(duration) && duration > 0)
-      ? duration
-      : ((vid && isFinite(vid.duration) && vid.duration > 0) ? vid.duration : (clipDuration || 100));
-    const safeTime = Math.max(0, Math.min(maxDur, seconds));
-
-    // Direct, zero-lag visual update for playhead thumb & progress bar
-    updateProgressBar(safeTime);
-    if (timecodeDisplayRef.current) {
-      timecodeDisplayRef.current.textContent = formatTimecode(safeTime, safeClip?.start_tc, clipFps);
-    }
-
-    nativeCurrentTimeRef.current = safeTime;
-    currentMediaTimeRef.current = safeTime;
-    reversePlayheadTimeRef.current = safeTime;
-    lastReqReverseFrameRef.current = Math.round(safeTime * (clipFps || 24));
-
-    if (!isDragging) {
-      setNativePendingSeek(safeTime);
-      setCurrentTime(safeTime);
-    }
-
-    if (isNativeActiveRef.current) {
-      const frameIndex = safeTime * (clipFps || 24);
-      nativeStreamRef.current?.sendScrub(frameIndex, safeTime, !isDragging);
-    }
-
-    // DeckLink SDI Hardware Playout Sync on Seek/Scrub:
-    // When native WebSocket stream is NOT available, fallback to throttled HTTP POST to Python.
-    // When nativeStreamRef is active, it handles 100% of scrubbing with zero-latency WebSocket leaky-bucket.
-    if (!isNativeActiveRef.current && (deckLinkActive && deckLinkModeRef.current === 'ffmpeg_native')) {
-      const now = performance.now();
-      if (!isDragging || (now - lastDeckLinkScrubSeekRef.current > 80)) {
-        lastDeckLinkScrubSeekRef.current = now;
-        apiFetch('/api/decklink/seek', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ time: safeTime, video_path: videoPath })
-        }).catch(() => {});
-      }
-    }
-
-    // Dual Playback Reference Clip Sync on Seek/Scrub
-    if (isRefSyncLockedRef.current && splitScreenMode && refClip) {
-      syncRefPlayback(safeTime, !isDragging);
-    }
-
-    const video = videoRef.current;
-    if (!hasVideo || !video) return;
-
-    // Canonical Single In-Flight Seek Pattern:
-    // If video is currently seeking, hold safeTime as the latest target.
-    // As soon as onSeeked fires, it will consume this latest target.
-    // This eliminates any seek backlog and allows the hardware decoder to run at full speed!
-    if (!isNativeViewportActiveRef.current) {
-      if (video.seeking || isSeekingRef.current) {
-        pendingSeekTargetRef.current = safeTime;
-      } else {
-        isSeekingRef.current = true;
-        if (seekingTimeoutRef.current) clearTimeout(seekingTimeoutRef.current);
-        seekingTimeoutRef.current = setTimeout(() => {
-          isSeekingRef.current = false;
-        }, 300);
-        try {
-          video.currentTime = safeTime;
-        } catch (err) {}
-      }
-    }
-  }, [hasVideo, deckLinkActive, duration, clipDuration, clipFps, safeClip?.start_tc, setNativePendingSeek, updateProgressBar, splitScreenMode, refClip, syncRefPlayback, videoPath]);
+  const { seekTo } = useTransportControlsShortcutsDirectWebGL2GPUStream(
+  );
 
   // ─── Clean Scrubber Pointer Drag Handlers ───
   const { handleScrubPointerDown } = useCleanScrubberPointerDragHandlers2(
