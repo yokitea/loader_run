@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useSpeedFlowSingleMasterWebGLRenderLoopArchitecture2 from './quickcdl/hooks/useSpeedFlowSingleMasterWebGLRenderLoopArchitecture2';
 import useRunEVAnalysis3 from './quickcdl/hooks/useRunEVAnalysis3';
 import useLiveCameraVideoSetSlateState from './quickcdl/hooks/useLiveCameraVideoSetSlateState';
 import usePrimaryStandardColorCorrectionControls from './quickcdl/hooks/usePrimaryStandardColorCorrectionControls';
@@ -1108,11 +1109,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   );
 
   // ─── SpeedFlow Single Master WebGL Render Loop Architecture ───
-  const initialVideoFramePaintedRef = useRef(false);
-  const lastRenderedVideoTimeRef = useRef(-1);
-  const lastRenderedFrameNumRef = useRef(-1);
-  const renderWebGLRef = useRef(renderWebGL);
-  const { hasUploadedVideoRef, updateScopesRef, vDirtyRef } = useSpeedFlowSingleMasterWebGLRenderLoopArchitecture(
+  const { hasUploadedVideoRef, renderWebGLRef, updateScopesRef, vDirtyRef } = useSpeedFlowSingleMasterWebGLRenderLoopArchitecture2(
     { clip }
   );
 
