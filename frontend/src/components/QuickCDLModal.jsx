@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useOptionBUploadRawPreviewFrameReceivedCEngineWS8765 from './quickcdl/hooks/useOptionBUploadRawPreviewFrameReceivedCEngineWS8765';
 import useUnloadClearActive3DLUT from './quickcdl/hooks/useUnloadClearActive3DLUT';
 import useLoadLUTPathLibraryCustom from './quickcdl/hooks/useLoadLUTPathLibraryCustom';
 import useAutoColorMatchCurrentClipReferenceClip from './quickcdl/hooks/useAutoColorMatchCurrentClipReferenceClip';
@@ -409,26 +410,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, []);
 
   // ─── Option B: upload a raw preview frame received from the C++ engine (WS 8765) ───
-  const uploadNativeFrameTexture = useCallback((gl, frame) => {
-    const tex = glTextureRef.current;
-    if (!gl || !tex || !frame || !frame.data) return false;
-    const { width: w, height: h, data, flip, format } = frame;
-    if (!w || !h) return false;
-    try {
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, !!flip);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
-      glTextureWidthRef.current = w;
-      glTextureHeightRef.current = h;
-      isCurrentTextureBGRA.current = format === 1;
-      return true;
-    } catch (err) {
-      console.warn('uploadNativeFrameTexture error:', err);
-      return false;
-    }
-  }, []);
+  useOptionBUploadRawPreviewFrameReceivedCEngineWS8765(
+  );
 
   // ─── Unload / Clear Active 3D LUT ───
   const { handleUnloadCube } = useUnloadClearActive3DLUT(
