@@ -8457,7 +8457,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           </div>
 
           {/* ─── Bottom EV Telemetry Panel ─── */}
-<TelemetryPanel analyzeError={analyzeError} formats={formats} logFormat={logFormat} logFormatDetected={logFormatDetected} runAnalysis={runAnalysis} setAnalyzeError={setAnalyzeError} setLogFormat={setLogFormat} />
+<TelemetryPanel analyzeError={analyzeError} formats={formats} logFormat={logFormat} logFormatDetected={logFormatDetected} runAnalysis={runAnalysis} setAnalyzeError={setAnalyzeError} setLogFormat={setLogFormat} analysis={analysis} analyzing={analyzing} exposure={exposure} setAnalysis={setAnalysis} />
         </div>
 
         {/* ─── Right Console Area (~36% Width, 430px) ─── */}
@@ -9060,10 +9060,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
           </div>
 
           {/* ─── SECTION 2: REAL-TIME VIDEO SCOPES (Waveform / RGB Parade / Vectorscope / Histogram) ─── */}
-<ScopesSection bypass={bypass} canvasRef={canvasRef} clip={clip} deckLinkActive={deckLinkActive} getTestChartCanvas={getTestChartCanvas} hasVideo={hasVideo} ipCamImgRef={ipCamImgRef} isLiveMode={isLiveMode} isNativeActive={isNativeActive} isPlaying={isPlaying} isScrubbingRef={isScrubbingRef} loadedImageElement={loadedImageElement} offset={offset} scopeTrigger={scopeTrigger} selectedInputDeviceId={selectedInputDeviceId} temperature={temperature} testChartCanvasRef={testChartCanvasRef} updateScopesRef={updateScopesRef} videoRef={videoRef} />
+<ScopesSection bypass={bypass} canvasRef={canvasRef} clip={clip} deckLinkActive={deckLinkActive} getTestChartCanvas={getTestChartCanvas} hasVideo={hasVideo} ipCamImgRef={ipCamImgRef} isLiveMode={isLiveMode} isNativeActive={isNativeActive} isPlaying={isPlaying} isScrubbingRef={isScrubbingRef} loadedImageElement={loadedImageElement} offset={offset} scopeTrigger={scopeTrigger} selectedInputDeviceId={selectedInputDeviceId} temperature={temperature} testChartCanvasRef={testChartCanvasRef} updateScopesRef={updateScopesRef} videoRef={videoRef} contrast={contrast} exposure={exposure} highlights={highlights} pivot={pivot} power={power} saturation={saturation} shadows={shadows} slope={slope} tint={tint} />
 
           {/* ─── SECTION 3: COLORIST / DIT NOTES (Positioned at bottom) ─── */}
-<NotesSection markDirty={markDirty} />
+<NotesSection markDirty={markDirty} notes={notes} setNotes={setNotes} slope={slope} />
             </div>
           </div>
 
@@ -9071,7 +9071,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 <SessionLookBank clip={clip} destDir={destDir} handleDeleteLook={handleDeleteLook} handleRecallLook={handleRecallLook} isLiveMode={isLiveMode} sessionLooks={sessionLooks} />
 
       {/* ─── Bottom Action Bar / Footer ─── */}
-<FooterBar exportResult={exportResult} handleExportSidecar={handleExportSidecar} handleGrabLiveLook={handleGrabLiveLook} handleSave={handleSave} isBraw={isBraw} isGrabbingStill={isGrabbingStill} isLiveMode={isLiveMode} lastExported={lastExported} openExportModal={openExportModal} playbackToast={playbackToast} />
+<FooterBar exportResult={exportResult} handleExportSidecar={handleExportSidecar} handleGrabLiveLook={handleGrabLiveLook} handleSave={handleSave} isBraw={isBraw} isGrabbingStill={isGrabbingStill} isLiveMode={isLiveMode} lastExported={lastExported} openExportModal={openExportModal} playbackToast={playbackToast} exporting={exporting} saveResult={saveResult} saving={saving} />
 
       {/* ─── CUSTOM NAME EXPORT MODAL ─── */}
       <ExportCustomNameModal

@@ -1,6 +1,6 @@
 // Extracted from QuickCDLModal.jsx (frontend split, phase 3).
 
-export default function TelemetryPanel({ analyzeError, formats, logFormat, logFormatDetected, runAnalysis, setAnalyzeError, setLogFormat }) {
+export default function TelemetryPanel({ analyzeError, formats, logFormat, logFormatDetected, runAnalysis, setAnalyzeError, setLogFormat, analysis, analyzing, exposure, setAnalysis }) {
   return (
               <div style={{
                 background: '#0e1117',

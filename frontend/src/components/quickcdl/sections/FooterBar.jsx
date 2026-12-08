@@ -1,6 +1,6 @@
 // Extracted from QuickCDLModal.jsx (frontend split, phase 3).
 
-export default function FooterBar({ exportResult, handleExportSidecar, handleGrabLiveLook, handleSave, isBraw, isGrabbingStill, isLiveMode, lastExported, openExportModal, playbackToast }) {
+export default function FooterBar({ exportResult, handleExportSidecar, handleGrabLiveLook, handleSave, isBraw, isGrabbingStill, isLiveMode, lastExported, openExportModal, playbackToast, exporting, saveResult, saving }) {
   return (
           <div
             style={{
