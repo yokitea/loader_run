@@ -1,8 +1,9 @@
 # Rencana Implementasi: Memecah `QuickCDLModal.jsx`
 
-Status: **Fase 0–5 selesai**, Fase 6 (opsional, paling berisiko) berikutnya.
-Target: `frontend/src/components/QuickCDLModal.jsx` — saat ini **7.743 baris**
-(baseline 12.878 baris, −5.135).
+Status: **Fase 0–6 selesai secara mekanis.** Target baris tercapai; yang tersisa
+adalah uji manual macOS (§6) dan perapian nama hook.
+Target: `frontend/src/components/QuickCDLModal.jsx` — saat ini **899 baris**
+(baseline 12.878 baris, −11.979), dengan 71 hook domain di `quickcdl/hooks/`.
 Prinsip: **tidak ada perubahan perilaku**. Setiap fase harus lulus `npm run build`,
 dan setiap fase satu commit yang bisa di-revert sendiri.
 
@@ -17,6 +18,7 @@ dan setiap fase satu commit yang bisa di-revert sendiri.
 | — perbaikan props Fase 3 | `a97bcb7d` | 9.096 | build + bridge 8/8 |
 | 4 tab grade | `0d976c3b` | 8.892 | build + bridge 8/8 |
 | 5 reference & transport | `f4f6c7d6` | 7.743 | build + bridge 8/8 |
+| 6 hooks per domain | `462945c8` … `d0565f88`+ | **899** | build + bridge 8/8 + multiset hook |
 
 Catatan: gate bridge dijalankan dari `frontend/` sebagai
 `node --test src/services/tauriBridge.test.js`.
@@ -234,6 +236,25 @@ Hanya kalau fase 1–5 sudah stabil. Pindahkan state + efek per domain ke hooks
   berpindah urutan);
 - uji manual wajib di macOS dengan DeckLink.
 - **Exit:** `QuickCDLModal.jsx` < 1.500 baris, hanya komposisi.
+
+**Realisasi:** `QuickCDLModal.jsx` **899 baris**, 71 hook domain, file terbesar
+605 baris. Yang dijaga dan diverifikasi:
+- Setiap ekstraksi mengganti rentang baris **kontigu** dengan satu panggilan di
+  posisi yang sama, dan blok dipindah **verbatim** (di-diff terhadap aslinya).
+  Karena itu urutan hook tidak berubah secara konstruksi.
+- Multiset hook setelah refactor identik dengan baseline Fase 5:
+  `useState` 96, `useRef` 163, `useEffect` 61, `useCallback` 69, `useMemo` 14.
+- Setiap commit lulus `npm run build` + `tauriBridge.test.js` 8/8.
+- Ekstraksi ditolak otomatis bila blok mereferensikan nama yang dideklarasikan
+  belakangan, meng-assign binding luar, atau bila nama yang di-return di-assign
+  setelahnya.
+- Analisis memakai scope resolution acorn dari AST, bukan regex; dua bug import
+  (default import dan dynamic `import()`) ditemukan gate build dan diperbaiki di
+  extractor.
+
+Belum diverifikasi: perilaku UI. Daftar §6 tetap wajib dijalankan di macOS.
+Nama hook masih hasil generate dari judul section (panjang, beberapa bersufiks
+angka) dan perlu pass rename terpisah.
 
 ---
 

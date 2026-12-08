@@ -162,12 +162,14 @@ Catatan lingkungan:
 ## 6. Antrean berikutnya, urut
 
 1. **Frontend split QuickCDLModal** — ikuti `docs/PLAN_quickcdl_frontend_split.md`.
-   Fase 0–5 sudah di-commit (helper → widget → section → tab via `GradeContext`
-   → reference panel & transport); `QuickCDLModal.jsx` 12.878 → 7.743 baris.
-   Berikutnya **Fase 6** (hooks per domain, opsional dan paling berisiko — bukan
-   prerequisite produksi). Gate tiap commit: `cd frontend && npm run build` +
-   `node --test src/services/tauriBridge.test.js`. Uji manual macOS untuk tab,
-   split-screen, sync, transport, dan DeckLink masih wajib.
+   Fase 0–6 sudah di-commit (helper → widget → section → tab via `GradeContext`
+   → reference panel & transport → 71 hook domain); `QuickCDLModal.jsx`
+   12.878 → **899 baris**. Gate tiap commit: `cd frontend && npm run build` +
+   `node --test src/services/tauriBridge.test.js` (8/8). Urutan hook terjaga
+   secara konstruksi; multiset hook identik dengan baseline Fase 5.
+   **Wajib berikutnya sebelum rilis:** uji manual macOS (daftar §6 di
+   `PLAN_quickcdl_frontend_split.md`) dan pass rename hook (nama masih panjang
+   hasil generate).
 2. **Test gate LoaderFlow**: CI yang benar-benar menjalankan `cargo test`,
    `node --test`, dan suite Python minimal untuk ingest/commit/export.
 3. **Pin `requirements.txt`** dari lingkungan yang benar-benar dipakai.
