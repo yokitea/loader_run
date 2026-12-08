@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay2 from './quickcdl/hooks/useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay2';
 import useAbsolutePathResolutionHelper2 from './quickcdl/hooks/useAbsolutePathResolutionHelper2';
 import useMediaPathResolution2 from './quickcdl/hooks/useMediaPathResolution2';
 import useSessionLookBankManagementLoadRecallDelete from './quickcdl/hooks/useSessionLookBankManagementLoadRecallDelete';
@@ -493,57 +494,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [allSessionLooks, setAllSessionLooks] = useState({});
 
   // ─── Automatic Native C++ Engine Hardware Integration (SpeedFlow CAMetalLayer) ───
-  const { isLinux, isMac, isNativeActive, isNativeActiveRef, isNativeViewportActive,
-    isNativeViewportActiveRef, nativeCurrentTimeRef, nativeEngineRunning, nativeStreamRef } = useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay(
+  const { isLinux, isNativeActive, isNativeActiveRef, isNativeViewportActive, isNativeViewportActiveRef,
+    nativeCurrentTimeRef, nativeEngineRunning, nativeStreamRef, setNativePendingSeek } = useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay2(
   );
-  // ── #1: Single-Command Transport Gate ──
-  // The engine (Rust GLOBAL_DECKLINK_STATE + C++ SDI output) is the single master
-  // clock. The GUI mirrors it via timeupdate/revHIT WS telemetry and must send each
-  // transport intent EXACTLY ONCE — over the live WS bridge when it is open, falling
-  // back to the /api/decklink/* HTTP path only while the socket is down. This kills
-  // the historical double-delivery (WS + HTTP both → same Rust play()) that made the
-  // engine re-enter play twice per keypress and patah the SDI output.
-  const sendNativeOnce = useCallback((cmd, httpFallback) => {
-    if (!isNativeActiveRef.current) return;
-    const live = nativeStreamRef.current?.isWsOpen?.();
-    if (live) {
-      try { nativeStreamRef.current.sendCommand(cmd); } catch (_) {}
-    } else if (httpFallback) {
-      httpFallback();
-    }
-  }, []);
-  const phonePlay = useCallback((payload) => {
-    apiFetch('/api/decklink/play', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }).catch(() => {});
-  }, []);
-  const videoPathRef = useRef(null);
-  const phonePause = useCallback((time) => {
-    apiFetch('/api/decklink/pause', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ time, video_path: videoPathRef.current, still_path: null }),
-    }).catch(() => {});
-  }, []);
-  const phoneSpeed = useCallback((speed) => {
-    apiFetch('/api/decklink/speed', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ speed }),
-    }).catch(() => {});
-  }, []);
-  const nativePendingSeekTimeRef = useRef(null);
-  const nativeSeekTimeoutRef = useRef(null);
-
-  const setNativePendingSeek = useCallback((targetTime) => {
-    nativePendingSeekTimeRef.current = targetTime;
-    if (nativeSeekTimeoutRef.current) clearTimeout(nativeSeekTimeoutRef.current);
-    nativeSeekTimeoutRef.current = setTimeout(() => {
-      nativePendingSeekTimeRef.current = null;
-    }, 400);
-  }, []);
 
   // ─── SpeedFlow Native CAMetalLayer Hardware Viewport Sync ───
   useSpeedFlowNativeCAMetalLayerHardwareViewportSync2(
