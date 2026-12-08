@@ -1,8 +1,8 @@
 # Rencana Implementasi: Memecah `QuickCDLModal.jsx`
 
-Status: **Fase 0–4 selesai**, Fase 5 berikutnya.
-Target: `frontend/src/components/QuickCDLModal.jsx` — saat ini **8.892 baris**
-(baseline 12.878 baris, −3.986).
+Status: **Fase 0–5 selesai**, Fase 6 (opsional, paling berisiko) berikutnya.
+Target: `frontend/src/components/QuickCDLModal.jsx` — saat ini **7.743 baris**
+(baseline 12.878 baris, −5.135).
 Prinsip: **tidak ada perubahan perilaku**. Setiap fase harus lulus `npm run build`,
 dan setiap fase satu commit yang bisa di-revert sendiri.
 
@@ -16,6 +16,7 @@ dan setiap fase satu commit yang bisa di-revert sendiri.
 | 3 section daun | `18ce507e` | 9.096 | build + bridge 8/8 |
 | — perbaikan props Fase 3 | `a97bcb7d` | 9.096 | build + bridge 8/8 |
 | 4 tab grade | `0d976c3b` | 8.892 | build + bridge 8/8 |
+| 5 reference & transport | `f4f6c7d6` | 7.743 | build + bridge 8/8 |
 
 Catatan: gate bridge dijalankan dari `frontend/` sebagai
 `node --test src/services/tauriBridge.test.js`.
@@ -214,6 +215,15 @@ mendapatnya lewat `useGradeContext()`, tanpa hook di dalam file tab.
 - `ReferencePanel` (~670) dan `TransportBar` (~490).
 - Keduanya bergantung pada playback/ref state; props dikelompokkan per objek.
 - **Exit:** build hijau; split-screen dan transport diuji manual.
+
+**Realisasi (f4f6c7d6):** `ReferencePanel` (57 nama induk) dan `TransportBar`
+(42 nama induk) menerima masing-masing tiga props: `state`, `refs`, `actions`.
+Pengelompokan ini mekanis (nama `*Ref` → `refs`, `handle*`/`set*`/`step*`/dll →
+`actions`, sisanya → `state`), dan isi JSX tidak diubah sama sekali. Helper
+`formatTimecode`/`formatDuration`/`parseClipDuration`/`parseClipFps` di-import
+langsung oleh `ReferencePanel`. Kedua file tidak memuat hook; pengujian manual
+yang masih wajib: split-screen, sync lock, slip, scrub, J/K/L, mark in/out,
+poster, dan 3-frame grab.
 
 ### Fase 6 — Hooks per domain (L, opsional, paling berisiko)
 Hanya kalau fase 1–5 sudah stabil. Pindahkan state + efek per domain ke hooks
