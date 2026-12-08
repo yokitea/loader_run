@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import usePrimaryStandardColorCorrectionControls from './quickcdl/hooks/usePrimaryStandardColorCorrectionControls';
 import useMultiCamSplitScreenColorMatcherDualVideoSessionLooks4 from './quickcdl/hooks/useMultiCamSplitScreenColorMatcherDualVideoSessionLooks4';
 import usePrimaryDOMHardwareRefsDeclaredTopPreventTDZReferenceErrors from './quickcdl/hooks/usePrimaryDOMHardwareRefsDeclaredTopPreventTDZReferenceErrors';
 import use3DLUTCubeImportBlendLayer from './quickcdl/hooks/use3DLUTCubeImportBlendLayer';
@@ -160,14 +161,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [logFormatDetected, setLogFormatDetected] = useState(false);
 
   // ─── Primary Standard Color Correction Controls ───
-  const [exposure,    setExposure]    = useState(0.0);   // EV Stops (-4.0 to +4.0)
-  const [contrast,    setContrast]    = useState(1.0);   // Contrast (0.0 to 2.0)
-  const [pivot,       setPivot]       = useState(0.18);  // Pivot (0.0 to 1.0)
-  const [temperature, setTemperature] = useState(0.0);   // Kelvin (-1.0 to 1.0)
-  const [tint,        setTint]        = useState(0.0);   // Tint (-1.0 to 1.0)
-  const [highlights,  setHighlights]  = useState(0.0);   // Highlights (-1.0 to 1.0)
-  const [shadows,     setShadows]     = useState(0.0);   // Shadows (-1.0 to 1.0)
-  const [saturation,  setSaturation]  = useState(1.0);   // Saturation (0.0 to 2.0)
+  const { contrast, exposure, highlights, pivot, saturation, setContrast, setExposure, setHighlights,
+    setPivot, setSaturation, setShadows, setTemperature, setTint, shadows, temperature, tint } = usePrimaryStandardColorCorrectionControls(
+  );
 
   // ─── Color Curves (Master & RGB Curves) ───
   const [curves, setCurves] = useState(DEFAULT_CURVES);
