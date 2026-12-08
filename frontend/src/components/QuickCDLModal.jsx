@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import use3DLUTCubeImportBlendLayer from './quickcdl/hooks/use3DLUTCubeImportBlendLayer';
 import useEVAnalysis from './quickcdl/hooks/useEVAnalysis';
 import useVideoPlaybackEngineSilverstackStyleLive60fpsGrading from './quickcdl/hooks/useVideoPlaybackEngineSilverstackStyleLive60fpsGrading';
 import useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts2 from './quickcdl/hooks/useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts2';
@@ -201,24 +202,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [isDirty, setIsDirty] = useState(false);
 
   // ─── 3D LUT (.cube) Import & Blend Layer ───
-  const [availableLuts, setAvailableLuts] = useState([]);
-  const [lutLibraryDir, setLutLibraryDir] = useState('');
-  const [isLutRefreshing, setIsLutRefreshing] = useState(false);
-  const [customLutMode, setCustomLutMode] = useState('none'); // 'none' | 'selected' | 'custom'
-  const [customLutName, setCustomLutName] = useState(null);
-  const [customLutPath, setCustomLutPath] = useState(null);
-  const [customLutSize, setCustomLutSize] = useState(0);
-  const [customLutMix,  setCustomLutMix]  = useState(1.0);
-  const [customLutEnabled, setCustomLutEnabled] = useState(false);
-  const [filePickerOpen, setFilePickerOpen] = useState(false);
-  const customLutPathRef = useRef(customLutPath);
-  useEffect(() => { customLutPathRef.current = customLutPath; }, [customLutPath]);
-  const availableLutsRef = useRef(availableLuts);
-  useEffect(() => { availableLutsRef.current = availableLuts; }, [availableLuts]);
-  const logFormatRef = useRef(logFormat);
-  useEffect(() => { logFormatRef.current = logFormat; }, [logFormat]);
-  const savedLookLoadedRef = useRef(false);
-  const userExplicitlyUnloadedLutRef = useRef(false);
+  const { availableLuts, customLutEnabled, customLutMix, customLutName, customLutPath, customLutSize,
+    filePickerOpen, isLutRefreshing, lutLibraryDir, setCustomLutEnabled, setCustomLutMix, setCustomLutMode,
+    setCustomLutName, setCustomLutPath, setCustomLutSize, setFilePickerOpen, userExplicitlyUnloadedLutRef } = use3DLUTCubeImportBlendLayer(
+  );
 
   // ─── EV Analysis ───
   const { analysis, analyzeError, analyzing, clipDuration, clipFps, clipMarkIn, clipMarkOut,
