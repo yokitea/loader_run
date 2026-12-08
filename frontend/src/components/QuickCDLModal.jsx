@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useInitialLoadAutoDetect from './quickcdl/hooks/useInitialLoadAutoDetect';
 import useModalLifecycleCleanlyReleaseSDIPortBackgroundStreamsModalUnm from './quickcdl/hooks/useModalLifecycleCleanlyReleaseSDIPortBackgroundStreamsModalUnm';
 import useInitialImageLoadAlwaysLoadStillInstantCanvasBackdropBeforeVi from './quickcdl/hooks/useInitialImageLoadAlwaysLoadStillInstantCanvasBackdropBeforeVi';
 import useKeyboardNavigation from './quickcdl/hooks/useKeyboardNavigation';
@@ -2792,26 +2793,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   };
 
   // ─── Initial Load & Auto-Detect ───
-  useEffect(() => {
-    apiFetch('/api/color/formats')
-      .then(r => r.json())
-      .then(d => { if (d.formats) setFormats(d.formats); })
-      .catch(() => {});
-
-    // Fetch LUT Library & setup window focus listener
-    fetchLuts();
-
-    const handleFocus = () => {
-      fetchLuts();
-    };
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleFocus);
-
-    return () => {
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleFocus);
-    };
-  }, []);
+  useInitialLoadAutoDetect(
+    {  }
+  );
 
   // ─── Modal Lifecycle: Cleanly release SDI port & background streams ONLY when modal unmounts ───
   useModalLifecycleCleanlyReleaseSDIPortBackgroundStreamsModalUnm(
