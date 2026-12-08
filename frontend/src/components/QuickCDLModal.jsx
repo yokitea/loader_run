@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useCanvasTestChartPatternAccessor from './quickcdl/hooks/useCanvasTestChartPatternAccessor';
 import useCloseHandlerStopCameraStreamDeckLinkCloseScopeMonitor from './quickcdl/hooks/useCloseHandlerStopCameraStreamDeckLinkCloseScopeMonitor';
 import useUpload1DColorCurvesTextureBufferIntoWebGLPipelineZeroAllocSu from './quickcdl/hooks/useUpload1DColorCurvesTextureBufferIntoWebGLPipelineZeroAllocSu';
 import useDimensionAwareDirectWebGLTextureUploaderSpeedFlowZeroCopyTex from './quickcdl/hooks/useDimensionAwareDirectWebGLTextureUploaderSpeedFlowZeroCopyTex';
@@ -128,23 +129,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   );
 
   // ─── Canvas Test Chart Pattern Accessor ───
-  const getTestChartCanvas = useCallback(() => {
-    if (typeof document === 'undefined') return null;
-    if (!testChartCanvasRef.current) {
-      const c = document.createElement('canvas');
-      c.width = 1920;
-      c.height = 1080;
-      testChartCanvasRef.current = c;
-    }
-    const c = testChartCanvasRef.current;
-    if (c) {
-      const ctx = c.getContext('2d');
-      if (ctx) {
-        drawCinemaTestPattern(ctx, 1920, 1080, { cam: slateCam, scene: slateScene, shot: slateShot, take: slateTake });
-      }
-    }
-    return c;
-  }, [slateCam, slateScene, slateShot, slateTake]);
+  const { getTestChartCanvas } = useCanvasTestChartPatternAccessor(
+  );
 
   // ─── View mode: 'lut1' | 'log' | 'false_color' | 'zebra' | 'blue_only' | 'mono' ───
   const [viewMode, setViewMode] = useState('lut1');
