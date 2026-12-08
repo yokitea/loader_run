@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useCleanScrubberPointerDragHandlers from './quickcdl/hooks/useCleanScrubberPointerDragHandlers';
 import useReferenceClipScrubberPointerDragHandlers from './quickcdl/hooks/useReferenceClipScrubberPointerDragHandlers';
 import useRunEVAnalysis from './quickcdl/hooks/useRunEVAnalysis';
 import useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts from './quickcdl/hooks/useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts';
@@ -2164,23 +2165,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [duration, clipDuration, currentTime, deckLinkActive, videoPath, seekTo, handleGlobalPointerMove, handleGlobalPointerUp]);
 
   // Window blur & unmount safety watchdog
-  useEffect(() => {
-    const handleBlur = () => {
-      if (isScrubbingRef.current) {
-        isScrubbingRef.current = false;
-        window.removeEventListener('pointermove', handleGlobalPointerMove);
-        window.removeEventListener('pointerup', handleGlobalPointerUp);
-        window.removeEventListener('pointercancel', handleGlobalPointerUp);
-      }
-    };
-    window.addEventListener('blur', handleBlur);
-    return () => {
-      window.removeEventListener('blur', handleBlur);
-      window.removeEventListener('pointermove', handleGlobalPointerMove);
-      window.removeEventListener('pointerup', handleGlobalPointerUp);
-      window.removeEventListener('pointercancel', handleGlobalPointerUp);
-    };
-  }, [handleGlobalPointerMove, handleGlobalPointerUp]);
+  useCleanScrubberPointerDragHandlers(
+  );
 
   // ─── Frame Stepping & Simple Play/Pause ───
   const stepFrame = useCallback((frames) => {
