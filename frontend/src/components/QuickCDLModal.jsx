@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useLutTextureUpload from './quickcdl/hooks/useLutTextureUpload';
 import useColorCurvesMasterRGBCurves from './quickcdl/hooks/useColorCurvesMasterRGBCurves';
 import useASCCDL3WayWheelsSOP from './quickcdl/hooks/useASCCDL3WayWheelsSOP';
 import useMark3PointStateMarkMarkOutSetThumbnailPoster from './quickcdl/hooks/useMark3PointStateMarkMarkOutSetThumbnailPoster';
@@ -320,39 +321,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   );
 
   // ─── Upload Native 3D LUT Texture Buffer into WebGL2 Pipeline (Hardware Trilinear) ───
-  const uploadLutTexture = useCallback((gl, lutData, targetLutTex = null) => {
-    if (!gl || !lutData) return;
-    try {
-      let tex = targetLutTex || glLutTextureRef.current;
-      if (!tex) {
-        tex = gl.createTexture();
-        if (!targetLutTex) glLutTextureRef.current = tex;
-      }
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_3D, tex);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texImage3D(
-        gl.TEXTURE_3D,
-        0,
-        gl.RGBA,
-        lutData.size,
-        lutData.size,
-        lutData.size,
-        0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        lutData.raw3DData
-      );
-      gl.activeTexture(gl.TEXTURE0);
-    } catch (e) {
-      console.warn('uploadLutTexture error:', e);
-    }
-  }, []);
+  const { uploadLutTexture } = useLutTextureUpload(
+  );
 
   // ─── Upload 1D Color Curves Texture Buffer into WebGL Pipeline (Zero-alloc, sub-millisecond) ───
   const uploadCurveTexture = useCallback((gl, c = null, targetCurveTex = null) => {
