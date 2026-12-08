@@ -5,75 +5,75 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
-import useBlock from './quickcdl/hooks/useBlock';
-import useCanvasTestChartPatternAccessor from './quickcdl/hooks/useCanvasTestChartPatternAccessor';
-import useCloseHandlerStopCameraStreamDeckLinkCloseScopeMonitor from './quickcdl/hooks/useCloseHandlerStopCameraStreamDeckLinkCloseScopeMonitor';
-import useUpload1DColorCurvesTextureBufferIntoWebGLPipelineZeroAllocSu from './quickcdl/hooks/useUpload1DColorCurvesTextureBufferIntoWebGLPipelineZeroAllocSu';
-import useDimensionAwareDirectWebGLTextureUploaderSpeedFlowZeroCopyTex from './quickcdl/hooks/useDimensionAwareDirectWebGLTextureUploaderSpeedFlowZeroCopyTex';
-import useOptionBUploadRawPreviewFrameReceivedCEngineWS8765 from './quickcdl/hooks/useOptionBUploadRawPreviewFrameReceivedCEngineWS8765';
-import useUnloadClearActive3DLUT from './quickcdl/hooks/useUnloadClearActive3DLUT';
-import useLoadLUTPathLibraryCustom from './quickcdl/hooks/useLoadLUTPathLibraryCustom';
-import useAutoColorMatchCurrentClipReferenceClip from './quickcdl/hooks/useAutoColorMatchCurrentClipReferenceClip';
-import useInitializeWebGLContext from './quickcdl/hooks/useInitializeWebGLContext';
-import useRealTimeFramePushDeckLinkSDIBroadcastMonitorDualEngine from './quickcdl/hooks/useRealTimeFramePushDeckLinkSDIBroadcastMonitorDualEngine';
-import useRenderWebGLFrameInstant60fpsGPUShader2 from './quickcdl/hooks/useRenderWebGLFrameInstant60fpsGPUShader2';
-import useInstantZeroJitterViewModeSwitcherDeckLinkWebGL from './quickcdl/hooks/useInstantZeroJitterViewModeSwitcherDeckLinkWebGL';
-import useTransportControlsShortcutsDirectWebGL2GPUStream from './quickcdl/hooks/useTransportControlsShortcutsDirectWebGL2GPUStream';
+import useSafeClip from './quickcdl/hooks/useSafeClip';
+import useTestChart from './quickcdl/hooks/useTestChart';
+import useCloseHandler from './quickcdl/hooks/useCloseHandler';
+import useCurveTextureUpload from './quickcdl/hooks/useCurveTextureUpload';
+import useSourceTextureUpload from './quickcdl/hooks/useSourceTextureUpload';
+import useNativeFrameUpload from './quickcdl/hooks/useNativeFrameUpload';
+import useLutUnload from './quickcdl/hooks/useLutUnload';
+import useLutLoad from './quickcdl/hooks/useLutLoad';
+import useAutoColorMatch from './quickcdl/hooks/useAutoColorMatch';
+import useInitWebGL from './quickcdl/hooks/useInitWebGL';
+import useDeckLinkPusher from './quickcdl/hooks/useDeckLinkPusher';
+import useRenderWebGL2 from './quickcdl/hooks/useRenderWebGL2';
+import useViewModeSwitch from './quickcdl/hooks/useViewModeSwitch';
+import useTransportControls from './quickcdl/hooks/useTransportControls';
 import useLutTextureUpload from './quickcdl/hooks/useLutTextureUpload';
-import useColorCurvesMasterRGBCurves from './quickcdl/hooks/useColorCurvesMasterRGBCurves';
-import useASCCDL3WayWheelsSOP from './quickcdl/hooks/useASCCDL3WayWheelsSOP';
-import useMark3PointStateMarkMarkOutSetThumbnailPoster from './quickcdl/hooks/useMark3PointStateMarkMarkOutSetThumbnailPoster';
-import useSpeedFlowSingleMasterWebGLRenderLoopArchitecture2 from './quickcdl/hooks/useSpeedFlowSingleMasterWebGLRenderLoopArchitecture2';
-import useRunEVAnalysis3 from './quickcdl/hooks/useRunEVAnalysis3';
-import useLiveCameraVideoSetSlateState from './quickcdl/hooks/useLiveCameraVideoSetSlateState';
-import usePrimaryStandardColorCorrectionControls from './quickcdl/hooks/usePrimaryStandardColorCorrectionControls';
-import useMultiCamSplitScreenColorMatcherDualVideoSessionLooks4 from './quickcdl/hooks/useMultiCamSplitScreenColorMatcherDualVideoSessionLooks4';
-import usePrimaryDOMHardwareRefsDeclaredTopPreventTDZReferenceErrors from './quickcdl/hooks/usePrimaryDOMHardwareRefsDeclaredTopPreventTDZReferenceErrors';
-import use3DLUTCubeImportBlendLayer from './quickcdl/hooks/use3DLUTCubeImportBlendLayer';
-import useEVAnalysis from './quickcdl/hooks/useEVAnalysis';
-import useVideoPlaybackEngineSilverstackStyleLive60fpsGrading from './quickcdl/hooks/useVideoPlaybackEngineSilverstackStyleLive60fpsGrading';
-import useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts2 from './quickcdl/hooks/useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts2';
-import useBlackmagicDeckLinkSDIBroadcastOutputState from './quickcdl/hooks/useBlackmagicDeckLinkSDIBroadcastOutputState';
-import useNLEJKLShuttlePlaybackState from './quickcdl/hooks/useNLEJKLShuttlePlaybackState';
-import useReverseMirrorHealthSDI from './quickcdl/hooks/useReverseMirrorHealthSDI';
-import useMultiCamSplitScreenColorMatcherDualVideoSessionLooks3 from './quickcdl/hooks/useMultiCamSplitScreenColorMatcherDualVideoSessionLooks3';
-import useMultiCamSplitScreenColorMatcherDualVideoSessionLooks2 from './quickcdl/hooks/useMultiCamSplitScreenColorMatcherDualVideoSessionLooks2';
-import useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay2 from './quickcdl/hooks/useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay2';
-import useAbsolutePathResolutionHelper2 from './quickcdl/hooks/useAbsolutePathResolutionHelper2';
-import useMediaPathResolution2 from './quickcdl/hooks/useMediaPathResolution2';
-import useSessionLookBankManagementLoadRecallDelete from './quickcdl/hooks/useSessionLookBankManagementLoadRecallDelete';
-import useReferenceClipSecondaryWebGL2PipelineDualVideoSplitScreen2 from './quickcdl/hooks/useReferenceClipSecondaryWebGL2PipelineDualVideoSplitScreen2';
-import useDirectVideoFramePushDeckLinkSDIReversePlaybackJKLShuttlingSc from './quickcdl/hooks/useDirectVideoFramePushDeckLinkSDIReversePlaybackJKLShuttlingSc';
-import useCleanScrubberPointerDragHandlers2 from './quickcdl/hooks/useCleanScrubberPointerDragHandlers2';
-import useFrameSteppingSimplePlayPause from './quickcdl/hooks/useFrameSteppingSimplePlayPause';
-import useReferenceClipScrubberPointerDragHandlers2 from './quickcdl/hooks/useReferenceClipScrubberPointerDragHandlers2';
-import useMark3PointFunctionsOutThumbnailPoster from './quickcdl/hooks/useMark3PointFunctionsOutThumbnailPoster';
-import useRunEVAnalysis2 from './quickcdl/hooks/useRunEVAnalysis2';
-import useCleanScrubberPointerDragHandlers from './quickcdl/hooks/useCleanScrubberPointerDragHandlers';
-import useReferenceClipScrubberPointerDragHandlers from './quickcdl/hooks/useReferenceClipScrubberPointerDragHandlers';
+import useCurvesState from './quickcdl/hooks/useCurvesState';
+import useCdlWheelsState from './quickcdl/hooks/useCdlWheelsState';
+import useMarkState from './quickcdl/hooks/useMarkState';
+import useRenderLoop2 from './quickcdl/hooks/useRenderLoop2';
+import useGradeExportActions from './quickcdl/hooks/useGradeExportActions';
+import useSlateState from './quickcdl/hooks/useSlateState';
+import usePrimaryControls from './quickcdl/hooks/usePrimaryControls';
+import useRefVideoView2 from './quickcdl/hooks/useRefVideoView2';
+import useHardwareRefs from './quickcdl/hooks/useHardwareRefs';
+import useLutState from './quickcdl/hooks/useLutState';
+import useGradeDocumentState from './quickcdl/hooks/useGradeDocumentState';
+import usePlaybackEngine from './quickcdl/hooks/usePlaybackEngine';
+import useButtonFeedback2 from './quickcdl/hooks/useButtonFeedback2';
+import useDeckLinkOutputState from './quickcdl/hooks/useDeckLinkOutputState';
+import useShuttleState from './quickcdl/hooks/useShuttleState';
+import useReverseMirrorHealth from './quickcdl/hooks/useReverseMirrorHealth';
+import useRefVideoView from './quickcdl/hooks/useRefVideoView';
+import useRefVideoState from './quickcdl/hooks/useRefVideoState';
+import useNativeSendOnce from './quickcdl/hooks/useNativeSendOnce';
+import useAbsolutePath2 from './quickcdl/hooks/useAbsolutePath2';
+import useMediaPath2 from './quickcdl/hooks/useMediaPath2';
+import useSessionLookBank from './quickcdl/hooks/useSessionLookBank';
+import useRefWebGL2 from './quickcdl/hooks/useRefWebGL2';
+import useDeckLinkFramePush from './quickcdl/hooks/useDeckLinkFramePush';
+import useScrubberDrag2 from './quickcdl/hooks/useScrubberDrag2';
+import useFrameStepping from './quickcdl/hooks/useFrameStepping';
+import useRefScrubberDrag2 from './quickcdl/hooks/useRefScrubberDrag2';
+import useMarkFunctions from './quickcdl/hooks/useMarkFunctions';
 import useRunEVAnalysis from './quickcdl/hooks/useRunEVAnalysis';
-import useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts from './quickcdl/hooks/useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts';
-import useMultiCamSplitScreenColorMatcherDualVideoSessionLooks from './quickcdl/hooks/useMultiCamSplitScreenColorMatcherDualVideoSessionLooks';
-import useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay from './quickcdl/hooks/useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay';
-import useSpeedFlowNativeCAMetalLayerHardwareViewportSync2 from './quickcdl/hooks/useSpeedFlowNativeCAMetalLayerHardwareViewportSync2';
-import useAutoMatchDeckLinkOutputFramerateSyncDurationActiveClip2 from './quickcdl/hooks/useAutoMatchDeckLinkOutputFramerateSyncDurationActiveClip2';
-import useAbsolutePathResolutionHelper from './quickcdl/hooks/useAbsolutePathResolutionHelper';
-import useMediaPathResolution from './quickcdl/hooks/useMediaPathResolution';
-import useReferenceClipSecondaryWebGL2PipelineDualVideoSplitScreen from './quickcdl/hooks/useReferenceClipSecondaryWebGL2PipelineDualVideoSplitScreen';
-import useRenderWebGLFrameInstant60fpsGPUShader from './quickcdl/hooks/useRenderWebGLFrameInstant60fpsGPUShader';
-import useSpeedFlowSingleMasterWebGLRenderLoopArchitecture from './quickcdl/hooks/useSpeedFlowSingleMasterWebGLRenderLoopArchitecture';
-import useReverseSeekWatchdogStuckPipelineRECOVERYNeverRatePump from './quickcdl/hooks/useReverseSeekWatchdogStuckPipelineRECOVERYNeverRatePump';
-import useSpeedFlowNativeCAMetalLayerHardwareViewportSync from './quickcdl/hooks/useSpeedFlowNativeCAMetalLayerHardwareViewportSync';
-import useAutoMatchDeckLinkOutputFramerateSyncDurationActiveClip from './quickcdl/hooks/useAutoMatchDeckLinkOutputFramerateSyncDurationActiveClip';
-import useSingleSourceTruthReconciliationGetStatus from './quickcdl/hooks/useSingleSourceTruthReconciliationGetStatus';
-import useAutoStartNativeViewportEngineTauriVirtualViewportDeckLinkSDI from './quickcdl/hooks/useAutoStartNativeViewportEngineTauriVirtualViewportDeckLinkSDI';
-import useEnumerateLiveVideoInputsWebcamsCaptureCardsSDI from './quickcdl/hooks/useEnumerateLiveVideoInputsWebcamsCaptureCardsSDI';
-import useAttachLiveCameraStreamVideoRef from './quickcdl/hooks/useAttachLiveCameraStreamVideoRef';
-import useQuick1ClickProxyGeneratorLivePlayback from './quickcdl/hooks/useQuick1ClickProxyGeneratorLivePlayback';
-import useFallbackExhaustedPlayableCandidatesPriorityProxyFfmpegPlayab from './quickcdl/hooks/useFallbackExhaustedPlayableCandidatesPriorityProxyFfmpegPlayab';
-import useInitialLoadAutoDetect from './quickcdl/hooks/useInitialLoadAutoDetect';
-import useModalLifecycleCleanlyReleaseSDIPortBackgroundStreamsModalUnm from './quickcdl/hooks/useModalLifecycleCleanlyReleaseSDIPortBackgroundStreamsModalUnm';
-import useInitialImageLoadAlwaysLoadStillInstantCanvasBackdropBeforeVi from './quickcdl/hooks/useInitialImageLoadAlwaysLoadStillInstantCanvasBackdropBeforeVi';
+import useScrubberDrag from './quickcdl/hooks/useScrubberDrag';
+import useRefScrubberDrag from './quickcdl/hooks/useRefScrubberDrag';
+import useMaxTrackDuration from './quickcdl/hooks/useMaxTrackDuration';
+import useButtonFeedback from './quickcdl/hooks/useButtonFeedback';
+import useRefVideo from './quickcdl/hooks/useRefVideo';
+import useNativeEngineState from './quickcdl/hooks/useNativeEngineState';
+import useNativeViewport2 from './quickcdl/hooks/useNativeViewport2';
+import useDeckLinkProbe from './quickcdl/hooks/useDeckLinkProbe';
+import useAbsolutePath from './quickcdl/hooks/useAbsolutePath';
+import useMediaPath from './quickcdl/hooks/useMediaPath';
+import useRefWebGL from './quickcdl/hooks/useRefWebGL';
+import useRenderWebGL from './quickcdl/hooks/useRenderWebGL';
+import useRenderLoop from './quickcdl/hooks/useRenderLoop';
+import useReverseSeekWatchdog from './quickcdl/hooks/useReverseSeekWatchdog';
+import useNativeViewport from './quickcdl/hooks/useNativeViewport';
+import useDeckLinkAutoMatch from './quickcdl/hooks/useDeckLinkAutoMatch';
+import useStatusReconciliation from './quickcdl/hooks/useStatusReconciliation';
+import useAutoStartNativeViewport from './quickcdl/hooks/useAutoStartNativeViewport';
+import useVideoInputs from './quickcdl/hooks/useVideoInputs';
+import useCameraStream from './quickcdl/hooks/useCameraStream';
+import useProxyGenerator from './quickcdl/hooks/useProxyGenerator';
+import usePlayableFallback from './quickcdl/hooks/usePlayableFallback';
+import useInitialLoad from './quickcdl/hooks/useInitialLoad';
+import useModalLifecycle from './quickcdl/hooks/useModalLifecycle';
+import useInitialImageLoad from './quickcdl/hooks/useInitialImageLoad';
 import useKeyboardNavigation from './quickcdl/hooks/useKeyboardNavigation';
 import useGradeActions from './quickcdl/hooks/useGradeActions';
 import ReferencePanel from './quickcdl/sections/ReferencePanel';
@@ -102,23 +102,23 @@ export { findFactoryLutMatch, isCameraIdtLut };
 // ─── SMPTE Cinema Test Pattern Generator for On-Set Fallback / Demo Mode ───
 export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isLiveFeed = false }) {
   const isLiveMode = Boolean(isLiveFeed || clip?.is_live_feed);
-  useBlock(
+  useSafeClip(
     { clip }
   );
 
   // ─── Live Camera Video In & On-Set Slate State ───
   const { inputDevices, isGrabbingStill, selectedInputDeviceId, sessionLooks, setSelectedInputDeviceId,
-    setSlateCam, setSlateScene, setSlateShot, setSlateTake, slateCam, slateScene, slateShot, slateTake } = useLiveCameraVideoSetSlateState(
+    setSlateCam, setSlateScene, setSlateShot, setSlateTake, slateCam, slateScene, slateShot, slateTake } = useSlateState(
   );
 
   // ─── Primary DOM & Hardware Refs (Declared at top to prevent TDZ ReferenceErrors) ───
   const { cachedLutDataRef, canvasRef, glContextRef, glCurveTextureRef, glLutTextureRef, glProgramRef,
     glTextureHeightRef, glTextureRef, glTextureWidthRef, isCurrentTextureBGRA, lastSeekStartTimeRef,
-    liveStreamRef, posBufferRef, testChartCanvasRef, texBufferRef, vaoRef, videoRef, viewportContainerRef } = usePrimaryDOMHardwareRefsDeclaredTopPreventTDZReferenceErrors(
+    liveStreamRef, posBufferRef, testChartCanvasRef, texBufferRef, vaoRef, videoRef, viewportContainerRef } = useHardwareRefs(
   );
 
   // ─── Canvas Test Chart Pattern Accessor ───
-  const { getTestChartCanvas } = useCanvasTestChartPatternAccessor(
+  const { getTestChartCanvas } = useTestChart(
   );
 
   // ─── View mode: 'lut1' | 'log' | 'false_color' | 'zebra' | 'blue_only' | 'mono' ───
@@ -150,30 +150,30 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   // ─── Primary Standard Color Correction Controls ───
   const { contrast, exposure, highlights, pivot, saturation, setContrast, setExposure, setHighlights,
-    setPivot, setSaturation, setShadows, setTemperature, setTint, shadows, temperature, tint } = usePrimaryStandardColorCorrectionControls(
+    setPivot, setSaturation, setShadows, setTemperature, setTint, shadows, temperature, tint } = usePrimaryControls(
   );
 
   // ─── Color Curves (Master & RGB Curves) ───
-  const { curveTexDataRef, curves, curvesRef, deckLinkSyncPendingTimerRef, lastDeckLinkSyncTimeRef, setCurves } = useColorCurvesMasterRGBCurves(
+  const { curveTexDataRef, curves, curvesRef, deckLinkSyncPendingTimerRef, lastDeckLinkSyncTimeRef, setCurves } = useCurvesState(
   );
 
   // ─── Custom Name Export Modal State ───
   const [exportModal, setExportModal] = useState({ open: false, type: 'cube33', initialName: '' });
 
   // ─── ASC CDL 3-Way Wheels / SOP ───
-  const { notes, offset, power, setNotes, setOffset, setPower, setSlope, slope } = useASCCDL3WayWheelsSOP(
+  const { notes, offset, power, setNotes, setOffset, setPower, setSlope, slope } = useCdlWheelsState(
   );
 
   // ─── 3D LUT (.cube) Import & Blend Layer ───
   const { availableLuts, customLutEnabled, customLutMix, customLutName, customLutPath, customLutSize,
     filePickerOpen, isLutRefreshing, lutLibraryDir, setCustomLutEnabled, setCustomLutMix, setCustomLutMode,
-    setCustomLutName, setCustomLutPath, setCustomLutSize, setFilePickerOpen, userExplicitlyUnloadedLutRef } = use3DLUTCubeImportBlendLayer(
+    setCustomLutName, setCustomLutPath, setCustomLutSize, setFilePickerOpen, userExplicitlyUnloadedLutRef } = useLutState(
   );
 
   // ─── EV Analysis ───
   const { analysis, analyzeError, analyzing, clipDuration, clipFps, clipMarkIn, clipMarkOut,
     currentMediaTimeRef, displayFps, exportResult, exporting, lastExported, markDirty, saveResult, saving,
-    setAnalysis, setAnalyzeError, uniformsDirtyRef } = useEVAnalysis(
+    setAnalysis, setAnalyzeError, uniformsDirtyRef } = useGradeDocumentState(
   );
 
   // ─── Video & Playback Engine (Silverstack-Style Live 60fps Grading) ───
@@ -181,15 +181,15 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     lastDeckLinkScrubSeekRef, pendingSeekTargetRef, playbackToast, playheadThumbRef, progressBarFillRef,
     scopeTrigger, scrubTrackRef, scrubberInputRef, seekingTimeoutRef, setCurrentTime, setDuration,
     setIsLooping, setIsPlaying, setPlaybackToast, setScopeTrigger, timecodeDisplayRef, transcodeProgress,
-    transcodingProxy, uniformLocsRef, updateProgressBar } = useVideoPlaybackEngineSilverstackStyleLive60fpsGrading(
+    transcodingProxy, uniformLocsRef, updateProgressBar } = usePlaybackEngine(
   );
 
   // ─── Mark 3-Point State (Mark In, Mark Out, Set Thumbnail Poster) ───
-  const { isExtractingSf, isSettingThumb, markIn, markOut, thumbnailTime } = useMark3PointStateMarkMarkOutSetThumbnailPoster(
+  const { isExtractingSf, isSettingThumb, markIn, markOut, thumbnailTime } = useMarkState(
   );
   // ─── Momentary Visual Feedback for Button Clicks & Keyboard Shortcuts ───
   const { activeFeedbackBtn, isLoopingRef, isPlayingRef, isScrubbingRef, markInRef, startRVFCRef,
-    triggerFeedback } = useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts2(
+    triggerFeedback } = useButtonFeedback2(
   );
 
   // ─── Blackmagic DeckLink SDI Broadcast Output State ───
@@ -197,18 +197,18 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     deckLinkPboBuf0Ref, deckLinkPboBuf1Ref, deckLinkWsRef, ipCamImgRef, lastDeckLinkPushTimeRef, pbo0Ref,
     pbo1Ref, pboFlipRef, pboReadyRef, proxyPollIntervalRef, proxyToastTimeoutRef, sdiSyncOffset,
     selectedDeckLinkIndex, selectedDeckLinkMode, setSdiSyncOffset, setSelectedDeckLinkIndex,
-    setSelectedDeckLinkMode } = useBlackmagicDeckLinkSDIBroadcastOutputState(
+    setSelectedDeckLinkMode } = useDeckLinkOutputState(
   );
 
   // ─── NLE J - K - L Shuttle Playback State ───
   const { isReversingRef, isSeekingInFlightRef, lastReqReverseFrameRef, pendingReverseSeekRef,
-    reversePlayheadTimeRef, reverseStallCountRef, seekingInFlightTimeoutRef, shuttleSpeedRef } = useNLEJKLShuttlePlaybackState(
+    reversePlayheadTimeRef, reverseStallCountRef, seekingInFlightTimeoutRef, shuttleSpeedRef } = useShuttleState(
   );
   // ─── Reverse mirror health (SDI ON) ───
   // Timestamp of the start of the CURRENT continuous `video.seeking === true` streak, plus
   // the counters/records used by the wedged-seek recovery and the field diagnostics.
   const { lastVideoErrorRef, revDbg, revSeekedTickRef, seekingSinceRef, stopReverseShuttle,
-    wedgedSeekRecoveriesRef } = useReverseMirrorHealthSDI(
+    wedgedSeekRecoveriesRef } = useReverseMirrorHealth(
   );
 
   // Never leave a transcode poll, reverse timer, or a pending toast timer behind on unmount.
@@ -227,25 +227,25 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     refImageElementRef, refPlayheadThumbRef, refProgressBarFillRef, refScrubTrackRef, refStillUrl,
     refTimeOffset, refTimeOffsetRef, refTimecodeDisplayRef, refVideoRef, setIsRefLooping, setIsRefPlaying,
     setIsRefSyncLocked, setMatchLoading, setMatchResult, setRefClip, setRefTimeOffset, setSplitScreenMode,
-    splitScreenMode } = useMultiCamSplitScreenColorMatcherDualVideoSessionLooks4(
+    splitScreenMode } = useRefVideoView2(
   );
 
   // ─── Automatic Native C++ Engine Hardware Integration (SpeedFlow CAMetalLayer) ───
   const { isLinux, isNativeActive, isNativeActiveRef, isNativeViewportActive, isNativeViewportActiveRef,
-    nativeCurrentTimeRef, nativeEngineRunning, nativeStreamRef, setNativePendingSeek } = useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay2(
+    nativeCurrentTimeRef, nativeEngineRunning, nativeStreamRef, setNativePendingSeek } = useNativeSendOnce(
   );
 
   // ─── SpeedFlow Native CAMetalLayer Hardware Viewport Sync ───
-  useSpeedFlowNativeCAMetalLayerHardwareViewportSync2(
+  useNativeViewport2(
   );
 
   // ─── Close handler: stop Camera Stream + DeckLink + close scope monitor ───
-  const { handleClose } = useCloseHandlerStopCameraStreamDeckLinkCloseScopeMonitor(
+  const { handleClose } = useCloseHandler(
     { onClose }
   );
 
   // ─── Auto-Match DeckLink Output Framerate & Sync Duration to Active Clip ───
-  const { probeDeckLink } = useAutoMatchDeckLinkOutputFramerateSyncDurationActiveClip2(
+  const { probeDeckLink } = useDeckLinkProbe(
     { clip }
   );
 
@@ -256,14 +256,14 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // reads GLOBAL_DECKLINK_STATE — the ONE authoritative "is the engine streaming?" truth.
   // Poll it periodically and rewrite local flags to match, so transport gates and the
   // WS bridge never block on a stale false while the engine is actually running.
-  useSingleSourceTruthReconciliationGetStatus(
+  useStatusReconciliation(
     { clip, destDir }
   );
 
   // ─── Absolute path resolution helper ───
   const { effectiveRefDuration, refCandidateIdx, refClipFps, refCurrentTime, refHasVideo, refSessionLook,
     refVideoCandidates, refVideoFallbackNotice, refVideoUrl, resolveAbsPath, setRefCandidateIdx,
-    setRefCurrentTime, setRefDuration, syncRefPlayback, updateRefProgressBar } = useAbsolutePathResolutionHelper2(
+    setRefCurrentTime, setRefDuration, syncRefPlayback, updateRefProgressBar } = useAbsolutePath2(
     { destDir }
   );
 
@@ -272,85 +272,85 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   );
 
   // ─── Upload 1D Color Curves Texture Buffer into WebGL Pipeline (Zero-alloc, sub-millisecond) ───
-  const { uploadCurveTexture } = useUpload1DColorCurvesTextureBufferIntoWebGLPipelineZeroAllocSu(
+  const { uploadCurveTexture } = useCurveTextureUpload(
   );
 
   // ─── Dimension-Aware Direct WebGL Texture Uploader (SpeedFlow Zero-Copy texImage2D Pattern) ───
-  const { uploadSourceTexture } = useDimensionAwareDirectWebGLTextureUploaderSpeedFlowZeroCopyTex(
+  const { uploadSourceTexture } = useSourceTextureUpload(
   );
 
   // ─── Option B: upload a raw preview frame received from the C++ engine (WS 8765) ───
-  useOptionBUploadRawPreviewFrameReceivedCEngineWS8765(
+  useNativeFrameUpload(
   );
 
   // ─── Unload / Clear Active 3D LUT ───
-  const { handleUnloadCube } = useUnloadClearActive3DLUT(
+  const { handleUnloadCube } = useLutUnload(
   );
 
   // ─── Load LUT from path (Library / Custom) ───
-  const { handleSelectLutPath } = useLoadLUTPathLibraryCustom(
+  const { handleSelectLutPath } = useLutLoad(
   );
 
   // ─── Media path resolution ───
   const { activeMainCandidate, hasVideo, isBraw, isRawOrLog, logStillPath, mainCandidateIdx,
-    mainVideoCandidates, preparingProxyToastRef, setMainCandidateIdx, stillPath, videoPath, videoUrl } = useMediaPathResolution2(
+    mainVideoCandidates, preparingProxyToastRef, setMainCandidateIdx, stillPath, videoPath, videoUrl } = useMediaPath2(
     { destDir }
   );
 
   // ─── Auto-Start Native Viewport Engine in Tauri (Virtual Viewport / DeckLink SDI) ───
-  useAutoStartNativeViewportEngineTauriVirtualViewportDeckLinkSDI(
+  useAutoStartNativeViewport(
     {  }
   );
 
 
   // ─── Enumerate Live Video Inputs (Webcams, Capture Cards & SDI In) ───
-  useEnumerateLiveVideoInputsWebcamsCaptureCardsSDI(
+  useVideoInputs(
     {  }
   );
 
   // ─── Attach Live Camera Stream to videoRef ───
-  useAttachLiveCameraStreamVideoRef(
+  useCameraStream(
     {  }
   );
 
   // ─── Session Look Bank Management (Load / Recall / Delete) ───
-  const { handleDeleteLook, handleGrabLiveLook, handleRecallLook } = useSessionLookBankManagementLoadRecallDelete(
+  const { handleDeleteLook, handleGrabLiveLook, handleRecallLook } = useSessionLookBank(
     { destDir, onLookSaved }
   );
 
   // ─── Auto Color Match: current clip → reference clip ───
-  const { handleMatchShot } = useAutoColorMatchCurrentClipReferenceClip(
+  const { handleMatchShot } = useAutoColorMatch(
     { clip, destDir }
   );
 
   // ─── Quick 1-Click Proxy Generator for Live Playback ───
-  const { handleQuickTranscode } = useQuick1ClickProxyGeneratorLivePlayback(
+  const { handleQuickTranscode } = useProxyGenerator(
     { clip, destDir }
   );
 
   // ─── Fallback for exhausted playable candidates (priority: proxy → ffmpeg-playable raw → generate H.264 proxy) ───
   // Last-resort auto-generation: when neither the project proxy nor the master RAW is playable,
   // transcode a lightweight H.264 proxy directly into the LFS project proxies folder and play it.
-  const { fetchLuts, handleAutoProxyFallback, handleOpenLutFolder } = useFallbackExhaustedPlayableCandidatesPriorityProxyFfmpegPlayab(
+  const { fetchLuts, handleAutoProxyFallback, handleOpenLutFolder } = usePlayableFallback(
     { clip, destDir }
   );
 
   // ─── Initial Load & Auto-Detect ───
-  useInitialLoadAutoDetect(
+  useInitialLoad(
     {  }
   );
 
   // ─── Modal Lifecycle: Cleanly release SDI port & background streams ONLY when modal unmounts ───
-  useModalLifecycleCleanlyReleaseSDIPortBackgroundStreamsModalUnm(
+  useModalLifecycle(
     { clip, destDir }
   );
 
   // ─── Initialize WebGL Context ───
-  const { initWebGL } = useInitializeWebGLContext(
+  const { initWebGL } = useInitWebGL(
   );
 
   // ─── Reference Clip Secondary WebGL2 Pipeline (Dual Video Split Screen) ───
-  const { renderRefWebGLRef, stepRefFrame } = useReferenceClipSecondaryWebGL2PipelineDualVideoSplitScreen2(
+  const { renderRefWebGLRef, stepRefFrame } = useRefWebGL2(
   );
 
   // Reference clip playback handled seamlessly by unified render loop
@@ -358,21 +358,21 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // ─── Real-Time Frame Push to DeckLink SDI Broadcast Monitor (Dual Engine) ───
   // - Still Frame (forceSync=true): Direct synchronous gl.readPixels for 0ms instant display on open / grade change
   // - Live Video Playback (forceSync=false): WebGL2 PBO Async DMA for 60fps/25fps silky smooth non-blocking playback
-  useRealTimeFramePushDeckLinkSDIBroadcastMonitorDualEngine(
+  useDeckLinkPusher(
   );
 
   // ─── Direct Video Frame Push to DeckLink SDI (Reverse Playback, J-K-L Shuttling & Scrubber) ───
   // Extracts top-to-bottom raw uncompressed 1920x1080 BGRA frames from <video> and pipes directly
   // to /tmp/loaderflow_decklink.sock via WebSocket for instantaneous (<1ms) SDI sync in reverse & paused modes.
-  const { pushVideoFrameToDeckLink } = useDirectVideoFramePushDeckLinkSDIReversePlaybackJKLShuttlingSc(
+  const { pushVideoFrameToDeckLink } = useDeckLinkFramePush(
   );
 
   // ─── Render WebGL Frame (Instant 60fps GPU Shader) ───
-  const { renderWebGL } = useRenderWebGLFrameInstant60fpsGPUShader2(
+  const { renderWebGL } = useRenderWebGL2(
   );
 
   // Kirim still frame awal secara instan saat modal dibuka / clip berganti & DeckLink aktif
-  const { handleToggleDeckLink } = useRenderWebGLFrameInstant60fpsGPUShader(
+  const { handleToggleDeckLink } = useRenderWebGL(
     { clip }
   );
 
@@ -382,33 +382,33 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [initWebGL]);
 
   // ─── Initial Image Load (Always load still for instant canvas backdrop before video loads) ───
-  useInitialImageLoadAlwaysLoadStillInstantCanvasBackdropBeforeVi(
+  useInitialImageLoad(
     {  }
   );
 
   // ─── SpeedFlow Single Master WebGL Render Loop Architecture ───
-  const { hasUploadedVideoRef, renderWebGLRef, updateScopesRef, vDirtyRef } = useSpeedFlowSingleMasterWebGLRenderLoopArchitecture2(
+  const { hasUploadedVideoRef, renderWebGLRef, updateScopesRef, vDirtyRef } = useRenderLoop2(
     { clip }
   );
 
   // ─── Instant, Zero-Jitter ViewMode Switcher (DeckLink + WebGL) ───
-  const { handleSwitchViewMode } = useInstantZeroJitterViewModeSwitcherDeckLinkWebGL(
+  const { handleSwitchViewMode } = useViewModeSwitch(
   );
 
   // ─── Transport Controls & Shortcuts (Direct WebGL2 GPU Stream) ───
-  const { seekTo } = useTransportControlsShortcutsDirectWebGL2GPUStream(
+  const { seekTo } = useTransportControls(
   );
 
   // ─── Clean Scrubber Pointer Drag Handlers ───
-  const { handleScrubPointerDown } = useCleanScrubberPointerDragHandlers2(
+  const { handleScrubPointerDown } = useScrubberDrag2(
   );
 
   // Window blur & unmount safety watchdog
-  useCleanScrubberPointerDragHandlers(
+  useScrubberDrag(
   );
 
   // ─── Frame Stepping & Simple Play/Pause ───
-  const { handleShuttlePause, stepFrame } = useFrameSteppingSimplePlayPause(
+  const { handleShuttlePause, stepFrame } = useFrameStepping(
   );
 
   // ─── Reverse seek watchdog: stuck-pipeline RECOVERY (never a rate pump) ───
@@ -419,16 +419,16 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // decode, and bails out to pause (instead of seek-storming GStreamer forever) after
   // ~6s of consecutive stalls. Reset to 0 on every healthy 'seeked' (see onSeeked).
   const armReverseSeekWatchdogRef = useRef(null);
-  useReverseSeekWatchdogStuckPipelineRECOVERYNeverRatePump(
+  useReverseSeekWatchdog(
   );
 
   // ─── Reference Clip Scrubber Pointer Drag Handlers ───
-  const { handleRefScrubPointerDown, togglePlayPause } = useReferenceClipScrubberPointerDragHandlers2(
+  const { handleRefScrubPointerDown, togglePlayPause } = useRefScrubberDrag2(
   );
 
   // ─── Mark 3-Point Functions (In / Out & Thumbnail Poster) ───
   const { handleClearMarks, handleExtractSpeedFlowStills, handleFirstFrame, handleLastFrame, handleSetMarkIn,
-    handleSetMarkOut, handleSetThumbnailPoster } = useMark3PointFunctionsOutThumbnailPoster(
+    handleSetMarkOut, handleSetThumbnailPoster } = useMarkFunctions(
     { clip, destDir, onLookSaved }
   );
 
@@ -439,7 +439,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
 
   // ─── Run EV analysis ───
   const { handleBatchApply, handleCopyGrade, handleExportCDL, handleExportCube, handleExportSidecar,
-    handlePasteGrade, handleSave, maxTrackDur, openExportModal, resetAllNeutral, runAnalysis } = useRunEVAnalysis3(
+    handlePasteGrade, handleSave, maxTrackDur, openExportModal, resetAllNeutral, runAnalysis } = useGradeExportActions(
     { clip, destDir, onLookSaved }
   );
 
