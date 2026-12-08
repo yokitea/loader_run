@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useColorCurvesMasterRGBCurves from './quickcdl/hooks/useColorCurvesMasterRGBCurves';
 import useASCCDL3WayWheelsSOP from './quickcdl/hooks/useASCCDL3WayWheelsSOP';
 import useMark3PointStateMarkMarkOutSetThumbnailPoster from './quickcdl/hooks/useMark3PointStateMarkMarkOutSetThumbnailPoster';
 import useSpeedFlowSingleMasterWebGLRenderLoopArchitecture2 from './quickcdl/hooks/useSpeedFlowSingleMasterWebGLRenderLoopArchitecture2';
@@ -165,12 +166,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   );
 
   // ─── Color Curves (Master & RGB Curves) ───
-  const [curves, setCurves] = useState(DEFAULT_CURVES);
-  const curvesRef = useRef(DEFAULT_CURVES);
-  curvesRef.current = curves;
-  const curveTexDataRef = useRef(new Uint8Array(256 * 4));
-  const lastDeckLinkSyncTimeRef = useRef(0);
-  const deckLinkSyncPendingTimerRef = useRef(null);
+  const { curveTexDataRef, curves, curvesRef, deckLinkSyncPendingTimerRef, lastDeckLinkSyncTimeRef, setCurves } = useColorCurvesMasterRGBCurves(
+  );
 
   // ─── Custom Name Export Modal State ───
   const [exportModal, setExportModal] = useState({ open: false, type: 'cube33', initialName: '' });
