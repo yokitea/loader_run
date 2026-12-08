@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useASCCDL3WayWheelsSOP from './quickcdl/hooks/useASCCDL3WayWheelsSOP';
 import useMark3PointStateMarkMarkOutSetThumbnailPoster from './quickcdl/hooks/useMark3PointStateMarkMarkOutSetThumbnailPoster';
 import useSpeedFlowSingleMasterWebGLRenderLoopArchitecture2 from './quickcdl/hooks/useSpeedFlowSingleMasterWebGLRenderLoopArchitecture2';
 import useRunEVAnalysis3 from './quickcdl/hooks/useRunEVAnalysis3';
@@ -175,11 +176,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const [exportModal, setExportModal] = useState({ open: false, type: 'cube33', initialName: '' });
 
   // ─── ASC CDL 3-Way Wheels / SOP ───
-  const [slope,  setSlope]  = useState([1.0, 1.0, 1.0]); // Gain
-  const [offset, setOffset] = useState([0.0, 0.0, 0.0]); // Lift
-  const [power,  setPower]  = useState([1.0, 1.0, 1.0]); // Gamma
-  const [notes,  setNotes]  = useState('');
-  const [isDirty, setIsDirty] = useState(false);
+  const { notes, offset, power, setNotes, setOffset, setPower, setSlope, slope } = useASCCDL3WayWheelsSOP(
+  );
 
   // ─── 3D LUT (.cube) Import & Blend Layer ───
   const { availableLuts, customLutEnabled, customLutMix, customLutName, customLutPath, customLutSize,
