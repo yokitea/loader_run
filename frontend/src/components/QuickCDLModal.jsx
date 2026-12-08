@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useRunEVAnalysis from './quickcdl/hooks/useRunEVAnalysis';
 import useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts from './quickcdl/hooks/useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts';
 import useMultiCamSplitScreenColorMatcherDualVideoSessionLooks from './quickcdl/hooks/useMultiCamSplitScreenColorMatcherDualVideoSessionLooks';
 import useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay from './quickcdl/hooks/useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay';
@@ -3241,18 +3242,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     }
   }, [logFormat, clip, logStillPath, stillPath, destDir, clipId]);
 
-  useEffect(() => {
-    if (viewMode === 'false_color' && logFormat && !analysis && !analyzing) {
-      runAnalysis(logFormat);
-    }
-  }, [viewMode, logFormat]);
-
   const { handleBatchApply, handleCopyGrade, handleExportCDL, handleExportCube, handleExportSidecar,
-    handlePasteGrade, handleSave, openExportModal, resetAllNeutral } = useGradeActions(
+    handlePasteGrade, handleSave, maxTrackDur, openExportModal, resetAllNeutral } = useRunEVAnalysis(
     { clip, destDir, onLookSaved }
   );
-
-  const maxTrackDur = (typeof duration === 'number' && isFinite(duration) && duration > 0) ? duration : (clipDuration || 100);
 
   return (
     <div
