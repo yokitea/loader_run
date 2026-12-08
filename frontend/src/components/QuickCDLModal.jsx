@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useReverseMirrorHealthSDI from './quickcdl/hooks/useReverseMirrorHealthSDI';
 import useMultiCamSplitScreenColorMatcherDualVideoSessionLooks3 from './quickcdl/hooks/useMultiCamSplitScreenColorMatcherDualVideoSessionLooks3';
 import useMultiCamSplitScreenColorMatcherDualVideoSessionLooks2 from './quickcdl/hooks/useMultiCamSplitScreenColorMatcherDualVideoSessionLooks2';
 import useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay2 from './quickcdl/hooks/useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay2';
@@ -422,52 +423,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   // ─── Reverse mirror health (SDI ON) ───
   // Timestamp of the start of the CURRENT continuous `video.seeking === true` streak, plus
   // the counters/records used by the wedged-seek recovery and the field diagnostics.
-  const seekingSinceRef = useRef(0);
-  const wedgedSeekRecoveriesRef = useRef(0);
-  const lastVideoErrorRef = useRef(null);
-  const revTickRef = useRef(0);
-  const revSeekedTickRef = useRef(0);
-  const revDbg = useCallback((tag, data) => {
-    if (!DEBUG_REVERSE) return;
-    try { console.log(`[REVDBG ${Math.round(performance.now())}] ${tag}`, data); } catch (_) {}
-  }, []);
-
-  const stopReverseShuttle = useCallback(() => {
-    isReversingRef.current = false;
-    pendingReverseSeekRef.current = null;
-    lastReqReverseFrameRef.current = -1;
-    isSeekingInFlightRef.current = false;
-    reverseStallCountRef.current = 0;
-    reversePlayheadTimeRef.current = null;
-    if (seekingInFlightTimeoutRef.current) {
-      clearTimeout(seekingInFlightTimeoutRef.current);
-      seekingInFlightTimeoutRef.current = null;
-    }
-    // Always clear rate-change guard so a stale flag can't block texture uploads.
-    isRateChangingRef.current = false;
-    if (reverseShuttleTimerRef.current) {
-      clearInterval(reverseShuttleTimerRef.current);
-      reverseShuttleTimerRef.current = null;
-    }
-    if (reverseStepTimeoutRef.current) {
-      clearTimeout(reverseStepTimeoutRef.current);
-      reverseStepTimeoutRef.current = null;
-    }
-    pendingSeekTargetRef.current = null;
-    isSeekingRef.current = false;
-    seekingSinceRef.current = 0;
-    if (seekingTimeoutRef.current) {
-      clearTimeout(seekingTimeoutRef.current);
-      seekingTimeoutRef.current = null;
-    }
-  }, []);
-
-  const stopProxyPoll = () => {
-    if (proxyPollIntervalRef.current) {
-      clearInterval(proxyPollIntervalRef.current);
-      proxyPollIntervalRef.current = null;
-    }
-  };
+  const { lastVideoErrorRef, revDbg, revSeekedTickRef, seekingSinceRef, stopReverseShuttle,
+    wedgedSeekRecoveriesRef } = useReverseMirrorHealthSDI(
+  );
 
   // Never leave a transcode poll, reverse timer, or a pending toast timer behind on unmount.
   useEffect(() => {
