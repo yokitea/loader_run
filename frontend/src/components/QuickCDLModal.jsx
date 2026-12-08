@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useLiveCameraVideoSetSlateState from './quickcdl/hooks/useLiveCameraVideoSetSlateState';
 import usePrimaryStandardColorCorrectionControls from './quickcdl/hooks/usePrimaryStandardColorCorrectionControls';
 import useMultiCamSplitScreenColorMatcherDualVideoSessionLooks4 from './quickcdl/hooks/useMultiCamSplitScreenColorMatcherDualVideoSessionLooks4';
 import usePrimaryDOMHardwareRefsDeclaredTopPreventTDZReferenceErrors from './quickcdl/hooks/usePrimaryDOMHardwareRefsDeclaredTopPreventTDZReferenceErrors';
@@ -98,15 +99,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [clip]);
 
   // ─── Live Camera Video In & On-Set Slate State ───
-  const [inputDevices, setInputDevices] = useState([]);
-  const [selectedInputDeviceId, setSelectedInputDeviceId] = useState('');
-  const [slateCam, setSlateCam] = useState(safeClip.camera_label || 'CAM A');
-  const [slateScene, setSlateScene] = useState(safeClip.scene || '1');
-  const [slateShot, setSlateShot] = useState(safeClip.shot || '1');
-  const [slateTake, setSlateTake] = useState(safeClip.take || '1');
-  const [slateNotes, setSlateNotes] = useState(safeClip.notes || '');
-  const [sessionLooks, setSessionLooks] = useState([]);
-  const [isGrabbingStill, setIsGrabbingStill] = useState(false);
+  const { inputDevices, isGrabbingStill, selectedInputDeviceId, sessionLooks, setSelectedInputDeviceId,
+    setSlateCam, setSlateScene, setSlateShot, setSlateTake, slateCam, slateScene, slateShot, slateTake } = useLiveCameraVideoSetSlateState(
+  );
 
   // ─── Primary DOM & Hardware Refs (Declared at top to prevent TDZ ReferenceErrors) ───
   const { cachedLutDataRef, canvasRef, glContextRef, glCurveTextureRef, glLutTextureRef, glProgramRef,
