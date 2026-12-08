@@ -167,9 +167,10 @@ Catatan lingkungan:
    12.878 → **899 baris**. Gate tiap commit: `cd frontend && npm run build` +
    `node --test src/services/tauriBridge.test.js` (8/8). Urutan hook terjaga
    secara konstruksi; multiset hook identik dengan baseline Fase 5.
+   Nama hook sudah dirapikan ke nama domain pendek (`8881c173`).
    **Wajib berikutnya sebelum rilis:** uji manual macOS (daftar §6 di
-   `PLAN_quickcdl_frontend_split.md`) dan pass rename hook (nama masih panjang
-   hasil generate).
+   `PLAN_quickcdl_frontend_split.md`), dan push branch
+   `chore/production-prep` dari mesin yang punya kredensial GitHub.
 2. **Test gate LoaderFlow**: CI yang benar-benar menjalankan `cargo test`,
    `node --test`, dan suite Python minimal untuk ingest/commit/export.
 3. **Pin `requirements.txt`** dari lingkungan yang benar-benar dipakai.

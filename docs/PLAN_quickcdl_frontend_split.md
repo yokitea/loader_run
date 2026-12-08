@@ -253,8 +253,12 @@ Hanya kalau fase 1–5 sudah stabil. Pindahkan state + efek per domain ke hooks
   extractor.
 
 Belum diverifikasi: perilaku UI. Daftar §6 tetap wajib dijalankan di macOS.
-Nama hook masih hasil generate dari judul section (panjang, beberapa bersufiks
-angka) dan perlu pass rename terpisah.
+
+Nama hook sudah dirapikan (`8881c173`): 68 nama hasil generate diganti nama
+domain pendek (`useRenderLoop`, `useRefWebGL`, `useAbsolutePath`, ...); fragmen
+dari section yang sama memakai ordinal (`useRefVideo`, `useRefVideo2`). Nama
+terpanjang sekarang 29 karakter. Rename murni: file, import, call site, dan nama
+fungsi di dalam hook ikut pindah; gate build + bridge 8/8.
 
 ---
 
