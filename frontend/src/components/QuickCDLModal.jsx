@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useEVAnalysis from './quickcdl/hooks/useEVAnalysis';
 import useVideoPlaybackEngineSilverstackStyleLive60fpsGrading from './quickcdl/hooks/useVideoPlaybackEngineSilverstackStyleLive60fpsGrading';
 import useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts2 from './quickcdl/hooks/useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts2';
 import useBlackmagicDeckLinkSDIBroadcastOutputState from './quickcdl/hooks/useBlackmagicDeckLinkSDIBroadcastOutputState';
@@ -220,32 +221,10 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   const userExplicitlyUnloadedLutRef = useRef(false);
 
   // ─── EV Analysis ───
-  const [analysis,     setAnalysis]     = useState(null);
-  const [analyzing,    setAnalyzing]    = useState(false);
-  const [analyzeError, setAnalyzeError] = useState(null);
-
-  const [exporting,    setExporting]    = useState(null);
-  const [exportResult, setExportResult] = useState(null);
-  const [lastExported, setLastExported] = useState(null);
-  const [saving,       setSaving]       = useState(false);
-  const [saveResult,   setSaveResult]   = useState(null);
-
-  const uniformsDirtyRef = useRef(true);
-  const currentMediaTimeRef = useRef(0);
-
-  const markDirty = useCallback(() => {
-    setIsDirty(true);
-    uniformsDirtyRef.current = true;
-    setSaveResult(null);
-    setExportResult(null);
-  }, []);
-
-  const clipFps = useMemo(() => parseClipFps(safeClip), [safeClip]);
-  const displayFps = useMemo(() => formatDisplayFps(clipFps), [clipFps]);
-  const clipDuration = useMemo(() => parseClipDuration(safeClip, clipFps), [safeClip, clipFps]);
-  const clipMarkIn = safeClip?.mark_in !== undefined && safeClip?.mark_in !== null ? Number(safeClip.mark_in) : null;
-  const clipMarkOut = safeClip?.mark_out !== undefined && safeClip?.mark_out !== null ? Number(safeClip.mark_out) : null;
-  const initialPos = useMemo(() => (clipMarkIn !== null && clipMarkIn > 0 && isFinite(clipMarkIn)) ? clipMarkIn : 0, [clipMarkIn]);
+  const { analysis, analyzeError, analyzing, clipDuration, clipFps, clipMarkIn, clipMarkOut,
+    currentMediaTimeRef, displayFps, exportResult, exporting, lastExported, markDirty, saveResult, saving,
+    setAnalysis, setAnalyzeError, uniformsDirtyRef } = useEVAnalysis(
+  );
 
   // ─── Video & Playback Engine (Silverstack-Style Live 60fps Grading) ───
   const { currentTime, deckLinkMode, deckLinkModeRef, duration, isLooping, isPlaying, isSeekingRef,
