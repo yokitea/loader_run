@@ -161,8 +161,11 @@ Catatan lingkungan:
 
 ## 6. Antrean berikutnya, urut
 
-1. **Frontend split QuickCDLModal** — ikuti `docs/PLAN_quickcdl_frontend_split.md`:
-   Fase 0+1 dulu, lalu 2, 3, 4 (tab), 5, dan 6 terakhir.
+1. **Frontend split QuickCDLModal** — ikuti `docs/PLAN_quickcdl_frontend_split.md`.
+   Fase 0–4 sudah di-commit (helper → widget → section → tab via `GradeContext`);
+   `QuickCDLModal.jsx` 12.878 → 8.892 baris. Berikutnya **Fase 5** (reference
+   panel & transport), lalu Fase 6 (hooks per domain, paling berisiko). Gate tiap
+   commit: `cd frontend && npm run build` + `node --test src/services/tauriBridge.test.js`.
 2. **Test gate LoaderFlow**: CI yang benar-benar menjalankan `cargo test`,
    `node --test`, dan suite Python minimal untuk ingest/commit/export.
 3. **Pin `requirements.txt`** dari lingkungan yang benar-benar dipakai.

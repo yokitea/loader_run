@@ -1,9 +1,24 @@
 # Rencana Implementasi: Memecah `QuickCDLModal.jsx`
 
-Status: **rencana, belum ada kode yang diubah.**
-Target: `frontend/src/components/QuickCDLModal.jsx` (12.878 baris).
+Status: **Fase 0–4 selesai**, Fase 5 berikutnya.
+Target: `frontend/src/components/QuickCDLModal.jsx` — saat ini **8.892 baris**
+(baseline 12.878 baris, −3.986).
 Prinsip: **tidak ada perubahan perilaku**. Setiap fase harus lulus `npm run build`,
 dan setiap fase satu commit yang bisa di-revert sendiri.
+
+### Progres
+
+| Fase | Commit | `QuickCDLModal.jsx` | Gate |
+|---|---|---:|---|
+| 0 baseline | — | 12.878 | build hijau |
+| 1 helper murni | `56287d6a` | 11.881 | build hijau |
+| 2 widget | `63eb183b` | 10.146 | build hijau |
+| 3 section daun | `18ce507e` | 9.096 | build + bridge 8/8 |
+| — perbaikan props Fase 3 | `a97bcb7d` | 9.096 | build + bridge 8/8 |
+| 4 tab grade | `0d976c3b` | 8.892 | build + bridge 8/8 |
+
+Catatan: gate bridge dijalankan dari `frontend/` sebagai
+`node --test src/services/tauriBridge.test.js`.
 
 ---
 
@@ -186,6 +201,14 @@ Ini permintaan "per tab", dikerjakan dengan benar:
    fase ini. Context tidak memindahkan hook.
 - **Exit:** keempat tab hidup di file masing-masing; build hijau; uji manual:
   tiap tab mengubah nilai yang sama seperti sebelumnya.
+
+**Realisasi (0d976c3b):** yang dipindah adalah kelima blok kondisional tab
+(termasuk strip Saturation), bukan tab bar dan panel Exposure/WB. Tab bar dan
+Exposure/WB tetap di induk karena keduanya memakai banyak nama di luar domain
+grade; memindahkannya akan membuat `GradeContext` tumbuh menjadi context app
+penuh — kebalikan dari prinsip §7. `GradeConsole` hanya pemilik provider dan
+urutan render tab. Context berisi 20 nilai/setter grade, dan setiap tab
+mendapatnya lewat `useGradeContext()`, tanpa hook di dalam file tab.
 
 ### Fase 5 — Reference panel & transport (M)
 - `ReferencePanel` (~670) dan `TransportBar` (~490).
