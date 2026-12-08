@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useDimensionAwareDirectWebGLTextureUploaderSpeedFlowZeroCopyTex from './quickcdl/hooks/useDimensionAwareDirectWebGLTextureUploaderSpeedFlowZeroCopyTex';
 import useOptionBUploadRawPreviewFrameReceivedCEngineWS8765 from './quickcdl/hooks/useOptionBUploadRawPreviewFrameReceivedCEngineWS8765';
 import useUnloadClearActive3DLUT from './quickcdl/hooks/useUnloadClearActive3DLUT';
 import useLoadLUTPathLibraryCustom from './quickcdl/hooks/useLoadLUTPathLibraryCustom';
@@ -372,42 +373,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, []);
 
   // ─── Dimension-Aware Direct WebGL Texture Uploader (SpeedFlow Zero-Copy texImage2D Pattern) ───
-  const uploadSourceTexture = useCallback((gl, source, isPlayback = false, targetTex = null) => {
-    const tex = targetTex || glTextureRef.current;
-    if (!gl || !source || !tex) return false;
-    try {
-      // Guard against uploading during seek or pipeline flush (prevents blank/black frames)
-      if (source.tagName === 'VIDEO' && ((isPlayback && source.seeking) || source.readyState < 2 || source.videoWidth <= 0)) return false;
-      if (source.tagName === 'IMG' && source.naturalWidth === 0 && source.width === 0) return false;
-      const w = source.videoWidth || source.naturalWidth || source.width || 0;
-      const h = source.videoHeight || source.naturalHeight || source.height || 0;
-      if (w <= 0 || h <= 0) return false;
-
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      if (!targetTex) {
-        isCurrentTextureBGRA.current = false;
-      }
-      const widthChanged = (targetTex ? false : (glTextureWidthRef.current !== w || glTextureHeightRef.current !== h));
-      if (widthChanged || !isPlayback) {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-        if (!targetTex) {
-          glTextureWidthRef.current = w;
-          glTextureHeightRef.current = h;
-        }
-      } else {
-        try {
-          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
-        } catch (_) {
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-        }
-      }
-      return true;
-    } catch (err) {
-      console.warn('uploadSourceTexture error:', err);
-      return false;
-    }
-  }, []);
+  const { uploadSourceTexture } = useDimensionAwareDirectWebGLTextureUploaderSpeedFlowZeroCopyTex(
+  );
 
   // ─── Option B: upload a raw preview frame received from the C++ engine (WS 8765) ───
   useOptionBUploadRawPreviewFrameReceivedCEngineWS8765(
