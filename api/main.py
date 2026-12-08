@@ -180,6 +180,7 @@ def get_base_path():
 sys.path.append(get_base_path())
 
 from cli.utils import add_ffmpeg_to_path, generate_proxy_filename, clean_ffmpeg_lut
+from cli.project_lock import project_lock
 from cli.ingest import scan_and_ingest
 from cli.transcoder import transcode_video, grab_still_from_proxy
 from cli.exporters import (
@@ -414,7 +415,7 @@ def color_detect_format(body: DetectFormatRequest):
     # If dest_dir and clip_id/clip_name are provided, backfill metadata.json
     if body.dest_dir and os.path.exists(body.dest_dir) and (body.clip_id or body.clip_name) and brand and brand != "UNKNOWN":
         try:
-            with metadata_lock:
+            with project_lock(body.dest_dir), metadata_lock:
                 meta = load_metadata_safe(body.dest_dir, "metadata.json")
                 patched = False
                 for c in meta.get("clips", []):
@@ -1315,7 +1316,10 @@ async def color_braw_export_sidecar(body: BRAWExportRequest):
 
 
 
-metadata_lock = threading.Lock()
+# Reentrant: the backfill path holds this lock and then calls
+# `load_metadata_safe`, which takes it again. With a plain `Lock` that is a
+# deadlock, not a wait.
+metadata_lock = threading.RLock()
 
 class PowerAssertionGuard:
     """
@@ -1388,7 +1392,7 @@ def save_metadata_atomic(dest_dir: str, data: dict, filename: str = "metadata.js
         target_path = os.path.join(dest_dir, filename)
         tmp_path = os.path.join(dest_dir, f".{filename}.tmp_{os.getpid()}_{threading.get_ident()}_{int(time.time()*1000)}")
         
-        with metadata_lock:
+        with project_lock(dest_dir), metadata_lock:
             if os.path.exists(target_path):
                 try:
                     bak_path = target_path + ".bak"
@@ -3105,7 +3109,7 @@ def get_metadata(dest_dir: str):
 
     if patched:
         try:
-            with metadata_lock:
+            with project_lock(os.path.dirname(metadata_path)), metadata_lock:
                 export_json(data.get("clips", []), metadata_path, data.get("project_metadata"), preserve_backend_paths=True)
         except Exception as e:
             print(f"Notice: Failed to auto-persist reanchored metadata: {e}")
