@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useMultiCamSplitScreenColorMatcherDualVideoSessionLooks3 from './quickcdl/hooks/useMultiCamSplitScreenColorMatcherDualVideoSessionLooks3';
 import useMultiCamSplitScreenColorMatcherDualVideoSessionLooks2 from './quickcdl/hooks/useMultiCamSplitScreenColorMatcherDualVideoSessionLooks2';
 import useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay2 from './quickcdl/hooks/useAutomaticNativeCEngineHardwareIntegrationSpeedFlowCAMetalLay2';
 import useAbsolutePathResolutionHelper2 from './quickcdl/hooks/useAbsolutePathResolutionHelper2';
@@ -484,7 +485,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     refImageElementRef, refPlayheadThumbRef, refProgressBarFillRef, refScrubTrackRef, refStillUrl,
     refTimeOffset, refTimeOffsetRef, refTimecodeDisplayRef, refVideoRef, setIsRefLooping, setIsRefPlaying,
     setIsRefSyncLocked, setMatchLoading, setMatchResult, setRefClip, setRefTimeOffset, setSplitScreenMode,
-    splitScreenMode } = useMultiCamSplitScreenColorMatcherDualVideoSessionLooks2(
+    splitScreenMode } = useMultiCamSplitScreenColorMatcherDualVideoSessionLooks3(
   );
 
   // ─── Automatic Native C++ Engine Hardware Integration (SpeedFlow CAMetalLayer) ───
