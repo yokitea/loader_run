@@ -437,63 +437,29 @@ def show_expired_message():
         print("BETA EXPIRED: Masa berlaku 30 hari habis.")
 
 def run_server():
-    uvicorn.run("api.main:app", host="0.0.0.0", port=8000, reload=False, access_log=False)
+    # Loopback by default. The API can read, write and delete any file the
+    # process can reach, and it has no authentication, so exposing it on the
+    # network has to be a deliberate act: LOADERFLOW_BIND=0.0.0.0 is what the
+    # Observer portal needs, and nothing else does.
+    host = os.environ.get('LOADERFLOW_BIND', '127.0.0.1').strip() or '127.0.0.1'
+    if host not in ('127.0.0.1', 'localhost', '::1'):
+        print(f"[Server] WARNING: binding {host} exposes the unauthenticated API to the network")
+    uvicorn.run("api.main:app", host=host, port=8000, reload=False, access_log=False)
 
 def detect_edition_at_launch() -> str:
+    """The edition is Studio, always.
+
+    LoaderFlow used to ship as two editions (Studio and Pro) selected by CLI
+    flag, env var, executable name, sentinel file or the presence of the
+    DeckLink engine. That is five ways to answer one question, and the answer
+    decided which splash, which name and which feature set the operator got.
+    There is one product now: LoaderFlow Studio, with every feature, and the
+    DeckLink engine simply may or may not be present on the machine. The
+    function is kept as the single place the environment is set, so callers
+    do not each have to know that.
     """
-    Single source of truth for edition detection at app launch.
-    Priority order:
-    0. CLI argument: --studio / studio or --pro / pro
-    1. LOADERFLOW_EDITION env var already set (explicit override)
-    2. Frozen exe: executable name contains 'Studio'
-    3. Frozen exe: native/decklink sub-dir present in _MEIPASS
-    4. Dev mode: presence of native/decklink in project root (Studio dev)
-       BUT only if we are running start_app.py that was explicitly started as Studio
-       → use a sentinel file EDITION_STUDIO in project root
-    5. Default: PRO
-    """
-    # 0) CLI Argument override (e.g. python3 start_app.py --studio or python3 start_app.py studio)
-    args = [a.lower().strip() for a in sys.argv[1:]]
-    if any(a in ('--studio', 'studio', '-studio', '-s') for a in args):
-        os.environ['LOADERFLOW_EDITION'] = 'STUDIO'
-        return 'STUDIO'
-    elif any(a in ('--pro', 'pro', '-pro', '-p') for a in args):
-        os.environ['LOADERFLOW_EDITION'] = 'PRO'
-        return 'PRO'
-
-    # 1) Explicit env override (set before launch)
-    env_ed = os.environ.get('LOADERFLOW_EDITION', '').upper().strip()
-    if env_ed in ('STUDIO', 'PRO'):
-        return env_ed
-
-    # 2) Frozen PyInstaller: check executable name
-    if getattr(sys, 'frozen', False):
-        exe = os.path.basename(sys.executable) or ''
-        # PyInstaller exe name mirrors spec 'name' field: 'LoaderFlow Studio' vs 'LoaderFlow'
-        if 'Studio' in exe or 'studio' in exe:
-            return 'STUDIO'
-        # Double-check _MEIPASS for decklink sub-dir (Studio-only native engine)
-        meipass = getattr(sys, '_MEIPASS', '')
-        if meipass and os.path.isdir(os.path.join(meipass, 'native', 'decklink')):
-            return 'STUDIO'
-        # If exe is just 'LoaderFlow' (no Studio in name) and no decklink → PRO
-        return 'PRO'
-
-    # 3) Dev mode: check for sentinel file EDITION_STUDIO placed by build script
-    base = os.path.dirname(os.path.abspath(__file__))
-    sentinel = os.path.join(base, 'EDITION_STUDIO')
-    if os.path.exists(sentinel):
-        return 'STUDIO'
-
-    # 3b) Dev mode auto-detect: if native/decklink engine folder exists → Studio dev
-    decklink_native = os.path.join(base, 'native', 'decklink')
-    if os.path.isdir(decklink_native):
-        print(f"[Edition] Auto-detected Studio dev mode via native/decklink engine at: {decklink_native}")
-        return 'STUDIO'
-
-    # 4) Default dev mode = PRO (Studio dev: pass --studio or set LOADERFLOW_EDITION=STUDIO)
-    return 'PRO'
-
+    os.environ['LOADERFLOW_EDITION'] = 'STUDIO'
+    return 'STUDIO'
 
 def main():
     multiprocessing.freeze_support()

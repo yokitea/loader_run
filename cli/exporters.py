@@ -2744,6 +2744,167 @@ def extract_speedflow_3frame_stills(clips_data, dest_dir, progress_callback=None
     return results
 
 
+def normalise_episode_folder(value):
+    """`5`, `Eps_5`, `episode_5` -> `Episode_5`, the folder SpeedFlow reads.
+
+    Mirrors `vf_metadata::document::normalize_episode` on the SpeedFlow side; the
+    two have to agree or the timeline lands in a folder the other app never opens.
+    """
+    import re
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    match = re.search(r'(\d+[A-Za-z]*)', text)
+    return f"Episode_{match.group(1)}" if match else text
+
+
+def _speedflow_source_range(clip, fps):
+    """The marks in source frames, out inclusive.
+
+    The same rule as `rough_cut.rs::clip_source_range`: `mark_in`/`mark_out` are
+    **seconds** in LoaderFlow's document, and SpeedFlow's `.sfproj` stores frames.
+    Getting this wrong is a clip that starts a second late, which looks like bad
+    sync rather than a unit error.
+    """
+    def first_number(*keys):
+        for key in keys:
+            value = clip.get(key)
+            if value is None:
+                continue
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                continue
+        return None
+
+    duration_sec = first_number("duration_seconds")
+    if duration_sec is None:
+        duration_ms = first_number("duration_ms")
+        duration_sec = (duration_ms / 1000.0) if duration_ms is not None else 0.0
+
+    mark_in_sec = first_number("mark_in")
+    if mark_in_sec is None:
+        mark_in_ms = first_number("mark_in_ms")
+        mark_in_sec = (mark_in_ms / 1000.0) if mark_in_ms is not None else None
+    if mark_in_sec is None:
+        mark_in_sec = first_number("in_point")
+    mark_in_sec = max(0.0, mark_in_sec or 0.0)
+
+    mark_out_sec = first_number("mark_out")
+    if mark_out_sec is None:
+        mark_out_ms = first_number("mark_out_ms")
+        mark_out_sec = (mark_out_ms / 1000.0) if mark_out_ms is not None else None
+    if mark_out_sec is None:
+        mark_out_sec = first_number("out_point") or 0.0
+
+    if mark_out_sec > mark_in_sec:
+        effective_out = mark_out_sec
+    elif duration_sec > mark_in_sec:
+        effective_out = duration_sec
+    else:
+        effective_out = mark_in_sec + 1.0
+
+    source_in = int(round(mark_in_sec * fps))
+    source_out = max(int(round(effective_out * fps)) - 1, source_in)
+    return source_in, source_out
+
+
+def export_speedflow_timeline(clips_data, output_path, project_metadata=None, timeline_fps=None):
+    """Write SpeedFlow's own `.sfproj` timeline, in the schema its loader reads.
+
+    This is the file that makes the bridge real. `export_speedflow_manifest` is
+    LoaderFlow's richer hand-off document (stills, colour, camera facts); SpeedFlow
+    does not parse it as a project, and naming a manifest `timeline.sfproj` only
+    made the mismatch harder to see. This writes the actual timeline format --
+    per-clip frames, not seconds -- and `api/main.py` puts it where
+    `SpeedFlowApp::sf_timeline_path` looks: `<project>/speedflow/timeline.sfproj`
+    (or `speedflow/episodes/<Episode_N>/` for a series).
+
+    Returns the path written.
+    """
+    import json
+    import os
+    if project_metadata is None:
+        project_metadata = {}
+
+    entries = []
+    start_frame = 0
+    for c in clips_data:
+        try:
+            fps = float(c.get("fps") or timeline_fps or 25.0)
+        except (TypeError, ValueError):
+            fps = float(timeline_fps or 25.0)
+        if fps <= 0:
+            fps = 25.0
+        source_in, source_out = _speedflow_source_range(c, fps)
+        duration = max(1, source_out - source_in + 1)
+        playback = c.get("proxy_path") or c.get("path") or c.get("ingested_path") or ""
+        scene = str(c.get("scene") or "")
+        episode = str(c.get("episode") or "")
+        entries.append({
+            "name": c.get("name", ""),
+            "path": playback,
+            "raw_path": c.get("ingested_path") or c.get("path") or playback,
+            "proxy_path": c.get("proxy_path") or playback,
+            "card": c.get("card"),
+            "scene": scene or None,
+            "episode": episode or None,
+            "clip_id": c.get("clip_id") or c.get("id"),
+            "start": start_frame,
+            "fps": fps,
+            "mark_in": source_in,
+            "mark_out": source_out,
+            "duration": duration,
+            "speed": 1.0,
+            "reverse": False,
+            "transition_type": 0,
+            "transition_frames": 0,
+            "fade_kind": 0,
+            "fade_in_frames": 0,
+            "fade_out_frames": 0,
+            "master_clip_id": "",
+            "subclip_index": 0,
+            "original_scene": scene,
+            "editorial_scene": scene,
+        })
+        start_frame += duration
+
+    # Scene spans along the ruler, from consecutive clips that carry the same scene.
+    spans = []
+    for e in entries:
+        scene = e["scene"] or ""
+        if not scene:
+            continue
+        end = e["start"] + e["duration"] - 1
+        if spans and spans[-1]["scene_number"] == scene:
+            spans[-1]["end_frame"] = end
+        else:
+            spans.append({
+                "scene_number": scene,
+                "scene_name": f"Scene {scene}",
+                "start_frame": e["start"],
+                "end_frame": end,
+            })
+
+    episodes = {e["episode"] for e in entries if e["episode"]}
+    top_fps = float(timeline_fps or (entries[0]["fps"] if entries else 25.0))
+    doc = {
+        "application": "SpeedFlow",
+        "schema": "1.0",
+        "project": project_metadata.get("project_title", "LoaderFlow Project"),
+        "episode": next(iter(episodes)) if len(episodes) == 1 else None,
+        "fps": top_fps,
+        "total_clips": len(entries),
+        "clips": entries,
+        "graphics": [],
+        "scene_spans": spans,
+    }
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(doc, f, indent=2, ensure_ascii=False)
+    return output_path
+
+
 def export_speedflow_manifest(clips_data, output_path, project_metadata=None):
     """
     Generates a speedflow_manifest.json and companion .sfproj bundle

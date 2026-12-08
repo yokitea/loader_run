@@ -187,7 +187,8 @@ from cli.exporters import (
     export_json, export_edl, export_html_report, export_html_editor_report,
     export_fcpxml, export_pdf_report, export_ale, export_pdf_daily_report,
     export_pdf_editor_report, export_premiere_xml, export_otio,
-    extract_speedflow_3frame_stills, export_speedflow_manifest
+    extract_speedflow_3frame_stills, export_speedflow_manifest,
+    export_speedflow_timeline, normalise_episode_folder
 )
 import shutil
 import atexit
@@ -210,51 +211,12 @@ except ImportError as _ce_err:
 
 # ─── Runtime Edition Detection ───────────────────────────────────────────────
 def _detect_edition() -> str:
-    """Detect whether running as Studio or Pro.
-    start_app.py sets LOADERFLOW_EDITION env var before uvicorn starts,
-    so this is the authoritative source. Fallbacks exist for edge cases.
+    """Studio, always: there is one LoaderFlow product.
+
+    Kept as a function because the value is read in several places and the
+    environment variable is still what the Tauri shell passes down.
     """
-    # 1) Env var set by start_app.py at launch (primary source of truth)
-    env_ed = os.environ.get('LOADERFLOW_EDITION', '').upper().strip()
-    if env_ed in ('STUDIO', 'PRO'):
-        return env_ed
-
-    # 2) Frozen PyInstaller: check executable name
-    if getattr(sys, 'frozen', False):
-        exe = os.path.basename(sys.executable) or ''
-        if 'Studio' in exe or 'studio' in exe:
-            return 'STUDIO'
-        # Check _MEIPASS for decklink (Studio-only), NOT just 'native/'
-        meipass = getattr(sys, '_MEIPASS', '')
-        if meipass and os.path.isdir(os.path.join(meipass, 'native', 'decklink')):
-            return 'STUDIO'
-        return 'PRO'
-
-    # 3) macOS app bundle CFBundleName
-    try:
-        import plistlib, pathlib
-        bundle = pathlib.Path(sys.executable).parents[3]  # <App>.app
-        plist_path = bundle / 'Contents' / 'Info.plist'
-        if plist_path.exists():
-            info = plistlib.loads(plist_path.read_bytes())
-            if 'Studio' in info.get('CFBundleName', ''):
-                return 'STUDIO'
-    except Exception:
-        pass
-
-    # 4) Dev mode sentinel file or decklink native engine
-    try:
-        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        if os.path.exists(os.path.join(base_dir, 'EDITION_PRO')):
-            return 'PRO'
-        if os.path.exists(os.path.join(base_dir, 'EDITION_STUDIO')):
-            return 'STUDIO'
-        if os.path.isdir(os.path.join(base_dir, 'native', 'decklink')):
-            return 'STUDIO'
-    except Exception:
-        pass
-
-    return 'PRO'
+    return 'STUDIO'
 
 APP_EDITION = _detect_edition()
 APP_VERSION = "1.1.0-Studio-Alpha" if APP_EDITION == "STUDIO" else "1.1.0"
@@ -5884,13 +5846,32 @@ def run_speedflow_export(req: SpeedflowExportRequest):
             logger.warning(f"SpeedFlow 3-frame still extraction notice: {e}")
             
     sf_manifest_path = os.path.join(req.dest_dir, "speedflow_manifest.json")
-    sfproj_path = os.path.join(req.dest_dir, "timeline.sfproj")
     nle_dir = os.path.join(req.dest_dir, "reports", "NLE")
     os.makedirs(nle_dir, exist_ok=True)
     
     export_speedflow_manifest(clips, sf_manifest_path, data.get("project_metadata", {}))
     export_speedflow_manifest(clips, os.path.join(nle_dir, "speedflow_manifest.json"), data.get("project_metadata", {}))
-    export_speedflow_manifest(clips, os.path.join(nle_dir, "timeline.sfproj"), data.get("project_metadata", {}))
+
+    # **The timeline itself, in the schema SpeedFlow's loader reads.** A manifest
+    # named `timeline.sfproj` was never a project: SF parses per-clip frames from
+    # `speedflow/timeline.sfproj` (or `speedflow/episodes/<Episode_N>/`), and that
+    # is what this writes. Both copies exist because a movie project reads the
+    # root one and a series project reads the episode one.
+    sf_root = os.path.join(req.dest_dir, "speedflow")
+    sfproj_path = export_speedflow_timeline(
+        clips, os.path.join(sf_root, "timeline.sfproj"), data.get("project_metadata", {})
+    )
+    by_episode = {}
+    for c in clips:
+        folder = normalise_episode_folder(c.get("episode"))
+        if folder:
+            by_episode.setdefault(folder, []).append(c)
+    for folder, ep_clips in by_episode.items():
+        export_speedflow_timeline(
+            ep_clips,
+            os.path.join(sf_root, "episodes", folder, "timeline.sfproj"),
+            data.get("project_metadata", {}),
+        )
     
     return {
         "ok": True,
@@ -5905,7 +5886,7 @@ def run_speedflow_launch(req: SpeedflowExportRequest):
     import sys
     
     res = run_speedflow_export(req)
-    sfproj_path = res.get("sfproj_path") or os.path.join(req.dest_dir, "timeline.sfproj")
+    sfproj_path = res.get("sfproj_path") or os.path.join(req.dest_dir, "speedflow", "timeline.sfproj")
     
     if sys.platform.startswith("darwin"):
         speedflow_apps = [
@@ -5917,7 +5898,10 @@ def run_speedflow_launch(req: SpeedflowExportRequest):
         env.pop("DYLD_LIBRARY_PATH", None)
         env.pop("LD_LIBRARY_PATH", None)
         if app_path:
-            subprocess.run(["open", "-a", app_path, sfproj_path], env=env)
+            # **The folder, not the file.** SpeedFlow treats a directory with a
+            # metadata.json as a project; a `.sfproj` path is handed to the media
+            # loader, which correctly refuses it.
+            subprocess.run(["open", "-a", app_path, req.dest_dir], env=env)
             return {"ok": True, "status": "launched", "app": app_path}
         else:
             subprocess.run(["open", "-R", sfproj_path], env=env)
@@ -6418,7 +6402,8 @@ def open_report(req: ReportActionRequest):
             export_otio(c_list, os.path.join(nle_dir, "timeline_ok.otio"), ok_only=True, audio_clips_data=audio_c_list, project_metadata=data.get("project_metadata", {}))
             export_otio(c_list, os.path.join(nle_dir, "timeline_all.otio"), ok_only=False, audio_clips_data=audio_c_list, project_metadata=data.get("project_metadata", {}))
             export_speedflow_manifest(c_list, os.path.join(nle_dir, "speedflow_manifest.json"), data.get("project_metadata", {}))
-            export_speedflow_manifest(c_list, os.path.join(nle_dir, "timeline.sfproj"), data.get("project_metadata", {}))
+            # The real timeline, in SF's own schema, where SF opens it.
+            export_speedflow_timeline(c_list, os.path.join(req.dest_dir, "speedflow", "timeline.sfproj"), data.get("project_metadata", {}))
         except Exception as e:
             logger.warning(f"Error updating NLE exports in open_report: {e}")
 
@@ -8180,4 +8165,6 @@ if os.path.exists(frontend_dist):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("api.main:app", host="0.0.0.0", port=8000, reload=True, access_log=False)
+    # Loopback by default; see start_app.py::run_server for why LAN is opt-in.
+    host = os.environ.get('LOADERFLOW_BIND', '127.0.0.1').strip() or '127.0.0.1'
+    uvicorn.run("api.main:app", host=host, port=8000, reload=True, access_log=False)

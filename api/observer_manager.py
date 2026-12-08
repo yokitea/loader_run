@@ -15,6 +15,7 @@ Key Capabilities:
 
 import os
 import re
+import secrets
 import sys
 import json
 import time
@@ -214,8 +215,15 @@ def get_observer_status():
 def start_observer(req: StartObserverRequest = Body(default=StartObserverRequest())):
     """Starts the observer portal and optional cloudflare tunnel."""
     with observer_state.lock:
-        observer_state.pin_enabled = bool(req.pin_enabled and req.pin_code)
-        observer_state.pin_code = req.pin_code or ""
+        pin_code = (req.pin_code or "").strip()
+        if not pin_code:
+            # **Never an open portal.** A LAN viewer can watch the live village
+            # feed and write take ratings, so the default is a generated PIN
+            # rather than no PIN. It is shown in the UI (and the pairing flow),
+            # and an operator who wants none has to ask for it explicitly.
+            pin_code = f"{secrets.randbelow(90000) + 10000}"
+        observer_state.pin_enabled = True
+        observer_state.pin_code = pin_code
         observer_state.use_cloudflare = req.use_cloudflare if req.use_cloudflare is not None else True
         observer_state.is_active = True
         observer_state.start_time = time.time()

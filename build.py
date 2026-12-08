@@ -342,7 +342,9 @@ def main():
             f.write(entitlements_content)
 
     # Detect Edition: Studio vs Field / Pro
-    is_studio = "--studio" in sys.argv or ("--edition" in sys.argv and "studio" in sys.argv) or os.environ.get("LOADERFLOW_EDITION") == "STUDIO"
+    # One product: LoaderFlow Studio. The old Pro/field build is retired, so the
+    # edition is not a choice any more (see start_app.py::detect_edition_at_launch).
+    is_studio = True
     app_name = "LoaderFlow Studio" if is_studio else "LoaderFlow"
     bundle_name = "LoaderFlow Studio.app" if is_studio else "LoaderFlow.app"
     bundle_id = "com.cbus.loaderflow.studio" if is_studio else "com.cbus.loaderflow.v11"

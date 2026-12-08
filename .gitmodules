@@ -1,0 +1,3 @@
+[submodule "native/decklink/libs/IXWebSocket"]
+	path = native/decklink/libs/IXWebSocket
+	url = https://github.com/machinezone/IXWebSocket
