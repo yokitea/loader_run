@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useRunEVAnalysis2 from './quickcdl/hooks/useRunEVAnalysis2';
 import useCleanScrubberPointerDragHandlers from './quickcdl/hooks/useCleanScrubberPointerDragHandlers';
 import useReferenceClipScrubberPointerDragHandlers from './quickcdl/hooks/useReferenceClipScrubberPointerDragHandlers';
 import useRunEVAnalysis from './quickcdl/hooks/useRunEVAnalysis';
@@ -3163,59 +3164,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   );
 
   // ─── Run EV analysis ───
-  const runAnalysis = useCallback(async (forcedLogFormat) => {
-    const srcStill = logStillPath || stillPath;
-    let targetFormat = forcedLogFormat || logFormat;
-
-    // If format is missing, try auto-detecting via backend first
-    if (!targetFormat) {
-      setAnalyzing(true);
-      try {
-        const filePath = clip?.ingested_path || clip?.original_path || clip?.path || '';
-        const res = await apiFetch('/api/color/detect_format', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            file_path: filePath,
-            clip_name: clip?.name || '',
-            dest_dir: destDir || '',
-            clip_id: clipId || ''
-          })
-        });
-        const data = await res.json();
-        if (data.ok && data.log_format) {
-          targetFormat = data.log_format;
-          setLogFormat(targetFormat);
-          setLogFormatDetected(true);
-        }
-      } catch (_) {}
-    }
-
-    if (!srcStill || !targetFormat) {
-      setAnalyzeError(!targetFormat ? 'Please select a Camera Log format.' : 'No still image available for analysis.');
-      setAnalyzing(false);
-      return;
-    }
-    setAnalyzing(true);
-    setAnalyzeError(null);
-    try {
-      const res = await apiFetch('/api/color/analyze_still', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ still_path: srcStill, log_format: targetFormat, sample_step: 4 })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Analysis failed');
-      setAnalysis(data.analysis);
-    } catch (err) {
-      setAnalyzeError(err.message);
-    } finally {
-      setAnalyzing(false);
-    }
-  }, [logFormat, clip, logStillPath, stillPath, destDir, clipId]);
-
   const { handleBatchApply, handleCopyGrade, handleExportCDL, handleExportCube, handleExportSidecar,
-    handlePasteGrade, handleSave, maxTrackDur, openExportModal, resetAllNeutral } = useRunEVAnalysis(
+    handlePasteGrade, handleSave, maxTrackDur, openExportModal, resetAllNeutral, runAnalysis } = useRunEVAnalysis2(
     { clip, destDir, onLookSaved }
   );
 
