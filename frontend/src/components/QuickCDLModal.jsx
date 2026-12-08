@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useReferenceClipScrubberPointerDragHandlers from './quickcdl/hooks/useReferenceClipScrubberPointerDragHandlers';
 import useRunEVAnalysis from './quickcdl/hooks/useRunEVAnalysis';
 import useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts from './quickcdl/hooks/useMomentaryVisualFeedbackButtonClicksKeyboardShortcuts';
 import useMultiCamSplitScreenColorMatcherDualVideoSessionLooks from './quickcdl/hooks/useMultiCamSplitScreenColorMatcherDualVideoSessionLooks';
@@ -2510,23 +2511,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
     window.addEventListener('pointercancel', handleRefGlobalPointerUp);
   }, [refDuration, refClip, refClipFps, handleShuttlePause, handleRefScrub, handleRefGlobalPointerMove, handleRefGlobalPointerUp]);
 
-  useEffect(() => {
-    const handleBlur = () => {
-      if (isRefScrubbingRef.current) {
-        isRefScrubbingRef.current = false;
-        window.removeEventListener('pointermove', handleRefGlobalPointerMove);
-        window.removeEventListener('pointerup', handleRefGlobalPointerUp);
-        window.removeEventListener('pointercancel', handleRefGlobalPointerUp);
-      }
-    };
-    window.addEventListener('blur', handleBlur);
-    return () => {
-      window.removeEventListener('blur', handleBlur);
-      window.removeEventListener('pointermove', handleRefGlobalPointerMove);
-      window.removeEventListener('pointerup', handleRefGlobalPointerUp);
-      window.removeEventListener('pointercancel', handleRefGlobalPointerUp);
-    };
-  }, [handleRefGlobalPointerMove, handleRefGlobalPointerUp]);
+  useReferenceClipScrubberPointerDragHandlers(
+  );
 
   const handleShuttleForward = useCallback(async () => {
     const video = videoRef.current;
