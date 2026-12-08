@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useInitialImageLoadAlwaysLoadStillInstantCanvasBackdropBeforeVi from './quickcdl/hooks/useInitialImageLoadAlwaysLoadStillInstantCanvasBackdropBeforeVi';
 import useKeyboardNavigation from './quickcdl/hooks/useKeyboardNavigation';
 import useGradeActions from './quickcdl/hooks/useGradeActions';
 import ReferencePanel from './quickcdl/sections/ReferencePanel';
@@ -4089,38 +4090,9 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, [initWebGL]);
 
   // ─── Initial Image Load (Always load still for instant canvas backdrop before video loads) ───
-  useEffect(() => {
-    if (!displayStillUrl) return;
-
-    isImageLoadedRef.current = false;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      setLoadedImageElement(img);
-      isImageLoadedRef.current = true;
-
-      const canvas = canvasRef.current;
-      if (canvas) {
-        canvas.width = 1920;
-        canvas.height = 1080;
-      }
-
-      if (!glContextRef.current) {
-        initWebGL();
-      }
-
-      const gl = glContextRef.current;
-      if (gl && glTextureRef.current && (!hasVideo || !hasUploadedVideoRef.current)) {
-        uploadSourceTexture(gl, img, false);
-        renderWebGL();
-      }
-      setScopeTrigger(prev => prev + 1);
-    };
-    img.onerror = (e) => {
-      console.warn('[QuickCDL] Still image load failed:', displayStillUrl, e);
-    };
-    img.src = displayStillUrl;
-  }, [displayStillUrl, hasVideo, initWebGL]);
+  useInitialImageLoadAlwaysLoadStillInstantCanvasBackdropBeforeVi(
+    {  }
+  );
 
   // ─── SpeedFlow Single Master WebGL Render Loop Architecture ───
   const initialVideoFramePaintedRef = useRef(false);
