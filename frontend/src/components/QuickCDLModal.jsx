@@ -5,6 +5,7 @@ import { fileUrl, videoFileUrl, resolvePlayableMedia, appShell, isTauri, syncNat
 import ExportCustomNameModal from './quickcdl/widgets/ExportCustomNameModal';
 import PrimarySlider from './quickcdl/widgets/PrimarySlider';
 import GradeConsole from './quickcdl/sections/GradeConsole';
+import useUnloadClearActive3DLUT from './quickcdl/hooks/useUnloadClearActive3DLUT';
 import useLoadLUTPathLibraryCustom from './quickcdl/hooks/useLoadLUTPathLibraryCustom';
 import useAutoColorMatchCurrentClipReferenceClip from './quickcdl/hooks/useAutoColorMatchCurrentClipReferenceClip';
 import useInitializeWebGLContext from './quickcdl/hooks/useInitializeWebGLContext';
@@ -430,18 +431,8 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
   }, []);
 
   // ─── Unload / Clear Active 3D LUT ───
-  const handleUnloadCube = useCallback(() => {
-    userExplicitlyUnloadedLutRef.current = true;
-    setCustomLutName(null);
-    setCustomLutPath(null);
-    setCustomLutSize(0);
-    setCustomLutEnabled(false);
-    setCustomLutMode('none');
-    setCustomLutMix(1.0);
-    cachedLutDataRef.current = null;
-    markDirty();
-    setScopeTrigger(prev => prev + 1);
-  }, [markDirty]);
+  const { handleUnloadCube } = useUnloadClearActive3DLUT(
+  );
 
   // ─── Load LUT from path (Library / Custom) ───
   const { handleSelectLutPath } = useLoadLUTPathLibraryCustom(
