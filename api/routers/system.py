@@ -135,6 +135,12 @@ def list_fs(path: str = ""):
                 items.append({"name": "Root (/) ", "path": "/", "is_dir": True})
             if sys.platform.startswith("darwin") and os.path.exists("/Volumes"):
                 items.append({"name": "Volumes (External Drives)", "path": "/Volumes", "is_dir": True})
+            if sys.platform.startswith("linux"):
+                # same entry points as the native Tauri command (filesystem.rs)
+                if os.path.exists("/run/media"):
+                    items.append({"name": "External Drives (/run/media)", "path": "/run/media", "is_dir": True})
+                if os.path.exists("/media"):
+                    items.append({"name": "Media (/media)", "path": "/media", "is_dir": True})
             return {"current_path": "", "items": items}
     
     if not os.path.exists(path):
