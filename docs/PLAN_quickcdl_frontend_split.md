@@ -1,9 +1,9 @@
 # Rencana Implementasi: Memecah `QuickCDLModal.jsx`
 
-Status: **Fase 0–6 selesai secara mekanis.** Target baris tercapai; yang tersisa
-adalah uji manual macOS (§6) dan perapian nama hook.
-Target: `frontend/src/components/QuickCDLModal.jsx` — saat ini **899 baris**
-(baseline 12.878 baris, −11.979), dengan 71 hook domain di `quickcdl/hooks/`.
+Status: **Fase 0–5 selesai dan terverifikasi runtime di Linux. Fase 6 dicoba,
+lalu di-revert** karena hasil mekanisnya tidak bisa dipertahankan perilakunya.
+Target: `frontend/src/components/QuickCDLModal.jsx` — saat ini **7.743 baris**
+(baseline 12.878 baris, −5.135).
 Prinsip: **tidak ada perubahan perilaku**. Setiap fase harus lulus `npm run build`,
 dan setiap fase satu commit yang bisa di-revert sendiri.
 
@@ -18,7 +18,7 @@ dan setiap fase satu commit yang bisa di-revert sendiri.
 | — perbaikan props Fase 3 | `a97bcb7d` | 9.096 | build + bridge 8/8 |
 | 4 tab grade | `0d976c3b` | 8.892 | build + bridge 8/8 |
 | 5 reference & transport | `f4f6c7d6` | 7.743 | build + bridge 8/8 |
-| 6 hooks per domain | `462945c8` … `d0565f88`+ | **899** | build + bridge 8/8 + multiset hook |
+| 6 hooks per domain | `320c509c` (revert) | 7.743 | build + bridge 8/8 + mount browser |
 
 Catatan: gate bridge dijalankan dari `frontend/` sebagai
 `node --test src/services/tauriBridge.test.js`.
@@ -237,28 +237,34 @@ Hanya kalau fase 1–5 sudah stabil. Pindahkan state + efek per domain ke hooks
 - uji manual wajib di macOS dengan DeckLink.
 - **Exit:** `QuickCDLModal.jsx` < 1.500 baris, hanya komposisi.
 
-**Realisasi:** `QuickCDLModal.jsx` **899 baris**, 71 hook domain, file terbesar
-605 baris. Yang dijaga dan diverifikasi:
-- Setiap ekstraksi mengganti rentang baris **kontigu** dengan satu panggilan di
-  posisi yang sama, dan blok dipindah **verbatim** (di-diff terhadap aslinya).
-  Karena itu urutan hook tidak berubah secara konstruksi.
-- Multiset hook setelah refactor identik dengan baseline Fase 5:
-  `useState` 96, `useRef` 163, `useEffect` 61, `useCallback` 69, `useMemo` 14.
-- Setiap commit lulus `npm run build` + `tauriBridge.test.js` 8/8.
-- Ekstraksi ditolak otomatis bila blok mereferensikan nama yang dideklarasikan
-  belakangan, meng-assign binding luar, atau bila nama yang di-return di-assign
-  setelahnya.
-- Analisis memakai scope resolution acorn dari AST, bukan regex; dua bug import
-  (default import dan dynamic `import()`) ditemukan gate build dan diperbaiki di
-  extractor.
+**Realisasi: dicoba lalu di-revert (`320c509c`).** Versi mekanisnya sempat
+mencapai `QuickCDLModal.jsx` 899 baris dengan 71 hook, tetapi tidak layak
+dipertahankan:
 
-Belum diverifikasi: perilaku UI. Daftar §6 tetap wajib dijalankan di macOS.
+- 59 dari 71 hook memakai nama yang tidak pernah diterimanya (mis.
+  `useSlateState` memakai `safeClip`, `useRefWebGL2` kehilangan 18 nama).
+  Penyebabnya: extractor hanya me-return nama yang masih disebut teks parent,
+  sehingga nama yang hanya dipakai hook yang sudah pindah ikut hilang.
+- Setelah repair, 47 call site memberi nilai sebelum dideklarasikan. Grafiknya
+  bersiklus (`renderWebGL` butuh `bypass`, effect setelahnya butuh
+  `renderWebGL`), jadi penyelesaiannya menuntut **reorder hook** yang dilarang
+  rencana ini karena tidak bisa divalidasi tanpa macOS.
+- Struktur hasil repair lebih buruk dari monolit: hook dengan 100+ parameter,
+  sebagian menerima output-nya sendiri.
 
-Nama hook sudah dirapikan (`8881c173`): 68 nama hasil generate diganti nama
-domain pendek (`useRenderLoop`, `useRefWebGL`, `useAbsolutePath`, ...); fragmen
-dari section yang sama memakai ordinal (`useRefVideo`, `useRefVideo2`). Nama
-terpanjang sekarang 29 karakter. Rename murni: file, import, call site, dan nama
-fungsi di dalam hook ikut pindah; gate build + bridge 8/8.
+**Yang dipelajari dan dipertahankan:** build hijau bukan bukti modal berjalan.
+Pada state Fase 5 ditemukan enam section (`TopControlBar`, `TelemetryPanel`,
+`FooterBar`, `SessionLookBank`, `ScopesSection`, `NotesSection`) yang dipakai di
+JSX tanpa import sama sekali, `SessionLookBank` mengembalikan container JSX tanpa
+parent, dan `ScopesSection` meng-import default export sebagai named. Semuanya
+hanya terlihat saat modal benar-benar di-mount di browser.
+
+**Cara menguji di Linux (terbukti):** jalankan `npm run dev` di `frontend/`,
+lalu buka entry smoke sementara yang me-render `<QuickCDLModal clip={mock} ... />`
+di dalam error boundary. Mount mengeksekusi seluruh hook, dan klik tab grade
+mengeksekusi komponen tab. Hasil pada state sekarang: modal render (2 canvas,
+36 tombol), keempat tab bersih, tidak ada error. Sisa error konsol hanya karena
+backend di `:8000` tidak berjalan.
 
 ---
 
@@ -271,8 +277,10 @@ fungsi di dalam hook ikut pindah; gate build + bridge 8/8.
 | `grep` tidak ada nama simbol lama yang hilang dari `QuickCDLModal` export | 1–2 |
 | Uji manual macOS (lihat §6) | 2–6 |
 
-**Tidak ada gate yang bisa dijalankan di Linux untuk perilaku UI** (mesin ini tidak
-punya sesi grafis). Build adalah gate otomatis; sisanya manusia di depan layar.
+**Sebagian perilaku UI ternyata bisa diuji di Linux** lewat browser (bukan sesi
+grafis penuh): mount modal dengan clip mock di entry smoke sementara, lalu baca
+console dan klik tab. Yang tetap tidak bisa diuji di Linux: DeckLink/SDI,
+WebGL hardware nyata, dan alur yang butuh backend ingest sungguhan.
 
 ---
 

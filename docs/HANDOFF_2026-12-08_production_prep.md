@@ -162,15 +162,16 @@ Catatan lingkungan:
 ## 6. Antrean berikutnya, urut
 
 1. **Frontend split QuickCDLModal** — ikuti `docs/PLAN_quickcdl_frontend_split.md`.
-   Fase 0–6 sudah di-commit (helper → widget → section → tab via `GradeContext`
-   → reference panel & transport → 71 hook domain); `QuickCDLModal.jsx`
-   12.878 → **899 baris**. Gate tiap commit: `cd frontend && npm run build` +
-   `node --test src/services/tauriBridge.test.js` (8/8). Urutan hook terjaga
-   secara konstruksi; multiset hook identik dengan baseline Fase 5.
-   Nama hook sudah dirapikan ke nama domain pendek (`8881c173`).
+   Fase 0–5 selesai: `QuickCDLModal.jsx` 12.878 → **7.743 baris**. Fase 6
+   (hooks per domain) dicoba lalu **di-revert** (`320c509c`) karena tidak bisa
+   mempertahankan perilaku: 59/71 hook kehilangan referensi dan repair-nya
+   menuntut reorder hook yang dilarang rencana. Detail lengkap di
+   `PLAN_quickcdl_frontend_split.md`.
+   Uji mount di browser Linux sudah lulus setelah dua bug laten Fase 3
+   diperbaiki (enam section tanpa import, container JSX tanpa parent, import
+   default sebagai named).
    **Wajib berikutnya sebelum rilis:** uji manual macOS (daftar §6 di
-   `PLAN_quickcdl_frontend_split.md`), dan push branch
-   `chore/production-prep` dari mesin yang punya kredensial GitHub.
+   `PLAN_quickcdl_frontend_split.md`).
 2. **Test gate LoaderFlow**: CI yang benar-benar menjalankan `cargo test`,
    `node --test`, dan suite Python minimal untuk ingest/commit/export.
 3. **Pin `requirements.txt`** dari lingkungan yang benar-benar dipakai.
