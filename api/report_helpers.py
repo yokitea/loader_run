@@ -3,6 +3,8 @@
 import logging
 import os
 import subprocess
+from typing import Optional
+from api.models import GenerateReportRequest
 
 logger = logging.getLogger(__name__)
 

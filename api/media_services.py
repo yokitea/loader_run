@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from api.metadata_io import load_metadata_safe
 from api.paths import get_base_path
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 

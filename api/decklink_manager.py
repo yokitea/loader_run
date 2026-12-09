@@ -28,7 +28,7 @@ import time
 import logging
 import asyncio
 import queue
-from typing import Optional
+from typing import Optional, Set
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, Body
 from fastapi.responses import StreamingResponse, Response
 from pydantic import BaseModel

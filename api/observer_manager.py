@@ -25,7 +25,7 @@ import logging
 import asyncio
 import threading
 import subprocess
-from typing import Optional, List, Dict, Any, Set
+from typing import Optional, List, Dict, Any, Set, Type
 from fastapi import APIRouter, HTTPException, Request, Response, Query, Body, status, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, StreamingResponse, FileResponse, JSONResponse
 from pydantic import BaseModel

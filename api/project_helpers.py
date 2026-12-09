@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import time
+from typing import Optional
 
 def build_dir_tree(current_path: str, max_depth: int = 5, current_depth: int = 0, registered_cards: set = None, registered_clip_paths: set = None, registered_clip_keys: set = None, registered_basenames: set = None, parent_name: str = "", is_in_quarantine: bool = False, root_path: str = "") -> Optional[dict]:
     try:
