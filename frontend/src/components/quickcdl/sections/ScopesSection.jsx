@@ -1,5 +1,5 @@
 // Extracted from QuickCDLModal.jsx (frontend split, phase 3).
-import { VideoScopes } from '../widgets/VideoScopes';
+import VideoScopes from '../widgets/VideoScopes';
 
 export default function ScopesSection({ bypass, canvasRef, clip, deckLinkActive, getTestChartCanvas, hasVideo, ipCamImgRef, isLiveMode, isNativeActive, isPlaying, isScrubbingRef, loadedImageElement, offset, scopeTrigger, selectedInputDeviceId, temperature, testChartCanvasRef, updateScopesRef, videoRef, contrast, exposure, highlights, pivot, power, saturation, shadows, slope, tint }) {
   return (

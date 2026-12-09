@@ -3,6 +3,7 @@ import { fileUrl } from '../../../services/tauriBridge';
 
 export default function SessionLookBank({ clip, destDir, handleDeleteLook, handleRecallLook, isLiveMode, sessionLooks }) {
   return (
+    <>
           {sessionLooks.length > 0 && (
             <div style={{
               background: '#07090c',
@@ -73,5 +74,6 @@ export default function SessionLookBank({ clip, destDir, handleDeleteLook, handl
               </div>
             </div>
           )}
+    </>
   );
 }
