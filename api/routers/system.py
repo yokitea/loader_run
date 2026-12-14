@@ -282,37 +282,8 @@ def get_system_user():
 
 @router.get("/api/trial-status")
 def get_trial_status():
-    import base64
-    import time
-    from pathlib import Path
-    
-    trial_file = Path.home() / ".loaderflow_trial"
-    trial_duration_days = 30
-    
-    try:
-        if not trial_file.exists():
-            # First launch, save current time
-            now = time.time()
-            data = json.dumps({"start": now})
-            encoded = base64.b64encode(data.encode()).decode()
-            trial_file.write_text(encoded)
-            return {"days_remaining": trial_duration_days, "expired": False}
-        else:
-            # Read existing time
-            encoded = trial_file.read_text().strip()
-            data = json.loads(base64.b64decode(encoded).decode())
-            start_time = data.get("start", 0)
-            elapsed_days = (time.time() - start_time) / (24 * 3600)
-            remaining = int(trial_duration_days - elapsed_days)
-            
-            if remaining <= 0:
-                return {"days_remaining": 0, "expired": True}
-            else:
-                return {"days_remaining": remaining, "expired": False}
-    except Exception as e:
-        print(f"Error checking trial status: {e}")
-        # For a soft lock, just return expired to be safe if they corrupted the file
-        return {"days_remaining": 0, "expired": True}
+    from cli.license_manager import get_demo_status
+    return get_demo_status()
 
 @router.post("/api/system/open_url")
 def open_system_url(req: OpenUrlRequest):

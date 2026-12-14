@@ -4,6 +4,8 @@ import json
 import time
 import base64
 import hashlib
+import hmac
+import math
 import platform
 import re
 import subprocess
@@ -40,142 +42,141 @@ PRODUCT_LABELS = {
     PRODUCT_PRO: "LoaderFlow Pro",
 }
 
-INITIAL_TRIAL_DAYS = 30
-FIRST_EXTENSION_DAYS = 15
-SECOND_EXTENSION_DAYS = 7
-MAX_EXTENSIONS = 2
-TRIAL_DAYS = INITIAL_TRIAL_DAYS
+DEMO_DAYS = 14
+TRIAL_DAYS = DEMO_DAYS
+
+# The demo clock is signed and mirrored in two locations. This is obfuscation,
+# not a security boundary: a determined user can patch the binary. It stops the
+# obvious "edit the JSON / delete one file" bypass.
+_DEMO_SECRET = b"LF-DEMO-2026-v2-clock"
+_LAST_SEEN_WRITE_INTERVAL = 3600
 
 
-def _ensure_registry():
-    os.makedirs(REGISTRY_DIR, exist_ok=True)
-    if not os.path.exists(REGISTRY_FILE):
-        # Record first launch time
-        data = {
-            "first_launch": time.time(),
-            "trial_duration_days": INITIAL_TRIAL_DAYS,
-            "extension_count": 0,
-            "extension_history": []
-        }
-        # Base64 encode it so it's not immediately obvious to casual users
-        encoded = base64.b64encode(json.dumps(data).encode('utf-8')).decode('utf-8')
-        with open(REGISTRY_FILE, "w") as f:
-            f.write(encoded)
+def _secondary_registry_path() -> str:
+    if sys.platform.startswith("darwin"):
+        base = os.path.expanduser("~/Library/Application Support/LoaderFlow")
+    elif sys.platform.startswith("win"):
+        base = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "LoaderFlow")
+    else:
+        base = os.path.expanduser("~/.config/loaderflow")
+    return os.path.join(base, ".demo_state")
+
+
+def _demo_key() -> bytes:
+    return _DEMO_SECRET + get_machine_id().encode("utf-8")
+
+
+def _encode_state(state: dict) -> str:
+    raw = json.dumps(state, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    signature = hmac.new(_demo_key(), raw, hashlib.sha256).hexdigest().encode("ascii")
+    return base64.b64encode(raw + b"\n" + signature).decode("ascii")
+
+
+def _decode_state(encoded: str):
+    try:
+        blob = base64.b64decode(encoded.strip())
+        raw, signature = blob.rsplit(b"\n", 1)
+        expected = hmac.new(_demo_key(), raw, hashlib.sha256).hexdigest().encode("ascii")
+        if not hmac.compare_digest(signature, expected):
+            return None
+        state = json.loads(raw.decode("utf-8"))
+        if not isinstance(state.get("first_launch"), (int, float)):
+            return None
+        return state
+    except Exception:
+        return None
+
+
+def _read_state_file(path: str):
+    try:
+        with open(path, "r") as f:
+            return _decode_state(f.read())
+    except Exception:
+        return None
+
+
+def _write_state_file(path: str, state: dict) -> None:
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(_encode_state(state))
+    except Exception:
+        pass
+
+
+def _legacy_first_launch(path: str):
+    """The v1 registry was unsigned base64 JSON. Honour its clock once."""
+    try:
+        with open(path, "r") as f:
+            data = json.loads(base64.b64decode(f.read().strip()).decode("utf-8"))
+        value = data.get("first_launch")
+        return float(value) if isinstance(value, (int, float)) else None
+    except Exception:
+        return None
+
+
+def _load_demo_state():
+    paths = [REGISTRY_FILE, _secondary_registry_path()]
+    states = [state for state in (_read_state_file(p) for p in paths) if state]
+    existed = any(os.path.exists(p) for p in paths)
+
+    if not states:
+        legacy = [ts for ts in (_legacy_first_launch(p) for p in paths) if ts is not None]
+        if existed and not legacy:
+            # A state file exists but none is authentic: do not hand out a new demo.
+            return {"first_launch": 0.0, "last_seen": 0.0, "tampered": True}, paths
+        now = time.time()
+        first_launch = min(legacy) if legacy else now
+        state = {"first_launch": first_launch, "last_seen": now, "version": 2}
+        for path in paths:
+            _write_state_file(path, state)
+        return dict(state, tampered=False), paths
+
+    first_launch = min(state["first_launch"] for state in states)
+    last_seen = max(state.get("last_seen", 0) for state in states)
+    merged = {"first_launch": first_launch, "last_seen": last_seen, "version": 2}
+
+    # Repair a missing or corrupt mirror from the surviving copy.
+    for path in paths:
+        if _read_state_file(path) != merged:
+            _write_state_file(path, merged)
+
+    return dict(merged, tampered=False), paths
+
+
+def get_demo_status():
+    """The 14-day demo clock, shared by the API and the license gate."""
+    state, paths = _load_demo_state()
+    now = time.time()
+    first_launch = state["first_launch"]
+    last_seen = state.get("last_seen", 0)
+
+    # A clock moved backwards must not buy more demo time.
+    effective_now = max(now, last_seen)
+    elapsed = max(0.0, effective_now - first_launch)
+    seconds_left = max(0.0, DEMO_DAYS * 86400 - elapsed)
+    days_left = int(math.ceil(seconds_left / 86400))
+    expired = seconds_left <= 0
+
+    if not expired and (now - last_seen) > _LAST_SEEN_WRITE_INTERVAL:
+        updated = {"first_launch": first_launch, "last_seen": now, "version": 2}
+        for path in paths:
+            _write_state_file(path, updated)
+
+    return {
+        "days_remaining": days_left,
+        "days_left": days_left,
+        "expired": expired,
+        "is_expired": expired,
+        "demo_days": DEMO_DAYS,
+        "tampered": bool(state.get("tampered")),
+    }
 
 
 def get_trial_info():
-    """Returns (days_left, is_expired)"""
-    _ensure_registry()
-    try:
-        with open(REGISTRY_FILE, "r") as f:
-            encoded = f.read().strip()
-            data = json.loads(base64.b64decode(encoded).decode('utf-8'))
-            first_launch = data.get("first_launch", time.time())
-            trial_duration_days = data.get("trial_duration_days", INITIAL_TRIAL_DAYS)
-
-        elapsed_seconds = time.time() - first_launch
-        elapsed_days = elapsed_seconds / (24 * 3600)
-        days_left = max(0, trial_duration_days - elapsed_days)
-        is_expired = days_left <= 0
-        return int(days_left), is_expired
-    except Exception:
-        # If file is tampered with, assume expired to be safe
-        return 0, True
-
-
-def get_extension_details():
-    """Returns detailed trial and extension metrics."""
-    _ensure_registry()
-    try:
-        with open(REGISTRY_FILE, "r") as f:
-            encoded = f.read().strip()
-            data = json.loads(base64.b64decode(encoded).decode('utf-8'))
-            first_launch = data.get("first_launch", time.time())
-            trial_duration_days = data.get("trial_duration_days", INITIAL_TRIAL_DAYS)
-            extension_count = data.get("extension_count", 0)
-            history = data.get("extension_history", [])
-
-        elapsed_seconds = time.time() - first_launch
-        elapsed_days = elapsed_seconds / (24 * 3600)
-        days_left = max(0, trial_duration_days - elapsed_days)
-        is_expired = days_left <= 0
-
-        can_extend = extension_count < MAX_EXTENSIONS
-        next_extension_days = FIRST_EXTENSION_DAYS if extension_count == 0 else (SECOND_EXTENSION_DAYS if extension_count == 1 else 0)
-
-        return {
-            "days_left": int(days_left),
-            "is_expired": is_expired,
-            "trial_duration_days": trial_duration_days,
-            "extension_count": extension_count,
-            "max_extensions": MAX_EXTENSIONS,
-            "can_extend": can_extend,
-            "next_extension_days": next_extension_days,
-            "history": history
-        }
-    except Exception:
-        return {
-            "days_left": 0,
-            "is_expired": True,
-            "trial_duration_days": INITIAL_TRIAL_DAYS,
-            "extension_count": MAX_EXTENSIONS,
-            "max_extensions": MAX_EXTENSIONS,
-            "can_extend": False,
-            "next_extension_days": 0,
-            "history": []
-        }
-
-
-def extend_trial():
-    """
-    Extends trial for beta testers:
-    - Slot 1 (extension_count == 0): +15 days
-    - Slot 2 (extension_count == 1): +7 days
-    - Slot 3+ (extension_count >= 2): Refused (Max limit reached)
-    Returns (success: bool, message: str, new_days_left: int)
-    """
-    _ensure_registry()
-    try:
-        with open(REGISTRY_FILE, "r") as f:
-            encoded = f.read().strip()
-            data = json.loads(base64.b64decode(encoded).decode('utf-8'))
-
-        extension_count = data.get("extension_count", 0)
-        history = data.get("extension_history", [])
-
-        if extension_count >= MAX_EXTENSIONS:
-            return False, "Batas perpanjangan trial beta sudah habis. Anda sudah menggunakan 2x kesempatan perpanjangan (+15 hari & +7 hari). Silakan hubungi admin untuk lisensi resmi.", 0
-
-        if extension_count == 0:
-            new_duration = FIRST_EXTENSION_DAYS
-            extension_count = 1
-            msg = f"Selamat! Trial LoaderFlow berhasil diperpanjang +{FIRST_EXTENSION_DAYS} Hari. (Ekstensi 1 dari {MAX_EXTENSIONS} terpakai)"
-        elif extension_count == 1:
-            new_duration = SECOND_EXTENSION_DAYS
-            extension_count = 2
-            msg = f"Selamat! Trial LoaderFlow berhasil diperpanjang +{SECOND_EXTENSION_DAYS} Hari. (Ekstensi 2 dari {MAX_EXTENSIONS} terpakai - ini adalah perpanjangan terakhir)"
-        else:
-            return False, "Batas perpanjangan trial habis.", 0
-
-        now_ts = time.time()
-        history.append({
-            "extended_at": now_ts,
-            "days_added": new_duration,
-            "stage": extension_count
-        })
-
-        data["first_launch"] = now_ts
-        data["trial_duration_days"] = new_duration
-        data["extension_count"] = extension_count
-        data["extension_history"] = history
-
-        new_encoded = base64.b64encode(json.dumps(data).encode('utf-8')).decode('utf-8')
-        with open(REGISTRY_FILE, "w") as f:
-            f.write(new_encoded)
-
-        return True, msg, new_duration
-    except Exception as e:
-        return False, f"Gagal memperpanjang trial: {str(e)}", 0
+    """Backward-compatible (days_left, is_expired) tuple."""
+    status = get_demo_status()
+    return status["days_left"], status["expired"]
 
 
 def get_current_os_platform() -> str:

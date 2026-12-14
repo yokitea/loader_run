@@ -964,7 +964,7 @@ function App() {
   }, [showDeliveryModal, deliveryTarget]);
   const [aboutOpen, setAboutOpen] = useState(false)
   const [aboutTab, setAboutTab] = useState('info')
-  const [trialStatus, setTrialStatus] = useState({ days_remaining: 30, expired: false })
+  const [trialStatus, setTrialStatus] = useState({ days_remaining: 14, expired: false })
 
   const [fullLicenseText, setFullLicenseText] = useState('')
   const [showFullLicenseModal, setShowFullLicenseModal] = useState(false)
