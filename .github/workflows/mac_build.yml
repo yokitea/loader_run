@@ -1,9 +1,9 @@
 name: Build macOS App
 
+# Builds the Tauri app (no PyInstaller). The base 2.0.0 product is LoaderFlow;
+# the Pro surfaces are compiled only when the build passes `--features pro`.
 on:
   push:
-    branches:
-      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -18,46 +18,62 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # GitHub has retired Intel macOS images over time; update this pair
+          # if `macos-13` disappears from the runner list.
           - os: macos-latest
-            suffix: M-Series
+            target: aarch64-apple-darwin
+            suffix: arm64
           - os: macos-13
-            suffix: Intel
+            target: x86_64-apple-darwin
+            suffix: x64
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
+          cache: npm
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
-          python-version: '3.11'
+          targets: ${{ matrix.target }}
 
-      - name: Build Mac Executable
+      - name: Install dependencies
         run: |
-          python build.py
-          
-      - name: Zip Mac Executable
-        run: |
-          cd dist
-          # Rename and zip the macOS App Bundle
-          mv LoaderFlow.app LoaderFlow_Mac_${{ matrix.suffix }}.app
-          zip -r LoaderFlow_Mac_${{ matrix.suffix }}.zip LoaderFlow_Mac_${{ matrix.suffix }}.app
+          npm ci
+          npm ci --prefix frontend
+
+      # Signing/notarization is opt-in. When the Apple secrets are absent the
+      # bundle is unsigned, which is acceptable for a local build but not for a
+      # paid release. Tauri reads these variables directly.
+      - name: Build Tauri app
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: npm run build -- --target ${{ matrix.target }}
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
-        continue-on-error: true
         with:
-          name: LoaderFlow-Mac-${{ matrix.suffix }}
-          path: dist/LoaderFlow_Mac_${{ matrix.suffix }}.zip
+          name: LoaderFlow-macOS-${{ matrix.suffix }}
+          path: |
+            src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app
+          if-no-files-found: error
 
       - name: Create Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/LoaderFlow_Mac_${{ matrix.suffix }}.zip
+          files: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
           generate_release_notes: true

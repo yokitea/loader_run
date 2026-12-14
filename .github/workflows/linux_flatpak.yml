@@ -7,12 +7,11 @@ name: Build Linux Flatpak (Rocky/RHEL/Alma 9)
 #
 # See flatpak/com.loaderflow.studio.yml and implementation_plan_flatpak_rocky9.md.
 
+# Linux is paused and the Flatpak manifest still uses the old Studio identity.
+# Run this manually only after updating it to com.loaderflow.LoaderFlow; it is
+# deliberately not attached to v* tags so a 2.0.0 tag cannot publish a stale
+# Studio bundle.
 on:
-  push:
-    branches:
-      - main
-    tags:
-      - 'v*'
   workflow_dispatch:
 
 permissions:
