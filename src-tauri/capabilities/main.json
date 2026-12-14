@@ -1,6 +1,6 @@
 {
   "identifier": "main-capability",
-  "description": "Main capability for LoaderFlow Studio",
+  "description": "Main capability for LoaderFlow",
   "windows": ["*"],
   "permissions": [
     "core:default",

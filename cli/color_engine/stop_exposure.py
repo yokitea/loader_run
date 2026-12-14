@@ -1,7 +1,7 @@
 """
 cli/color_engine/stop_exposure.py
 Stop-Based False Color & Scene-Referred Exposure Analysis Engine
-LoaderFlow Studio Edition — Phase 12, Sprint 1
+LoaderFlow — Phase 12, Sprint 1
 
 Supports: ARRI LogC3, ARRI LogC4, RED Log3G10, Sony S-Log3,
           Blackmagic Film Gen5, Canon C-Log2, Canon C-Log3

@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
     <key>NSCameraUsageDescription</key>
-    <string>LoaderFlow Studio requires access to camera and Blackmagic DeckLink SDI capture devices for live video grading and monitoring.</string>
+    <string>LoaderFlow requires access to camera and Blackmagic DeckLink SDI capture devices for live video grading and monitoring.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>LoaderFlow Studio requires access to audio devices for timecode synchronization and live audio monitoring.</string>
+    <string>LoaderFlow requires access to audio devices for timecode synchronization and live audio monitoring.</string>
 </dict>
 </plist>

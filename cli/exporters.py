@@ -2630,7 +2630,7 @@ def export_otio(clips_data, output_path, ok_only=False, audio_clips_data=None, f
                 "dop": project_metadata.get("dop", ""),
                 "editor": project_metadata.get("editor", ""),
                 "shoot_date": project_metadata.get("shoot_date", ""),
-                "exported_by": "LoaderFlow Studio"
+                "exported_by": "LoaderFlow"
             }
         },
         "tracks": {
@@ -2972,7 +2972,7 @@ def export_speedflow_manifest(clips_data, output_path, project_metadata=None):
     manifest_data = {
         "application": "SpeedFlow",
         "speedflow_schema": "2.0",
-        "exported_by": "LoaderFlow Studio",
+        "exported_by": "LoaderFlow",
         "project_metadata": {
             "project_title": project_metadata.get("project_title", "LoaderFlow Project"),
             "project_type": project_metadata.get("project_type", "series"),

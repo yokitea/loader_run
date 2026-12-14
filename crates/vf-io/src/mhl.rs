@@ -21,7 +21,7 @@ pub struct MhlManifestOptions {
 impl Default for MhlManifestOptions {
     fn default() -> Self {
         Self {
-            creator_tool: "LoaderFlow Studio v2".to_string(),
+            creator_tool: "LoaderFlow v2".to_string(),
             hostname: "DIT-CART-01".to_string(),
         }
     }

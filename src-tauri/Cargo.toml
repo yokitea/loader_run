@@ -1,6 +1,6 @@
 [package]
-name = "loaderflow-studio"
-version = "1.2.0"
+name = "loaderflow"
+version = "2.0.0"
 edition = "2021"
 
 [lib]
@@ -8,7 +8,7 @@ name = "loaderflow_lib"
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [[bin]]
-name = "loaderflow-studio"
+name = "loaderflow"
 path = "src/main.rs"
 
 [features]

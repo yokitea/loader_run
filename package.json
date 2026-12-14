@@ -1,7 +1,7 @@
 {
-  "name": "loaderflow-studio",
-  "version": "1.2.0",
-  "description": "LoaderFlow Studio - Pure Tauri & Rust High Performance NLE & DIT Suite",
+  "name": "loaderflow",
+  "version": "2.0.0",
+  "description": "LoaderFlow - Pure Tauri & Rust High Performance DIT & NLE Suite",
   "private": true,
   "scripts": {
     "dev": "npm run build:engine && cross-env LOADERFLOW_EDITION=STUDIO WEBKIT_FORCE_COMPOSITING_MODE=1 WEBKIT_GST_DMABUF_SINK_DISABLED=1 GST_PLUGIN_FEATURE_RANK=vah264dec:NONE,vah265dec:NONE,vaav1dec:NONE,vavp8dec:NONE,vavp9dec:NONE,vampeg2dec:NONE,vulkanh264dec:NONE,vulkanh265dec:NONE,vadeinterlace:NONE,vacompositor:NONE GST_VAAPI_ALL_DRIVERS=0 tauri dev",

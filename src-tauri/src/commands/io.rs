@@ -58,7 +58,7 @@ mod tests {
         use std::time::{SystemTime, UNIX_EPOCH};
         let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let path = std::env::temp_dir().join(format!("loaderflow_hash_test_{}.txt", ts));
-        std::fs::write(&path, b"LoaderFlow Studio Fast Hashing Test Data 12345").unwrap();
+        std::fs::write(&path, b"LoaderFlow Fast Hashing Test Data 12345").unwrap();
 
         let res = hash_file_checksum(path.to_str().unwrap().to_string()).unwrap();
         assert!(res.get("xxhash64").is_some());

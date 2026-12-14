@@ -453,7 +453,7 @@ def detect_edition_at_launch() -> str:
     flag, env var, executable name, sentinel file or the presence of the
     DeckLink engine. That is five ways to answer one question, and the answer
     decided which splash, which name and which feature set the operator got.
-    There is one product now: LoaderFlow Studio, with every feature, and the
+    There is one product now: LoaderFlow, with every feature, and the
     DeckLink engine simply may or may not be present on the machine. The
     function is kept as the single place the environment is set, so callers
     do not each have to know that.
@@ -468,7 +468,7 @@ def main():
     _edition = detect_edition_at_launch()
     os.environ['LOADERFLOW_EDITION'] = _edition
     _is_studio = (_edition == 'STUDIO')
-    _app_name  = 'LoaderFlow Studio' if _is_studio else 'LoaderFlow Pro'
+    _app_name  = 'LoaderFlow Pro' if _is_studio else 'LoaderFlow'
     print(f"[Edition] Detected: {_edition}")
 
     # --- Check Beta License ---
@@ -654,7 +654,7 @@ def main():
             target_screen = screens[1] if len(screens) > 1 else screens[0]
             
             self.ext_window = webview.create_window(
-                "LoaderFlow Studio — External Monitor", 
+                "LoaderFlow — External Monitor", 
                 url, 
                 screen=target_screen, 
                 width=1280,
@@ -721,7 +721,7 @@ def main():
                 
                 url = "http://localhost:8000/scopes.html"
                 self.scopes_window = webview.create_window(
-                    "LoaderFlow Studio — Broadcast Scopes Suite", 
+                    "LoaderFlow — Broadcast Scopes Suite", 
                     url, 
                     screen=target_screen, 
                     width=1100,
