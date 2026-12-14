@@ -1,5 +1,9 @@
 # LoaderFlow — Build & Run Guide for Rocky Linux 9
 
+> **Naming note (Dec 2026):** Linux is paused and this guide still uses pre-2.0 "Studio/Pro"
+> names. The current products are **LoaderFlow (CORE)** and **LoaderFlow Pro**. The 2.0.0
+> release targets macOS & Windows.
+
 > **Status: Flatpak is the ONLY supported distribution path for Rocky Linux 9 / RHEL 9 / AlmaLinux 9.**
 >
 > Rocky 9 ships `webkit2gtk-4.0` + `glibc 2.34`, while the current LoaderFlow stack

@@ -1,5 +1,9 @@
 # LoaderFlow — Linux Build & Deployment Guide (Tauri 2 + Rust)
 
+> **Status nama produk (Des 2026):** Linux masih di-pause. Dokumen ini masih memakai nama lama
+> "Studio/Pro" dan path artifact pra-2.0; akan diselaraskan saat kerja Linux dilanjutkan.
+> Rilis 2.0.0 difokuskan ke macOS & Windows. Produk saat ini: **LoaderFlow (CORE)** dan **LoaderFlow Pro**.
+
 > Panduan komprehensif untuk menjalankan dan mem-package **LoaderFlow Studio** & **LoaderFlow Pro** di lingkungan Linux.  
 > Telah diuji dan dioptimalkan khusus untuk:  
 > - **Nobara Linux 4.4** (Fedora-based creative & gaming distro)  

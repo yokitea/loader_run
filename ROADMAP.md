@@ -53,19 +53,19 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 - [x] **Final Cut Pro XML (.fcpxml)**: Native FCPXML export dengan mapping Scene/Shot/Take, audio sync, dan proxy path.
 - [x] **Premiere Pro & DaVinci XML (.xml)**: Standard Final Cut Pro 7 XML lingua-franca untuk conforming timeline multi-track di Adobe Premiere, DaVinci Resolve, Autodesk Flame, dan Lightworks.
-- [x] **Avid Log Exchange (.ale) Exporter (V2 Studio Target)**:
+- [x] **Avid Log Exchange (.ale) Exporter (V2 Target)**:
   - Generate format tabel teks `.ale` resmi Avid Media Composer.
   - Memungkinkan asisten editor di studio Avid meng-import dan menautkan metadata (Scene, Shot, Take, Camera, FPS, Reel, Look, Editor, Notes) ke master bin hanya dengan 1 klik *Merge ALE*.
-- [x] **Universal CMX 3600 EDL (.edl) Exporter (V2 Studio Target)**:
+- [x] **Universal CMX 3600 EDL (.edl) Exporter (V2 Target)**:
   - Export cut-list timeline standar universal tape-to-tape yang kompatibel dengan seluruh software editing lawas maupun modern.
-- [x] **OpenTimelineIO (.otio) Engine (V2 Studio Target)**:
+- [x] **OpenTimelineIO (.otio) Engine (V2 Target)**:
   - Mengintegrasikan library standar terbuka Pixar / Academy Software Foundation.
   - 1-click bridge yang secara otomatis dapat dikonversi menjadi Avid AAF, Flame XML, Resolve Timeline, Kdenlive project, hingga Blender Sequence Editor.
 - [x] **External Monitor Preview Routing**: Fitur preview antarmuka ke *secondary monitor* untuk kemudahan pengecekan visual di lapangan.
-- [x] **SpeedFlow (SF) Integration**: Integrasi *seamless* dengan ekosistem SpeedFlow (hanya tersedia di versi **Studio**).
+- [x] **SpeedFlow (SF) Integration**: Integrasi *seamless* dengan ekosistem SpeedFlow (tersedia di **LoaderFlow CORE & Pro**).
   - **3 Frame Grab Still**: Mengekstrak 3 frame penting (Clapper, *In point*, *Out point*) secara otomatis **setelah** proses *transcode*. Tiga frame penanda ini akan dikirim ke SpeedFlow sehingga langsung menjadi *rough cut offline* yang akurat.
 - [x] **Broadcast Monitor Output (DeckLink / Blackmagic Desktop Video API)**: Memungkinkan video *playback* diarahkan secara native ke DeckLink Card/SDI monitor untuk referensi akurasi warna bertaraf profesional (Dual Engine WebGL + Multithreaded C++ DeckLink Playout 60fps).
-- [x] **Live Input Grade & On-Set Look Bridge (V2 Studio Milestone)**:
+- [x] **Live Input Grade & On-Set Look Bridge (V2 Pro Milestone)**:
   - **Dedicated Sub-Tab**: Tab `[ 🔴 Live Feed / Live Grade ]` sebelum tab Ingest dengan tampilan kontrol yang identik dan konsisten dengan QuickCDL Inspector saat ini.
   - **Hardware Flow (SDI In ➔ In-Memory Color Engine ➔ SDI Out)**: Menerima sinyal Log dari kamera via SDI In (DeckLink Quad 2 / UltraStudio), memproses CDL / 3D LUT / False Color secara real-time dengan ultra-low latency (< 1 frame), lalu mem-broadcast sinyal graded ke monitor DOP / Sutradara (SDI Out).
   - **Zero-Storage Look & Still Staging**: Tidak merekam file video RAW berukuran ratusan GB dari live stream (kamera tetap merekam RAW internal resolusi penuh di kartu memori), melainkan menyimpan aset intelijen warna: file `.cdl`, `.cube`, snapshot frame JPG still referensi, dan tag metadata (Scene, Shot, Take, Cam Label, Timecode).
@@ -75,7 +75,7 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 ---
 
-## 🏛️ The Tri-Pillar Production Ecosystem (Studio Architecture)
+## 🏛️ The Tri-Pillar Production Ecosystem (Production Architecture)
 *Pola arsitektur komputasi terdistribusi untuk post-house dan set syuting profesional, memisahkan beban kerja ke mesin yang tepat tanpa bottleneck.*
 
 ```text
@@ -114,7 +114,7 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 ---
 
-## Phase 5: Studio-Grade & Netflix Compliance
+## Phase 5: Broadcast-Grade & Netflix Compliance
 *Fokus: Mengakomodir standar sertifikasi Netflix dan industri layar lebar internasional.*
 
 - [x] **Centralized Atomic Metadata Writer & Recovery**: Proteksi write `metadata.json` dengan locking, physical hardware flush (`fsync`), dan auto-restore `.bak` jika file korup.
@@ -152,12 +152,12 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 ---
 
-## Phase 8: Commercial Release Strategy (Version 1: Pro vs Studio Edition)
-*Fokus: Membagi lini produk Versi 1 ke dalam varian yang disesuaikan dengan kebutuhan alur kerja lapangan (Field) dan rumah produksi (PH / Studio).*
+## Phase 8: Commercial Release Strategy (LoaderFlow CORE & Pro)
+*Fokus: Satu codebase, dua produk yang disesuaikan dengan kebutuhan alur kerja lapangan (Field) dan rumah produksi (PH / Studio).*
 
-### 🏷️ Perbandingan Varian: LoaderFlow Pro vs LoaderFlow Studio (Version 1)
+### 🏷️ Perbandingan Varian: LoaderFlow CORE vs LoaderFlow Pro
 
-| Fitur & Kapabilitas | 🚚 LoaderFlow Pro (v1.1) | 🎬 LoaderFlow Studio (v1.1) |
+| Fitur & Kapabilitas | 🚚 LoaderFlow CORE (v2.0) | 🎬 LoaderFlow Pro (v2.x) |
 | :--- | :---: | :---: |
 | **Target Pengguna** | DIT Lapangan, Data Wrangler, Asisten Kamera | Production House (PH), High-End DIT, Post Studio |
 | **Checksum Verification (xxHash64, MD5, SHA1)** | ✅ Ya (MHL Compliant) | ✅ Ya (MHL Compliant) |
@@ -166,24 +166,24 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 | **Multi-Track Audio Sync (Timecode & FFT Correlation)** | ✅ Ya | ✅ Ya |
 | **7 Universal Exporters (HTML, PDF, CSV, FCPXML, XML)** | ✅ Ya | ✅ Ya |
 | **NLE Timeline 1-Click Conforming (Resolve, Premiere, FCP)** | ✅ Ya | ✅ Ya |
-| **🎨 Pro Slate Grey & Multi-Theme Console Ergonomics** | ❌ (Default Dark) | ✅ Ya (Slate Grey, Cinema Dark, OLED) |
-| **⚡ SpeedFlow 3-Point Rough Cut Bridge (Clapper, In, Out)** | ❌ | ✅ Ya (Instant Rough-Cut Assembly) |
+| **🎨 Multi-Theme Console Ergonomics** | ✅ Semua tema | ✅ Semua tema |
+| **⚡ SpeedFlow 3-Point Rough Cut Bridge (Clapper, In, Out)** | ✅ Ya | ✅ Ya |
 | **📺 Broadcast Monitor SDI Output (DeckLink / UltraStudio)** | ❌ | ✅ Ya (Color-Accurate Direct Feed) |
 | **🎛️ DIT Live Look Lab & Field Exposure Restoration** | ❌ | ✅ Ya (Log Domain EV Balance & CDL) |
 | **📡 Multi-Camera SDI Live Ingest & Auto-Pairing** | ❌ | ✅ Ya (Auto-Link Live Take ke Master Card) |
-| **📋 Studio Interchange (Avid .ale, CMX3600 .edl, OTIO)** | ❌ | ✅ Ya (.ale Bin Merge, .edl, .otio) |
-| **🌐 LoaderFlow Observer (Live Remote iPad/Phone Portal)** | ❌ | ✅ Ya (Cloudflare Tunnel & Hotspot Webapp) |
+| **📋 Studio Interchange (Avid .ale, CMX3600 .edl, OTIO)** | ✅ Ya (.ale Bin Merge, .edl, .otio) | ✅ Ya (.ale Bin Merge, .edl, .otio) |
+| **🌐 LoaderFlow Observer (Live Remote iPad/Phone Portal)** | ⏳ Ditunda | ⏳ Ditunda |
 
 ---
 
-- [x] **Tier A: LoaderFlow Pro (Version 1.1 - FIELD / PRO EDITION)**
-  - Status: **LOCKED & STABLE (`v1.1.0-field` tag & `v1-stable` branch)**.
-  - Versi handal untuk ingest standar lapangan, checksum verifikasi, auto CST, audio sync, dan conforming NLE.
-- [x] **Tier B: LoaderFlow Studio (Version 1.1 - FLAGSHIP STUDIO EDITION)**
-  - Status: **COMPLETED & PRODUCTION READY (`v2-studio` branch)**.
-  - Versi *powerhouse* dengan fitur-fitur *killer* untuk Production House (PH), High-End DIT cart, integrasi SpeedFlow, Broadcast SDI DeckLink, Live Look Lab, dan live multi-cam ingest.
+- [x] **Tier A: LoaderFlow CORE (Version 2.0 - PUBLIC RELEASE)**
+  - Status: **release line `release/v2.0.0`**.
+  - Ingest, checksum, metadata, reports, transcode, NLE conform, SpeedFlow bridge, dan seluruh tema console.
+- [ ] **Tier B: LoaderFlow Pro (Version 2.x - FLAGSHIP EDITION)**
+  - Status: **PLANNED (major release berikutnya, tanpa tanggal)**.
+  - Versi *powerhouse* untuk Production House (PH), High-End DIT cart: Quick CDL / Live Grade, Broadcast SDI DeckLink, Live Look Lab, dan live multi-cam ingest.
 - [ ] **Tier C: LoaderFlow Enterprise (The Ultimate Vault Suite)**
-  - Menggabungkan seluruh fitur Pro & Studio dengan integrasi keamanan **DIT Vault** (Auto-vaccination & ransomware protection).
+  - Menggabungkan seluruh fitur CORE & Pro dengan integrasi keamanan **DIT Vault** (Auto-vaccination & ransomware protection).
 
 ---
 
@@ -241,7 +241,7 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
   - Ekspor parameter koreksi exposure & balance lapangan langsung ke studio Colorist DaVinci Resolve secara non-destruktif.
 
 
-### 3. Multi-Theme Suite & Studio Colour Grading Ergonomics
+### 3. Multi-Theme Suite & Console Ergonomics
 - [x] **1-Click Logo Theme Switcher (Instant Realtime UX)**: Klik langsung pada Logo LoaderFlow (kiri atas sidebar) untuk rotasi/ganti tema secara instan secara *real-time* tanpa perlu buka menu Preference/Settings. Disertai tooltip info tema aktif & persistensi otomatis ke local config.
 - [x] **LoaderFlow Cinema Dark (`#141416` / `#18181b` - Current Signature Dark)**: Tema gelap bawaan yang sekarang sudah aktif, gagah, nyaman, dan menjadi identitas utama LoaderFlow.
 - [x] **Pro Slate Grey Theme (`#12151b` / `#161b22`)**: Opsi standar abu-abu netral 18% (Resolve/Avid cinema standard) anti-eye-fatigue untuk ruang editing gelap.
@@ -252,10 +252,10 @@ Roadmap ini disusun sebagai panduan pengembangan LoaderFlow ke depannya. Fokus u
 
 ---
 
-## Phase 12: Stop-Based False Color & Live SDI Monitoring Engine (LoaderFlow Studio Flagship)
+## Phase 12: Stop-Based False Color & Live SDI Monitoring Engine (LoaderFlow Pro Flagship)
 *Fokus: Mengintegrasikan pembacaan eksposur berbasis $\pm\text{EV}$ (Stops) langsung dari kurva Log kamera (Scene-Referred), dipadukan dengan modul Live Monitoring SDI dan Mini Grading (ASC CDL).*
 
-**Target Milestone:** LoaderFlow Studio v1.1 / v1.2-Alpha  
+**Target Milestone:** LoaderFlow Pro 2.x  
 **Module Name:** `core/color_engine/stop_exposure` & `core/hardware/decklink_io`  
 **License Compliance:** Proprietary In-House (Bebas royalti pihak ketiga / Zero trademark conflict)
 
@@ -329,7 +329,7 @@ $$\text{Relative Stops } (\text{EV}) = \log_2\left(\frac{Y}{Y_{\text{18\% Middle
 - **Live Broadcast (Output):**
   - Jadwalkan output frame ke port DeckLink SDI terpilih untuk monitor DoP / Klien via `IDeckLinkOutput::ScheduleVideoFrame`.
 
-### 5. Implementation Roadmap for Studio
+### 5. Implementation Roadmap for Pro
 - [x] **Sprint 1 (Shader & Color Transform)**: Tulis GLSL/Metal compute shader untuk Log-to-Linear dan mapping formula $\Delta\text{EV}$ dengan tabel 15 zona warna.
 - [x] **Sprint 2 (Mini Grading & Look Staging)**: Komponen UI slider ASC CDL (Slope, Offset, Power, Saturation), exporter `.cdl` / `.cube`, dan sinkronisasi ke `session_looks.json`.
 - [x] **Sprint 3 (DeckLink SDK & UI Sub-Tab)**: Integrasi dynamic library DeckLink SDK (`libDeckLinkAPI`), pasang tab `[ 🔴 Live Monitor & Grade ]` pada sidebar workspace dan hubungkan trigger klik thumbnail `Shoot List`.
@@ -359,5 +359,5 @@ $$\text{Relative Stops } (\text{EV}) = \log_2\left(\frac{Y}{Y_{\text{18\% Middle
   - DeckLink SDI tetap berjalan lancar pada native 60fps via multithreaded C++ engine hardware FIFO, terisolasi penuh dari beban rendering antarmuka WebKit.
 
 ---
-*Document last updated: September 2026 (Version 2.0 Studio Lineup & High FPS Optimization Complete)*
+*Document last updated: December 2026 (LoaderFlow 2.0 CORE release line)*
 

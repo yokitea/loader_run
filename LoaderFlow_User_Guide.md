@@ -1,6 +1,6 @@
 # LOADERFLOW — USER GUIDE & OPERATIONAL MANUAL
 **Professional On-Set DIT & Data Wrangling Workstation**
-*Versi Aplikasi: 1.1 Pro | Dokumentasi Resmi*
+*Versi Aplikasi: 2.0 (LoaderFlow CORE) | Dokumentasi Resmi*
 
 ---
 

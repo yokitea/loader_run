@@ -129,7 +129,7 @@
   3. **Zero-Scrollbar on Default Window**: Layout tab Project mutlak dirancang padat, rapi, dan modular (maksimal ~480px vertical height) agar tidak memicu scrollbar saat pertama kali aplikasi dibuka.
   4. **Executive Report Cover Template**: Desain cover laporan (PDF & HTML) wajib berlatar putih bersih (clean studio minimalist), menampilkan: Judul Film, Hero Thumbnail Frame, Jenis Laporan, dan Kredit Lengkap (Producer, Director, DOP, Editor, DIT).
   5. **Closing Summary Page (Halaman Terakhir PDF)**: Seluruh metriks Project Overview (Cards, Duration, RAW/Proxy Size, Proxy Completion %, Checksum MHL Sign-off) otomatis disertakan di halaman penutup PDF secara seamless tanpa mengubah workflow/tombol export yang sudah ada.
-  6. **Universal Edition Feature (Pro & Studio)**: Fitur Executive PDF Report Cover (Cover Modal, Hero Still Picker, dan On/Off Checkbox) adalah fitur inti pelaporan DIT yang **MUTLAK TERSEDIA** di kedua edisi: **LoaderFlow Pro (LFP)** dan **LoaderFlow Studio (LFS)** tanpa pembatasan lisensi/gating.
+  6. **Universal Edition Feature (Core & Pro)**: Fitur Executive PDF Report Cover (Cover Modal, Hero Still Picker, dan On/Off Checkbox) adalah fitur inti pelaporan DIT yang **MUTLAK TERSEDIA** di kedua produk: **LoaderFlow (CORE)** dan **LoaderFlow Pro (PRO)** tanpa pembatasan lisensi/gating.
 
 ### Direct Quarantine on Clip Delete & 2-Choice Quarantine Triage (LoaderFlow Rule)
 - **Core Value**: Menjaga integritas data tanpa alur berbelit-belit. Saat klip dihapus dari Shoot List, klip beserta seluruh aset terkait langsung otomatis masuk ke folder `_quarantine/`.
@@ -145,24 +145,24 @@
 - **Core Value**: Menjaga integritas dan kelangsungan (*continuity*) codebase agar seluruh diskusi, perbaikan detil arsitektur, dan SOP yang telah dimatangkan tidak pernah terhapus atau mentah kembali akibat pergantian sesi atau context truncation.
 - **Hard Boundaries**:
   1. **Mandatory Git Commit on Stabilized Milestone**: Setiap kali sebuah fitur, perbaikan bug, atau sinkronisasi arsitektur selesai diverifikasi dan dinyatakan stabil, **WAJIB LANGSUNG DI-COMMIT KE GIT** dengan pesan commit yang deskriptif dan detail.
-  2. **Build-Triggered Git Checkpoint**: Setiap kali proses build installer dijalankan (`build_mac.command` atau `build_windows.bat`), pastikan status git bersih (*clean working tree*) atau lakukan commit segera sebelum/sesudah build agar installer yang dihasilkan memiliki keterikatan (*traceability*) 100% dengan snapshot commit yang jelas di repositori.
+  2. **Build-Triggered Git Checkpoint**: Setiap kali proses build dijalankan (`npm run build` atau `build_linux.sh`), pastikan status git bersih (*clean working tree*) atau lakukan commit segera sebelum/sesudah build agar artifact yang dihasilkan memiliki keterikatan (*traceability*) 100% dengan snapshot commit yang jelas di repositori.
 
-### LoaderFlow Pro (LFP) Final Release Feature Spec (LoaderFlow Rule)
-- **Core Value**: Menjaga konsistensi dan integritas perbedaan fitur antara LoaderFlow Pro (LFP) dan LoaderFlow Studio (LFS). LFP adalah edisi lapangan yang fokus pada ingest, metadata, dan conforming — tanpa fitur color grading artistik yang menjadi domain LFS.
-- **Hard Boundaries** — Fitur berikut adalah **EKSKLUSIF LFS (Studio)** dan **DILARANG KERAS ada/aktif di LFP (Pro)**:
-  1. **Theme Color / Console Theme**: LFP TIDAK memiliki theme selector. Theme terkunci permanen ke **Cinema Dark** (`theme-cinema`). Sidebar badge tidak bisa diklik untuk cycle theme (`cursor: default`, `onClick: undefined`). Section "Console Theme & Appearance" di Settings **WAJIB DISEMBUNYIKAN** untuk Pro (`isStudio` prop gate).
-  2. **Live Grade Inspector (QuickCDL)**: LFP TIDAK memiliki akses ke QuickCDL modal / Color Inspector. Thumbnail klip di Shoot List **tidak bisa diklik** untuk membuka inspector (`cursor: default`, `onClick: undefined`). `QuickCDLModal` component **WAJIB TIDAK DI-RENDER** untuk Pro (`systemEdition?.is_studio` guard di App.jsx). Tooltip thumbnail Pro wajib bertuliskan: `"Live Grade Inspector — Studio Edition only"`.
+### LoaderFlow Product Lineup: CORE vs PRO (LoaderFlow Rule)
+- **Core Value**: Satu codebase, dua produk. **LoaderFlow (CORE)** adalah app ingest, metadata, conforming, reports dan transcode. **LoaderFlow Pro (PRO)** menambahkan fitur hardware/live: Quick CDL / Live Grade Inspector, DeckLink SDI, Live Feed, dan multi-cam live ingest.
+- **Hard Boundaries**:
+  1. **Theme Color / Console Theme**: TERSEDIA DI KEDUA PRODUK. Tidak ada theme lock. Sidebar badge selalu bisa diklik untuk cycle theme, dan section "Console Theme & Appearance" di Settings selalu tampil.
+  2. **Live Grade Inspector (QuickCDL)**: EKSKLUSIF PRO. Di CORE, thumbnail tidak membuka inspector (`cursor: default`, `onClick: undefined`), `QuickCDLModal` tidak di-render, dan endpoint `/api/color/*` yang menulis harus ditolak gate lisensi.
+  3. **DeckLink / Live Feed**: EKSKLUSIF PRO. Dibangun lewat Cargo feature `decklink`/`pro`; base build memakai stub dan tidak membundel engine DeckLink.
 - **Implementation Reference** (selalu cross-check saat modifikasi fitur terkait):
-  - Gate di `frontend/src/App.jsx`: `systemEdition?.is_studio` check di sidebar header, thumbnail onClick (2 tempat), dan QuickCDLModal render.
-  - Gate di `frontend/src/components/Settings.jsx`: prop `isStudio` mengontrol visibilitas section Console Theme.
-  - Theme lock di `App.jsx`: `useEffect` yang watch `systemEdition` → force `setCurrentTheme('theme-cinema')` jika `!is_studio`.
+  - Capability ditentukan build (`LOADERFLOW_PRO_BUILD`), entitlement ditentukan `.lic` yang ditandatangani (`cli/license_manager.py`).
+  - Policy HTTP terpusat di `api/access_policy.py` + `api/license_gate.py`; jangan tambah `Depends` per endpoint.
+  - Gate UI di `frontend/src/App.jsx` dan `frontend/src/components/Settings.jsx`.
+  - Cargo features di `src-tauri/Cargo.toml`.
 - **Build Identity**:
-  - App bundle Pro: `LoaderFlow Pro.app`
-  - App bundle Studio: `LoaderFlow Studio.app`
-  - PKG scripts (`postinstall`): Otomatis hapus `LoaderFlow v1.1.app` dan `LoaderFlow.app` lama, tetapi **MEMPERBOLEHKAN** `LoaderFlow Pro.app` dan `LoaderFlow Studio.app` hidup berdampingan (*coexist side-by-side*) di `/Applications`.
-  - Window title pywebview: `"LoaderFlow Pro"` vs `"LoaderFlow Studio"` (namespace WebKit terpisah).
-  - Edition detection: `detect_edition_at_launch()` di `start_app.py` → frozen exe name `LoaderFlow` (tanpa "Studio") → return `PRO`, exe name `LoaderFlow Studio` → return `STUDIO`.
-- **Actionable**: Setiap kali menambah atau memodifikasi fitur apapun di QuickCDLModal, tema/appearance, atau fitur Studio-eksklusif lainnya, **WAJIB LANGSUNG CEK** apakah gate `systemEdition?.is_studio` sudah terpasang di semua entry point. Jangan berasumsi fitur baru otomatis ter-gate hanya karena modal-nya Studio.
+  - Base: `LoaderFlow.app`, `com.loaderflow.app`, binary `loaderflow`.
+  - Flagship: `LoaderFlow Pro.app`, `com.loaderflow.pro`.
+  - Version source of truth: `package.json`, `src-tauri/tauri.conf.json`, dan `api/edition.py` harus sama (2.0.0 untuk rilis pertama).
+- **Actionable**: Setiap kali menambah fitur Pro, wajib cek gate di tiga lapis (React, FastAPI policy, Rust command). Jangan pernah mengandalkan UI saja.
 
 ### Live Grade Proxy Prerequisite (Learn Rule)
 - **Core Value**: Menghindari eksekusi Live Grade (QuickCDLModal) pada file RAW/Log yang belum memiliki proxy (tanpa LUT). Live Grade sangat bergantung pada metadata dan playback proxy yang responsif.

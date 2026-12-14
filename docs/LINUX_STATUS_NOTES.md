@@ -1,6 +1,7 @@
 # LINUX — STATUS & CATATAN PROSES (Hold Sementara, fokus Mac/Win)
 
 > Update terakhir: 22 Sep 2026 — **Pause total kerja Linux** (`fix/cdl-web-proxy-playback`).
+> Nama "Studio/Pro" di dokumen ini historis; produk sekarang **LoaderFlow (CORE)** dan **LoaderFlow Pro**.
 > Prioritas sekarang: poles mac/win untuk selling. Catatan ini = sumber kebenaran tunggal saat
 > melanjutkan Linux, + peta penyelarasan dengan versi Mac/Win.
 >

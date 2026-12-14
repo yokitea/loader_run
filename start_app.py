@@ -41,15 +41,10 @@ def show_splash():
     """
     global _splash_window, _splash_start_time, _splash_hold_start_time
     base = get_base_path()
-    # Pick edition-specific splash inline (safe, no forward-reference to detect_edition_at_launch)
-    _cli_args = [a.lower() for a in sys.argv[1:]]
-    _is_studio = (
-        any(a in ('--studio', 'studio', '-studio', '-s') for a in _cli_args)
-        or os.environ.get('LOADERFLOW_EDITION', '').upper() == 'STUDIO'
-        or os.path.exists(os.path.join(base, 'EDITION_STUDIO'))
-        or (getattr(sys, 'frozen', False) and ('studio' in (os.path.basename(sys.executable) or '').lower()))
-    )
-    if _is_studio:
+    # Pick the splash from the build capability, the same signal the Tauri
+    # shell passes to the API. Pro is opt-in; core is the default.
+    _is_pro = os.environ.get('LOADERFLOW_PRO_BUILD') == '1'
+    if _is_pro:
         img_path = os.path.join(base, "Splash_Screen_Studio.png")
     else:
         img_path = os.path.join(base, "Splash_Screen_Pro.jpg")
@@ -414,7 +409,7 @@ def check_beta_license():
         from cli.license_manager import get_license_status
         status = get_license_status()
         if status.get("is_licensed"):
-            # Fully licensed (PRO / STUDIO lifetime)
+            # Fully licensed (CORE / PRO lifetime)
             return True, 999
         if not status.get("trial_expired"):
             return True, status.get("days_left", 30)
@@ -447,19 +442,14 @@ def run_server():
     uvicorn.run("api.main:app", host=host, port=8000, reload=False, access_log=False)
 
 def detect_edition_at_launch() -> str:
-    """The edition is Studio, always.
+    """Single source of truth for the edition at launch.
 
-    LoaderFlow used to ship as two editions (Studio and Pro) selected by CLI
-    flag, env var, executable name, sentinel file or the presence of the
-    DeckLink engine. That is five ways to answer one question, and the answer
-    decided which splash, which name and which feature set the operator got.
-    There is one product now: LoaderFlow, with every feature, and the
-    DeckLink engine simply may or may not be present on the machine. The
-    function is kept as the single place the environment is set, so callers
-    do not each have to know that.
+    Capability comes from the build, exactly like the Tauri shell:
+    LOADERFLOW_PRO_BUILD=1 means Pro, everything else is the core app.
     """
-    os.environ['LOADERFLOW_EDITION'] = 'STUDIO'
-    return 'STUDIO'
+    edition = 'PRO' if os.environ.get('LOADERFLOW_PRO_BUILD') == '1' else 'CORE'
+    os.environ['LOADERFLOW_EDITION'] = edition
+    return edition
 
 def main():
     multiprocessing.freeze_support()
@@ -467,8 +457,8 @@ def main():
     # --- Detect & lock in edition FIRST, before anything else ---
     _edition = detect_edition_at_launch()
     os.environ['LOADERFLOW_EDITION'] = _edition
-    _is_studio = (_edition == 'STUDIO')
-    _app_name  = 'LoaderFlow Pro' if _is_studio else 'LoaderFlow'
+    _is_pro = (_edition == 'PRO')
+    _app_name  = 'LoaderFlow Pro' if _is_pro else 'LoaderFlow'
     print(f"[Edition] Detected: {_edition}")
 
     # --- Check Beta License ---
