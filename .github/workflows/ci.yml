@@ -38,6 +38,10 @@ jobs:
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
             librsvg2-dev patchelf libasound2-dev
+      - name: Install frontend dependencies
+        run: npm ci --prefix frontend
+      - name: Build frontend (Tauri embeds it)
+        run: npm run build --prefix frontend
       - name: Check the base app
         run: cargo check -p loaderflow --no-default-features
       - name: Test the core crates
