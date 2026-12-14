@@ -7188,7 +7188,7 @@ export default function QuickCDLModal({ clip, destDir, onClose, onLookSaved, isL
                 )}
               </div>
 
-              {/* Transcode Progress HUD Overlay (Studio Edition) */}
+              {/* Transcode Progress HUD Overlay (LoaderFlow Pro) */}
               {transcodingProxy && (
                 <div style={{
                   position: 'absolute',

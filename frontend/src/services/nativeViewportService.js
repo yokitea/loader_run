@@ -1,5 +1,5 @@
 /**
- * nativeViewportService.js — LoaderFlow Studio
+ * nativeViewportService.js — LoaderFlow
  * Bridges React DOM coordinates with macOS Native CAMetalLayer viewport
  */
 import { isTauri, tauriInvoke } from './tauriBridge.js';

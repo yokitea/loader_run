@@ -205,7 +205,7 @@ export default function LeftCanvasArea({ activeFeedbackBtn, allClips, analysis, 
                     )}
                   </div>
     
-                  {/* Transcode Progress HUD Overlay (Studio Edition) */}
+                  {/* Transcode Progress HUD Overlay (LoaderFlow Pro) */}
                   {transcodingProxy && (
                     <div style={{
                       position: 'absolute',

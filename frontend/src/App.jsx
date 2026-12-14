@@ -731,9 +731,9 @@ function App() {
     localStorage.setItem('loaderflow_lang', nextLang)
   }
 
-  // Multi-Theme Suite & Studio Ergonomics
+  // Multi-Theme Suite & Console Ergonomics
   const themesList = [
-    { id: 'theme-slate', name: 'Pro Slate Grey', desc: 'Studio Titanium Slate Edition', icon: '🎛️', color: '#12151b', accent: '#64748b' },
+    { id: 'theme-slate', name: 'Pro Slate Grey', desc: 'Titanium Slate', icon: '🎛️', color: '#12151b', accent: '#64748b' },
     { id: 'theme-cinema', name: 'Cinema Dark', desc: 'Classic Signature Theme', icon: '🎬', color: '#141416', accent: '#E86A25' },
     { id: 'theme-oled', name: 'OLED Deep Black', desc: 'Zero Light-Spill Grading Suite', icon: '🌑', color: '#000000', accent: '#10b981' },
     { id: 'theme-tactical', name: 'Outdoor Tactical', desc: 'Daylight Soft High-Contrast', icon: '☀️', color: '#2b3340', accent: '#38bdf8' }
@@ -2255,7 +2255,7 @@ function App() {
         }
       })
       .catch(err => console.error("Failed to fetch license status", err))
-    // Fetch system edition (Pro vs Studio)
+    // Fetch system edition (Pro vs Core)
     apiFetch("/api/system/edition")
       .then(res => res.json())
       .then(data => {
@@ -4057,14 +4057,14 @@ function App() {
         <div className="sidebar" style={{ width: `${sidebarWidth}px`, minWidth: `${sidebarWidth}px`, maxWidth: `${sidebarWidth}px`, flexShrink: 0 }}>
         <div 
           className="sidebar-header" 
-          onClick={systemEdition?.is_studio ? cycleTheme : undefined}
-          title={systemEdition?.is_studio ? 'Click to cycle Console Theme (Pro Slate Grey / Cinema Dark / OLED / Tactical)' : 'LoaderFlow Pro'}
-          style={{ padding: '1.75rem 1.5rem 1.25rem', borderBottom: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', cursor: systemEdition?.is_studio ? 'pointer' : 'default' }}
+          onClick={cycleTheme}
+          title="Click to cycle Console Theme (Slate Grey / Cinema Dark / OLED / Tactical)"
+          style={{ padding: '1.75rem 1.5rem 1.25rem', borderBottom: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', cursor: 'pointer' }}
         >
           <img src={systemEdition?.is_studio ? '/logo_full_studio.png' : '/logo_full.png'} alt="LoaderFlow" style={{ width: '78px', height: 'auto', pointerEvents: 'none' }} />
-          <div className={systemEdition?.is_studio ? 'badge-studio' : 'badge-pro'} title={systemEdition?.is_studio ? 'Click to cycle theme' : 'PRO EDITION'}>
+          <div className={systemEdition?.is_studio ? 'badge-studio' : 'badge-pro'} title="Click to cycle theme">
             <span className="badge-studio-pulse"></span>
-            {systemEdition?.is_studio ? 'STUDIO EDITION' : 'PRO EDITION'}
+            {systemEdition?.is_studio ? 'LOADERFLOW PRO' : 'LOADERFLOW CORE'}
           </div>
         </div>
         
@@ -4435,11 +4435,11 @@ function App() {
           <div style={{ textAlign: 'center', marginBottom: '10px', color: '#fbbf24', fontSize: '11px', fontWeight: '800', letterSpacing: '1px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}>
             <span className="badge-studio-pulse"></span>
             {systemEdition?.is_studio
-              ? (licenseStatus?.is_licensed ? 'LOADERFLOW STUDIO' : `STUDIO TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`)
-              : (licenseStatus?.is_licensed ? 'LOADERFLOW PRO' : `PRO TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`)}
+              ? (licenseStatus?.is_licensed ? 'LOADERFLOW PRO' : `PRO TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`)
+              : (licenseStatus?.is_licensed ? 'LOADERFLOW CORE' : `CORE TRIAL: ${trialStatus?.days_remaining || 0} DAYS LEFT`)}
           </div>
           <button id="btn-about" onClick={() => setAboutOpen(true)} className="btn btn-about-sidebar" style={{ width: '100%', marginBottom: '8px', padding: '0.55rem', fontSize: '0.75rem', letterSpacing: '1px', fontWeight: 'bold' }}>
-            {systemEdition?.is_studio ? 'ABOUT LOADERFLOW STUDIO' : 'ABOUT LOADERFLOW PRO'}
+            {systemEdition?.is_studio ? 'ABOUT LOADERFLOW PRO' : 'ABOUT LOADERFLOW'}
           </button>
           <button onClick={handleQuit} className="btn btn-quit-sidebar" style={{ width: '100%', marginBottom: '0', padding: '0.55rem', fontSize: '0.75rem', letterSpacing: '1px', fontWeight: 'bold' }}>
             ⏻ QUIT APP
@@ -6408,7 +6408,7 @@ function App() {
                               } : {})
                             }}
                             onClick={systemEdition?.is_studio && !isOpeningThisClip ? () => handleLiveGradeClick(clip) : undefined}
-                            title={systemEdition?.is_studio ? (isOpeningThisClip ? 'Opening Live Grade Inspector...' : 'Click thumbnail to open Exposure, Scopes & CDL Inspector') : 'Live Grade Inspector — Studio Edition only'}
+                            title={systemEdition?.is_studio ? (isOpeningThisClip ? 'Opening Live Grade Inspector...' : 'Click thumbnail to open Exposure, Scopes & CDL Inspector') : 'Live Grade Inspector — LoaderFlow Pro feature'}
                           >
                             <img 
                               src={getClipThumbnailUrl(clip, destDir)} 
@@ -7338,7 +7338,7 @@ function App() {
                           } : {})
                         }}
                         onClick={systemEdition?.is_studio && !isOpeningThisClip ? () => handleLiveGradeClick(clip) : undefined}
-                        title={systemEdition?.is_studio ? (isOpeningThisClip ? 'Opening Live Grade Inspector...' : 'Click thumbnail to open Exposure, Scopes & CDL Inspector') : 'Live Grade Inspector — Studio Edition only'}
+                        title={systemEdition?.is_studio ? (isOpeningThisClip ? 'Opening Live Grade Inspector...' : 'Click thumbnail to open Exposure, Scopes & CDL Inspector') : 'Live Grade Inspector — LoaderFlow Pro feature'}
                       >
                         <img 
                           src={getClipThumbnailUrl(clip, destDir)} 
@@ -7524,8 +7524,8 @@ function App() {
             <div className="modal-header" style={{ padding: '0.85rem 1.25rem', borderBottom: '1px solid #27272a', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <img src="/logo.png" alt="LoaderFlow" style={{ width: '24px', height: '24px' }} />
-                <h3 style={{ margin: 0, fontSize: '1rem', color: '#f4f4f5', fontWeight: 600 }}>About {systemEdition?.is_studio ? 'LoaderFlow Studio' : 'LoaderFlow Pro'}</h3>
-                {systemEdition?.is_studio && <span className="badge-studio" style={{ marginLeft: '4px' }}>STUDIO</span>}
+                <h3 style={{ margin: 0, fontSize: '1rem', color: '#f4f4f5', fontWeight: 600 }}>About {systemEdition?.is_studio ? 'LoaderFlow Pro' : 'LoaderFlow'}</h3>
+                {systemEdition?.is_studio && <span className="badge-studio" style={{ marginLeft: '4px' }}>PRO</span>}
               </div>
               <button className="close-button" onClick={() => setAboutOpen(false)} style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', fontSize: '1.1rem', padding: 0 }}>✕</button>
             </div>
@@ -7605,7 +7605,7 @@ function App() {
                 }}>
                   <img
                     src="/Pic_About_Box.png"
-                    alt="LoaderFlow Studio Banner"
+                    alt="LoaderFlow Banner"
                     onError={(e) => {
                       if (!e.target.src.includes('Splash_Screen.png')) {
                         e.target.src = '/Splash_Screen.png';
@@ -7638,10 +7638,10 @@ function App() {
                   }}>
                     <img src="/logo_full.png" alt="LoaderFlow Suite" style={{ maxWidth: '85px', height: 'auto', marginBottom: '4px', filter: 'drop-shadow(0px 4px 10px rgba(0,0,0,0.8))' }} />
                     <div style={{ fontSize: '0.68rem', letterSpacing: '2px', color: '#fbbf24', fontWeight: 800 }}>{systemEdition?.tagline?.toUpperCase() || 'PROFESSIONAL DIT & INGEST SUITE'}</div>
-                    <div style={{ marginTop: '2px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.82rem' }}>Version {systemEdition?.version || '1.1.0'} ({systemEdition?.is_studio ? 'Studio Edition' : 'Pro Edition'})</div>
+                    <div style={{ marginTop: '2px', color: '#f4f4f5', fontWeight: 700, fontSize: '0.82rem' }}>Version {systemEdition?.version || '2.0.0'} ({systemEdition?.is_studio ? 'Pro Edition' : 'Core Edition'})</div>
                     <div style={{ fontSize: '0.66rem', color: '#38bdf8', marginTop: '4px', fontWeight: 600 }}>
                       {systemEdition?.is_studio
-                        ? '⚡ Studio Look Lab • Broadcast DeckLink • SpeedFlow Bridge • SDI Ingest'
+                        ? '⚡ Look Lab • Broadcast DeckLink • SpeedFlow Bridge • SDI Ingest'
                         : '⚡ Multi-Camera Ingest • Proxy Transcode • NLE Conform • DIT Reports'}
                     </div>
                   </div>
@@ -8245,9 +8245,9 @@ function App() {
           </div>
         </div>
       )}
-      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} lang={lang} toggleLanguage={toggleLanguage} destDir={destDir} currentTheme={currentTheme} setCurrentTheme={setCurrentTheme} themesList={themesList} isStudio={systemEdition?.is_studio} />}
+      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} lang={lang} toggleLanguage={toggleLanguage} destDir={destDir} currentTheme={currentTheme} setCurrentTheme={setCurrentTheme} themesList={themesList} />}
 
-      {/* ─── Quick CDL & Live Feed Color Inspector Modal (Studio Edition only) ─── */}
+      {/* ─── Quick CDL & Live Feed Color Inspector Modal (LoaderFlow Pro only) ─── */}
       {colorInspectorClip && (systemEdition?.is_studio !== false) && (
         <ModalErrorBoundary onClose={() => setColorInspectorClip(null)}>
           <QuickCDLModal

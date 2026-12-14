@@ -642,7 +642,7 @@ export const appShell = {
       const winOpts = {
         // App-relative: shipped in frontend/public, served from dist in prod or Vite dev
         url: url || 'scopes.html',
-        title: 'LoaderFlow Studio — Broadcast Scopes Suite',
+        title: 'LoaderFlow — Broadcast Scopes Suite',
         width: targetW,
         height: targetH,
         minWidth: 640,
@@ -721,7 +721,7 @@ export const appShell = {
       // call works on the Vite dev server and on the bundled dist.
       return new WebviewWindow(LIVE_MONITOR_LABEL, {
         url: `index.html?live_monitor=true&v=${Date.now()}`,
-        title: 'LoaderFlow Studio — External Monitor',
+        title: 'LoaderFlow — External Monitor',
         width: 1280,
         height: 720,
         minWidth: 640,
@@ -1232,7 +1232,7 @@ export async function hashFileChecksum(path) {
   return null;
 }
 
-export async function generateMhl(entries, creatorName = 'LoaderFlow Studio') {
+export async function generateMhl(entries, creatorName = 'LoaderFlow') {
   if (isTauri()) {
     try {
       return await tauriInvoke('generate_mhl', { entries, creatorName });

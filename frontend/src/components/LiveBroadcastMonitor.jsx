@@ -159,7 +159,7 @@ export default function LiveBroadcastMonitor() {
             WAITING FOR EXTERNAL MONITOR SIGNAL...
           </span>
           <span style={{ fontSize: '0.75rem', opacity: 0.6 }}>
-            Press "START LIVE FEED" on the main LoaderFlow Studio console
+            Press "START LIVE FEED" on the main LoaderFlow console
           </span>
         </div>
       )}

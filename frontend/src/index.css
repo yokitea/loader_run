@@ -4,15 +4,15 @@
   color-scheme: dark;
   --bg-color: #12151b;          /* Pro Slate Grey Base */
   --sidebar-bg: #161b22;        /* Sleek Deep Steel Slate */
-  --panel-bg: #1c212a;          /* Rich Studio Console Surface */
+  --panel-bg: #1c212a;          /* Rich Console Surface */
   --card-bg: #181d26;           /* Slate Card Container */
   --border-color: #2b3342;      /* Elegant Crisp Slate Border */
   --border-hover: #3e485b;
-  --text-main: #e6edf3;         /* High-contrast Crisp Studio Text */
+  --text-main: #e6edf3;         /* High-contrast Crisp Console Text */
   --text-muted: #8b949e;        /* Clean Subdued Metadata Grey */
   --accent: #E86A25;            /* Core Cinematic Orange */
   --accent-hover: #f28b38;
-  --accent-studio: #f59e0b;     /* Studio Flagship Amber / Gold */
+  --accent-studio: #f59e0b;     /* Flagship Amber / Gold */
   --accent-studio-hover: #fbbf24;
   --studio-glow: rgba(245, 158, 11, 0.22);
   --success: #3fb950;
@@ -27,7 +27,7 @@
    THEME PALETTES (PRO SLATE, CINEMA DARK, OLED, TACTICAL)
    ======================================================== */
 
-/* 1. Pro Slate Grey (Studio Titanium Slate Edition) */
+/* 1. Pro Slate Grey (Titanium Slate Edition) */
 body.theme-slate {
   --bg-color: #12151b;
   --sidebar-bg: #161b22;
@@ -37,7 +37,7 @@ body.theme-slate {
   --border-hover: #3e485b;
   --text-main: #f1f5f9;
   --text-muted: #94a3b8;
-  --accent: #64748b;          /* Studio Titanium Slate Grey */
+  --accent: #64748b;          /* Titanium Slate Grey */
   --accent-hover: #94a3b8;
   --accent-studio: #64748b;
   --accent-studio-hover: #94a3b8;
@@ -95,7 +95,7 @@ body.theme-tactical {
   --studio-glow: rgba(56, 189, 248, 0.35);
 }
 
-/* --- Studio Flagship Edition Badge --- */
+/* --- Flagship Edition Badge --- */
 .badge-studio {
   display: inline-flex;
   align-items: center;

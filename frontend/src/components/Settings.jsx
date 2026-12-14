@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { apiFetch, isTauri, tauriInvoke } from '../services/tauriBridge';
 import FilePicker from './FilePicker';
 
-export default function Settings({ onClose, lang, toggleLanguage, destDir, currentTheme, setCurrentTheme, themesList, isStudio }) {
+export default function Settings({ onClose, lang, toggleLanguage, destDir, currentTheme, setCurrentTheme, themesList }) {
   const [engines, setEngines] = useState(null);
   const [installing, setInstalling] = useState(null);
   const [error, setError] = useState(null);
@@ -479,9 +479,8 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
             </div>
           </div>
 
-          {/* Console Theme & Appearance — Studio Edition only */}
-          {isStudio && (
-            <>
+          {/* Console Theme & Appearance */}
+          <>
               <h3 style={{marginTop: '28px', color: '#f3f4f6'}}>Console Theme &amp; Appearance</h3>
               <p style={styles.desc}>
                 Pilih tema tampilan console untuk kenyamanan mata di ruang editing gelap maupun di bawah sinar matahari lapangan. (Atau klik Logo di sidebar untuk rotasi instan).
@@ -531,8 +530,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
                   </div>
                 ))}
               </div>
-            </>
-          )}
+          </>
 
           <div style={{...styles.engineCard, marginTop: '16px'}}>
             <div style={styles.engineInfo}>
