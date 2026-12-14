@@ -1,4 +1,5 @@
 mod commands;
+#[cfg(feature = "decklink")]
 mod decklink_ws;
 pub mod jobs;
 
@@ -306,7 +307,10 @@ fn ensure_python_backend() {
 
     let root_dir = resolve_project_root();
     let python = resolve_python(&root_dir);
-    let edition = std::env::var("LOADERFLOW_EDITION").unwrap_or_else(|_| "STUDIO".to_string());
+    // Build capability, not a runtime preference: a base binary cannot be
+    // talked into Pro by setting an environment variable.
+    let pro_build = cfg!(feature = "pro");
+    let edition = if pro_build { "PRO" } else { "CORE" };
 
     if !root_dir.join("api").join("main.py").is_file() {
         let message = format!(
@@ -338,7 +342,8 @@ fn ensure_python_backend() {
         ])
         .current_dir(&root_dir)
         .env("PYTHONUNBUFFERED", "1")
-        .env("LOADERFLOW_EDITION", &edition)
+        .env("LOADERFLOW_EDITION", edition)
+        .env("LOADERFLOW_PRO_BUILD", if pro_build { "1" } else { "0" })
         .stdin(Stdio::null());
 
     #[cfg(unix)]
@@ -576,6 +581,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .setup(|_app| {
             ensure_python_backend();
+            #[cfg(feature = "decklink")]
             decklink_ws::spawn_decklink_ws();
 
             #[cfg(target_os = "macos")]
@@ -653,8 +659,9 @@ pub fn run() {
             }
             if let tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed = event {
                 // Ensure DeckLink SDI hardware blanks out on window close
+                #[cfg(feature = "decklink")]
                 let _ = vf_decklink::stop_playout();
-                #[cfg(windows)]
+                #[cfg(all(windows, feature = "decklink"))]
                 {
                     let _ = silent_command("taskkill")
                         .args(["/F", "/IM", "decklink_output_engine.exe"])
@@ -671,8 +678,9 @@ pub fn run() {
 
     app.run(|_app_handle, event| {
         if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
+            #[cfg(feature = "decklink")]
             let _ = vf_decklink::stop_playout();
-            #[cfg(windows)]
+            #[cfg(all(windows, feature = "decklink"))]
             {
                 let _ = silent_command("taskkill")
                     .args(["/F", "/IM", "decklink_output_engine.exe"])

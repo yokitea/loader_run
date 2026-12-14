@@ -1,18 +1,21 @@
-"""Which LoaderFlow edition this process is.
+"""Which LoaderFlow product this process is.
 
-There is one product now -- LoaderFlow Studio -- but the value is still read in
-several places (the API title and version, the UI's `isStudio` flag), so it is
-computed once here rather than three times with three chances to disagree.
+The build decides capability: the Tauri shell compiles Pro surfaces in or out
+and passes LOADERFLOW_PRO_BUILD down to this sidecar. The signed license
+decides entitlement separately (see cli/license_manager.py); this module only
+reports what the binary can do.
 """
+import os
+
+PRO_BUILD = os.environ.get("LOADERFLOW_PRO_BUILD", "0") == "1"
+
 
 def _detect_edition() -> str:
-    """Studio, always: there is one LoaderFlow product.
+    return "PRO" if PRO_BUILD else "CORE"
 
-    Kept as a function because the value is read in several places and the
-    environment variable is still what the Tauri shell passes down.
-    """
-    return 'STUDIO'
 
 APP_EDITION = _detect_edition()
-APP_VERSION = "1.1.0-Studio-Alpha" if APP_EDITION == "STUDIO" else "1.1.0"
-_IS_STUDIO = APP_EDITION == "STUDIO"
+APP_VERSION = "2.0.0"
+# Compatibility alias for the frontend's `is_studio` field until the UI is
+# fully renamed to `is_pro`.
+_IS_STUDIO = PRO_BUILD
