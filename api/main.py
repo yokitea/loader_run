@@ -59,6 +59,7 @@ from api.media_services import (
     verify_license_access,
 )
 from api.report_helpers import _get_filtered_report_data, _resolve_reports_dir
+from api.license_gate import LicenseGateMiddleware
 from api.routers.ingest import router as ingest_router
 from api.routers.transcode import router as transcode_router
 from api.routers.export import router as export_router
@@ -345,6 +346,11 @@ except ImportError:
             return get_observer_portal_html()
     except Exception as e:
         print(f"Warning: Observer router not loaded: {e}")
+
+# One gate for every /api route. The allowlist lives in api/access_policy.py;
+# routers must not grow their own per-endpoint license dependencies.
+# Added before CORS so CORS stays the outermost layer and 403s keep its headers.
+app.add_middleware(LicenseGateMiddleware)
 
 app.add_middleware(
     CORSMiddleware,

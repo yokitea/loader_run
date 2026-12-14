@@ -46,11 +46,16 @@ router = APIRouter()
 
 @router.get("/api/system/edition")
 def get_system_edition():
+    license_status = get_license_status()
     return {
         "edition": APP_EDITION,
         "version": APP_VERSION,
         "tagline": "Flagship Production & DIT Suite" if _IS_STUDIO else "Professional DIT & Ingest Suite",
-        "is_studio": _IS_STUDIO
+        "is_studio": _IS_STUDIO,
+        "product": license_status.get("product") or "loaderflow",
+        "product_label": license_status.get("product_label") or "LoaderFlow",
+        "tier": license_status.get("tier") or "DEMO",
+        "features": license_status.get("features") or [],
     }
 
 @router.get("/api/license/status")

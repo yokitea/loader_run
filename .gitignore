@@ -55,3 +55,7 @@ src-tauri/target/
 native/decklink/deps/
 native/decklink/build-x86_64/
 native/decklink/build-arm64/
+
+# Signing material and issued licenses (never commit)
+tools/keys/
+*.lic
