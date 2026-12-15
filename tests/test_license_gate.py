@@ -52,6 +52,14 @@ def test_access_policy():
     assert _check("/api/transcode", "POST", True, True, True, "licensed transcode") == "licensed"
     _check("/api/reports/generate_pdf", "POST", True, True, True, "licensed pdf")
 
+    # WebSocket hubs follow the same policy (they are not under /api).
+    assert _check("/ws/scopes", "GET", False, False, True, "demo ws scopes") == "demo"
+    _check("/ws/progress", "GET", False, False, True, "demo ws progress")
+    assert _check("/ws/scopes", "GET", False, True, True, "expired ws scopes") == "read-only"
+    assert _check("/ws/unknown", "GET", False, False, False, "unknown ws demo") == "DEMO_RESTRICTED"
+    _check("/ws/unknown", "GET", False, True, False, "unknown ws expired")
+    _check("/ws/unknown", "GET", True, False, True, "unknown ws licensed")
+
     # Infrastructure paths.
     _check("/api/system/edition", "GET", False, True, True, "edition always")
     _check("/api/license/status", "GET", False, True, True, "license status always")

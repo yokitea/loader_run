@@ -63,6 +63,14 @@ DEMO_WRITE = (
     "/api/scopes/close",
 )
 
+# WebSocket hubs are live reads (preview scopes, job progress). They are not
+# under /api, so they need their own allowlist; a new WS endpoint is closed
+# until it is listed here.
+WS_READ = (
+    "/ws/scopes",
+    "/ws/progress",
+)
+
 # After the demo expires only activation and help links remain.
 EXPIRED_WRITE = (
     "/api/license/activate",
@@ -81,12 +89,21 @@ def decide_access(path: str, method: str, licensed: bool, trial_expired: bool):
 
     if method == "OPTIONS":
         return True, "preflight"
-    if not path.startswith("/api/"):
+    is_ws = path.startswith("/ws/")
+    if not is_ws and not path.startswith("/api/"):
         return True, "static"
     if _matches(path, ALWAYS):
         return True, "license-ui"
     if licensed:
         return True, "licensed"
+
+    # A WebSocket handshake is a read (the stream carries no writes), so it
+    # follows the same semantics as GET: open to the demo while it lasts,
+    # read-only afterwards.
+    if is_ws:
+        if not _matches(path, WS_READ):
+            return (False, "TRIAL_EXPIRED") if trial_expired else (False, "DEMO_RESTRICTED")
+        return (True, "read-only") if trial_expired else (True, "demo")
 
     is_read = method in ("GET", "HEAD")
     if is_read and _matches(path, READ_ONLY):
