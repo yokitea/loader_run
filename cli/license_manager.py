@@ -17,12 +17,12 @@ import rsa
 # The matching private key is NOT in this repository. It lives outside the
 # source tree (see tools/keygen.py) and must never be committed.
 PUBLIC_KEY_PEM = b"""-----BEGIN RSA PUBLIC KEY-----
-MIIBCgKCAQEAukcPDJwi+vsd/4eTUBiPuwJ6+a/VOaIDhyqJKrbgHlEjQh7BMGuF
-HkQVbrlRExCuR5B7NJ44MeF2v8C1NSGYTc060u/P+3t5GSEkeh7tQ2CVeBbEH5dO
-x/oS7/O0ChQk2W2/Jg8kTQDT+NZmKXZ+kUohI6IJCxbrFmLQkk+GB1WWjUIahbMU
-+ubK+lbnnLItnxlNSQkcBxj1wiuTCC65rlEIzebdsfbfcJ5pmOX6dfLzqoAGSuGs
-Ck9SObyDbwlJTWLDDTxcgBsg0H3b3bHhG7RqDp8Ge51n9xVMHSH8yhqQ8RPLbDPK
-kJp+T/V2cBqCa+AU0JSRWzTZgq2yuClAhQIDAQAB
+MIIBCgKCAQEAgKIrlzsy6Elvg8Rkv0wTnVzIwKayuNjTq7mcRrqerbhzqQbRuA1Q
+Uu36DvrIrqTwh/wgtim9YxFAa4IgVI0SwIGnzGlHbw//4jJ0ZFsT9XLsLdY5TCZW
+ftoRLc65lI0ChJOaqNpUpgQnKcJ7lfy01CqyHc08ugGaRPSFY4QHlvHu+yEs0N22
+ubAIxp0mLQ9SbIpm46YQBkmwDb8QfCu1RP7iO1wC8PVRsO+UK3kRFHlZqhXbWcCd
+Gjosun7iUkxAIpCyLPZKUyKYH9CEm97rwJSSUw0PecN1bjZzm6eGn4jLKV6ZxGUB
+N22veUhcg68ZWBblILiKtMD3P1ff9WdViQIDAQAB
 -----END RSA PUBLIC KEY-----"""
 
 REGISTRY_DIR = os.path.expanduser("~/.loaderflow")

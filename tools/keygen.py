@@ -34,7 +34,12 @@ def private_key_path() -> str:
 def _assert_outside_repo(path: str) -> None:
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     resolved = os.path.abspath(path)
-    if os.path.commonpath([resolved, repo_root]) == repo_root:
+    try:
+        inside_repo = os.path.commonpath([resolved, repo_root]) == repo_root
+    except ValueError:
+        # Different drives on Windows: the path cannot be inside the repo.
+        inside_repo = False
+    if inside_repo:
         raise SystemExit(
             "Refusing to use a signing key stored inside the repository. "
             f"Move it outside {repo_root} first."
