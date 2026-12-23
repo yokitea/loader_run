@@ -59,3 +59,12 @@ native/decklink/build-arm64/
 # Signing material and issued licenses (never commit)
 tools/keys/
 *.lic
+\n# Stale SpeedFlow working copies (snapshot Okt-2026 di repo root).\n# Sumber kanonik: github.com/yokitea/SpeedFlow (/home/scanflow/SpeedFlow).\n/apps/\n/native_decklink/\n/sf_engine/\n/dit-vault/\n/build_sf_engine.bat\n/build_sf_engine2.bat\n
+# Stale SpeedFlow working copies (snapshot Okt-2026 di repo root).
+# Sumber kanonik: github.com/yokitea/SpeedFlow (/home/scanflow/SpeedFlow).
+/apps/
+/native_decklink/
+/sf_engine/
+/dit-vault/
+/build_sf_engine.bat
+/build_sf_engine2.bat
