@@ -26,6 +26,9 @@ scratch/
 *.a
 !native/decklink/libs/*.a
 *.lib
+# Windows runtime binaries needed by the Tauri bundle (bin/*.dll glob)
+!src-tauri/bin/*.dll
+!src-tauri/bin/decklink_output_engine.exe
 node_modules/
 venv_pdf/
 EDITION_STUDIO
