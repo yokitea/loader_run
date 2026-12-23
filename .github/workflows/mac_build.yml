@@ -66,6 +66,25 @@ jobs:
           src-tauri/python-runtime/bin/python3 -m pip install --no-warn-script-location -r requirements.txt
           src-tauri/python-runtime/bin/python3 -c "import uvicorn, fastapi, numpy, PIL, pyaaf2, rsa; print('python-runtime OK')"
 
+      # FFmpeg/ffprobe: static per-arch binaries, fetched (too big for git).
+      # ffmpeg from eugeneware/ffmpeg-static; ffprobe from npm @ffprobe-installer.
+      - name: Bundle FFmpeg binaries
+        run: |
+          set -euo pipefail
+          T="${{ matrix.target }}"
+          if [[ "$T" == "aarch64-apple-darwin" ]]; then ARCH=arm64; else ARCH=x64; fi
+          mkdir -p ffmpeg/bin
+          curl -sfL "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-darwin-$ARCH" -o ffmpeg/bin/ffmpeg
+          chmod +x ffmpeg/bin/ffmpeg
+          TB=$(curl -s "https://registry.npmjs.org/@ffprobe-installer/darwin-$ARCH" \
+            | python3 -c "import json,sys;d=json.load(sys.stdin);v=d['dist-tags']['latest'];print(d['versions'][v]['dist']['tarball'])")
+          curl -sfL "$TB" -o ffprobe.tgz
+          tar -xzf ffprobe.tgz -C /tmp
+          cp /tmp/package/ffprobe ffmpeg/bin/ffprobe
+          chmod +x ffmpeg/bin/ffprobe
+          ffmpeg/bin/ffmpeg -version | head -1
+          ffmpeg/bin/ffprobe -version | head -1
+
       # Signing/notarization is opt-in. When the Apple secrets are absent the
       # bundle is unsigned, which is acceptable for a local build but not for a
       # paid release. Tauri reads these variables directly.

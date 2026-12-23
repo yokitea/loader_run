@@ -53,6 +53,19 @@ jobs:
           & src-tauri/python-runtime/python.exe -m pip install --no-warn-script-location -r requirements.txt
           & src-tauri/python-runtime/python.exe -c "import uvicorn, fastapi, numpy, PIL, pyaaf2, rsa; print('python-runtime OK')"
 
+      # FFmpeg binaries are >100 MiB (untrackable in git) — fetch a static build.
+      # get_base_path() (api/config_manager.py) resolves <root>/ffmpeg/bin/{ffmpeg,ffprobe}.exe.
+      - name: Bundle FFmpeg binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ff.zip
+          Expand-Archive ff.zip ff_tmp -Force
+          $bin = Get-ChildItem ff_tmp -Recurse -Directory -Filter bin | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path ffmpeg/bin | Out-Null
+          Copy-Item $bin.FullName/ffmpeg.exe ffmpeg/bin/ffmpeg.exe -Force
+          Copy-Item $bin.FullName/ffprobe.exe ffmpeg/bin/ffprobe.exe -Force
+
       - name: Build Tauri app
         run: npm run build
 
