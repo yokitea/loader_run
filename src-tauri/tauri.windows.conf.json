@@ -3,7 +3,11 @@
   "bundle": {
     "targets": ["nsis"],
     "resources": {
-      "bin/*.dll": "./"
+      "bin/*.dll": "./",
+      "bin/decklink_output_engine.exe": "native/decklink/",
+      "python-runtime/**": "python-runtime/",
+      "api/**": "api/",
+      "cli/**": "cli/"
     }
   }
 }

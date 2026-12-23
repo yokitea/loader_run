@@ -49,6 +49,23 @@ jobs:
           npm ci
           npm ci --prefix frontend
 
+      # Same sidecar contract as the Windows job: resolve_python finds
+      # python-runtime/bin/python3 under Contents/Resources of the .app bundle.
+      # python-build-standalone is fully relocatable and ships pip.
+      - name: Bundle Python sidecar
+        run: |
+          set -euo pipefail
+          T="${{ matrix.target }}"
+          URL=$(curl -sfL "https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest" \
+            | jq -r --arg t "$T" '.assets[].browser_download_url | select(test("cpython-3\.12\.[0-9]+\+" + $t + "-install_only\.tar.gz$"))' \
+            | head -1)
+          test -n "$URL"
+          curl -sfL "$URL" -o py.tar.gz
+          tar -xzf py.tar.gz -C src-tauri
+          mv src-tauri/python src-tauri/python-runtime
+          src-tauri/python-runtime/bin/python3 -m pip install --no-warn-script-location -r requirements.txt
+          src-tauri/python-runtime/bin/python3 -c "import uvicorn, fastapi, numpy, PIL, pyaaf2, rsa; print('python-runtime OK')"
+
       # Signing/notarization is opt-in. When the Apple secrets are absent the
       # bundle is unsigned, which is acceptable for a local build but not for a
       # paid release. Tauri reads these variables directly.

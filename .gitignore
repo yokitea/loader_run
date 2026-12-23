@@ -29,6 +29,9 @@ scratch/
 # Windows runtime binaries needed by the Tauri bundle (bin/*.dll glob)
 !src-tauri/bin/*.dll
 !src-tauri/bin/decklink_output_engine.exe
+
+# CI-generated embedded Python sidecar (Windows embeddable / python-build-standalone).
+src-tauri/python-runtime/
 node_modules/
 venv_pdf/
 EDITION_STUDIO
