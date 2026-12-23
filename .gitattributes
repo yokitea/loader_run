@@ -1,0 +1,38 @@
+# Simpan semua text sebagai LF di repo, checkout juga LF.
+# Berlaku di semua platform (mac/win/linux) — stop perang CRLF/LF antar mesin.
+* text=auto eol=lf
+
+# Binary eksplisit: tanpa konversi, tanpa diff
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.mov binary
+*.mp4 binary
+*.mxf binary
+*.R3D binary
+*.braw binary
+*.dmg binary
+*.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.a binary
+*.lib binary
+*.obj binary
+*.o binary
+*.zip binary
+*.gz binary
+*.pdf binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+
+# Lockfiles: text tapi diff digroup biar review waras
+Cargo.lock merge=binary
+package-lock.json merge=binary
+pnpm-lock.yaml merge=binary

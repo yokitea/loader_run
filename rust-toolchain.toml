@@ -1,0 +1,7 @@
+# Pin toolchain buat semua mesin (linux/mac/win).
+# Alasan: handoff 15-Des-2026 menunjukkan mesin lain masih Rust 1.88 dan gagal compile
+# (code butuh >= 1.96). Dengan pin ini, rustup otomatis pakai versi yang benar.
+# Bump versi setelah diverifikasi di CI + minimal satu mesin lokal.
+[toolchain]
+channel = "1.96.0"
+components = ["rustfmt", "clippy"]
