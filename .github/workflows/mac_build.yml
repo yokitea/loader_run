@@ -54,7 +54,7 @@ jobs:
           set -euo pipefail
           T="${{ matrix.target }}"
           URL=$(curl -sfL "https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest" \
-            | jq -r --arg t "$T" '.assets[].browser_download_url | select(test("cpython-3[.]12[.][0-9]+" + $t + "-install_only[.]tar.gz$"))' \
+            | jq -r --arg t "$T" '.assets[].browser_download_url | select(test("cpython-3[.]12[.][0-9]+[+][0-9]+-" + $t + "-install_only[.]tar.gz$"))' \
             | head -1)
           test -n "$URL"
           curl -sfL "$URL" -o py.tar.gz
