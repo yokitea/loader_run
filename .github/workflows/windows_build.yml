@@ -51,7 +51,7 @@ jobs:
           Invoke-WebRequest -Uri "https://bootstrap.pypa.io/get-pip.py" -OutFile get-pip.py
           & src-tauri/python-runtime/python.exe get-pip.py --no-warn-script-location
           & src-tauri/python-runtime/python.exe -m pip install --no-warn-script-location -r requirements.txt
-          & src-tauri/python-runtime/python.exe -c "import uvicorn, fastapi, numpy, PIL, pyaaf2, rsa; print('python-runtime OK')"
+          & src-tauri/python-runtime/python.exe -c "import uvicorn, fastapi, numpy, PIL, aaf2, rsa; print('python-runtime OK')"
 
       # FFmpeg binaries are >100 MiB (untrackable in git) — fetch a static build.
       # get_base_path() (api/config_manager.py) resolves <root>/ffmpeg/bin/{ffmpeg,ffprobe}.exe.

@@ -64,7 +64,7 @@ jobs:
           tar -xzf py.tar.gz -C src-tauri
           mv src-tauri/python src-tauri/python-runtime
           src-tauri/python-runtime/bin/python3 -m pip install --no-warn-script-location -r requirements.txt
-          src-tauri/python-runtime/bin/python3 -c "import uvicorn, fastapi, numpy, PIL, pyaaf2, rsa; print('python-runtime OK')"
+          src-tauri/python-runtime/bin/python3 -c "import uvicorn, fastapi, numpy, PIL, aaf2, rsa; print('python-runtime OK')"
 
       # FFmpeg/ffprobe: static per-arch binaries, fetched (too big for git).
       # ffmpeg from eugeneware/ffmpeg-static; ffprobe from npm @ffprobe-installer.
