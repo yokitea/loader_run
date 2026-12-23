@@ -1,0 +1,12 @@
+[package]
+name = "sf-engine-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Safe and low-level Rust FFI bindings for sf_engine (ABI v28)"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3.10"

@@ -1,0 +1,16 @@
+[package]
+name = "vf-camera-ffi"
+version = "0.1.0"
+edition = "2021"
+description = "The in-process camera SDK bridges, and the tests that use them."
+build = "build.rs"
+
+[lib]
+# The FFI is the point of this crate: the modules are the public surface, and the
+# tests inside them are what the crate is for.
+name = "vf_camera_ffi"
+path = "src/lib.rs"
+
+[dependencies]
+
+[build-dependencies]
