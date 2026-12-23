@@ -403,12 +403,15 @@ pub fn get_engine_candidates() -> Vec<PathBuf> {
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
             candidates.extend(engine_name_candidates(exe_dir));
+            // Bundled resources layout: <exe dir>/native/decklink/<engine>
+            candidates.extend(engine_name_candidates(&exe_dir.join("native").join("decklink")));
             // macOS .app bundle: sidecar may land in Contents/MacOS or Contents/Resources
             if let Some(parent) = exe_dir.parent() {
                 let resources = parent.join("Resources");
                 let macos_dir = exe_dir.to_path_buf();
                 for base in [resources.clone(), resources.join("bin"), macos_dir.clone()] {
                     candidates.extend(engine_name_candidates(&base));
+                    candidates.extend(engine_name_candidates(&base.join("native").join("decklink")));
                 }
             }
         }

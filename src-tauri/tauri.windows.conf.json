@@ -4,7 +4,7 @@
     "targets": ["nsis"],
     "resources": {
       "bin/*.dll": "./",
-      "bin/decklink_output_engine.exe": "native/decklink/",
+      "bin/decklink_output_engine.exe": "native/decklink/decklink_output_engine.exe",
       "python-runtime": "python-runtime",
       "../api": "api",
       "../cli": "cli",
