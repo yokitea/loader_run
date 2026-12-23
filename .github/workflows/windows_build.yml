@@ -62,9 +62,13 @@ jobs:
           Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ff.zip
           Expand-Archive ff.zip ff_tmp -Force
           $bin = Get-ChildItem ff_tmp -Recurse -Directory -Filter bin | Select-Object -First 1
+          $ff = Get-ChildItem $bin.FullName -Filter ffmpeg.exe -Recurse | Select-Object -First 1
+          $fp = Get-ChildItem $bin.FullName -Filter ffprobe.exe -Recurse | Select-Object -First 1
+          if (-not $ff -or -not $fp) { throw "ffmpeg.exe/ffprobe.exe not found in gyan.dev zip" }
           New-Item -ItemType Directory -Force -Path ffmpeg/bin | Out-Null
-          Copy-Item $bin.FullName/ffmpeg.exe ffmpeg/bin/ffmpeg.exe -Force
-          Copy-Item $bin.FullName/ffprobe.exe ffmpeg/bin/ffprobe.exe -Force
+          Copy-Item $ff.FullName (Join-Path "ffmpeg/bin" "ffmpeg.exe") -Force
+          Copy-Item $fp.FullName (Join-Path "ffmpeg/bin" "ffprobe.exe") -Force
+          & ffmpeg/bin/ffmpeg.exe -version | Select-Object -First 1
 
       - name: Build Tauri app
         run: npm run build
