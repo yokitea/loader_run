@@ -18,14 +18,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # GitHub has retired Intel macOS images over time; update this pair
-          # if `macos-13` disappears from the runner list.
+          # Intel Mac builds are produced locally on Hackintosh, so CI only
+          # builds the arm64 target.
           - os: macos-latest
             target: aarch64-apple-darwin
             suffix: arm64
-          - os: macos-13
-            target: x86_64-apple-darwin
-            suffix: x64
 
     steps:
       - name: Checkout Code
