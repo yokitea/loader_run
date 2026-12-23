@@ -123,6 +123,9 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          # Defense in depth: the engine binaries are committed with exec bits,
+          # but make sure the bundled engine survives as executable regardless.
+          chmod +x src-tauri/bin/decklink_output_engine* 2>/dev/null || true
           # Empty APPLE_* env vars still make Tauri attempt codesign; unset
           # them so the bundle is skipped-unsigned when secrets are absent.
           for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
