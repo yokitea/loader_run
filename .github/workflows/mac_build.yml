@@ -53,11 +53,11 @@ jobs:
         run: |
           set -euo pipefail
           T="${{ matrix.target }}"
-          URL=$(curl -sfL "https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest" \
+          URL=$(curl -sfL --retry 5 --retry-delay 3 --retry-all-errors "https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest" \
             | jq -r --arg t "$T" '.assets[].browser_download_url | select(test("cpython-3[.]12[.][0-9]+[+][0-9]+-" + $t + "-install_only[.]tar.gz$"))' \
             | head -1)
           test -n "$URL"
-          curl -sfL "$URL" -o py.tar.gz
+          curl -sfL --retry 5 --retry-delay 3 --retry-all-errors "$URL" -o py.tar.gz
           tar -xzf py.tar.gz -C src-tauri
           mv src-tauri/python src-tauri/python-runtime
           src-tauri/python-runtime/bin/python3 -m pip install --no-warn-script-location -r requirements.txt
@@ -71,11 +71,11 @@ jobs:
           T="${{ matrix.target }}"
           if [[ "$T" == "aarch64-apple-darwin" ]]; then ARCH=arm64; else ARCH=x64; fi
           mkdir -p ffmpeg/bin
-          curl -sfL "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-darwin-$ARCH" -o ffmpeg/bin/ffmpeg
+          curl -sfL --retry 5 --retry-delay 3 --retry-all-errors "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-darwin-$ARCH" -o ffmpeg/bin/ffmpeg
           chmod +x ffmpeg/bin/ffmpeg
           TB=$(curl -s "https://registry.npmjs.org/@ffprobe-installer/darwin-$ARCH" \
             | python3 -c "import json,sys;d=json.load(sys.stdin);v=d['dist-tags']['latest'];print(d['versions'][v]['dist']['tarball'])")
-          curl -sfL "$TB" -o ffprobe.tgz
+          curl -sfL --retry 5 --retry-delay 3 --retry-all-errors "$TB" -o ffprobe.tgz
           tar -xzf ffprobe.tgz -C /tmp
           cp /tmp/package/ffprobe ffmpeg/bin/ffprobe
           chmod +x ffmpeg/bin/ffprobe
