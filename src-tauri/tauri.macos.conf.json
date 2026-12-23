@@ -3,9 +3,9 @@
   "bundle": {
     "resources": {
       "bin/decklink_output_engine": "native/decklink/",
-      "python-runtime/**": "python-runtime/",
-      "../api/**": "api/",
-      "../cli/**": "cli/",
+      "python-runtime": "python-runtime",
+      "../api": "api",
+      "../cli": "cli",
       "../ffmpeg/bin/*": "ffmpeg/bin/"
     }
   }

@@ -5,9 +5,9 @@
     "resources": {
       "bin/*.dll": "./",
       "bin/decklink_output_engine.exe": "native/decklink/",
-      "python-runtime/**": "python-runtime/",
-      "../api/**": "api/",
-      "../cli/**": "cli/",
+      "python-runtime": "python-runtime",
+      "../api": "api",
+      "../cli": "cli",
       "../ffmpeg/bin/*": "ffmpeg/bin/"
     }
   }
