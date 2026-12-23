@@ -49,15 +49,29 @@ jobs:
       # Same sidecar contract as the Windows job: resolve_python finds
       # python-runtime/bin/python3 under Contents/Resources of the .app bundle.
       # python-build-standalone is fully relocatable and ships pip.
+      #
+      # The release is pinned on purpose: the "latest" API lookup was flaky from
+      # macOS runners (curl exit 56), and browser_download_url percent-encodes
+      # '+' as %2B, so the old jq filter on it never matched. Bump PBS_TAG and
+      # PBS_PY together when updating Python.
       - name: Bundle Python sidecar
         run: |
           set -euo pipefail
           T="${{ matrix.target }}"
-          URL=$(curl -sfL --retry 5 --retry-delay 3 --retry-all-errors "https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest" \
-            | jq -r --arg t "$T" '.assets[].browser_download_url | select(test("cpython-3[.]12[.][0-9]+[+][0-9]+-" + $t + "-install_only[.]tar.gz$"))' \
-            | head -1)
-          test -n "$URL"
-          curl -sfL --retry 5 --retry-delay 3 --retry-all-errors "$URL" -o py.tar.gz
+          PBS_TAG="20261215"
+          PBS_PY="3.12.16"
+          URL="https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_TAG}/cpython-${PBS_PY}%2B${PBS_TAG}-${T}-install_only.tar.gz"
+          echo "Downloading python-build-standalone ${PBS_PY} (${PBS_TAG}) for ${T}"
+          # Resume-capable retry loop: curl --retry restarts from byte zero and
+          # loses all progress when a connection drops mid-transfer.
+          for attempt in 1 2 3 4 5; do
+            if curl -fL --show-error --connect-timeout 30 -C - "$URL" -o py.tar.gz; then
+              break
+            fi
+            echo "download attempt ${attempt} failed; retrying in 5s"
+            sleep 5
+          done
+          tar -tzf py.tar.gz > /dev/null 2>&1 || { echo "python download incomplete after 5 attempts" >&2; exit 1; }
           tar -xzf py.tar.gz -C src-tauri
           mv src-tauri/python src-tauri/python-runtime
           src-tauri/python-runtime/bin/python3 -m pip install --no-warn-script-location -r requirements.txt
@@ -71,15 +85,30 @@ jobs:
           T="${{ matrix.target }}"
           if [[ "$T" == "aarch64-apple-darwin" ]]; then ARCH=arm64; else ARCH=x64; fi
           mkdir -p ffmpeg/bin
-          curl -sfL --retry 5 --retry-delay 3 --retry-all-errors "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-darwin-$ARCH" -o ffmpeg/bin/ffmpeg
+          # Resume-capable retry loops, same pattern as Bundle Python sidecar.
+          for attempt in 1 2 3 4 5; do
+            if curl -fL --show-error --connect-timeout 30 -C - "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-darwin-$ARCH" -o ffmpeg/bin/ffmpeg; then
+              break
+            fi
+            echo "ffmpeg download attempt ${attempt} failed; retrying in 5s"
+            sleep 5
+          done
           chmod +x ffmpeg/bin/ffmpeg
-          TB=$(curl -s "https://registry.npmjs.org/@ffprobe-installer/darwin-$ARCH" \
+          ffmpeg/bin/ffmpeg -version | head -1
+          TB=$(curl -sfL --show-error --connect-timeout 30 "https://registry.npmjs.org/@ffprobe-installer/darwin-$ARCH" \
             | python3 -c "import json,sys;d=json.load(sys.stdin);v=d['dist-tags']['latest'];print(d['versions'][v]['dist']['tarball'])")
-          curl -sfL --retry 5 --retry-delay 3 --retry-all-errors "$TB" -o ffprobe.tgz
+          test -n "$TB"
+          for attempt in 1 2 3 4 5; do
+            if curl -fL --show-error --connect-timeout 30 -C - "$TB" -o ffprobe.tgz; then
+              break
+            fi
+            echo "ffprobe download attempt ${attempt} failed; retrying in 5s"
+            sleep 5
+          done
+          tar -tzf ffprobe.tgz > /dev/null 2>&1 || { echo "ffprobe download incomplete after 5 attempts" >&2; exit 1; }
           tar -xzf ffprobe.tgz -C /tmp
           cp /tmp/package/ffprobe ffmpeg/bin/ffprobe
           chmod +x ffmpeg/bin/ffprobe
-          ffmpeg/bin/ffmpeg -version | head -1
           ffmpeg/bin/ffprobe -version | head -1
 
       # Signing/notarization is opt-in. When the Apple secrets are absent the
