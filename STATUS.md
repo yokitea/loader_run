@@ -16,7 +16,7 @@
 |---|---|
 | CI Windows | ✅ green — installer **terverifikasi**: api/ (37 file), cli/ (47), python-runtime (5698 file), ffmpeg/bin, DLL root, `native/decklink/decklink_output_engine.exe` (440 KB) |
 | CI macOS (arm64-only) | ✅ green `b063c1af` — bundle **terverifikasi**: engine universal `rwxr-xr-x`, python-runtime, ffmpeg+ffprobe arm64, api/ cli/, Info.plist 2.0.0 |
-| Tag `v2.0.0` | ✅ dibuat → trigger auto-release (NSIS exe + arm64 DMG) |
+| Tag `v2.0.0` | ✅ **RELEASED** — GitHub Release berisi `LoaderFlow_2.0.0_x64-setup.exe` (169 MB) + `LoaderFlow_2.0.0_aarch64.dmg` (120 MB) |
 
 ### Fix-chain terbaru (setelah audit rilis)
 
