@@ -1,5 +1,7 @@
 # LoaderFlow — STATUS (single source of truth)
 
+> Rencana fix runtime Linux (hulu-ke-hilir): docs/fix_plan_linux_runtime_v2.0.0.md
+
 > File ini WALI state proyek. Update tiap kali state berubah (lihat AGENTS.md).
 > Terakhir di-update: 2026-12-24 (mac+win CI green, tag v2.0.0; linux CI green — AppImage+DEB).
 

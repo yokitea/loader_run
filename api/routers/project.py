@@ -8,6 +8,7 @@ import time
 
 from fastapi import APIRouter, HTTPException
 
+from api.metadata_io import save_metadata_atomic
 from api.models import (
     CreateEpisodeRequest,
     FolderManageRequest,
