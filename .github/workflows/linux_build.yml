@@ -1,0 +1,139 @@
+name: Build Linux App
+
+# Builds the Tauri app for Linux x86_64. Produces AppImage + DEB with the
+# same sidecar contract as the Windows/macOS jobs: self-contained
+# python-runtime (python-build-standalone) + static ffmpeg/ffprobe + the
+# committed DeckLink engine (Linux ELF under its triple name).
+#
+# Rocky/RHEL/Alma 9 (glibc 2.34, webkit2gtk-4.0 only) cannot run this native
+# bundle — enterprise Linux goes through linux_flatpak.yml instead.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl wget file \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix frontend
+
+      # Same sidecar contract as Windows/macOS: resolve_python finds
+      # python-runtime/bin/python3 next to the executable. python-build-
+      # standalone is fully relocatable and ships pip. Pinned release — see
+      # mac_build.yml for the history behind pinning (flaky latest-API
+      # lookups and %2B-encoded asset URLs).
+      - name: Bundle Python sidecar
+        run: |
+          set -euo pipefail
+          T="x86_64-unknown-linux-gnu"
+          PBS_TAG="20261215"
+          PBS_PY="3.12.16"
+          URL="https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_TAG}/cpython-${PBS_PY}%2B${PBS_TAG}-${T}-install_only.tar.gz"
+          echo "Downloading python-build-standalone ${PBS_PY} (${PBS_TAG}) for ${T}"
+          # Resume-capable retry loop: curl --retry restarts from byte zero.
+          for attempt in 1 2 3 4 5; do
+            if curl -fL --show-error --connect-timeout 30 -C - "$URL" -o py.tar.gz; then
+              break
+            fi
+            echo "download attempt ${attempt} failed; retrying in 5s"
+            sleep 5
+          done
+          tar -tzf py.tar.gz > /dev/null 2>&1 || { echo "python download incomplete after 5 attempts" >&2; exit 1; }
+          tar -xzf py.tar.gz -C src-tauri
+          mv src-tauri/python src-tauri/python-runtime
+          src-tauri/python-runtime/bin/python3 -m pip install --no-warn-script-location -r requirements.txt
+          src-tauri/python-runtime/bin/python3 -c "import uvicorn, fastapi, numpy, PIL, aaf2, rsa; print('python-runtime OK')"
+
+      # FFmpeg/ffprobe: static per-arch binaries, fetched (too big for git).
+      # ffmpeg from eugeneware/ffmpeg-static; ffprobe from npm @ffprobe-installer.
+      - name: Bundle FFmpeg binaries
+        run: |
+          set -euo pipefail
+          mkdir -p ffmpeg/bin
+          for attempt in 1 2 3 4 5; do
+            if curl -fL --show-error --connect-timeout 30 -C - "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-linux-x64" -o ffmpeg/bin/ffmpeg; then
+              break
+            fi
+            echo "ffmpeg download attempt ${attempt} failed; retrying in 5s"
+            sleep 5
+          done
+          chmod +x ffmpeg/bin/ffmpeg
+          ffmpeg/bin/ffmpeg -version | head -1
+          TB=$(curl -sfL --show-error --connect-timeout 30 "https://registry.npmjs.org/@ffprobe-installer/linux-x64" \
+            | python3 -c "import json,sys;d=json.load(sys.stdin);v=d['dist-tags']['latest'];print(d['versions'][v]['dist']['tarball'])")
+          test -n "$TB"
+          for attempt in 1 2 3 4 5; do
+            if curl -fL --show-error --connect-timeout 30 -C - "$TB" -o ffprobe.tgz; then
+              break
+            fi
+            echo "ffprobe download attempt ${attempt} failed; retrying in 5s"
+            sleep 5
+          done
+          tar -tzf ffprobe.tgz > /dev/null 2>&1 || { echo "ffprobe download incomplete after 5 attempts" >&2; exit 1; }
+          tar -xzf ffprobe.tgz -C /tmp
+          cp /tmp/package/ffprobe ffmpeg/bin/ffprobe
+          chmod +x ffmpeg/bin/ffprobe
+          ffmpeg/bin/ffprobe -version | head -1
+
+      # The committed engine is the Linux ELF under its triple name; the bare
+      # decklink_output_engine in git is the macOS universal binary, so the
+      # linux resource map (tauri.linux.conf.json) references the triple name
+      # directly. Defense-in-depth exec bit on top of the committed git mode.
+      - name: Build Tauri app
+        run: |
+          chmod +x src-tauri/bin/decklink_output_engine-x86_64-unknown-linux-gnu 2>/dev/null || true
+          npm run build
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoaderFlow-Linux-x64
+          path: |
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/deb/*.deb
+          if-no-files-found: error
+
+      - name: Create Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/deb/*.deb
+          generate_release_notes: true
