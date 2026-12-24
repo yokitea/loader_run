@@ -2,6 +2,14 @@
   "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/dev/crates/tauri-cli/schema.json",
   "bundle": {
     "targets": ["appimage", "deb"],
+    "deb": {
+      "depends": [
+        "libavformat62 | libavformat60",
+        "libavcodec62 | libavcodec60",
+        "libswscale9 | libswscale7",
+        "libavutil60 | libavutil58"
+      ]
+    },
     "resources": {
       "bin/decklink_output_engine-x86_64-unknown-linux-gnu": "native/decklink/decklink_output_engine",
       "python-runtime": "python-runtime",
