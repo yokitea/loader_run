@@ -39,6 +39,7 @@
 - `6235d9ef` verify import `aaf2` (bukan `pyaaf2`)
 - `42dd0f3a` resource patterns → directory-walk mode (fix GlobPathNotFound)
 - `f3710b65` **fix engine path**: single-file resource map me-renaming exe jadi `native/decklink`; sekarang target eksplisit + `vf-decklink` cari `native/decklink` di bawah exe-dir/Resources (CWD-independent)
+- `14bf26d0` **fix layout DEB/RPM Linux**: resolve_project_root/resolve_python/engine candidates nambah /usr/lib/LoaderFlow (exe di /usr/bin gak nemu resources → sidecar gak spawn, "Error creating new project: undefined"); frontend error message bukan undefined lagi. CI green `51579969477`, release Linux asset di-refresh
 - `4197b98b` CI mac **arm64-only** (Intel = build lokal Hackintosh, lihat `docs/build_local_macos.md`)
 - `01b680dd` jq 1.7 strict escape → karakter class `[.]`
 - `e1f452d5` regex asset python-build-standalone: tambah segmen tanggal `[+][0-9]+-`
