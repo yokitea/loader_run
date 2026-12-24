@@ -1,12 +1,12 @@
 # LoaderFlow — STATUS (single source of truth)
 
 > File ini WALI state proyek. Update tiap kali state berubah (lihat AGENTS.md).
-> Terakhir di-update: 2026-12-24 (mac CI green + exec-bit fix; tag v2.0.0).
+> Terakhir di-update: 2026-12-24 (mac+win CI green, tag v2.0.0; linux CI green — AppImage+DEB).
 
 ## Snapshot
 
 - **Branch aktif:** `release/v2.0.0` (sync origin).
-- **Produk:** LoaderFlow **CORE** & **Pro**. Linux di-pause; prioritas **Mac & Windows** (buat dijual).
+- **Produk:** LoaderFlow **CORE** & **Pro**. Tiga platform aktif: **Mac, Windows, Linux** (AppImage + DEB).
 - **Toolchain:** di-pin **Rust 1.96** via `rust-toolchain.toml`.
 - **Verifier:** CI (`ci.yml`, `mac_build.yml`, `windows_build.yml`). Jangan andalkan build lokal untuk validasi rilis.
 
@@ -16,6 +16,7 @@
 |---|---|
 | CI Windows | ✅ green — installer **terverifikasi**: api/ (37 file), cli/ (47), python-runtime (5698 file), ffmpeg/bin, DLL root, `native/decklink/decklink_output_engine.exe` (440 KB) |
 | CI macOS (arm64-only) | ✅ green `b063c1af` — bundle **terverifikasi**: engine universal `rwxr-xr-x`, python-runtime, ffmpeg+ffprobe arm64, api/ cli/, Info.plist 2.0.0 |
+| CI Linux (x64) | ✅ green 8affada2 — runner ubuntu-26.04 (soname ffmpeg .62 match engine); AppImage self-contained terverifikasi (engine +x RUNPATH=$ORIGIN, libav .62 bundled, python3 +x, ffmpeg/ffprobe +x, api/cli) + DEB depends 8 (webkit/gtk/asound/appindicator + ffmpeg 4 alternatif) |
 | Tag `v2.0.0` | ✅ **RELEASED** — GitHub Release berisi `LoaderFlow_2.0.0_x64-setup.exe` (169 MB) + `LoaderFlow_2.0.0_aarch64.dmg` (120 MB) |
 
 ### Fix-chain terbaru (setelah audit rilis)
