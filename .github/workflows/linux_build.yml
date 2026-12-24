@@ -47,6 +47,10 @@ jobs:
             librsvg2-dev \
             patchelf \
             libssl-dev
+          # linuxdeploy runs as an AppImage and needs libfuse.so.2; noble
+          # renamed it to libfuse2t64. Without it the bundle step dies with
+          # "failed to run linuxdeploy" (run 51552184799).
+          sudo apt-get install -y libfuse2t64 || sudo apt-get install -y libfuse2
 
       - name: Install dependencies
         run: |

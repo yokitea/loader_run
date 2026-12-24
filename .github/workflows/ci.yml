@@ -42,6 +42,16 @@ jobs:
         run: npm ci --prefix frontend
       - name: Build frontend (Tauri embeds it)
         run: npm run build --prefix frontend
+      # The platform Tauri configs (tauri.linux.conf.json et al.) declare the
+      # bundled sidecar resources; on a bare checkout those paths don't exist
+      # yet, so the tauri build script fails validation. Stub them for the
+      # check/test job — real bundles get them from the build workflows.
+      - name: Prepare bundled resource stubs
+        run: |
+          mkdir -p src-tauri/python-runtime/bin
+          touch src-tauri/python-runtime/bin/python3
+          mkdir -p ffmpeg/bin
+          touch ffmpeg/bin/ffmpeg
       - name: Check the base app
         run: cargo check -p loaderflow --no-default-features
       - name: Test the core crates
