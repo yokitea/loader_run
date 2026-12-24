@@ -177,7 +177,18 @@ fn resolve_project_root() -> PathBuf {
                 start_dirs.push(contents.join("Resources"));
                 start_dirs.push(contents.join("Resources").join("app"));
             }
+            // Linux system install (DEB/RPM): the binary lives in /usr/bin
+            // while resources land in /usr/lib/LoaderFlow, so walking up from
+            // the exe directory never reaches them.
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            {
+                start_dirs.push(dir.join("..").join("lib").join("LoaderFlow"));
+            }
         }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        start_dirs.push(PathBuf::from("/usr/lib/LoaderFlow"));
     }
     if let Ok(cwd) = std::env::current_dir() {
         start_dirs.push(cwd.clone());
@@ -218,6 +229,10 @@ fn resolve_python(root_dir: &Path) -> String {
                     dir.join("python-runtime").join("bin").join("python3"),
                     dir.join("python3-runtime"),
                     dir.join("..").join("Resources").join("python-runtime").join("bin").join("python3"),
+                    // Linux system install (DEB/RPM): resources live at
+                    // ../lib/LoaderFlow relative to /usr/bin, not beside it.
+                    dir.join("..").join("lib").join("LoaderFlow").join("python-runtime").join("bin").join("python3"),
+                    root_dir.join("python-runtime").join("bin").join("python3"),
                 ]
             };
             for candidate in bundled {

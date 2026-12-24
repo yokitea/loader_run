@@ -8238,7 +8238,7 @@ function App() {
                     setShowNewProjectModal(false);
                   }
                 } catch (e) {
-                  await showAlert("Error creating new project: " + e.message);
+                  await showAlert("Error creating new project: " + ((e && e.message) || e));
                 }
               }}>{isMovingClips ? "Create & Move Clips" : "Create Project"}</button>
             </div>

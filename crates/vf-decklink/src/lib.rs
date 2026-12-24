@@ -414,6 +414,14 @@ pub fn get_engine_candidates() -> Vec<PathBuf> {
                     candidates.extend(engine_name_candidates(&base.join("native").join("decklink")));
                 }
             }
+            // Linux system install (DEB/RPM): binary in /usr/bin, resources in
+            // /usr/lib/LoaderFlow — walking up from the exe dir never reaches it.
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            {
+                let sys_base = exe_dir.join("..").join("lib").join("LoaderFlow");
+                candidates.extend(engine_name_candidates(&sys_base.join("native").join("decklink")));
+                candidates.extend(engine_name_candidates(&PathBuf::from("/usr/lib/LoaderFlow/native/decklink")));
+            }
         }
     }
 
