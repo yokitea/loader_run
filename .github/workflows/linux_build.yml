@@ -23,7 +23,10 @@ permissions:
 
 jobs:
   build-linux:
-    runs-on: ubuntu-26.04
+    # noble (24.04) is the SDI/DeckLink target: the committed engine links the
+    # noble ffmpeg sonames (.60/.60/.7/.58), so the runner must provide those
+    # exact libs for linuxdeploy to bundle them into the self-contained AppImage.
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout Code
@@ -44,8 +47,9 @@ jobs:
         run: |
           sudo apt-get update
           # The committed Linux engine links the system ffmpeg shared libs
-          # (sonames .62 on 26.04). linuxdeploy must find them on the runner,
-          # so install the ffmpeg dev packages (names are distro-stable).
+          # (sonames .60/.60/.7/.58 on noble/24.04). linuxdeploy must find them
+          # on the runner, so install the ffmpeg dev packages (names are
+          # distro-stable).
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
             build-essential \
