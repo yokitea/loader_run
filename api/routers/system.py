@@ -18,7 +18,7 @@ from api.runtime_state import PowerAssertionGuard, global_io_state, job_cancel_e
 from api.web_cache import _browser_compatibility_cache, _prewarm_web_cache, _resolve_web_cache_dir, _web_video_cache_lock, build_web_compatible_cmd, get_cached_web_compatible_video, is_video_browser_compatible, stream_prores_on_the_fly, web_compat_cache_key, web_compat_cache_path
 from api.media_services import effective_proxy_quality, find_auto_cst_lut, get_canonical_project_prefix, verify_license_access
 from api.report_helpers import _get_filtered_report_data, _resolve_reports_dir
-from api.edition import APP_EDITION, APP_VERSION, _IS_STUDIO, _detect_edition
+from api.edition import APP_EDITION, APP_VERSION, _IS_STUDIO, _detect_edition, OBSERVER_ENABLED
 from api.metadata_io import load_metadata_safe, metadata_lock, save_metadata_atomic
 from api.models import AnalyzeStillRequest, CDLSaveRequest, CDLExportRequest, CDLBatchApplyRequest, DetectFormatRequest, RefreshStillRequest, SetThumbnailFrameRequest, UpdateMarksRequest, MatchShotRequest, BRAWExportRequest, ExportReportRequest, PathRequest, OptimizeStillsRequest, LicenseActivateRequest, IngestRequest, TranscodeRequest, TranscodeSingleRequest, CancelRequest, FcpExportRequest, ExportFCPRequest, ExportDeliveryRequest, DeleteClipRequest, TagRequest, MoveClipRequest, InitProjectRequest, CreateEpisodeRequest, PreviewStillsRequest, ScanRootRequest, FcpSendRequest, SpeedflowExportRequest, ReportActionRequest, SyncAutoRequest, GenerateReportRequest, SetReportCoverRequest, OpenUrlRequest, ProjectMergeInspectRequest, ProjectMergeExecuteRequest, RevealPathRequest, FolderManageRequest
 from typing import Optional, List, Dict
@@ -56,6 +56,8 @@ def get_system_edition():
         "product_label": license_status.get("product_label") or "LoaderFlow",
         "tier": license_status.get("tier") or "DEMO",
         "features": license_status.get("features") or [],
+        # Observer portal availability — the frontend gates its UI on this.
+        "observer": OBSERVER_ENABLED,
     }
 
 @router.get("/api/license/status")

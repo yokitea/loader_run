@@ -74,7 +74,7 @@ from api.routers.fcp import router as fcp_router
 from api.routers.catalog import router as catalog_router
 from api.routers.jobs import router as jobs_router
 from api.routers.color import router as color_router
-from api.edition import APP_EDITION, APP_VERSION, PRO_BUILD, _IS_STUDIO, _detect_edition
+from api.edition import APP_EDITION, APP_VERSION, PRO_BUILD, _IS_STUDIO, _detect_edition, OBSERVER_ENABLED
 from api.metadata_io import load_metadata_safe, metadata_lock, save_metadata_atomic
 from api.models import (
     AnalyzeStillRequest, CDLSaveRequest, CDLExportRequest, CDLBatchApplyRequest, DetectFormatRequest, RefreshStillRequest, SetThumbnailFrameRequest, UpdateMarksRequest, MatchShotRequest, BRAWExportRequest, ExportReportRequest, PathRequest, OptimizeStillsRequest, LicenseActivateRequest, IngestRequest, TranscodeRequest, TranscodeSingleRequest, CancelRequest, FcpExportRequest, ExportFCPRequest, ExportDeliveryRequest, DeleteClipRequest, TagRequest, MoveClipRequest, InitProjectRequest, CreateEpisodeRequest, PreviewStillsRequest, ScanRootRequest, FcpSendRequest, SpeedflowExportRequest, ReportActionRequest, SyncAutoRequest, GenerateReportRequest, SetReportCoverRequest, OpenUrlRequest, ProjectMergeInspectRequest, ProjectMergeExecuteRequest, RevealPathRequest, FolderManageRequest)
@@ -291,8 +291,20 @@ if PRO_BUILD:
         except Exception as e:
             print(f"Warning: DeckLink router not loaded: {e}")
 
-# The Observer portal is deferred to a later major release. It is deliberately
-# not mounted in 2.0.0, so there is no /observer page and no observer router.
+# Observer portal mount gate (see OBSERVER_ENABLED in api/edition.py). In 2.0.0
+# it is deliberately not mounted, so there is no /observer page and no observer
+# router; the frontend hides the Observer UI on the same flag. Flip the flag and
+# mount here together when reviving.
+if OBSERVER_ENABLED:
+    try:
+        from api.observer_manager import router as observer_router
+        app.include_router(observer_router)
+    except ImportError:
+        try:
+            from observer_manager import router as observer_router
+            app.include_router(observer_router)
+        except Exception as e:
+            print(f"Warning: Observer router not loaded: {e}")
 
 # One gate for every /api route. The allowlist lives in api/access_policy.py;
 # routers must not grow their own per-endpoint license dependencies.
