@@ -318,6 +318,25 @@ fn spawn_sidecar(root_dir: &Path, python: &str, edition: &str, pro_build: bool) 
         .env("LOADERFLOW_PRO_BUILD", if pro_build { "1" } else { "0" })
         .stdin(Stdio::null());
 
+    // P1-13 (Windows DLL resolution): the bundled ffmpeg DLLs land in the
+    // install root (tauri.windows.conf.json maps "bin/*.dll" -> "./"), but the
+    // child processes we end up launching — decklink_output_engine.exe
+    // (native/decklink/) and ffmpeg.exe (ffmpeg/bin/) — search their own exe
+    // dir, the cwd, and PATH for their DLL imports. Previously this only
+    // worked because the inherited cwd happened to be root_dir; any launch
+    // with a different cwd broke the engine/ffmpeg DLL loads. Prepending
+    // root_dir to PATH makes the resolution explicit and propagates to every
+    // descendant through normal environment inheritance.
+    #[cfg(windows)]
+    {
+        let existing = std::env::var("PATH").unwrap_or_default();
+        if let Ok(joined) = std::env::join_paths(
+            std::iter::once(root_dir.to_path_buf()).chain(std::env::split_paths(&existing)),
+        ) {
+            command.env("PATH", joined);
+        }
+    }
+
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
