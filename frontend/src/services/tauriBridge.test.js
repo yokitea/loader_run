@@ -298,10 +298,24 @@ test('native job status and cancel endpoints bypass HTTP and never retry', async
   const restore = mockTauri(async (cmd, args) => {
     calls.push({ cmd, args });
     if (cmd === 'job_get_status') {
-      if (args.jobId === 'missing-job') throw new Error('Job not found');
+      if (args.jobId === 'missing-job') throw { kind: 'job_not_found' };
+      if (args.jobId === 'legacy-job') throw new Error('Job not found');
+      if (args.jobId === 'down-job') {
+        throw {
+          kind: 'backend_unavailable',
+          detail: 'sidecar at http://127.0.0.1:8000/api/status/down-job unreachable: connection refused',
+        };
+      }
       return fakeStatus;
     }
-    if (cmd === 'job_cancel') return fakeCancel;
+    if (cmd === 'job_cancel') {
+      if (args.jobId === 'ghost-job') {
+        throw new Error(
+          'BACKEND_UNAVAILABLE: job ghost-job is not tracked natively and the sidecar did not answer'
+        );
+      }
+      return fakeCancel;
+    }
     throw new Error(`Unexpected command ${cmd}`);
   });
 
@@ -314,10 +328,19 @@ test('native job status and cancel endpoints bypass HTTP and never retry', async
     assert.deepEqual(await resStatus.json(), fakeStatus);
     assert.deepEqual(calls.at(-1), { cmd: 'job_get_status', args: { jobId: 'job-xyz-123' } });
 
-    // 2. GET /api/status/:job_id (Not Found -> 404)
+    // 2. GET /api/status/:job_id (structured job_not_found -> 404)
     const resMissing = await apiFetch('/api/status/missing-job');
     assert.equal(resMissing.status, 404);
     assert.deepEqual(calls.at(-1), { cmd: 'job_get_status', args: { jobId: 'missing-job' } });
+
+    // 2b. Legacy string error from older builds still maps to 404
+    const resLegacy = await apiFetch('/api/status/legacy-job');
+    assert.equal(resLegacy.status, 404);
+
+    // 2c. Sidecar down (backend_unavailable -> 503, never 404)
+    const resDown = await apiFetch('/api/status/down-job');
+    assert.equal(resDown.status, 503);
+    assert.match((await resDown.json()).detail, /unreachable/);
 
     // 3. POST /api/ingest/cancel/:job_id
     const resCancelIngest = await apiFetch('/api/ingest/cancel/job-xyz-123', { method: 'POST' });
@@ -335,6 +358,11 @@ test('native job status and cancel endpoints bypass HTTP and never retry', async
     const cancelTranscodeBody = await resCancelTranscode.json();
     assert.equal(cancelTranscodeBody.status, 'cancelled');
     assert.deepEqual(calls.at(-1), { cmd: 'job_cancel', args: { jobId: 'job-xyz-123' } });
+
+    // 5. Dead sidecar on cancel -> 503, not a fake 200
+    const resCancelDown = await apiFetch('/api/ingest/cancel/ghost-job', { method: 'POST' });
+    assert.equal(resCancelDown.status, 503);
+    assert.match((await resCancelDown.json()).detail, /BACKEND_UNAVAILABLE/);
   } finally {
     restore();
   }
