@@ -59,6 +59,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[inline]
@@ -79,6 +80,14 @@ const BACKEND_PORT: u16 = 8000;
 const BACKEND_HANDSHAKE_PATH: &str = "/api/system/edition";
 /// How long startup is allowed to wait for the sidecar handshake.
 const BACKEND_READY_TIMEOUT: Duration = Duration::from_secs(25);
+/// Initial backoff between supervisor restarts; doubles on each failed attempt.
+const BACKEND_RESTART_BACKOFF_MIN: Duration = Duration::from_secs(1);
+/// Upper bound for the restart backoff so a persistently broken sidecar does
+/// not hot-loop.
+const BACKEND_RESTART_BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// Consecutive failed handshake probes while the sidecar is considered healthy
+/// before it is treated as hung and recycled (~30 s of silence at 1 s probes).
+const BACKEND_HUNG_PROBES: u32 = 30;
 
 /// Observable sidecar state, surfaced to the frontend through `get_backend_status`.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -103,6 +112,9 @@ impl Default for BackendStatus {
 
 static PYTHON_CHILD: OnceLock<Arc<Mutex<Option<Child>>>> = OnceLock::new();
 static BACKEND_STATUS: OnceLock<Arc<Mutex<BackendStatus>>> = OnceLock::new();
+/// Set by stop_python_backend() so the supervisor thread stands down instead
+/// of recycling the sidecar while the app tears down.
+static SUPERVISOR_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
 fn backend_child_holder() -> &'static Arc<Mutex<Option<Child>>> {
     PYTHON_CHILD.get_or_init(|| Arc::new(Mutex::new(None)))
@@ -288,6 +300,40 @@ fn resolve_python(root_dir: &Path) -> String {
     if cfg!(target_os = "windows") { "python".to_string() } else { "python3".to_string() }
 }
 
+/// Spawn the FastAPI sidecar (uvicorn on the loopback port). Shared by the
+/// initial launch and the supervisor's restart path so both use the exact same
+/// interpreter, environment, and process-group setup.
+fn spawn_sidecar(root_dir: &Path, python: &str, edition: &str, pro_build: bool) -> std::io::Result<Child> {
+    let mut command = Command::new(python);
+    command
+        .args([
+            "-m", "uvicorn", "api.main:app",
+            "--host", "127.0.0.1",
+            "--port", &BACKEND_PORT.to_string(),
+            "--no-access-log",
+        ])
+        .current_dir(root_dir)
+        .env("PYTHONUNBUFFERED", "1")
+        .env("LOADERFLOW_EDITION", edition)
+        .env("LOADERFLOW_PRO_BUILD", if pro_build { "1" } else { "0" })
+        .stdin(Stdio::null());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Own process group: lets stop_python_backend() signal uvicorn AND the
+        // ffmpeg/transcode children it spawns instead of orphaning them.
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW: prevent CMD terminal popup
+    }
+
+    command.spawn()
+}
+
 fn ensure_python_backend() {
     let child_holder = backend_child_holder();
 
@@ -351,34 +397,7 @@ fn ensure_python_backend() {
         python, edition, root_dir
     );
 
-    let mut command = Command::new(&python);
-    command
-        .args([
-            "-m", "uvicorn", "api.main:app",
-            "--host", "127.0.0.1",
-            "--port", &BACKEND_PORT.to_string(),
-            "--no-access-log",
-        ])
-        .current_dir(&root_dir)
-        .env("PYTHONUNBUFFERED", "1")
-        .env("LOADERFLOW_EDITION", edition)
-        .env("LOADERFLOW_PRO_BUILD", if pro_build { "1" } else { "0" })
-        .stdin(Stdio::null());
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // Own process group: lets stop_python_backend() signal uvicorn AND the
-        // ffmpeg/transcode children it spawns instead of orphaning them.
-        command.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW: prevent CMD terminal popup
-    }
-
-    match command.spawn() {
+    match spawn_sidecar(&root_dir, &python, edition, pro_build) {
         Ok(child) => {
             let pid = child.id();
             println!("[LoaderFlow Backend] FastAPI sidecar spawned (PID: {})", pid);
@@ -393,25 +412,14 @@ fn ensure_python_backend() {
                 s.last_error = None;
             });
 
-                        // 3. Handshake on a background thread so the window never blocks on a
-            //    25 s backend startup / timeout. The UI polls get_backend_status()
-            //    instead of racing an unready sidecar.
+            // 3. Supervisor on a background thread so the window never blocks on
+            //    a 25 s backend startup / timeout: it performs the handshake
+            //    (retrying, not one-shot), then keeps the sidecar alive by
+            //    recycling it with exponential backoff when it crashes or hangs.
+            //    The UI polls get_backend_status() instead of racing an unready
+            //    sidecar.
             std::thread::spawn(move || {
-                let deadline = Instant::now() + BACKEND_READY_TIMEOUT;
-                while Instant::now() < deadline {
-                    if backend_is_ours() {
-                        println!("[LoaderFlow Backend] Handshake OK - FastAPI sidecar is ready.");
-                        set_backend_status(|s| { s.running = true; s.last_error = None; });
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(250));
-                }
-                let message = format!(
-                    "LoaderFlow backend did not answer {} within {:?}.",
-                    BACKEND_HANDSHAKE_PATH, BACKEND_READY_TIMEOUT
-                );
-                eprintln!("[LoaderFlow Backend] {}", message);
-                set_backend_status(|s| { s.running = false; s.last_error = Some(message); });
+                supervise_sidecar(child_holder.clone(), root_dir, python, edition.to_string(), pro_build);
             });
         }
         Err(e) => {
@@ -427,9 +435,245 @@ fn ensure_python_backend() {
     }
 }
 
+/// Reap-and-check helper: true once the current child has exited (and its exit
+/// status is consumed), false while it runs or when the holder is empty.
+fn child_exited(holder: &Arc<Mutex<Option<Child>>>) -> bool {
+    if let Ok(mut lock) = holder.lock() {
+        if let Some(child) = lock.as_mut() {
+            // Ok(None) => still running. Ok(Some) => exited and reaped here.
+            // Err => already reaped by an earlier call (we own this Child, so
+            // ECHILD means it is gone). Both non-None cases mean "exited", so
+            // the result stays true across repeated probes.
+            return match child.try_wait() {
+                Ok(None) => false,
+                _ => true,
+            };
+        }
+    }
+    false
+}
+
+/// Terminate the current child (process group on unix, task tree on Windows),
+/// reap it, and clear the holder. Used before a supervisor restart so a hung
+/// sidecar cannot hold the port against its replacement.
+fn terminate_child(holder: &Arc<Mutex<Option<Child>>>) {
+    if let Ok(mut lock) = holder.lock() {
+        if let Some(mut child) = lock.take() {
+            let pid = child.id();
+            #[cfg(unix)]
+            {
+                let _ = Command::new("kill").arg("-TERM").arg(format!("-{}", pid)).status();
+            }
+            #[cfg(windows)]
+            {
+                let _ = silent_command("taskkill")
+                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                    _ => break,
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Supervisor loop for the managed sidecar (P1-3).
+///
+/// Replaces the old one-shot handshake thread: a backend that crashed after the
+/// handshake used to leave every HTTP-backed feature dead until the app was
+/// restarted, and a cold start slower than the 25 s window was never retried.
+/// Now:
+///   - the handshake is retried throughout a grace window instead of one-shot;
+///   - a child that exits (or stays unresponsive) is recycled with exponential
+///     backoff (1 s, doubling, capped at 30 s);
+///   - get_backend_status() always reflects the real state (running, pid,
+///     last_error), so the UI never shows a permanently stale "down".
+/// Returns when stop_python_backend() sets SUPERVISOR_SHUTDOWN.
+fn supervise_sidecar(
+    holder: Arc<Mutex<Option<Child>>>,
+    root_dir: PathBuf,
+    python: String,
+    edition: String,
+    pro_build: bool,
+) {
+    let mut backoff = BACKEND_RESTART_BACKOFF_MIN;
+    let mut restarts: u32 = 0;
+
+    loop {
+        if SUPERVISOR_SHUTDOWN.load(Ordering::SeqCst) {
+            return;
+        }
+
+        // 1. Wait for this generation to answer the handshake. The probe runs
+        //    every 250 ms; bail early when the child dies so we recycle faster.
+        let mut healthy = false;
+        let deadline = Instant::now() + BACKEND_READY_TIMEOUT;
+        while Instant::now() < deadline {
+            if SUPERVISOR_SHUTDOWN.load(Ordering::SeqCst) {
+                return;
+            }
+            if backend_is_ours() {
+                healthy = true;
+                break;
+            }
+            if child_exited(&holder) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+
+        // 2. Still alive but silent: keep retrying (a cold start can outlast the
+        //    initial window). Bounded so a truly hung process gets recycled.
+        if !healthy && !child_exited(&holder) {
+            let grace_deadline = Instant::now() + BACKEND_READY_TIMEOUT;
+            while Instant::now() < grace_deadline {
+                if SUPERVISOR_SHUTDOWN.load(Ordering::SeqCst) {
+                    return;
+                }
+                if backend_is_ours() {
+                    healthy = true;
+                    break;
+                }
+                if child_exited(&holder) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+
+        set_backend_status(|s| {
+            s.running = healthy;
+            s.last_error = if healthy {
+                None
+            } else {
+                Some(format!(
+                    "LoaderFlow backend did not answer {} within {:?}; the supervisor keeps retrying.",
+                    BACKEND_HANDSHAKE_PATH,
+                    BACKEND_READY_TIMEOUT * 2
+                ))
+            };
+        });
+
+        if healthy {
+            backoff = BACKEND_RESTART_BACKOFF_MIN;
+            restarts = 0;
+        }
+
+        // 3. Monitor the healthy generation: restart when it exits, and recycle
+        //    it when it stops answering (hung but alive) for BACKEND_HUNG_PROBES
+        //    consecutive probes.
+        if healthy {
+            let mut misses: u32 = 0;
+            loop {
+                if SUPERVISOR_SHUTDOWN.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+                if SUPERVISOR_SHUTDOWN.load(Ordering::SeqCst) {
+                    return;
+                }
+                if child_exited(&holder) {
+                    break;
+                }
+                if backend_is_ours() {
+                    misses = 0;
+                    set_backend_status(|s| {
+                        s.running = true;
+                        s.last_error = None;
+                    });
+                } else {
+                    misses += 1;
+                    if misses == 3 {
+                        set_backend_status(|s| {
+                            s.running = false;
+                            s.last_error = Some("Backend stopped answering the handshake.".to_string())
+                        });
+                    }
+                    if misses >= BACKEND_HUNG_PROBES {
+                        eprintln!(
+                            "[LoaderFlow Backend] Sidecar unresponsive for {} probes; recycling it.",
+                            misses
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+
+        if SUPERVISOR_SHUTDOWN.load(Ordering::SeqCst) {
+            return;
+        }
+
+        // 4. Recycle: exponential backoff, then respawn with the same config.
+        restarts += 1;
+        eprintln!(
+            "[LoaderFlow Backend] Sidecar down; restart #{} in {:?}.",
+            restarts, backoff
+        );
+        set_backend_status(|s| {
+            s.running = false;
+            s.last_error = Some(format!(
+                "LoaderFlow backend crashed or hung; restarting (attempt #{}).",
+                restarts
+            ));
+        });
+
+        let mut remaining = backoff;
+        while remaining > Duration::ZERO {
+            if SUPERVISOR_SHUTDOWN.load(Ordering::SeqCst) {
+                return;
+            }
+            let step = remaining.min(Duration::from_millis(200));
+            std::thread::sleep(step);
+            remaining -= step;
+        }
+        backoff = (backoff * 2).min(BACKEND_RESTART_BACKOFF_MAX);
+
+        // 5. Clear any leftover child (hung case) and respawn.
+        terminate_child(&holder);
+        match spawn_sidecar(&root_dir, &python, &edition, pro_build) {
+            Ok(mut child) => {
+                if SUPERVISOR_SHUTDOWN.load(Ordering::SeqCst) {
+                    // App is tearing down: do not leave the fresh child behind.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
+                let pid = child.id();
+                println!("[LoaderFlow Backend] Sidecar respawned (PID: {}).", pid);
+                if let Ok(mut lock) = holder.lock() {
+                    *lock = Some(child);
+                }
+                set_backend_status(|s| {
+                    s.pid = Some(pid);
+                    s.managed = true;
+                    s.last_error = None;
+                });
+            }
+            Err(e) => {
+                set_backend_status(|s| {
+                    s.last_error = Some(format!("Could not respawn the backend: {}", e));
+                });
+            }
+        }
+    }
+}
+
 /// Terminate the whole sidecar process tree (uvicorn + the ffmpeg/transcode
 /// children it spawned), not just the direct child.
 fn stop_python_backend() {
+    // Tell the supervisor to stand down first, so it does not recycle the
+    // sidecar while we tear it down.
+    SUPERVISOR_SHUTDOWN.store(true, Ordering::SeqCst);
     if let Some(child_holder) = PYTHON_CHILD.get() {
         if let Ok(mut lock) = child_holder.lock() {
             if let Some(mut child) = lock.take() {
