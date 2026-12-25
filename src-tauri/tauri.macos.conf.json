@@ -7,7 +7,8 @@
       "../api": "api",
       "../cli": "cli",
       "../ffmpeg/bin/*": "ffmpeg/bin/",
-      "../tools": "tools"
+      "../tools": "tools",
+      "../presets": "presets"
     }
   }
 }
