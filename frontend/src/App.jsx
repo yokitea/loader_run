@@ -10,6 +10,7 @@ import PDFCoverModal from './components/PDFCoverModal'
 import ObserverPortalModal from './components/ObserverPortalModal'
 import { loadMetadata as loadMetadataTauri } from './services/tauriMetadata'
 import { isTauri, tauriInvoke, tauriListen, fileUrl, appShell, apiFetch, workspaceApiUrl } from './services/tauriBridge'
+import { extractErrorMessage } from './utils/errors'
 
 // ─── Modal Error Boundary Guard (Zero Blank Screen) ───
 class ModalErrorBoundary extends React.Component {
@@ -2702,7 +2703,7 @@ function App() {
             await showAlert(`Successfully moved ${movedCount} clip(s) to "${targetTitle}".`);
           } else {
             const err = await moveRes.json().catch(() => ({}));
-            await showAlert("Failed to move clips: " + (err.detail || moveRes.statusText));
+            await showAlert("Failed to move clips: " + extractErrorMessage(err, moveRes.statusText || `HTTP ${moveRes.status}`));
           }
         } catch (e) { await showAlert("Error moving clips."); }
       }
@@ -8292,7 +8293,7 @@ function App() {
                   });
                   if (!initRes.ok) { 
                     const err = await initRes.json().catch(() => ({}));
-                    await showAlert("Failed to initialize project: " + (err.detail || initRes.statusText)); 
+                    await showAlert("Failed to initialize project: " + extractErrorMessage(err, initRes.statusText || `HTTP ${initRes.status}`)); 
                     return; 
                   }
                   
@@ -8312,7 +8313,7 @@ function App() {
                       await showAlert(`Project "${newProjectTitle}" created and ${movedCount} clip(s) moved successfully!`);
                     } else {
                       const err = await moveRes.json().catch(() => ({}));
-                      await showAlert("Failed to move clips: " + (err.detail || moveRes.statusText));
+                      await showAlert("Failed to move clips: " + extractErrorMessage(err, moveRes.statusText || `HTTP ${moveRes.status}`));
                     }
                   } else {
                     // Normal project creation

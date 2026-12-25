@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { apiFetch, isTauri, tauriInvoke } from '../services/tauriBridge';
+import { extractErrorMessage } from '../utils/errors';
 import FilePicker from './FilePicker';
 
 export default function Settings({ onClose, lang, toggleLanguage, destDir, currentTheme, setCurrentTheme, themesList }) {
@@ -36,7 +37,7 @@ export default function Settings({ onClose, lang, toggleLanguage, destDir, curre
       setOptimizeResult({ success: true, message: `Converted ${data.converted} PNGs to JPG.` });
     } catch (err) {
       console.error(err);
-      setOptimizeResult({ success: false, message: err.message });
+      setOptimizeResult({ success: false, message: extractErrorMessage(err) });
     } finally {
       setOptimizing(false);
     }

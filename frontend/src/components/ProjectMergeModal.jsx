@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { apiFetch } from '../services/tauriBridge';
+import { extractErrorMessage } from '../utils/errors';
 import { FolderOpen, Layers, CheckCircle2, AlertTriangle, HardDrive, ArrowRight, ShieldCheck, RefreshCw, X } from 'lucide-react'
 import FilePicker from './FilePicker'
 
@@ -47,7 +48,7 @@ export default function ProjectMergeModal({ isOpen, onClose, targetDestDir, onMe
       if (!res.ok) throw new Error(data.detail || 'Inspection failed')
       setInspection(data)
     } catch (err) {
-      setErrorMsg(err.message)
+      setErrorMsg(extractErrorMessage(err))
     } finally {
       setInspecting(false)
     }
@@ -78,7 +79,7 @@ export default function ProjectMergeModal({ isOpen, onClose, targetDestDir, onMe
         onMergeSuccess(data)
       }
     } catch (err) {
-      setErrorMsg(err.message)
+      setErrorMsg(extractErrorMessage(err))
     } finally {
       setMerging(false)
     }
