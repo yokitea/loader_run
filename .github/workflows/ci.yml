@@ -108,3 +108,33 @@ jobs:
             exit 1
           fi
           echo "OK: no undefined names in api/, cli/, tests/."
+
+  bundle-config:
+    name: Bundle config (DEB depends single source, no duplikat)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Assert merged DEB Depends clean + single source
+        run: |
+          python3 - <<'PY'
+          import json, sys
+          base = json.load(open("src-tauri/tauri.conf.json"))
+          plat = json.load(open("src-tauri/tauri.linux.conf.json"))
+          def merge(a, b):
+              out = dict(a)
+              for k, v in b.items():
+                  out[k] = merge(out[k], v) if isinstance(out.get(k), dict) and isinstance(v, dict) else v
+              return out
+          depends = merge(base, plat)["bundle"]["linux"]["deb"]["depends"]
+          dupes = sorted({x for x in depends if depends.count(x) > 1})
+          if dupes:
+              print("Duplicate DEB depends:", dupes)
+              sys.exit(1)
+          if "deb" in base["bundle"].get("linux", {}):
+              print("FAIL: base redefines linux.deb; tauri.linux.conf.json is the single source")
+              sys.exit(1)
+          print(f"OK: {len(depends)} DEB depends, no duplikat, single source.")
+          PY

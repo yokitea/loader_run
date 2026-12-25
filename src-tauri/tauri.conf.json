@@ -64,14 +64,6 @@
     "shortDescription": "Professional DIT & NLE Ingest Offloader",
     "longDescription": "Professional DIT and NLE Ingest Offloader with DeckLink SDI Playout, Color Pipeline, and High-Speed Checksum Verification.",
     "linux": {
-      "deb": {
-        "depends": [
-          "libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37",
-          "libgtk-3-0",
-          "libasound2",
-          "libayatana-appindicator3-1"
-        ]
-      },
       "rpm": {
         "depends": [
           "webkit2gtk4.1",
