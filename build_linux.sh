@@ -355,7 +355,7 @@ if [ "$TARGET_BUNDLES" = "all" ]; then
     fi
 else
     if [ "$EDITION" = "PRO" ]; then
-        cross-env LOADERFLOW_EDITION=PRO npx tauri build --bundles "$TARGET_BUNDLES" --config '{"productName":"LoaderFlow Pro","identifier":"com.loaderflow.pro"}'
+        cross-env LOADERFLOW_EDITION=PRO LOADERFLOW_PRO_BUILD=1 npx tauri build --bundles "$TARGET_BUNDLES" --features pro --config '{"productName":"LoaderFlow Pro","identifier":"com.loaderflow.pro"}'
     else
         cross-env LOADERFLOW_EDITION=STUDIO npx tauri build --bundles "$TARGET_BUNDLES"
     fi
