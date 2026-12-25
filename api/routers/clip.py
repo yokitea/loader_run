@@ -554,7 +554,10 @@ def delete_clip(req: DeleteClipRequest):
         
     quarantine_dir = os.path.join(req.dest_dir, "_quarantine")
     os.makedirs(quarantine_dir, exist_ok=True)
-    
+
+    moved_paths = []
+    failed_paths = []
+
     # Directly move all associated assets (RAW, proxy, still, audio) to _quarantine
     for c in target_clips:
         paths_to_quarantine = []
@@ -606,7 +609,12 @@ def delete_clip(req: DeleteClipRequest):
                 rel = os.path.join(card_name, os.path.basename(p))
                 
             target_quar = os.path.join(quarantine_dir, rel)
-            robust_move(p, target_quar)
+            try:
+                robust_move(p, target_quar)
+                moved_paths.append(p)
+            except Exception as move_err:
+                logger.warning("delete_clip: quarantine move failed %s -> %s: %s", p, target_quar, move_err)
+                failed_paths.append(p)
 
     # Prune empty directories
     try:
@@ -621,9 +629,20 @@ def delete_clip(req: DeleteClipRequest):
         pass
         
     data["clips"] = remaining_clips
-    save_metadata_atomic(req.dest_dir, data, "metadata.json")
-    
-    return {
-        "status": "success", 
-        "message": f"Clip deleted and moved to _quarantine/ with all associated media files."
+    saved = save_metadata_atomic(req.dest_dir, data, "metadata.json")
+    if not saved:
+        raise HTTPException(
+            status_code=500,
+            detail="Media was moved to _quarantine but metadata.json could not be persisted; project state may be inconsistent."
+        )
+
+    result = {
+        "status": "success",
+        "message": "Clip deleted and moved to _quarantine/ with all associated media files."
     }
+    if failed_paths:
+        result["warning"] = (
+            f"{len(failed_paths)} file(s) could not be moved to _quarantine and were left in place: "
+            + ", ".join(os.path.basename(p) for p in failed_paths[:5])
+        )
+    return result
