@@ -80,19 +80,12 @@ def _validate_platform_binary(bin_path: Path):
             "with the RED R3D Linux SDK to enable raw decoding.")
 
 def get_ffmpeg_path() -> str:
-    """Resolve bundled ffmpeg binary path. Delegates to config_manager for full cross-platform support."""
+    """Resolve the ffmpeg binary. Delegates to api.config_manager (canonical); minimal fallback."""
     try:
         from api.config_manager import get_ffmpeg_path as _get
         return _get()
     except Exception:
-        pass
-    # Ultra-fallback if config_manager is not importable (shouldn't happen)
-    from pathlib import Path as _Path
-    repo_root = _Path(__file__).parent.parent.parent
-    for c in [repo_root / "ffmpeg" / "bin" / "ffmpeg", repo_root / "ffmpeg" / "ffmpeg"]:
-        if c.exists():
-            return str(c)
-    return "ffmpeg"
+        return "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
 
 def is_red_file(path: str) -> bool:
     """Returns True if the given path is a RED R3D file."""

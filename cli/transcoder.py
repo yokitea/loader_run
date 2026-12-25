@@ -26,13 +26,12 @@ else:
     _NO_WINDOW = {}
 
 def get_ffmpeg_path() -> str:
-    """Resolve the bundled or system ffmpeg binary."""
+    """Resolve the ffmpeg binary. Delegates to api.config_manager (canonical); minimal fallback."""
     try:
         from api.config_manager import get_ffmpeg_path as _get
         return _get()
     except Exception:
-        pass
-    return "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+        return "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
 
 def get_font_file():
     """Detects OS and returns a path to a common TTF font file for FFmpeg drawtext."""
