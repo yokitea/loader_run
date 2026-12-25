@@ -5,6 +5,7 @@
 > **State yang diaudit:** branch `release/v2.0.0` @ `8e9347cb` ("fix(api): import save_metadata_atomic in project router").
 > **Prinsip:** kode-first — dokumen (STATUS.md, fix_plan, ROADMAP) TIDAK dijadikan sumber kebenaran; setiap klaim diverifikasi dari kode/artefak/CI. Perbaikan yang direkomendasi bersifat **struktural/arsitektural**, bukan tambal-sulam.
 > **Catatan:** Ringkasan eksekutif (5–10 poin paling krusial) berada di **akhir laporan** (§8), sesuai permintaan.
+> **Status pasca-audit (25-Des-2026):** P0 + mayoritas P1/P2 sudah diperbaiki secara **arsitektural** di branch `fix/sidecar-nameerror-cluster` → **PR #3** (merge ke `release/v2.0.0`; CI hijau, build v2.0.0 Win/mac/Linux di-refresh dgn fix). Laporan ini = record audit; status fix per item ada di `STATUS.md` + riwayat commit. Backlog yang belum tertangani terdaftar di §4.
 
 ---
 

@@ -3,14 +3,28 @@
 > Rencana fix runtime Linux (hulu-ke-hilir): docs/fix_plan_linux_runtime_v2.0.0.md
 
 > File ini WALI state proyek. Update tiap kali state berubah (lihat AGENTS.md).
-> Terakhir di-update: 2026-12-24 (mac+win CI green, tag v2.0.0; linux CI green — AppImage+DEB).
+> Terakhir di-update: 2026-12-25 (audit kode-first selesai → `docs/AUDIT_REPORT.md`; fix branch `fix/sidecar-nameerror-cluster` → PR #3; build v2.0.0 di-refresh dgn fix audit).
 
 ## Snapshot
 
-- **Branch aktif:** `release/v2.0.0` (sync origin).
+- **Branch aktif:** `release/v2.0.0` (sync origin). Work audit-fix: `fix/sidecar-nameerror-cluster` (off `release/v2.0.0`) → **PR #3** open (mergeable, CI hijau).
 - **Produk:** LoaderFlow **CORE** & **Pro**. Tiga platform aktif: **Mac, Windows, Linux** (AppImage + DEB).
 - **Toolchain:** di-pin **Rust 1.96** via `rust-toolchain.toml`.
 - **Verifier:** CI (`ci.yml`, `mac_build.yml`, `windows_build.yml`). Jangan andalkan build lokal untuk validasi rilis.
+
+## Audit kode-first v2.0.0 (24-25 Des 2026) → fix branch
+
+- **Audit:** kode-first (bukan dokumen), per modul satu-per-satu. Hasil lengkap di **`docs/AUDIT_REPORT.md`**. Verdict keseluruhan **PARTIAL** — app terinstal & jalan di semua platform, tapi beberapa fitur inti mati/berisiko + pipeline rilis tak bisa memverifikasi/menyegarkan artefak.
+- **Severity (dedup):** P0×6 (cluster NameError sidecar + soname engine DeckLink), P1×~16, P2×~30, P3×~35.
+- **Fix branch:** `fix/sidecar-nameerror-cluster` (off `release/v2.0.0`) → **PR #3**. Perbaikan **arsitektural** (bukan workaround), conventional commits, CI = verifier.
+- **Fix yang sudah ship di branch ini:**
+  - NameError/undefined cluster: `ec9a7769` (api,cli), `5443e758` (delete_clip hardening), `00199f18` (metadata endpoint path), `db32c745` (cli progress_cb 6-arg + still_result), `99e73a47` (verified_log→100% + label analyzing).
+  - Tauri/preset/bundle: `cf820c80` (presets resolver `resolve_project_root`), `10a631d4` (ship presets di 3 tauri conf), `70e6444d` (flatpak bin `loaderflow-studio`→`loaderflow` + bundle tools/), `3a7f234b` (bundle tools/).
+  - CI/release: `72bdbe74` (pyflakes gate), `763c4ad4` (style api), `8a5bc7cd` (preview+exit), `ab0ce226` (dispatch `release_tag` input di 4 build workflow).
+  - **UI backend health `2d8074a2`:** frontend sekarang poll `get_backend_status` tiap 3s + banner merah (python/root/last_error) saat sidecar down/error, di atas splash. Sebelumnya frontend **tak pernah** panggil command ini → sidecar mati = UI diam, semua fitur HTTP gagal di balik `.catch` yang ditelan.
+  - **decklink_ws gate Windows `554d5cd7`:** WS server Tauri hanya untuk Windows (engine minimal); mac/linux C++ engine owns port 8765. Sebelumnya spawn di semua OS → rebutan port + module compiled-but-unused (dead-code warning). Gate `mod` + spawn ke `decklink`+`windows`.
+- **Build v2.0.0:** di-rewrite via dispatch `release_tag=v2.0.0` dgn semua fix di atas — Win/mac/Linux **green**, 4 artefak di-refresh (DMG/AppImage/DEB/EXE, 25-Des 09:58–10:10 UTC).
+- **Backlog P1/P2 (belum — detail di `docs/AUDIT_REPORT.md` §3-4):** src-tauri `job_get_status` conflates sidecar-down vs job-missing (P1-1, butuh structured error + async); quick-cdl hardcode dev path (P1-4, Pro-only); unregistered `start_transcode`/`export_report` di tauriBridge (P2-7); dead IO commands (P2-8); `kill_pid` tanpa SIGTERM grace + job map unbounded (P2-9); CLI dead duplicate commands + cli→api coupling + 4× get_ffmpeg_path duplikat; router dead imports + non-atomic write + ignored bool returns.
 
 ## State rilis v2.0.0 (per 24-Des-2026, semua di `release/v2.0.0`)
 
@@ -57,9 +71,9 @@
 
 ## Next steps
 
-1. Tunggu mac build `2f0ac3fd` (run 51380410809) selesai.
-2. Kalau hijau → verifikasi DMG (isi `native/decklink/decklink_output_engine`, python-runtime, ffmpeg) → **tag `v2.0.0`** di `release/v2.0.0` → auto-release (NSIS exe + DMG arm64).
-3. Kalau merah → baca job log (`gh api repos/yokitea/loader_run/actions/jobs/$JID/logs`), fix di commit kecil.
+1. **PR #3** (`fix/sidecar-nameerror-cluster`): tunggu CI hijau → **merge ke `release/v2.0.0`** (merge commit, bukan force-push).
+2. User retest DEB Linux: Create New Project + DeckLink SDI + banner backend-health (sidecar down harus terlihat, bukan diam).
+3. Lanjut backlog P1/P2 dari `docs/AUDIT_REPORT.md` (§3-4) di branch fix berikutnya — prioritas P1-1 (`job_get_status` structured error, jangan conflate sidecar-down vs job-missing).
 4. Build Intel di Hackintosh: ikuti `docs/build_local_macos.md`.
-5. Pasca-tag: update STATUS, lalu lanjut ke infrastruktur jualan (Gumroad/Apple; demo & website di repo terpisah).
-6. Known gaps (non-blocking untuk tag): signing Windows/Apple, no auto-updater, clippy di CI, ~103 unwrap di src-tauri, LICENSE+README root, Cargo.toml "MIT OR Apache" ganjil utk komersial, frontend version 0.0.0.
+5. Pasca-merge: update STATUS, lalu infrastruktur jualan (Gumroad/Apple; demo & website di repo terpisah).
+6. Known gaps non-blocking: signing Windows/Apple, no auto-updater, clippy di CI, ~103 unwrap src-tauri, LICENSE+README root, Cargo.toml "MIT OR Apache" ganjil utk komersial, frontend version 0.0.0.
