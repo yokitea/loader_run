@@ -255,7 +255,7 @@ async def color_cdl_save(body: CDLSaveRequest):
                         c["cdl_data"] = cdl.to_dict()
             save_metadata_atomic(body.dest_dir, meta, "metadata.json")
         except Exception as err:
-            logger.debug(f"[ColorEngine] metadata sync notice: {err}")
+            logger.warning(f"[ColorEngine] metadata sync notice: {err}")
 
         updated_looks = load_session_looks(body.dest_dir)
         return {"ok": True, "clip_id": body.clip_id, "is_neutral": cdl.is_neutral(), "looks": updated_looks}
@@ -343,13 +343,9 @@ async def color_batch_apply(body: CDLBatchApplyRequest):
         # Save to session_looks.json
         save_session_looks_batch(dest_dir, batch_looks)
         
-        # Save to metadata.json
-        meta_path = os.path.join(dest_dir, "metadata.json")
-        try:
-            with open(meta_path, "w", encoding="utf-8") as f:
-                json.dump(meta, f, indent=2, ensure_ascii=False)
-        except Exception as me:
-            logger.warning(f"[ColorEngine] Could not update metadata.json in batch_apply: {me}")
+        # Save to metadata.json through the canonical locked writer
+        if not save_metadata_atomic(dest_dir, meta, "metadata.json"):
+            logger.warning("[ColorEngine] batch_apply: metadata.json write reported failure")
 
         return {
             "ok": True,

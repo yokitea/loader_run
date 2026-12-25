@@ -621,8 +621,8 @@ def regenerate_stills(req: FolderManageRequest):
         cleaned_clips.append(c)
         
     meta_data["clips"] = cleaned_clips
-    with open(meta_file, "w", encoding="utf-8") as f:
-        json.dump(meta_data, f, indent=2)
+    if not save_metadata_atomic(dest_dir, meta_data, "metadata.json"):
+        logger.warning("[Project] regenerate_stills: metadata.json write reported failure")
     return {"ok": True, "fixed_stills_count": fixed_stills_count}
 
 @router.post("/api/project/repair_structure")

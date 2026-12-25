@@ -243,8 +243,10 @@ def optimize_stills(req: OptimizeStillsRequest):
             new_content = new_content.replace('_Still_Log.png', '_Still_Log.jpg')
             
             if new_content != content:
-                with open(json_path, 'w') as f:
+                tmp_path = json_path + '.tmp'
+                with open(tmp_path, 'w') as f:
                     f.write(new_content)
+                os.replace(tmp_path, json_path)
         except Exception as e:
             print(f"Failed to update {json_path}: {e}")
 

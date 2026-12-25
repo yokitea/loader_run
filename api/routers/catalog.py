@@ -234,7 +234,8 @@ def move_clips(req: MoveClipRequest):
 
     # 1. Update Source Project: Clean Purge
     src_data["clips"] = remaining_clips
-    export_json(src_data["clips"], src_meta_path, src_data.get("project_metadata"), preserve_backend_paths=False, overwrite=True)
+    with project_lock(req.source_dir):
+        export_json(src_data["clips"], src_meta_path, src_data.get("project_metadata"), preserve_backend_paths=False, overwrite=True)
     
     # Prune empty directories in Source Project
     try:
@@ -256,7 +257,8 @@ def move_clips(req: MoveClipRequest):
     # 2. Update Target Project
     tgt_clips.extend(clips_to_move)
     tgt_data["clips"] = tgt_clips
-    export_json(tgt_data["clips"], tgt_meta_path, tgt_data.get("project_metadata"), preserve_backend_paths=False, overwrite=True)
+    with project_lock(req.target_dir):
+        export_json(tgt_data["clips"], tgt_meta_path, tgt_data.get("project_metadata"), preserve_backend_paths=False, overwrite=True)
 
     try:
         tgt_gallery_html = os.path.join(req.target_dir, "reports", "gallery_report.html")
