@@ -132,13 +132,15 @@ clean:
 else
 # ─── Linux ────────────────────────────────────────────────────────────────
 
+# Linux install writes only the triple names below. The bare
+# src-tauri/bin/decklink_output_engine is the macOS universal (x86_64+arm64)
+# Mach-O consumed by tauri.macos.conf.json; a Linux build must not clobber it.
 all: $(TARGET)
 	@mkdir -p ../../src-tauri/bin
 	@mkdir -p ../../target/debug
 	@mkdir -p ../../target/release
 	cp $(TARGET) ../../src-tauri/bin/$(TARGET)_linux
 	cp $(TARGET) ../../src-tauri/bin/$(TARGET)-x86_64-unknown-linux-gnu
-	cp $(TARGET) ../../src-tauri/bin/$(TARGET)
 	cp $(TARGET) ../../target/debug/$(TARGET) 2>/dev/null || true
 	cp $(TARGET) ../../target/release/$(TARGET) 2>/dev/null || true
 
