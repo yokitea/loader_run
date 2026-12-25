@@ -11,6 +11,12 @@ stale: older than 120 seconds according to `owner.json` (or the directory's mtim
 the owner file is unreadable). A live writer is never interrupted for being slow. Give
 up after 5 seconds with a message that names the owner.
 
+Acquire is reentrant for the thread that holds it: the claim is counted per thread, so
+a helper that locks a directory its caller's thread already holds returns immediately
+instead of waiting against its own lock. A different thread still serialises on the
+on-disk claim, so two threads never overlap. The on-disk protocol is unchanged, so
+SpeedFlow sees the same directory.
+
 Why this exists at all: `metadata.json` has two writers (LoaderFlow and SpeedFlow) and
 each does read-modify-write. The in-process `threading.Lock` in `api/main.py` only
 serialises threads of one process; without this directory lock a SpeedFlow commit and a
@@ -22,6 +28,7 @@ import json
 import os
 import shutil
 import socket
+import threading
 import time
 from contextlib import contextmanager
 
@@ -32,6 +39,23 @@ LOCK_STALE_AFTER = 120
 #: How long to wait for a live writer before refusing. Same as SF's default.
 LOCK_TIMEOUT = 5.0
 _POLL_SECONDS = 0.025
+
+#: Per-thread reference counts of locks the calling thread holds. `mkdir` is a
+#: single-shot claim, so a nested acquire on the holding thread would otherwise wait
+#: out the full timeout against its own lock and fail with `BlockingIOError`.
+#: Counting per thread makes acquire reentrant for that thread, while a different
+#: thread still serialises on the on-disk claim (two threads never overlap). The
+#: on-disk protocol and SpeedFlow's view are unchanged.
+_HELD = threading.local()
+
+
+def _held_counts():
+    """The calling thread's {lock_dir: refcount} map, created on first use."""
+    counts = getattr(_HELD, "counts", None)
+    if counts is None:
+        counts = {}
+        _HELD.counts = counts
+    return counts
 
 
 def _now_secs():
@@ -83,10 +107,16 @@ def describe_owner(lock_dir):
 def acquire_project_lock(project_dir, actor="LoaderFlow", timeout=LOCK_TIMEOUT):
     """Claim `<project_dir>/.flow_metadata.lock/` and return its path.
 
-    Raises `BlockingIOError` naming the owner when a live writer holds it past
-    `timeout`. The caller must release it, normally through `project_lock`.
+    Reentrant for the calling thread: locking a directory this thread already
+    holds only bumps a per-thread count. Raises `BlockingIOError` naming the
+    owner when a live writer in another process holds it past `timeout`. The
+    caller must release it, normally through `project_lock`.
     """
-    lock_dir = os.path.join(project_dir, LOCK_DIR_NAME)
+    lock_dir = os.path.join(os.path.abspath(project_dir), LOCK_DIR_NAME)
+    held = _held_counts()
+    if lock_dir in held:
+        held[lock_dir] += 1
+        return lock_dir
     deadline = time.monotonic() + timeout
     while True:
         try:
@@ -117,16 +147,29 @@ def acquire_project_lock(project_dir, actor="LoaderFlow", timeout=LOCK_TIMEOUT):
             except OSError:
                 shutil.rmtree(lock_dir, ignore_errors=True)
                 raise
+            held[lock_dir] = held.get(lock_dir, 0) + 1
             return lock_dir
 
 
 def release_project_lock(lock_dir):
+    """Drop one reference; the directory is removed when the last one goes."""
+    held = _held_counts()
+    key = os.path.abspath(lock_dir)
+    count = held.get(key, 0)
+    if count > 1:
+        held[key] = count - 1
+        return
+    held.pop(key, None)
     shutil.rmtree(lock_dir, ignore_errors=True)
 
 
 @contextmanager
 def project_lock(project_dir, actor="LoaderFlow", timeout=LOCK_TIMEOUT):
-    """Hold the project lock for one read-modify-write of `metadata.json`."""
+    """Hold the project lock for one read-modify-write of `metadata.json`.
+
+    Reentrant for the calling thread: nesting this on a directory the same
+    thread already holds only bumps the per-thread count.
+    """
     lock_dir = acquire_project_lock(project_dir, actor, timeout)
     try:
         yield lock_dir

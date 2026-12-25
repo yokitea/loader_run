@@ -5,6 +5,8 @@ import shutil
 import logging
 from typing import Dict, Any, List, Optional
 
+from api.metadata_io import save_metadata_atomic
+
 logger = logging.getLogger("LoaderFlow.ProjectMerger")
 
 def format_bytes(byte_count: int) -> str:
@@ -318,8 +320,7 @@ def execute_project_merge(
 
     tgt_meta["clips"] = tgt_clips
     try:
-        with open(tgt_meta_file, "w", encoding="utf-8") as f:
-            json.dump(tgt_meta, f, indent=2)
+        save_metadata_atomic(target_dir, tgt_meta, "metadata.json")
     except Exception as e:
         logger.error(f"Error saving merged metadata.json: {e}")
 
@@ -351,8 +352,7 @@ def execute_project_merge(
                     tgt_a_index[key] = len(tgt_audio_clips) - 1
             
             tgt_audio_meta["clips"] = tgt_audio_clips
-            with open(tgt_audio_meta_file, "w", encoding="utf-8") as f:
-                json.dump(tgt_audio_meta, f, indent=2)
+            save_metadata_atomic(target_dir, tgt_audio_meta, "audio_metadata.json")
         except Exception as e:
             logger.warning(f"Error merging audio_metadata.json: {e}")
 

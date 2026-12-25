@@ -629,7 +629,11 @@ def delete_clip(req: DeleteClipRequest):
         pass
         
     data["clips"] = remaining_clips
-    saved = save_metadata_atomic(req.dest_dir, data, "metadata.json")
+    try:
+        saved = save_metadata_atomic(req.dest_dir, data, "metadata.json")
+    except BlockingIOError as lock_err:
+        logger.warning("delete_clip: metadata.json locked, cannot persist: %s", lock_err)
+        saved = False
     if not saved:
         raise HTTPException(
             status_code=500,
