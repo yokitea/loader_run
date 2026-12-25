@@ -933,6 +933,9 @@ function App() {
   const [galleryIframeLoaded, setGalleryIframeLoaded] = useState(false)
   const [showPDFCoverModal, setShowPDFCoverModal] = useState(false)
   const [showObserverModal, setShowObserverModal] = useState(false)
+  // Observer portal is deferred in 2.0.0 (backend does not mount the router);
+  // hide its entry points until the backend reports it available via /api/system/edition.
+  const [observerAvailable, setObserverAvailable] = useState(false)
   const [includeCoverPdf, setIncludeCoverPdf] = useState(true)
   const [selectedCoverStill, setSelectedCoverStill] = useState('')
   const [projectCoverMap, setProjectCoverMap] = useState({})
@@ -2287,6 +2290,7 @@ function App() {
             tagline: isStudio ? 'Flagship Production & DIT Suite' : 'Professional DIT & Ingest Suite',
             is_studio: isStudio
           });
+          setObserverAvailable(Boolean(data.observer));
         }
       })
       .catch(() => {})
@@ -4647,6 +4651,7 @@ function App() {
                 <h2 style={{ fontSize: '1rem', letterSpacing: '0.05em' }}>Project Overview & Summary</h2>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {observerAvailable && (
                 <button
                   onClick={() => setShowObserverModal(true)}
                   disabled={!destDir}
@@ -4668,6 +4673,7 @@ function App() {
                   <span>📡</span>
                   <span>Observer Portal</span>
                 </button>
+                )}
                 <button
                   onClick={() => setShowMergeModal(true)}
                   disabled={!destDir}
@@ -7075,7 +7081,7 @@ function App() {
                     <option value="delivery">📦 Export Media & Report...</option>
                     <option value="speedflow">⚡ Send to SpeedFlow Rough-Cut</option>
                     <option value="otio">📋 Export OpenTimelineIO (.otio)</option>
-                    <option value="observer">📡 Open Observer Village Portal</option>
+                    {observerAvailable && <option value="observer">📡 Open Observer Village Portal</option>}
                     <option value="fcp_send">🎬 Send to Final Cut Pro</option>
                     <option value="davinci">🎨 Send to DaVinci Resolve</option>
                     <option value="fcp">📄 Export XML / FCPXML Folder</option>
