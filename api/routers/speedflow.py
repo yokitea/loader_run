@@ -2,8 +2,6 @@
 
 import logging
 import os
-import subprocess
-import sys
 
 from fastapi import APIRouter, HTTPException
 

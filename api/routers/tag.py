@@ -5,9 +5,8 @@ import os
 
 from fastapi import APIRouter, HTTPException
 
-from api.metadata_io import load_metadata_safe, metadata_lock, save_metadata_atomic
+from api.metadata_io import load_metadata_safe, save_metadata_atomic
 from api.models import TagRequest
-from cli.project_lock import project_lock
 
 logger = logging.getLogger(__name__)
 
