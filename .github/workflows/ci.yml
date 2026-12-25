@@ -54,8 +54,14 @@ jobs:
           touch ffmpeg/bin/ffmpeg
       - name: Check the base app
         run: cargo check -p loaderflow --no-default-features
+      # Pro surfaces (DeckLink SDI) compile only under the `pro` feature; the
+      # base check above never pulls in vf-decklink, so gate it separately.
+      - name: Check the Pro app (decklink feature)
+        run: cargo check -p loaderflow --features pro
       - name: Test the core crates
         run: cargo test -p vf-metadata -p vf-color -p vf-io
+      - name: Test the DeckLink crate
+        run: cargo test -p vf-decklink
 
   python:
     runs-on: ubuntu-24.04
