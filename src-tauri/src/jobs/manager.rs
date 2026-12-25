@@ -2,6 +2,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
+/// Grace period (ms) between SIGTERM and SIGKILL in [`kill_pid`] so child
+/// processes can shut down cleanly before being force-killed (P2-9).
+const KILL_GRACE_MS: u64 = 500;
+
+/// Upper bound on tracked jobs. Once exceeded, finished jobs (completed /
+/// cancelled / error) are dropped so the map stays bounded; running jobs are
+/// never evicted (P2-9).
+const MAX_TRACKED_JOBS: usize = 200;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DestinationProgress {
     pub status: String,
@@ -88,6 +97,11 @@ impl JobManager {
 
         if let Ok(mut guard) = self.jobs.write() {
             guard.insert(job_id, state);
+            // Bound the job map (P2-9): once we exceed the cap, drop finished
+            // jobs so the map does not grow unbounded. Running jobs are kept.
+            if guard.len() > MAX_TRACKED_JOBS {
+                guard.retain(|_, j| j.overall_status == "running");
+            }
         }
     }
 
@@ -284,6 +298,10 @@ pub fn kill_pid(pid: u32) {
             .arg("-TERM")
             .arg(pid.to_string())
             .output();
+        // Grace period (P2-9): give the process a moment to handle SIGTERM and
+        // exit cleanly before we force-kill it. Without this the SIGKILL lands
+        // immediately and the graceful shutdown never gets a chance to run.
+        std::thread::sleep(std::time::Duration::from_millis(KILL_GRACE_MS));
         // Send SIGKILL to ensure no zombie processes remain
         let _ = std::process::Command::new("kill")
             .arg("-9")
