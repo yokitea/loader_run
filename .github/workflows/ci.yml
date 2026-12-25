@@ -72,3 +72,26 @@ jobs:
         run: python tests/test_os_locked_license.py
       - name: Demo clock
         run: python tests/test_demo_state.py
+
+  # Lint gate: fails only on undefined names — the NameError class that bit the
+  # sidecar routers. Full pyflakes output is noisy (unused imports, etc.), so the
+  # gate is scoped to "undefined name" and lets the rest pass.
+  lint:
+    name: Lint (pyflakes undefined names)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pyflakes
+        run: pip install pyflakes
+      - name: Gate on undefined names
+        run: |
+          pyflakes api cli tests > pyflakes-report.txt 2>&1 || true
+          if grep -q "undefined name" pyflakes-report.txt; then
+            echo "Undefined names detected:"
+            grep "undefined name" pyflakes-report.txt
+            exit 1
+          fi
+          echo "OK: no undefined names in api/, cli/, tests/."
