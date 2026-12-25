@@ -49,7 +49,10 @@ def ingest(src, dest):
             try:
                 file_p = float(percent)
             except (TypeError, ValueError):
-                file_p = 0.0
+                # status == "verified_log" passes the file's hash string instead of
+                # a float; by that point the file is fully copied and verified, so
+                # treat it as 100% rather than regressing the progress bar.
+                file_p = 100.0
             file_p = max(0.0, min(100.0, file_p))
             per_file = 100.0 / max(int(total_files), 1)
             completed = (max(int(file_idx), 1) - 1) * per_file + (file_p / 100.0) * per_file
@@ -57,6 +60,8 @@ def ingest(src, dest):
                 label = f"Copying {filename} ({file_idx}/{total_files})"
             elif status == "verifying":
                 label = f"Verifying {filename} ({file_idx}/{total_files})"
+            elif status == "analyzing":
+                label = f"Analyzing {filename} ({file_idx}/{total_files})"
             else:
                 label = f"Verified {filename} ({file_idx}/{total_files})"
             progress.update(main_task, description=label, completed=completed)
