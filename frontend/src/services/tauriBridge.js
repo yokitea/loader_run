@@ -70,6 +70,25 @@ export const API_BASE = 'http://127.0.0.1:8000';
  */
 const IDEMPOTENT_PROXY_METHODS = new Set(['GET', 'HEAD']);
 
+/** Reason phrases for the proxy Response-like object (P1-7). The Rust
+ * `invoke_backend` command returns only a numeric status, so callers reading
+ * `res.statusText` used to get undefined; derive a faithful phrase here. */
+const HTTP_STATUS_TEXT = {
+  400: 'Bad Request',
+  401: 'Unauthorized',
+  403: 'Forbidden',
+  404: 'Not Found',
+  405: 'Method Not Allowed',
+  409: 'Conflict',
+  422: 'Unprocessable Entity',
+  429: 'Too Many Requests',
+  500: 'Internal Server Error',
+  501: 'Not Implemented',
+  502: 'Bad Gateway',
+  503: 'Service Unavailable',
+  504: 'Gateway Timeout',
+};
+
 /** Convert Headers/array/object init.headers into a plain IPC-safe record. */
 function normalizeProxyHeaders(headers) {
   if (!headers) return null;
@@ -122,7 +141,32 @@ function decklinkStartHasMedia(parsed) {
   return parsed.split_mode && parsed.split_left_path && parsed.split_right_path;
 }
 
+/** Normalise any rejection into an Error carrying `.message`. The Rust
+ * `invoke_backend` proxy and Tauri commands reject with a plain String
+ * (Result<_, String>), so callers doing `err.message` used to render
+ * "undefined". One seam, one rejection shape. */
+function toError(e) {
+  if (e instanceof Error) return e;
+  const message =
+    typeof e === 'string' && e.trim() ? e : String((e && e.message) || e || '');
+  return new Error(message.trim() || 'Backend request failed');
+}
+
+/**
+ * Central API transport wrapper (P1-7): every rejection leaves as an Error with
+ * a readable `.message`. The inner function keeps exact fetch/proxy semantics;
+ * this wrapper only normalises the rejection shape so no call-site ever reads
+ * `.message` off a bare String/object.
+ */
 export async function apiFetch(input, init = {}) {
+  try {
+    return await apiFetchInner(input, init);
+  } catch (e) {
+    throw toError(e);
+  }
+}
+
+async function apiFetchInner(input, init = {}) {
   const path = typeof input === 'string' ? input : '';
   const method = (init && init.method) || 'GET';
   const methodUpper = String(method || 'GET').toUpperCase();
@@ -481,6 +525,7 @@ export async function apiFetch(input, init = {}) {
       return {
         ok,
         status: inv.status,
+        statusText: HTTP_STATUS_TEXT[inv.status] || (ok ? 'OK' : ''),
         json: async () => inv.body,
         text: async () => (typeof inv.body === 'string' ? inv.body : JSON.stringify(inv.body)),
       };
