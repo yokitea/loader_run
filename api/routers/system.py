@@ -345,3 +345,18 @@ def reveal_in_finder(req: RevealPathRequest):
         return {"status": "ok"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/exit")
+def exit_app():
+    """Stop the Python sidecar process (browser/dev-mode Quit action).
+
+    The frontend's Quit button POSTs here when not running inside Tauri; the
+    sidecar exits after a short delay so the response can be delivered first.
+    """
+    def shutdown():
+        time.sleep(0.5)
+        os._exit(0)
+
+    threading.Thread(target=shutdown, daemon=True).start()
+    return {"status": "success", "message": "Shutting down"}
