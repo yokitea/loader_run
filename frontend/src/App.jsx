@@ -503,6 +503,26 @@ function App() {
   const [splashState, setSplashState] = useState('showing')
   const [openingLiveGradeClipId, setOpeningLiveGradeClipId] = useState(null)
   const [licenseStatus, setLicenseStatus] = useState(null)
+  const [backendStatus, setBackendStatus] = useState(null)
+  // P2-5: poll the native backend health so a dead sidecar surfaces as a banner
+  // (root / python / last_error) instead of silently breaking every HTTP-backed
+  // feature. get_backend_status is a registered Tauri command; outside Tauri the
+  // sidecar is reached over plain HTTP and there is nothing extra to poll.
+  useEffect(() => {
+    if (!isTauri()) return
+    let cancelled = false
+    const poll = async () => {
+      try {
+        const st = await tauriInvoke('get_backend_status', {})
+        if (!cancelled) setBackendStatus(st)
+      } catch (_) {
+        if (!cancelled) setBackendStatus({ running: false, last_error: 'backend status unavailable' })
+      }
+    }
+    poll()
+    const id = setInterval(poll, 3000)
+    return () => { cancelled = true; clearInterval(id) }
+  }, [])
   const [systemEdition, setSystemEdition] = useState(() => ({
     edition: 'STUDIO',
     version: '1.2.0',
@@ -4021,6 +4041,40 @@ function App() {
           gap: '8px'
         }}>
           <span>{themeToast}</span>
+        </div>
+      )}
+
+      {/* ─── Backend health banner (P2-5): a dead sidecar surfaces here with the
+           root / python / last_error instead of silently breaking every HTTP
+           feature. Rendered above the splash so it is visible during startup. ─── */}
+      {isTauri() && backendStatus && (!backendStatus.running || backendStatus.last_error) && (
+        <div style={{
+          position: 'fixed',
+          top: '16px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          zIndex: 100000,
+          maxWidth: '80vw',
+          background: 'rgba(40, 12, 12, 0.96)',
+          color: '#fecaca',
+          padding: '10px 22px',
+          borderRadius: '10px',
+          border: '1px solid rgba(239, 68, 68, 0.6)',
+          boxShadow: '0 10px 30px rgba(0,0,0,0.8)',
+          backdropFilter: 'blur(12px)',
+          fontSize: '0.8rem',
+          lineHeight: 1.45,
+        }}>
+          <div style={{ fontWeight: 700, color: '#f87171', marginBottom: '2px' }}>
+            ⚠ Backend offline{backendStatus.last_error ? ` — ${backendStatus.last_error}` : ''}
+          </div>
+          {(backendStatus.python || backendStatus.root) && (
+            <div style={{ fontSize: '0.72rem', color: '#fca5a5' }}>
+              {backendStatus.python ? `Python: ${backendStatus.python}` : ''}
+              {backendStatus.python && backendStatus.root ? ' · ' : ''}
+              {backendStatus.root ? `Root: ${backendStatus.root}` : ''}
+            </div>
+          )}
         </div>
       )}
 
