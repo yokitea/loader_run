@@ -157,7 +157,7 @@ fn port_is_taken() -> bool {
 /// Locate the project root (the directory holding `api/main.py`).
 /// Order: LOADERFLOW_ROOT env -> executable dir (bundled app, incl. macOS Resources)
 /// -> nearest ancestor holding api/main.py. Never falls back to a hardcoded dev path.
-fn resolve_project_root() -> PathBuf {
+pub fn resolve_project_root() -> PathBuf {
     if let Ok(explicit) = std::env::var("LOADERFLOW_ROOT") {
         let candidate = PathBuf::from(explicit);
         if candidate.join("api").join("main.py").is_file() {

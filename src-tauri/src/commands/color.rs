@@ -63,15 +63,20 @@ pub fn init_lut_directories(base_dir: &Path) {
 }
 
 fn seed_factory_presets(base_dir: &Path) {
-    let mut candidates = Vec::new();
+    // Locate the project root with the SAME resolver the sidecar spawner uses
+    // (lib.rs::resolve_project_root), so factory presets are found identically
+    // across dev checkouts, DEB/AppImage (/usr/lib/LoaderFlow), Windows, and
+    // macOS bundle layouts instead of relying on guessed relative paths.
+    let root = crate::resolve_project_root();
+    let mut candidates: Vec<PathBuf> = vec![root.join("presets/LoaderFlow_LUTs")];
+
+    // Exe-relative fallbacks for non-standard or portable layouts.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             candidates.push(parent.join("presets/LoaderFlow_LUTs"));
             candidates.push(parent.join("../Resources/presets/LoaderFlow_LUTs"));
         }
     }
-    candidates.push(PathBuf::from("presets/LoaderFlow_LUTs"));
-    candidates.push(PathBuf::from("../presets/LoaderFlow_LUTs"));
 
     for candidate in candidates {
         if candidate.is_dir() {
