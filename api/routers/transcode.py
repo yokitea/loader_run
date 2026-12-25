@@ -3,41 +3,23 @@
 from fastapi import APIRouter
 import os
 import sys
-import re
-import shutil
-import json
-import asyncio
-from fastapi import FastAPI, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
-from api.project_helpers import cleanup_empty_quarantine, find_triad_assets, robust_move
-from api.paths import get_base_path, get_lut_library_dir, resolve_dest_path, resolve_lut_file_path
-from api.runtime_state import PowerAssertionGuard, global_io_state, job_cancel_events, job_progress, safe_hardware_sync, update_global_io
-from api.web_cache import _browser_compatibility_cache, _prewarm_web_cache, _resolve_web_cache_dir, _web_video_cache_lock, build_web_compatible_cmd, get_cached_web_compatible_video, is_video_browser_compatible, stream_prores_on_the_fly, web_compat_cache_key, web_compat_cache_path
+from fastapi import BackgroundTasks
+from api.paths import get_base_path
+from api.runtime_state import PowerAssertionGuard, job_cancel_events, job_progress, safe_hardware_sync, update_global_io
+from api.web_cache import _prewarm_web_cache
 from api.media_services import effective_proxy_quality, find_auto_cst_lut, get_canonical_project_prefix, verify_license_access
-from api.report_helpers import _get_filtered_report_data, _resolve_reports_dir
-from api.edition import APP_EDITION, APP_VERSION, _IS_STUDIO, _detect_edition
-from api.metadata_io import load_metadata_safe, metadata_lock, save_metadata_atomic
-from api.models import AnalyzeStillRequest, CDLSaveRequest, CDLExportRequest, CDLBatchApplyRequest, DetectFormatRequest, RefreshStillRequest, SetThumbnailFrameRequest, UpdateMarksRequest, MatchShotRequest, BRAWExportRequest, ExportReportRequest, PathRequest, OptimizeStillsRequest, LicenseActivateRequest, IngestRequest, TranscodeRequest, TranscodeSingleRequest, CancelRequest, FcpExportRequest, ExportFCPRequest, ExportDeliveryRequest, DeleteClipRequest, TagRequest, MoveClipRequest, InitProjectRequest, CreateEpisodeRequest, PreviewStillsRequest, ScanRootRequest, FcpSendRequest, SpeedflowExportRequest, ReportActionRequest, SyncAutoRequest, GenerateReportRequest, SetReportCoverRequest, OpenUrlRequest, ProjectMergeInspectRequest, ProjectMergeExecuteRequest, RevealPathRequest, FolderManageRequest
-from typing import Optional, List, Dict
+from api.report_helpers import _resolve_reports_dir
+from api.metadata_io import load_metadata_safe, save_metadata_atomic
+from api.models import TranscodeRequest, TranscodeSingleRequest, CancelRequest, PreviewStillsRequest
+from typing import Optional
 import threading
 import time
 import logging
 import uuid
-import atexit
-from cli.utils import add_ffmpeg_to_path, generate_proxy_filename, clean_ffmpeg_lut
-from cli.project_lock import project_lock
-from cli.ingest import scan_and_ingest
+from cli.utils import generate_proxy_filename, clean_ffmpeg_lut
 from cli.transcoder import transcode_video, grab_still_from_proxy
-from cli.exporters import export_json, export_edl, export_html_report, export_html_editor_report, export_fcpxml, export_pdf_report, export_ale, export_pdf_daily_report, export_pdf_editor_report, export_premiere_xml, export_otio, extract_speedflow_3frame_stills, export_speedflow_manifest, export_speedflow_timeline, normalise_episode_folder
-import shutil
-import atexit
-import subprocess
+from cli.exporters import export_json
 from fastapi import Depends
-from cli.license_manager import get_license_status, install_license
-from api.project_merger import inspect_project_for_merge, execute_project_merge
 
 logger = logging.getLogger(__name__)
 
@@ -160,9 +142,7 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
         
         failed_count = 0
         speed_profiles = {}
-        from cli.transcoders.arri_wrapper import is_arri_file, extract_arri_still
-        from cli.transcoders.red_wrapper import is_red_file, extract_single_frame as extract_red_frame
-        from cli.transcoders.braw_wrapper import is_braw_file, extract_single_frame as extract_braw_frame
+        from cli.transcoders.arri_wrapper import is_arri_file
         if engine == "ffmpeg":
             # Resolve the built-in 'proxy' default to a concrete codec per platform (H.264 on
             # Linux/Windows so proxies are browser-playable; ProRes on macOS). The DaVinci engine
@@ -340,7 +320,6 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                 
                 still_path = os.path.join(still_base_path, f"{proxy_basename}_Still.jpg")
                 
-                import shutil
                 
                 # ── CLEANUP OLD PROXIES IF TAGS/FILENAME CHANGED ──
                 old_proxy = c.get("proxy_path")
@@ -930,7 +909,6 @@ def run_transcode_single(job_id: str, req: TranscodeSingleRequest):
         quality = effective_proxy_quality(req.quality)
 
         import os
-        from cli.ingest import detect_camera_info
         from cli.transcoder import transcode_video
         from cli.ingest import extract_quick_thumbnail
         
@@ -1174,7 +1152,7 @@ def run_preview_stills(job_id: str, dest_dir: str, lut: str, lut2: str, project_
     PowerAssertionGuard.acquire(f"Preview Stills {job_id}")
     try:
         from cli.transcoders.arri_wrapper import is_arri_file, extract_arri_still
-        from cli.transcoders.red_wrapper import is_red_file, extract_single_frame as extract_red_frame
+        from cli.transcoders.red_wrapper import is_red_file
         from cli.transcoders.braw_wrapper import is_braw_file, extract_single_frame as extract_braw_frame
 
         metadata_path = os.path.join(dest_dir, "metadata.json")

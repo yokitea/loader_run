@@ -5,7 +5,6 @@ import logging
 import os
 import shutil
 import subprocess
-import time
 
 from fastapi import APIRouter, HTTPException
 
