@@ -21,7 +21,8 @@
       "python-runtime": "python-runtime",
       "../api": "api",
       "../cli": "cli",
-      "../ffmpeg/bin/*": "ffmpeg/bin/"
+      "../ffmpeg/bin/*": "ffmpeg/bin/",
+      "../tools": "tools"
     }
   }
 }
