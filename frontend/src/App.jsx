@@ -2590,7 +2590,7 @@ function App() {
           }
         } else {
           // Direct fallback: if user selected a project directory directly, try loading metadata directly
-          const directCheck = await apiFetch(`/api/metadata/load?dest_dir=${encodeURIComponent(path)}`);
+          const directCheck = await apiFetch(`/api/metadata?dest_dir=${encodeURIComponent(path)}`);
           if (directCheck.ok) {
             const directData = await directCheck.json();
             if (directData && (directData.project_metadata || (directData.clips && directData.clips.length > 0))) {
