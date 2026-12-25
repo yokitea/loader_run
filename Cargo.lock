@@ -4050,6 +4050,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sf-engine-rs"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "sha1"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5223,6 +5232,25 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vf-camera-ffi"
+version = "0.1.0"
+
+[[package]]
+name = "vf-capture"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "lazy_static",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "vf-color",
+ "vf-decklink",
+ "vf-metadata",
+]
 
 [[package]]
 name = "vf-color"

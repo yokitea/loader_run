@@ -5,6 +5,9 @@ members = [
     "crates/vf-color",
     "crates/vf-decklink",
     "crates/vf-io",
+    "crates/vf-capture",
+    "crates/vf-camera-ffi",
+    "crates/sf-engine-rs",
 ]
 resolver = "2"
 

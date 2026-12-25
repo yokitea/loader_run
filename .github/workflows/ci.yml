@@ -62,6 +62,13 @@ jobs:
         run: cargo test -p vf-metadata -p vf-color -p vf-io
       - name: Test the DeckLink crate
         run: cargo test -p vf-decklink
+      # P1-4: the three engine crates that lived in crates/ without being
+      # workspace members never compiled in CI. Make them members and check them
+      # here. sf-engine-rs degrades gracefully (warn + skip link) when the
+      # git-ignored sf_engine C ABI archive is absent, so this passes on a bare
+      # checkout; a dev machine builds it with `make -C sf_engine abi-lib`.
+      - name: Check the orphan engine crates (P1-4)
+        run: cargo check -p vf-capture -p vf-camera-ffi -p sf-engine-rs
 
   python:
     runs-on: ubuntu-24.04
