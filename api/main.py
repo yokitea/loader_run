@@ -219,10 +219,6 @@ sys.stdout = LoggerWriter(logging.info, _orig_stdout)
 sys.stderr = LoggerWriter(logging.error, _orig_stderr)
 
 
-
-
-
-
 # Add project root to path
 sys.path.append(get_base_path())
 
@@ -272,44 +268,6 @@ app.include_router(metadata_router)
 # ────────────────────────────────────────────────────────────
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 try:
     from api.config_manager import router as config_router, get_config, save_config
     app.include_router(config_router)
@@ -355,10 +313,6 @@ add_ffmpeg_to_path()
 init_lut_directories()
 
 
-
-
-
-
 # ─────────────────────────────────────────────
 # License / DRM Endpoints
 # ─────────────────────────────────────────────
@@ -366,163 +320,19 @@ from fastapi import Depends
 from cli.license_manager import get_license_status, install_license
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 # ─── Live Video Scopes WebSocket Streamer (2nd Monitor Hub) ─────────────────
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 # ─── Multi-SSD Project Consolidate & Merge ───
 from api.project_merger import inspect_project_for_merge, execute_project_merge
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        
-
 frontend_dist = os.path.join(get_base_path(), "frontend", "dist")
 if os.path.exists(frontend_dist):
     from fastapi.responses import FileResponse
     from starlette.middleware.base import BaseHTTPMiddleware
     from starlette.responses import Response
-    
+
     class NoCacheMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request, call_next):
             response = await call_next(request)
@@ -530,14 +340,14 @@ if os.path.exists(frontend_dist):
             response.headers["Pragma"] = "no-cache"
             response.headers["Expires"] = "0"
             return response
-    
+
     app.add_middleware(NoCacheMiddleware)
-    
+
 
     @app.get("/")
     async def serve_index():
         return FileResponse(os.path.join(frontend_dist, "index.html"), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-    
+
     @app.get("/scopes.html")
     async def serve_scopes():
         scopes_path = os.path.join(frontend_dist, "scopes.html")
@@ -546,7 +356,7 @@ if os.path.exists(frontend_dist):
         if os.path.exists(scopes_path):
             return FileResponse(scopes_path, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
         return FileResponse(os.path.join(frontend_dist, "index.html"), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-    
+
     app.mount("/", StaticFiles(directory=frontend_dist, html=False), name="static")
 
 if __name__ == "__main__":
