@@ -141,10 +141,15 @@ fn main() {
     let archive = build_dir.join(archive_name);
 
     if !archive.exists() {
-        panic!(
-            "\n\n  sf_engine's C ABI library is missing:\n      {}\n\n  Build it first:\n      make -C sf_engine abi-lib\n\n",
+        // Degrade gracefully when the C ABI archive is absent (fresh clone /
+        // git-ignored `sf_engine/`): warn and skip linking so the crate still
+        // cargo-checks (FFI declarations only). Build the archive with
+        // `make -C sf_engine abi-lib` for a linked build.
+        println!(
+            "cargo:warning=sf-engine-rs: C ABI archive missing ({}); skipping link. Build with `make -C sf_engine abi-lib`.",
             archive.display()
         );
+        return;
     }
 
     // Refuse a stale archive
