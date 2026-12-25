@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from api.project_helpers import cleanup_empty_quarantine, find_triad_assets, robust_move
-from api.paths import get_base_path, get_lut_library_dir, resolve_dest_path, resolve_lut_file_path
+from api.paths import get_base_path, get_lut_library_dir, get_licenses_path, resolve_dest_path, resolve_lut_file_path
 from api.runtime_state import PowerAssertionGuard, global_io_state, job_cancel_events, job_progress, safe_hardware_sync, update_global_io
 from api.web_cache import _browser_compatibility_cache, _prewarm_web_cache, _resolve_web_cache_dir, _web_video_cache_lock, build_web_compatible_cmd, get_cached_web_compatible_video, is_video_browser_compatible, stream_prores_on_the_fly, web_compat_cache_key, web_compat_cache_path
 from api.media_services import effective_proxy_quality, find_auto_cst_lut, get_canonical_project_prefix, verify_license_access

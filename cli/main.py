@@ -235,50 +235,6 @@ def export(dest):
     if not clips:
         console.print("[yellow]No clips found in metadata.json to export.[/yellow]")
         return
-        
-        def progress_cb(filename, current, total, phase):
-            # Calculate percentage
-            percent_per_file = 100 / total
-            copied_percent = (current - 1) * percent_per_file
-            if phase == "copying":
-                progress.update(main_task, description=f"Copying {filename} ({current}/{total})", completed=copied_percent + (percent_per_file * 0.5))
-            else:
-                progress.update(main_task, description=f"Analyzing {filename} ({current}/{total})", completed=current * percent_per_file)
-
-        try:
-            clips = scan_and_ingest(src, dest, progress_cb)
-            if not clips:
-                console.print("[yellow]No video clips found in source directory.[/yellow]")
-                return
-
-            # Save initial metadata.json in the destination folder
-            metadata_path = os.path.join(dest, "metadata.json")
-            export_json(clips, metadata_path)
-            
-            console.print(f"\n[bold green]Ingestion complete![/bold green] Successfully copied {len(clips)} files.")
-            console.print(f"MD5 Ingest Manifest generated at: [blue]{os.path.join(dest, 'ingest_manifest.md5')}[/blue]")
-            
-            # Print a neat summary table of the ingested clips
-            table = Table(title="Ingested Clips Summary")
-            table.add_column("Clip Name", style="cyan")
-            table.add_column("Resolution", style="magenta")
-            table.add_column("FPS", style="green")
-            table.add_column("Duration", style="yellow")
-            table.add_column("Start TC", style="blue")
-            
-            for c in clips:
-                table.add_row(
-                    c["name"],
-                    c["resolution"],
-                    f"{c['fps']:.3f}",
-                    f"{c['duration_seconds']:.2f}s",
-                    c["start_tc"]
-                )
-            console.print(table)
-            
-        except Exception as e:
-            console.print(f"[bold red]Ingestion failed:[/bold red] {e}", err=True)
-            sys.exit(1)
 
 @cli.command()
 @click.option("--dest", required=True, type=click.Path(exists=True, file_okay=False), help="Path to ingested folder containing metadata.json.")

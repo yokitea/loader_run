@@ -8,7 +8,7 @@ import time
 
 from fastapi import APIRouter, HTTPException
 
-from api.metadata_io import load_metadata_safe, metadata_lock
+from api.metadata_io import load_metadata_safe, metadata_lock, save_metadata_atomic
 from api.models import DeleteClipRequest, SetThumbnailFrameRequest, UpdateMarksRequest
 from api.paths import get_lut_library_dir, resolve_dest_path, resolve_lut_file_path
 from api.project_helpers import cleanup_empty_quarantine, find_triad_assets, robust_move

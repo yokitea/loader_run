@@ -13,6 +13,7 @@ import os
 import json
 import struct
 import math
+import numpy as np
 from typing import List, Tuple, Optional
 from dataclasses import dataclass, field
 

@@ -31,13 +31,15 @@ from cli.utils import add_ffmpeg_to_path, generate_proxy_filename, clean_ffmpeg_
 from cli.project_lock import project_lock
 from cli.ingest import scan_and_ingest
 from cli.transcoder import transcode_video, grab_still_from_proxy
-from cli.exporters import export_json, export_edl, export_html_report, export_html_editor_report, export_fcpxml, export_pdf_report, export_ale, export_pdf_daily_report, export_pdf_editor_report, export_premiere_xml, export_otio, extract_speedflow_3frame_stills, export_speedflow_manifest, export_speedflow_timeline, normalise_episode_folder
+from cli.exporters import export_json, export_csv, export_edl, export_html_report, export_html_editor_report, export_fcpxml, export_pdf_report, export_ale, export_pdf_daily_report, export_pdf_editor_report, export_premiere_xml, export_otio, extract_speedflow_3frame_stills, export_speedflow_manifest, export_speedflow_timeline, normalise_episode_folder
 import shutil
 import atexit
 import subprocess
 from fastapi import Depends
 from cli.license_manager import get_license_status, install_license
 from api.project_merger import inspect_project_for_merge, execute_project_merge
+from api.routers.resolve import run_resolve
+from api.routers.speedflow import run_speedflow_launch
 
 logger = logging.getLogger(__name__)
 

@@ -147,6 +147,7 @@ def detect_camera_details(file_path: str, ffprobe_data=None):
     if ffprobe_data:
         format_tags = ffprobe_data.get("format", {}).get("tags", {})
         streams = ffprobe_data.get("streams", [])
+        all_tags_str = " ".join([str(k) + ":" + str(v) for k, v in format_tags.items()]).upper()
 
         # Check Sony XAVC Major / Compatible Brands & rtmd stream
         maj_brand = str(format_tags.get("major_brand", "")).upper()
@@ -167,7 +168,7 @@ def detect_camera_details(file_path: str, ffprobe_data=None):
         company_name = format_tags.get("company_name", "").upper()
         product_name = format_tags.get("product_name", "").upper()
         if company_name == "ARRI" or "ALEXA" in product_name:
-            c_model = "ARRI Alexa 35" if ("35" in product_name or "35" in all_tags_str if 'all_tags_str' in locals() else False) else "ARRI Alexa"
+            c_model = "ARRI Alexa 35" if ("35" in product_name or "35" in all_tags_str) else "ARRI Alexa"
             return "ARRI", "LOGC4" if "35" in product_name else "LOGC", c_model
 
         # Apple ProApps manufacturer tag (set by cameras that write MOV/ProRes)
@@ -199,7 +200,6 @@ def detect_camera_details(file_path: str, ffprobe_data=None):
             if "RED"        in make_combined: return "RED", "LOG3G10", qt_model or "RED"
 
         # Check all tags comprehensively for camera brand & model keywords
-        all_tags_str = " ".join([str(k) + ":" + str(v) for k, v in format_tags.items()]).upper()
         if "ARRI" in all_tags_str or "ALEXA" in all_tags_str or "AMIRA" in all_tags_str:
             return "ARRI", ("LOGC4" if "35" in all_tags_str or "LOGC4" in all_tags_str else "LOGC"), "ARRI Alexa"
         if "SONY" in all_tags_str or "XAVC" in all_tags_str or "ILCE" in all_tags_str or "ILME" in all_tags_str or "VENICE" in all_tags_str or "BURANO" in all_tags_str or "FX3" in all_tags_str or "FX6" in all_tags_str or "FX9" in all_tags_str:
@@ -869,6 +869,41 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
     except Exception as e:
         print(f"Warning: Failed to grab still from proxy {proxy_path}: {e}", file=sys.stderr)
         return False
+
+def extract_still(video_path, still_path, time_pos=2.0):
+    """Extract a single full-resolution still frame from a generic video file.
+
+    Used by the Color engine (refresh_still) for formats that have no dedicated RAW
+    transcoder wrapper. Seeks to ``time_pos`` seconds and grabs one frame at native
+    resolution; if that seek yields nothing (e.g. time_pos past the end), falls back
+    to the first frame. Returns True on success, False otherwise.
+    """
+    dest_dir = os.path.dirname(still_path)
+    if dest_dir:
+        os.makedirs(dest_dir, exist_ok=True)
+    ffmpeg = get_ffmpeg_path()
+    if not ffmpeg:
+        return False
+
+    def _grab(seconds):
+        cmd = [
+            ffmpeg, "-hide_banner", "-loglevel", "error",
+            "-ss", f"{max(0.0, float(seconds))}",
+            "-i", video_path,
+            "-frames:v", "1",
+            "-q:v", "2",
+            "-y", still_path,
+        ]
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, timeout=120)
+        except Exception:
+            return False
+        return os.path.exists(still_path) and os.path.getsize(still_path) > 0
+
+    if _grab(time_pos):
+        return True
+    return _grab(0.0)
+
 
 def extract_quick_thumbnail(video_path, still_path, duration_seconds, camera_brand=None):
     """Uses ffmpeg or custom RAW transcoders to extract a quick thumbnail."""

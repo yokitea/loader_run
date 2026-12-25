@@ -397,8 +397,8 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
         brand = clip_info.get("camera_brand", "") if clip_info else ""
         if not brand and input_path:
             try:
-                from cli.ingest import detect_camera_brand_and_log
-                detected_brand, _ = detect_camera_brand_and_log(input_path)
+                from cli.ingest import detect_camera_info
+                detected_brand, _ = detect_camera_info(input_path)
                 if detected_brand:
                     brand = detected_brand
             except Exception:

@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from api.metadata_io import load_metadata_safe, save_metadata_atomic
 from api.models import SpeedflowExportRequest
