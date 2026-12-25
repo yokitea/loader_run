@@ -41,14 +41,25 @@ def ingest(src, dest):
         
         main_task = progress.add_task("Ingesting card...", total=100)
         
-        def progress_cb(filename, current, total, phase):
-            # Calculate percentage
-            percent_per_file = 100 / total
-            copied_percent = (current - 1) * percent_per_file
-            if phase == "copying":
-                progress.update(main_task, description=f"Copying {filename} ({current}/{total})", completed=copied_percent + (percent_per_file * 0.5))
+        def progress_cb(dest, filename, file_idx, total_files, status, percent):
+            # Contract (cli/ingest.py scan_and_ingest): (dest, filename, file_idx,
+            # total_files, status, percent). `percent` is a float for copying/
+            # verifying but a hash string when status == "verified_log", so guard.
+            # Return None to continue; False would cancel the ingest.
+            try:
+                file_p = float(percent)
+            except (TypeError, ValueError):
+                file_p = 0.0
+            file_p = max(0.0, min(100.0, file_p))
+            per_file = 100.0 / max(int(total_files), 1)
+            completed = (max(int(file_idx), 1) - 1) * per_file + (file_p / 100.0) * per_file
+            if status == "copying":
+                label = f"Copying {filename} ({file_idx}/{total_files})"
+            elif status == "verifying":
+                label = f"Verifying {filename} ({file_idx}/{total_files})"
             else:
-                progress.update(main_task, description=f"Analyzing {filename} ({current}/{total})", completed=current * percent_per_file)
+                label = f"Verified {filename} ({file_idx}/{total_files})"
+            progress.update(main_task, description=label, completed=completed)
 
         try:
             clips = scan_and_ingest(src, dest, progress_cb)
@@ -190,7 +201,7 @@ def transcode(dest, lut, rename, quality):
             
             # 2. Still grab from ProRes proxy
             still_task = progress.add_task(f"[{idx+1}/{len(clips)}] Grabbing still for {clip_name}...", total=1)
-            still_success = grab_still_from_proxy(
+            still_result = grab_still_from_proxy(
                 proxy_path=proxy_path,
                 still_path=still_path,
                 duration_seconds=c["duration_seconds"],
@@ -205,8 +216,8 @@ def transcode(dest, lut, rename, quality):
             )
             progress.update(still_task, completed=1)
             
-            if still_success:
-                c["still_path"] = still_path
+            if still_result:
+                c["still_path"] = still_result
                 console.print(f"[green]Done: {clip_name} -> Proxy & Still generated.[/green]")
             else:
                 console.print(f"[yellow]Done: {clip_name} -> Proxy generated, but still grab failed.[/yellow]")
@@ -341,7 +352,7 @@ def transcode(dest, lut, rename, quality):
             
             # 2. Still grab from ProRes proxy
             still_task = progress.add_task(f"[{idx+1}/{len(clips)}] Grabbing still for {clip_name}...", total=1)
-            still_success = grab_still_from_proxy(
+            still_result = grab_still_from_proxy(
                 proxy_path=proxy_path,
                 still_path=still_path,
                 duration_seconds=c["duration_seconds"],
@@ -356,8 +367,8 @@ def transcode(dest, lut, rename, quality):
             )
             progress.update(still_task, completed=1)
             
-            if still_success:
-                c["still_path"] = still_path
+            if still_result:
+                c["still_path"] = still_result
                 console.print(f"[green]Done: {clip_name} -> Proxy & Still generated.[/green]")
             else:
                 console.print(f"[yellow]Done: {clip_name} -> Proxy generated, but still grab failed.[/yellow]")
@@ -383,7 +394,7 @@ def export(dest):
         data = json.load(f)
         
     clips = data.get("clips", [])
-    project_metadata = data.get("project", {})
+    project_metadata = data.get("project_metadata") or data.get("project") or {}
     if not clips:
         console.print("[yellow]No clips found in metadata.json to export.[/yellow]")
         return
