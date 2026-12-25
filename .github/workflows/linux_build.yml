@@ -12,13 +12,21 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to publish/refresh (e.g. v2.0.0). Empty = build only, release untouched.'
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   build-linux:
-    runs-on: ubuntu-26.04
+    # noble (24.04) is the SDI/DeckLink target: the committed engine links the
+    # noble ffmpeg sonames (.60/.60/.7/.58), so the runner must provide those
+    # exact libs for linuxdeploy to bundle them into the self-contained AppImage.
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout Code
@@ -39,8 +47,9 @@ jobs:
         run: |
           sudo apt-get update
           # The committed Linux engine links the system ffmpeg shared libs
-          # (sonames .62 on 26.04). linuxdeploy must find them on the runner,
-          # so install the ffmpeg dev packages (names are distro-stable).
+          # (sonames .60/.60/.7/.58 on noble/24.04). linuxdeploy must find them
+          # on the runner, so install the ffmpeg dev packages (names are
+          # distro-stable).
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
             build-essential \
@@ -150,9 +159,14 @@ jobs:
           if-no-files-found: error
 
       - name: Create Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        # Tag pushes publish automatically; a manual dispatch refreshes the
+        # named release only when an explicit tag is supplied. On tag push the
+        # inputs context is empty, so tag_name falls back to github.ref_name
+        # (the tag) — identical behavior to before.
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
           files: |
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/deb/*.deb

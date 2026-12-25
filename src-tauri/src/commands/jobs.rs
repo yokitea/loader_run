@@ -5,61 +5,114 @@ use std::time::Duration;
 
 const BACKEND_PORT: u16 = 8000;
 
+/// Structured failure for `job_get_status`, serialized across the IPC bridge so
+/// the webview can map each failure mode to the correct HTTP status. A stringly
+/// typed error used to collapse "sidecar is down" and "job does not exist" into
+/// the same "Job not found", so a crashed backend masqueraded as a lost job and
+/// the UI polled forever for a job that could never appear.
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JobStatusError {
+    /// Sidecar process unreachable: down, still booting, or not answering.
+    BackendUnavailable { detail: String },
+    /// Sidecar is up and answered 404 for this job id.
+    JobNotFound,
+    /// Sidecar answered with another non-2xx status.
+    SidecarError { status: u16, detail: String },
+    /// Failure inside the native layer itself.
+    Internal { detail: String },
+}
+
 #[tauri::command]
-pub fn job_get_status(job_id: String) -> Result<Value, String> {
+pub async fn job_get_status(job_id: String) -> Result<Value, JobStatusError> {
     // 1. Check native Rust JobManager first (0ms latency, zero HTTP overhead)
     if let Some(state) = JobManager::global().get_job_status(&job_id) {
-        return serde_json::to_value(state).map_err(|e| e.to_string());
+        return serde_json::to_value(state).map_err(|e| JobStatusError::Internal {
+            detail: format!("failed to serialize native job state: {}", e),
+        });
     }
 
-    // 2. Fallback to Python FastAPI sidecar if not found in native memory
+    // 2. Fallback to Python FastAPI sidecar if not found in native memory.
+    //    Async reqwest, same contract as `invoke_backend`: Tauri runs sync
+    //    commands on the main thread (a 1500ms stall per poll tick froze the
+    //    webview), and reqwest::blocking dropped on an async worker panics.
     let url = format!("http://127.0.0.1:{}/api/status/{}", BACKEND_PORT, job_id);
-    let client = reqwest::blocking::Client::builder()
+    let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(1500))
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| JobStatusError::Internal {
+            detail: format!("backend client build failed: {}", e),
+        })?;
 
-    match client.get(&url).send() {
+    match client.get(&url).send().await {
         Ok(res) => {
             let status = res.status();
             if status.is_success() {
-                let text = res.text().map_err(|e| e.to_string())?;
+                let text = res.text().await.map_err(|e| JobStatusError::SidecarError {
+                    status: status.as_u16(),
+                    detail: format!("failed to read sidecar response body: {}", e),
+                })?;
                 let body: Value = serde_json::from_str(&text).unwrap_or_else(|_| Value::String(text));
                 Ok(body)
             } else if status.as_u16() == 404 {
-                Err("Job not found".to_string())
+                Err(JobStatusError::JobNotFound)
             } else {
-                Err(format!("Sidecar returned error status: {}", status))
+                Err(JobStatusError::SidecarError {
+                    status: status.as_u16(),
+                    detail: format!("sidecar returned error status: {}", status),
+                })
             }
         }
-        Err(_) => Err("Job not found".to_string()),
+        Err(e) => Err(JobStatusError::BackendUnavailable {
+            detail: format!("sidecar at {} unreachable: {}", url, e),
+        }),
     }
 }
 
 #[tauri::command]
-pub fn job_cancel(job_id: String) -> Result<Value, String> {
+pub async fn job_cancel(job_id: String) -> Result<Value, String> {
     // 1. Signal cancellation and terminate child processes in native JobManager
-    let _native_cancelled = JobManager::global().request_cancel(&job_id);
+    let native_cancelled = JobManager::global().request_cancel(&job_id);
 
-    // 2. Also signal sidecar cancellation in case this job is running in Python
-    let client = reqwest::blocking::Client::builder()
+    // 2. Also signal sidecar cancellation in case this job is running in Python.
+    //    Async reqwest like job_get_status so a dead sidecar cannot stall the
+    //    main thread. Both endpoints are best-effort mirrors of the native path;
+    //    a completed response (even 404/500) proves the sidecar is alive.
+    let mut sidecar_reached = false;
+    if let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_millis(600))
         .build()
-        .ok();
-
-    if let Some(c) = client {
+    {
         // Attempt ingest cancel endpoint
         let ingest_url = format!("http://127.0.0.1:{}/api/ingest/cancel/{}", BACKEND_PORT, job_id);
-        let _ = c.post(&ingest_url).send();
+        if client.post(&ingest_url).send().await.is_ok() {
+            sidecar_reached = true;
+        }
 
         // Attempt transcode cancel endpoint
         let transcode_url = format!("http://127.0.0.1:{}/api/transcode/cancel", BACKEND_PORT);
         let transcode_body = serde_json::json!({ "job_id": job_id }).to_string();
-        let _ = c
+        if client
             .post(&transcode_url)
             .header("Content-Type", "application/json")
             .body(transcode_body)
-            .send();
+            .send()
+            .await
+            .is_ok()
+        {
+            sidecar_reached = true;
+        }
+    }
+
+    // Only claim success when something actually received the cancellation.
+    // Previously this returned Ok unconditionally, so a dead sidecar plus a
+    // job that was never tracked natively reported "cancelled" while nothing
+    // was cancelled.
+    if !native_cancelled && !sidecar_reached {
+        return Err(format!(
+            "BACKEND_UNAVAILABLE: job {} is not tracked natively and the sidecar did not answer",
+            job_id
+        ));
     }
 
     Ok(serde_json::json!({ "status": "cancelled" }))

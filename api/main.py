@@ -27,6 +27,7 @@ from api.routers.metadata import router as metadata_router
 from api.paths import (
     get_base_path,
     get_lut_library_dir,
+    init_lut_directories,
     resolve_dest_path,
     resolve_lut_file_path,
 )
@@ -218,10 +219,6 @@ sys.stdout = LoggerWriter(logging.info, _orig_stdout)
 sys.stderr = LoggerWriter(logging.error, _orig_stderr)
 
 
-
-
-
-
 # Add project root to path
 sys.path.append(get_base_path())
 
@@ -271,44 +268,6 @@ app.include_router(metadata_router)
 # ────────────────────────────────────────────────────────────
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 try:
     from api.config_manager import router as config_router, get_config, save_config
     app.include_router(config_router)
@@ -351,68 +310,7 @@ app.add_middleware(
 # Ensure FFmpeg is available
 add_ffmpeg_to_path()
 
-def init_lut_directories():
-    if sys.platform == "darwin":
-        base_dir = os.path.expanduser("~/Movies/LoaderFlow_LUTs")
-    else:
-        base_dir = os.path.expanduser("~/Videos/LoaderFlow_LUTs")
-    brands = {
-        "ARRI": "Expected filenames must contain 'logc' or 'logc3' or 'logc4'.\nExample: ARRI_LogC3_to_Rec709.cube",
-        "BLACKMAGIC": "Expected filenames must contain 'film'.\nExample: Blackmagic_Film_to_Video.cube",
-        "RED": "Expected filenames must contain 'log3g10'.\nExample: RED_Log3G10_to_Rec709.cube",
-        "SONY": "Expected filenames must contain 'slog3' AND 'sgamut3cine' (or 'sgamut3').\nExample: Sony_SLog3_SGamut3.Cine_to_Rec709.cube",
-        "CANON": "Expected filenames must contain 'clog' or 'clog2' or 'clog3'.\nExample: Canon_CLog3_to_Rec709.cube",
-        "PANASONIC": "Expected filenames must contain 'vlog'.\nExample: Panasonic_VLog_to_Rec709.cube",
-        "DJI": "Expected filenames must contain 'dlog' or 'dlog-m'.\nExample: DJI_DLogM_to_Rec709.cube",
-        "FUJIFILM": "Expected filenames must contain 'flog' or 'flog2'.\nExample: Fujifilm_FLog2_to_Rec709.cube",
-        "NIKON": "Expected filenames must contain 'nlog'.\nExample: Nikon_NLog_to_Rec709.cube",
-        "GOPRO": "Expected filenames must contain 'gopro' or 'protune'.\nExample: GoPro_Flat_to_Rec709.cube",
-        "User_Graded": "User graded custom 3D LUTs exported from LoaderFlow Live Inspector / Look Lab.\nExample: Scene1_Hero_33pt.cube",
-        "Custom": "For any other custom LUTs."
-    }
-    os.makedirs(base_dir, exist_ok=True)
-    for brand, readme_text in brands.items():
-        brand_dir = os.path.join(base_dir, brand)
-        os.makedirs(brand_dir, exist_ok=True)
-        readme_path = os.path.join(brand_dir, "README.txt")
-        if not os.path.exists(readme_path):
-            with open(readme_path, "w") as f:
-                f.write(f"LoaderFlow - Auto-CST LUT for {brand} Cameras\n")
-                f.write("=" * 50 + "\n")
-                f.write(readme_text + "\n")
-
-    # Auto-seed mathematical factory preset IDTs
-    import shutil
-    base_presets = None
-    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        candidate = os.path.join(sys._MEIPASS, "presets", "LoaderFlow_LUTs")
-        if os.path.exists(candidate):
-            base_presets = candidate
-    if not base_presets:
-        candidate = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "presets", "LoaderFlow_LUTs")
-        if os.path.exists(candidate):
-            base_presets = candidate
-
-    if base_presets and os.path.exists(base_presets):
-        for root, _, files in os.walk(base_presets):
-            rel_dir = os.path.relpath(root, base_presets)
-            dest_dir = os.path.join(base_dir, rel_dir) if rel_dir != "." else base_dir
-            os.makedirs(dest_dir, exist_ok=True)
-            for f in files:
-                if f.lower().endswith((".cube", ".dat", ".3dl")) and not f.startswith("._"):
-                    src_file = os.path.join(root, f)
-                    dest_file = os.path.join(dest_dir, f)
-                    if not os.path.exists(dest_file):
-                        try:
-                            shutil.copy2(src_file, dest_file)
-                        except Exception:
-                            pass
-
 init_lut_directories()
-
-
-
-
 
 
 # ─────────────────────────────────────────────
@@ -422,175 +320,19 @@ from fastapi import Depends
 from cli.license_manager import get_license_status, install_license
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 # ─── Live Video Scopes WebSocket Streamer (2nd Monitor Hub) ─────────────────
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def get_licenses_path():
-    candidates = [
-        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "LICENSES.txt"),
-        os.path.join(getattr(sys, "_MEIPASS", ""), "LICENSES.txt"),
-        os.path.join(os.path.dirname(sys.executable), "LICENSES.txt"),
-        os.path.join(os.path.dirname(sys.executable), "..", "Resources", "LICENSES.txt"),
-        "LICENSES.txt"
-    ]
-    for c in candidates:
-        if c and os.path.exists(c):
-            return os.path.abspath(c)
-    return None
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 # ─── Multi-SSD Project Consolidate & Merge ───
 from api.project_merger import inspect_project_for_merge, execute_project_merge
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        
-
 frontend_dist = os.path.join(get_base_path(), "frontend", "dist")
 if os.path.exists(frontend_dist):
     from fastapi.responses import FileResponse
     from starlette.middleware.base import BaseHTTPMiddleware
     from starlette.responses import Response
-    
+
     class NoCacheMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request, call_next):
             response = await call_next(request)
@@ -598,14 +340,14 @@ if os.path.exists(frontend_dist):
             response.headers["Pragma"] = "no-cache"
             response.headers["Expires"] = "0"
             return response
-    
+
     app.add_middleware(NoCacheMiddleware)
-    
+
 
     @app.get("/")
     async def serve_index():
         return FileResponse(os.path.join(frontend_dist, "index.html"), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-    
+
     @app.get("/scopes.html")
     async def serve_scopes():
         scopes_path = os.path.join(frontend_dist, "scopes.html")
@@ -614,7 +356,7 @@ if os.path.exists(frontend_dist):
         if os.path.exists(scopes_path):
             return FileResponse(scopes_path, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
         return FileResponse(os.path.join(frontend_dist, "index.html"), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-    
+
     app.mount("/", StaticFiles(directory=frontend_dist, html=False), name="static")
 
 if __name__ == "__main__":

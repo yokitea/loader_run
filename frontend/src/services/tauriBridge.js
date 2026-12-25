@@ -242,8 +242,17 @@ export async function apiFetch(input, init = {}) {
           headers: { 'Content-Type': 'application/json' },
         });
       } catch (e) {
-        const message = String((e && e.message) || e || '');
-        const status = message.toLowerCase().includes('not found') ? 404 : 500;
+        // Rust returns a structured JobStatusError ({kind, detail?, status?})
+        // so a dead sidecar (503) never masquerades as a missing job (404).
+        // Plain strings and Error objects from older builds are mapped too.
+        const kind = e && typeof e === 'object' && typeof e.kind === 'string' ? e.kind : undefined;
+        const message = kind
+          ? e.detail || (e.status ? `Sidecar returned error status: ${e.status}` : e.kind)
+          : String((e && e.message) || e || '');
+        let status = 500;
+        if (kind === 'job_not_found' || (!kind && /not found/i.test(message))) status = 404;
+        else if (kind === 'backend_unavailable') status = 503;
+        else if (kind === 'sidecar_error') status = 502;
         return new Response(JSON.stringify({ detail: message }), {
           status,
           headers: { 'Content-Type': 'application/json' },
@@ -412,8 +421,11 @@ export async function apiFetch(input, init = {}) {
         });
       } catch (e) {
         const message = String((e && e.message) || e || '');
+        // Rust signals an unreachable sidecar with a BACKEND_UNAVAILABLE
+        // prefix; surface it as 503 so callers can tell it from a real failure.
+        const status = message.toUpperCase().startsWith('BACKEND_UNAVAILABLE') ? 503 : 500;
         return new Response(JSON.stringify({ detail: message }), {
-          status: 500,
+          status,
           headers: { 'Content-Type': 'application/json' },
         });
       }
@@ -432,8 +444,11 @@ export async function apiFetch(input, init = {}) {
         });
       } catch (e) {
         const message = String((e && e.message) || e || '');
+        // Rust signals an unreachable sidecar with a BACKEND_UNAVAILABLE
+        // prefix; surface it as 503 so callers can tell it from a real failure.
+        const status = message.toUpperCase().startsWith('BACKEND_UNAVAILABLE') ? 503 : 500;
         return new Response(JSON.stringify({ detail: message }), {
-          status: 500,
+          status,
           headers: { 'Content-Type': 'application/json' },
         });
       }

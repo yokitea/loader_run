@@ -214,6 +214,21 @@ def generate_proxy_filename(clip, rename=False, suffix="_Proxy", template=None):
     return res
 
 
+def format_custom_rename(template, clip, project_prefix="", basename=""):
+    """Apply a user-defined rename template to a clip and return the formatted basename.
+
+    Thin adapter over :func:`generate_proxy_filename` for the proxy-rename flow used by
+    the transcode router: injects the caller's ``basename`` and ``project_prefix`` into a
+    copy of the clip dict, then runs the shared template engine with no suffix.
+    """
+    c = dict(clip) if isinstance(clip, dict) else {"name": str(clip or "")}
+    if basename:
+        c["name"] = basename
+    if project_prefix:
+        c["_project_prefix"] = project_prefix
+    return generate_proxy_filename(c, rename=True, suffix="", template=template)
+
+
 def is_1d_lut(lut_path):
     """
     Detects if a given LUT file is a 1D LUT (e.g. LUT_1D_SIZE in .cube).

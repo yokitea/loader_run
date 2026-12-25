@@ -8,4 +8,4 @@ export LOADERFLOW_ROOT="${LOADERFLOW_ROOT:-/app/share/loaderflow}"
 export LOADERFLOW_PYTHON="${LOADERFLOW_PYTHON:-/app/share/loaderflow/venv/bin/python3}"
 export LOADERFLOW_EDITION="${LOADERFLOW_EDITION:-STUDIO}"
 
-exec /app/bin/loaderflow-studio "$@"
+exec /app/bin/loaderflow "$@"

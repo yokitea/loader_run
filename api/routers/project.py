@@ -1,5 +1,6 @@
 """Project lifecycle and maintenance endpoints."""
 
+import json
 import logging
 import os
 import shutil
@@ -8,7 +9,7 @@ import time
 
 from fastapi import APIRouter, HTTPException
 
-from api.metadata_io import save_metadata_atomic
+from api.metadata_io import load_metadata_safe, save_metadata_atomic
 from api.models import (
     CreateEpisodeRequest,
     FolderManageRequest,
@@ -27,6 +28,8 @@ from api.project_helpers import (
     robust_move,
     safe_delete_or_trash,
 )
+from api.project_merger import execute_project_merge, inspect_project_for_merge
+from cli.exporters import export_json
 
 logger = logging.getLogger(__name__)
 

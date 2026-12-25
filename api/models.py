@@ -377,3 +377,7 @@ class FolderManageRequest(BaseModel):
     camera: Optional[str] = None
     episode: Optional[str] = None
     permanent: Optional[bool] = False
+
+class PreviewRequest(BaseModel):
+    clip_path: str
+    mode: str = "fullscreen"

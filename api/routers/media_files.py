@@ -20,7 +20,7 @@ from api.media_services import effective_proxy_quality, find_auto_cst_lut, get_c
 from api.report_helpers import _get_filtered_report_data, _resolve_reports_dir
 from api.edition import APP_EDITION, APP_VERSION, _IS_STUDIO, _detect_edition
 from api.metadata_io import load_metadata_safe, metadata_lock, save_metadata_atomic
-from api.models import AnalyzeStillRequest, CDLSaveRequest, CDLExportRequest, CDLBatchApplyRequest, DetectFormatRequest, RefreshStillRequest, SetThumbnailFrameRequest, UpdateMarksRequest, MatchShotRequest, BRAWExportRequest, ExportReportRequest, PathRequest, OptimizeStillsRequest, LicenseActivateRequest, IngestRequest, TranscodeRequest, TranscodeSingleRequest, CancelRequest, FcpExportRequest, ExportFCPRequest, ExportDeliveryRequest, DeleteClipRequest, TagRequest, MoveClipRequest, InitProjectRequest, CreateEpisodeRequest, PreviewStillsRequest, ScanRootRequest, FcpSendRequest, SpeedflowExportRequest, ReportActionRequest, SyncAutoRequest, GenerateReportRequest, SetReportCoverRequest, OpenUrlRequest, ProjectMergeInspectRequest, ProjectMergeExecuteRequest, RevealPathRequest, FolderManageRequest
+from api.models import AnalyzeStillRequest, CDLSaveRequest, CDLExportRequest, CDLBatchApplyRequest, DetectFormatRequest, RefreshStillRequest, SetThumbnailFrameRequest, UpdateMarksRequest, MatchShotRequest, BRAWExportRequest, ExportReportRequest, PathRequest, OptimizeStillsRequest, LicenseActivateRequest, IngestRequest, TranscodeRequest, TranscodeSingleRequest, CancelRequest, FcpExportRequest, ExportFCPRequest, ExportDeliveryRequest, DeleteClipRequest, TagRequest, MoveClipRequest, InitProjectRequest, CreateEpisodeRequest, PreviewRequest, PreviewStillsRequest, ScanRootRequest, FcpSendRequest, SpeedflowExportRequest, ReportActionRequest, SyncAutoRequest, GenerateReportRequest, SetReportCoverRequest, OpenUrlRequest, ProjectMergeInspectRequest, ProjectMergeExecuteRequest, RevealPathRequest, FolderManageRequest
 from typing import Optional, List, Dict
 import threading
 import time
@@ -263,3 +263,44 @@ def optimize_stills(req: OptimizeStillsRequest):
                 update_json(json_path)
                 
     return {"status": "ok", "converted": converted_count}
+
+
+def _resolve_ffplay():
+    """Locate an ffplay binary: system PATH first, then bundled next to ffmpeg."""
+    exe = "ffplay.exe" if os.name == "nt" else "ffplay"
+    found = shutil.which(exe)
+    if found:
+        return found
+    base = get_base_path()
+    for cand in (
+        os.path.join(base, "ffmpeg", "bin", exe),
+        os.path.join(base, "ffmpeg", exe),
+        os.path.join(os.path.dirname(base), "Resources", "ffmpeg", "bin", exe),
+    ):
+        if os.path.exists(cand):
+            return cand
+    return None
+
+
+@router.post("/api/preview")
+def preview_clip(req: PreviewRequest):
+    """Open a clip in an external fullscreen player (ffplay, else OS default)."""
+    if not os.path.exists(req.clip_path):
+        raise HTTPException(status_code=404, detail="File not found")
+
+    if req.mode == "decklink":
+        raise HTTPException(status_code=501, detail="DeckLink preview is pending hardware installation.")
+
+    ffplay = _resolve_ffplay()
+    if ffplay:
+        subprocess.Popen([ffplay, "-fs", "-autoexit", req.clip_path],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {"status": "success", "player": "ffplay"}
+
+    if sys.platform.startswith("darwin"):
+        subprocess.Popen(["open", "-a", "QuickTime Player", req.clip_path])
+    elif sys.platform.startswith("win"):
+        os.startfile(req.clip_path)
+    else:
+        subprocess.Popen(["xdg-open", req.clip_path])
+    return {"status": "success", "player": "os-default"}

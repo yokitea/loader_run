@@ -4,6 +4,8 @@ import logging
 import os
 import subprocess
 from typing import Optional
+from fastapi import HTTPException
+from api.metadata_io import load_metadata_safe
 from api.models import GenerateReportRequest
 
 logger = logging.getLogger(__name__)

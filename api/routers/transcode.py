@@ -483,8 +483,8 @@ def run_transcode(job_id: str, dest_dir: str, lut: str = None, lut2: str = None,
                             c_log = "LOGC4"
                         else:
                             try:
-                                from cli.ingest import detect_camera_brand_and_log
-                                probed_brand, probed_log = detect_camera_brand_and_log(input_path)
+                                from cli.ingest import detect_camera_info
+                                probed_brand, probed_log = detect_camera_info(input_path)
                                 if probed_brand:
                                     c_brand = probed_brand
                                     c_log = probed_log

@@ -1,5 +1,9 @@
 mod commands;
-#[cfg(feature = "decklink")]
+// Only the minimal Windows engine build needs the Tauri-side transport WS
+// server; on mac/linux the C++ DeckLink engine owns port 8765 and speaks the
+// same protocol (see the header of decklink_ws.rs). Gate the whole module to
+// Windows so it is not compiled — and flagged as dead code — elsewhere.
+#[cfg(all(feature = "decklink", windows))]
 mod decklink_ws;
 pub mod jobs;
 
@@ -157,7 +161,7 @@ fn port_is_taken() -> bool {
 /// Locate the project root (the directory holding `api/main.py`).
 /// Order: LOADERFLOW_ROOT env -> executable dir (bundled app, incl. macOS Resources)
 /// -> nearest ancestor holding api/main.py. Never falls back to a hardcoded dev path.
-fn resolve_project_root() -> PathBuf {
+pub fn resolve_project_root() -> PathBuf {
     if let Ok(explicit) = std::env::var("LOADERFLOW_ROOT") {
         let candidate = PathBuf::from(explicit);
         if candidate.join("api").join("main.py").is_file() {
@@ -596,7 +600,12 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .setup(|_app| {
             ensure_python_backend();
-            #[cfg(feature = "decklink")]
+            // The Tauri-side transport WS bridge only backs the minimal Windows
+            // engine build. On mac/linux the C++ DeckLink engine already owns
+            // port 8765 and speaks the same transport protocol (see the header of
+            // decklink_ws.rs), so spawning the Tauri server there would fight the
+            // engine for the port. Gate it to Windows.
+            #[cfg(all(feature = "decklink", windows))]
             decklink_ws::spawn_decklink_ws();
 
             #[cfg(target_os = "macos")]

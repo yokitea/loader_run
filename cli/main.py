@@ -41,14 +41,30 @@ def ingest(src, dest):
         
         main_task = progress.add_task("Ingesting card...", total=100)
         
-        def progress_cb(filename, current, total, phase):
-            # Calculate percentage
-            percent_per_file = 100 / total
-            copied_percent = (current - 1) * percent_per_file
-            if phase == "copying":
-                progress.update(main_task, description=f"Copying {filename} ({current}/{total})", completed=copied_percent + (percent_per_file * 0.5))
+        def progress_cb(dest, filename, file_idx, total_files, status, percent):
+            # Contract (cli/ingest.py scan_and_ingest): (dest, filename, file_idx,
+            # total_files, status, percent). `percent` is a float for copying/
+            # verifying but a hash string when status == "verified_log", so guard.
+            # Return None to continue; False would cancel the ingest.
+            try:
+                file_p = float(percent)
+            except (TypeError, ValueError):
+                # status == "verified_log" passes the file's hash string instead of
+                # a float; by that point the file is fully copied and verified, so
+                # treat it as 100% rather than regressing the progress bar.
+                file_p = 100.0
+            file_p = max(0.0, min(100.0, file_p))
+            per_file = 100.0 / max(int(total_files), 1)
+            completed = (max(int(file_idx), 1) - 1) * per_file + (file_p / 100.0) * per_file
+            if status == "copying":
+                label = f"Copying {filename} ({file_idx}/{total_files})"
+            elif status == "verifying":
+                label = f"Verifying {filename} ({file_idx}/{total_files})"
+            elif status == "analyzing":
+                label = f"Analyzing {filename} ({file_idx}/{total_files})"
             else:
-                progress.update(main_task, description=f"Analyzing {filename} ({current}/{total})", completed=current * percent_per_file)
+                label = f"Verified {filename} ({file_idx}/{total_files})"
+            progress.update(main_task, description=label, completed=completed)
 
         try:
             clips = scan_and_ingest(src, dest, progress_cb)
@@ -190,7 +206,7 @@ def transcode(dest, lut, rename, quality):
             
             # 2. Still grab from ProRes proxy
             still_task = progress.add_task(f"[{idx+1}/{len(clips)}] Grabbing still for {clip_name}...", total=1)
-            still_success = grab_still_from_proxy(
+            still_result = grab_still_from_proxy(
                 proxy_path=proxy_path,
                 still_path=still_path,
                 duration_seconds=c["duration_seconds"],
@@ -205,8 +221,8 @@ def transcode(dest, lut, rename, quality):
             )
             progress.update(still_task, completed=1)
             
-            if still_success:
-                c["still_path"] = still_path
+            if still_result:
+                c["still_path"] = still_result
                 console.print(f"[green]Done: {clip_name} -> Proxy & Still generated.[/green]")
             else:
                 console.print(f"[yellow]Done: {clip_name} -> Proxy generated, but still grab failed.[/yellow]")
@@ -235,50 +251,6 @@ def export(dest):
     if not clips:
         console.print("[yellow]No clips found in metadata.json to export.[/yellow]")
         return
-        
-        def progress_cb(filename, current, total, phase):
-            # Calculate percentage
-            percent_per_file = 100 / total
-            copied_percent = (current - 1) * percent_per_file
-            if phase == "copying":
-                progress.update(main_task, description=f"Copying {filename} ({current}/{total})", completed=copied_percent + (percent_per_file * 0.5))
-            else:
-                progress.update(main_task, description=f"Analyzing {filename} ({current}/{total})", completed=current * percent_per_file)
-
-        try:
-            clips = scan_and_ingest(src, dest, progress_cb)
-            if not clips:
-                console.print("[yellow]No video clips found in source directory.[/yellow]")
-                return
-
-            # Save initial metadata.json in the destination folder
-            metadata_path = os.path.join(dest, "metadata.json")
-            export_json(clips, metadata_path)
-            
-            console.print(f"\n[bold green]Ingestion complete![/bold green] Successfully copied {len(clips)} files.")
-            console.print(f"MD5 Ingest Manifest generated at: [blue]{os.path.join(dest, 'ingest_manifest.md5')}[/blue]")
-            
-            # Print a neat summary table of the ingested clips
-            table = Table(title="Ingested Clips Summary")
-            table.add_column("Clip Name", style="cyan")
-            table.add_column("Resolution", style="magenta")
-            table.add_column("FPS", style="green")
-            table.add_column("Duration", style="yellow")
-            table.add_column("Start TC", style="blue")
-            
-            for c in clips:
-                table.add_row(
-                    c["name"],
-                    c["resolution"],
-                    f"{c['fps']:.3f}",
-                    f"{c['duration_seconds']:.2f}s",
-                    c["start_tc"]
-                )
-            console.print(table)
-            
-        except Exception as e:
-            console.print(f"[bold red]Ingestion failed:[/bold red] {e}", err=True)
-            sys.exit(1)
 
 @cli.command()
 @click.option("--dest", required=True, type=click.Path(exists=True, file_okay=False), help="Path to ingested folder containing metadata.json.")
@@ -385,7 +357,7 @@ def transcode(dest, lut, rename, quality):
             
             # 2. Still grab from ProRes proxy
             still_task = progress.add_task(f"[{idx+1}/{len(clips)}] Grabbing still for {clip_name}...", total=1)
-            still_success = grab_still_from_proxy(
+            still_result = grab_still_from_proxy(
                 proxy_path=proxy_path,
                 still_path=still_path,
                 duration_seconds=c["duration_seconds"],
@@ -400,8 +372,8 @@ def transcode(dest, lut, rename, quality):
             )
             progress.update(still_task, completed=1)
             
-            if still_success:
-                c["still_path"] = still_path
+            if still_result:
+                c["still_path"] = still_result
                 console.print(f"[green]Done: {clip_name} -> Proxy & Still generated.[/green]")
             else:
                 console.print(f"[yellow]Done: {clip_name} -> Proxy generated, but still grab failed.[/yellow]")
@@ -427,7 +399,7 @@ def export(dest):
         data = json.load(f)
         
     clips = data.get("clips", [])
-    project_metadata = data.get("project", {})
+    project_metadata = data.get("project_metadata") or data.get("project") or {}
     if not clips:
         console.print("[yellow]No clips found in metadata.json to export.[/yellow]")
         return

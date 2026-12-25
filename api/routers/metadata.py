@@ -3,9 +3,12 @@
 import logging
 import os
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
-from api.metadata_io import load_metadata_safe
+from api.metadata_io import load_metadata_safe, metadata_lock
+from api.project_helpers import cleanup_empty_quarantine
+from cli.project_lock import project_lock
+from cli.exporters import export_json
 
 logger = logging.getLogger(__name__)
 

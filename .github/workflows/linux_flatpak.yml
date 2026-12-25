@@ -13,6 +13,11 @@ name: Build Linux Flatpak (Rocky/RHEL/Alma 9)
 # Studio bundle.
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to publish/refresh (e.g. v2.0.0). Empty = build only, release untouched.'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -50,8 +55,12 @@ jobs:
           path: dist/LoaderFlow-Studio-x86_64.flatpak
 
       - name: Create Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        # This workflow has no tag trigger (see header note), so the tag-push
+        # branch never fires here. A manual dispatch refreshes the named
+        # release only when an explicit tag is supplied.
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
           files: dist/LoaderFlow-Studio-x86_64.flatpak
           generate_release_notes: true

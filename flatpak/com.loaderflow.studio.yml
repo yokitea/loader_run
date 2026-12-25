@@ -140,8 +140,10 @@ modules:
       # linux-x64-gnu binding onto the installed tree so the build is deterministic.
       - . /usr/lib/sdk/node20/enable.sh && cd frontend && npm ci && npm install --no-save --no-audit --no-fund lightningcss-linux-x64-gnu@$(node -p "JSON.parse(require('fs').readFileSync('node_modules/lightningcss/package.json','utf8')).version") && npm run build
       # 2. Tauri / Rust binary.
-      - . /usr/lib/sdk/rust-stable/enable.sh && cargo build --release --locked --bin loaderflow-studio
-      - install -Dm755 target/release/loaderflow-studio /app/bin/loaderflow-studio
+      # Cargo.toml declares [[bin]] name = "loaderflow"; the manifest must build
+      # that exact target name or `cargo build --bin` fails before any artifact exists.
+      - . /usr/lib/sdk/rust-stable/enable.sh && cargo build --release --locked --bin loaderflow
+      - install -Dm755 target/release/loaderflow /app/bin/loaderflow
       # 3. Python sidecar environment.
       - install -d /app/share/loaderflow
       - python3 -m venv /app/share/loaderflow/venv
@@ -149,10 +151,13 @@ modules:
       - /app/share/loaderflow/venv/bin/python3 -m pip install --no-cache-dir -r requirements.txt
       # 4. Python sources. The sidecar imports both `api` and `cli` as top-level packages,
       #    resolved from LOADERFLOW_ROOT (uvicorn is launched with cwd = that root).
-      - install -d /app/share/loaderflow/api /app/share/loaderflow/cli
+      - install -d /app/share/loaderflow/api /app/share/loaderflow/cli /app/share/loaderflow/tools
       - cp -r api/. /app/share/loaderflow/api/
       - cp -r cli/. /app/share/loaderflow/cli/
-      - find /app/share/loaderflow/api /app/share/loaderflow/cli -name __pycache__ -prune -exec rm -rf {} +
+      # tools/ is lazy-imported by api/routers/project.py (tools.repair_project_structure);
+      # all three OS tauri confs already bundle it, flatpak must match.
+      - cp -r tools/. /app/share/loaderflow/tools/
+      - find /app/share/loaderflow/api /app/share/loaderflow/cli /app/share/loaderflow/tools -name __pycache__ -prune -exec rm -rf {} +
       # 4b. Bundled LUT presets (LoaderFlow_LUTs), resolved by api/main.py and
       #     api/decklink_manager.py as <root>/presets/LoaderFlow_LUTs.
       - install -d /app/share/loaderflow/presets
@@ -191,6 +196,11 @@ modules:
       - type: dir
         path: ../api
         dest: api
+        skip:
+          - __pycache__
+      - type: dir
+        path: ../tools
+        dest: tools
         skip:
           - __pycache__
       - type: dir
