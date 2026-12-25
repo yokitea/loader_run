@@ -983,6 +983,50 @@ def cleanup_orphaned_decklink_engines():
         except Exception:
             pass
 
+def _engine_process_running() -> bool:
+    """
+    P1-14 pre-spawn probe: cek apakah proses `decklink_output_engine` sudah
+    berjalan di sistem — owner mana pun (sidecar ini, Rust/Tauri, atau sisa
+    crash sebelumnya). Dipakai SEBELUM spawn engine supaya sidecar dan Rust
+    tidak sama-sama spawn engine: di mac/linux dua engine sama-sama bind TCP
+    8765 → salah satu kalah bind → WS transport gagal. Name-based kill
+    (pkill/taskkill /IM) juga saling hit antar owner, jadi probe proses ini
+    adalah pengaman utama anti double-spawn.
+
+    Cross-platform:
+    - unix (macOS & Linux): `pgrep -x decklink_output_engine` → returncode 0
+      berarti ada proses. Catatan Linux: comm process name dipotong 15 karakter
+      ("decklink_output"), sehingga pola nama penuh TIDAK akan pernah match di
+      Linux — pola terpotong ikut dicoba sebagai fallback (terverifikasi:
+      `pgrep -x decklink_output_engine` → rc=1, `pgrep -x decklink_output` → rc=0).
+    - Windows: `tasklist /FI "IMAGENAME eq decklink_output_engine.exe" /NH`
+      → cek string nama image ada di output.
+
+    Graceful: pgrep/tasklist tidak tersedia, timeout, atau error lain → False
+    (pemanggil tetap spawn seperti biasa).
+    """
+    try:
+        if sys.platform == "win32":
+            res = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq decklink_output_engine.exe", "/NH"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                **_NO_WINDOW,
+            )
+            return "decklink_output_engine.exe" in (res.stdout or "")
+        for pattern in ("decklink_output_engine", "decklink_output"):
+            try:
+                res = subprocess.run(["pgrep", "-x", pattern], capture_output=True, timeout=5)
+            except OSError:
+                return False  # pgrep tidak tersedia / gagal spawn → graceful
+            if res.returncode == 0:
+                return True
+        return False
+    except Exception:
+        return False
+
+
 import atexit
 atexit.register(_stop_all_procs)
 
@@ -1140,6 +1184,105 @@ def start_decklink_output(req: StartDeckLinkRequest):
         if state.is_streaming:
             _stop_all_procs()
             time.sleep(0.15)
+
+        # P1-14 pre-spawn probe: engine decklink_output_engine sudah jalan di
+        # sistem (owner mana pun) DAN engine milik sidecar tidak hidup → JANGAN
+        # spawn engine kedua (cegah dua engine sama-sama bind TCP 8765 di
+        # mac/linux). Engine eksternal bukan milik sidecar → state.engine_proc
+        # sengaja tetap None; semua konsumen (seek/pause/play/speed/transport/
+        # status/WS) sudah guard terhadap None sehingga degrade gracefully.
+        if _engine_process_running() and (state.engine_proc is None or state.engine_proc.poll() is not None):
+            logger.info("[DeckLink] Engine already running externally — reusing, not double-spawning (P1-14 probe)")
+            state.engine_proc = None
+            state.active_device_index = req.device_index
+            state.active_mode = req.display_mode
+            state.is_streaming = True
+            state.bgra_native = req.bgra_native
+            state.mode = "ffmpeg_native" if is_ffmpeg_native else "websocket_push"
+            state.fps = _display_mode_to_fps_float(req.display_mode)
+
+            if is_ffmpeg_native:
+                state.video_path = req.video_path
+                state.still_path = req.still_path
+                state.split_mode = bool(req.split_mode)
+                state.split_left_path = req.split_left_path
+                state.split_right_path = req.split_right_path
+                state.split_pos = req.split_pos if req.split_pos is not None else 50.0
+                state.loop = req.loop
+                state.view_mode = req.view_mode or "lut1"
+                state.bypass = bool(req.bypass)
+                state.zebra_mode = req.zebra_mode or "highlights"
+                state.log_format = req.log_format or "sony_slog3"
+                state.exposure = req.exposure or 0.0
+                state.contrast = req.contrast if req.contrast is not None else 1.0
+                state.pivot = req.pivot if req.pivot is not None else 0.18
+                state.temperature = req.temperature or 0.0
+                state.tint = req.tint or 0.0
+                state.highlights = req.highlights or 0.0
+                state.shadows = req.shadows or 0.0
+                state.cdl_slope = req.cdl_slope
+                state.cdl_offset = req.cdl_offset
+                state.cdl_power = req.cdl_power
+                state.cdl_saturation = req.cdl_saturation
+                state.lut_path = req.lut_path
+                state.lut_mix = req.lut_mix
+                state.curves = req.curves
+                if req.sync_offset_frames is not None:
+                    state.sync_offset_frames = max(-30.0, min(30.0, float(req.sync_offset_frames)))
+                state.last_known_time = req.start_time
+                state.is_paused = req.is_paused
+
+                # Samakan grade + kirim perintah initial ke engine eksternal via
+                # UDP IPC. Harmless kalau engine tidak listen UDP; helper lain
+                # (_send_single_frame_to_engine, _render_and_send_still_to_socket)
+                # graceful saat engine_proc None.
+                _sync_decklink_grade()
+
+                if req.is_paused or not req.video_path:
+                    state.is_paused = True
+                    if req.still_path and os.path.exists(req.still_path) and req.start_time <= 0.05:
+                        ok = _render_and_send_still_to_socket(still_path=req.still_path)
+                        if not ok:
+                            _send_single_frame_to_engine(req.start_time)
+                        logger.info(f"[DeckLink] Reused engine — Log Still hold: {req.still_path} (ok={ok})")
+                    elif req.video_path:
+                        clean_vp = req.video_path.replace("\\", "/")
+                        _send_udp_grade({"action": "pause", "time": req.start_time, "video_path": clean_vp})
+                        logger.info(f"[DeckLink] Reused engine — PAUSED video hold at t={req.start_time:.3f}s: {clean_vp}")
+                    else:
+                        _send_single_frame_to_engine(req.start_time)
+                        logger.info(f"[DeckLink] Reused engine — Still hold (mode={state.view_mode})")
+                else:
+                    state.is_paused = False
+                    state.play_start_time = time.monotonic()
+                    clean_vp = req.video_path.replace("\\", "/")
+                    _send_udp_grade({"action": "play", "time": req.start_time, "video_path": clean_vp, "loop": state.loop})
+                    logger.info(f"[DeckLink] Reused engine — video playing at t={req.start_time:.3f}s: {clean_vp}")
+
+                return {
+                    "ok": True,
+                    "status": "active",
+                    "mode": "ffmpeg_native",
+                    "reused": True,
+                    "is_paused": state.is_paused,
+                    "device_index": req.device_index,
+                    "display_mode": req.display_mode,
+                    "video_path": req.video_path,
+                    "fps": _display_mode_to_fps(req.display_mode),
+                    "sdi_enabled": req.device_index >= 0
+                }
+            else:
+                state.video_path = None
+                state.bgra_native = False
+                return {
+                    "ok": True,
+                    "status": "active",
+                    "mode": "websocket_push",
+                    "reused": True,
+                    "device_index": req.device_index,
+                    "display_mode": req.display_mode,
+                    "sdi_enabled": req.device_index >= 0
+                }
 
         bin_path = get_engine_binary()
         if not os.path.exists(bin_path):
@@ -1869,38 +2012,52 @@ def start_live_feed(req: StartLiveFeedRequest):
         state.custom_lut_path = req.custom_lut_path
         state.custom_lut_mix = req.custom_lut_mix if req.custom_lut_mix is not None else 1.0
 
+        # P1-14 pre-spawn probe: kalau engine decklink_output_engine sudah jalan
+        # (owner mana pun — Rust/Tauri, sidecar lain, atau sisa crash) DAN engine
+        # milik sidecar tidak hidup, JANGAN spawn engine kedua. Dua engine di
+        # mac/linux sama-sama bind TCP 8765 → salah satu kalah → WS transport
+        # gagal. Engine eksternal bukan milik sidecar → state.engine_proc tetap
+        # None (sama seperti jalur READY-timeout yang sudah ada; konsumen sudah
+        # guard terhadap None).
+        _external_engine_running = _engine_process_running() and (
+            state.engine_proc is None or state.engine_proc.poll() is not None
+        )
+        if _external_engine_running:
+            logger.info("[DeckLink Live] Engine already running externally — reusing, not double-spawning (P1-14 probe)")
+
         # Start DeckLink engine if output device is selected
-        bin_path = get_engine_binary()
-        if os.path.exists(bin_path) and req.output_device_index is not None and req.output_device_index >= 0:
-            cmd = [bin_path, "--stream", str(req.output_device_index), req.display_mode]
-            logger.info(f"[DeckLink Live] Spawning SDI output engine: {' '.join(cmd)}")
-            try:
-                engine_proc = subprocess.Popen(
-                    cmd,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    bufsize=0,
-                    **_NO_WINDOW
-                )
-                ready = False
-                for _ in range(30):
-                    line = engine_proc.stdout.readline().decode('utf-8', errors='ignore').strip()
-                    if "READY" in line:
-                        ready = True
-                        break
-                    if engine_proc.poll() is not None:
-                        err = engine_proc.stderr.read().decode('utf-8', errors='ignore')
-                        logger.error(f"[DeckLink Live] Engine exited prematurely: {err}")
-                        break
-                if ready:
-                    state.engine_proc = engine_proc
-                    logger.info(f"[DeckLink Live] Engine READY on SDI output #{req.output_device_index}")
-                else:
-                    engine_proc.kill()
-                    logger.error("[DeckLink Live] Timed out waiting for READY from engine")
-            except Exception as e:
-                logger.error(f"[DeckLink Live] Failed to spawn engine proc: {e}")
+        if not _external_engine_running:
+            bin_path = get_engine_binary()
+            if os.path.exists(bin_path) and req.output_device_index is not None and req.output_device_index >= 0:
+                cmd = [bin_path, "--stream", str(req.output_device_index), req.display_mode]
+                logger.info(f"[DeckLink Live] Spawning SDI output engine: {' '.join(cmd)}")
+                try:
+                    engine_proc = subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        bufsize=0,
+                        **_NO_WINDOW
+                    )
+                    ready = False
+                    for _ in range(30):
+                        line = engine_proc.stdout.readline().decode('utf-8', errors='ignore').strip()
+                        if "READY" in line:
+                            ready = True
+                            break
+                        if engine_proc.poll() is not None:
+                            err = engine_proc.stderr.read().decode('utf-8', errors='ignore')
+                            logger.error(f"[DeckLink Live] Engine exited prematurely: {err}")
+                            break
+                    if ready:
+                        state.engine_proc = engine_proc
+                        logger.info(f"[DeckLink Live] Engine READY on SDI output #{req.output_device_index}")
+                    else:
+                        engine_proc.kill()
+                        logger.error("[DeckLink Live] Timed out waiting for READY from engine")
+                except Exception as e:
+                    logger.error(f"[DeckLink Live] Failed to spawn engine proc: {e}")
 
         return {
             "ok": True,

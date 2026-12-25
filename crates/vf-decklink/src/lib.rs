@@ -2092,6 +2092,41 @@ pub fn get_status() -> Value {
     })
 }
 
+/// P1-14 pre-spawn probe: cek apakah proses `decklink_output_engine` sudah
+/// berjalan di sistem (owner mana pun — Python sidecar, instance lain, atau
+/// sisa crash). Dipakai SEBELUM spawn engine di `start_playout_full` supaya
+/// Rust dan sidecar tidak sama-sama spawn engine: di mac/linux dua engine
+/// sama-sama bind TCP 8765 → salah satu kalah bind → WS transport gagal.
+/// Name-based kill (killall/pkill, taskkill /IM) juga saling hit antar owner,
+/// jadi probe proses ini pengaman utama anti double-spawn.
+///
+/// - Windows: `tasklist /FI "IMAGENAME eq decklink_output_engine.exe" /NH`.
+/// - Unix: `pgrep -x decklink_output_engine` (rc 0 = ada). Linux memotong comm
+///   process name jadi 15 karakter ("decklink_output"), sehingga pola nama
+///   penuh tidak akan pernah match di Linux — pola terpotong ikut dicoba.
+///
+/// Graceful: spawn gagal / rc non-zero / error → false (spawn seperti biasa).
+fn engine_already_running() -> bool {
+    if cfg!(windows) {
+        match silent_command("tasklist")
+            .args(["/FI", "IMAGENAME eq decklink_output_engine.exe", "/NH"])
+            .output()
+        {
+            Ok(out) => String::from_utf8_lossy(&out.stdout).contains("decklink_output_engine.exe"),
+            Err(_) => false,
+        }
+    } else {
+        for name in ["decklink_output_engine", "decklink_output"] {
+            match silent_command("pgrep").args(["-x", name]).output() {
+                Ok(out) if out.status.code() == Some(0) => return true,
+                Ok(_) => continue,
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+}
+
 pub fn start_playout_full(payload: &Value) -> Result<Value, String> {
     let device_index = payload
         .get("device_index")
@@ -2256,6 +2291,117 @@ pub fn start_playout_full(payload: &Value) -> Result<Value, String> {
         stop_internal(&mut st);
         std::thread::sleep(Duration::from_millis(150));
     }
+
+    // ── P1-14 pre-spawn probe ─────────────────────────────────────────────
+    // Engine decklink_output_engine sudah jalan di sistem (owner mana pun —
+    // sidecar, instance lain, atau sisa crash) DAN child milik Rust tidak
+    // hidup → JANGAN spawn engine kedua (di mac/linux dua engine sama-sama
+    // bind TCP 8765 → salah satu kalah bind → WS transport gagal). Engine
+    // eksternal bukan milik Rust → st.process sengaja tetap None; semua
+    // konsumen sudah guard `st.process.is_none()` sehingga degrade gracefully.
+    let our_child_alive = st
+        .process
+        .as_mut()
+        .map(|p| p.try_wait().ok().flatten().is_none())
+        .unwrap_or(false);
+
+    if engine_already_running() && !our_child_alive {
+        tlog("[DeckLink] Engine already running externally — reusing, not double-spawning (P1-14 probe)");
+        st.process = None;
+        st.active_device = Some(device_index);
+        st.active_mode = Some(display_mode.clone());
+        st.is_streaming = true;
+        st.bgra_native = bgra_native;
+        st.mode = if is_ffmpeg_native {
+            "ffmpeg_native".to_string()
+        } else {
+            "websocket_push".to_string()
+        };
+        st.fps = display_mode_to_fps_float(&display_mode);
+
+        if is_ffmpeg_native {
+            st.video_path = video.clone();
+            st.still_path = still.clone();
+            st.split_mode = split_mode;
+            st.split_left_path = split_left.clone();
+            st.split_right_path = split_right.clone();
+            st.split_pos = split_pos;
+            st.loop_playback = bool_or(payload, "loop", true);
+            st.view_mode = opt_string(payload, "view_mode").unwrap_or_else(|| "lut1".to_string());
+            st.bypass = bool_or(payload, "bypass", false);
+            st.zebra_mode = opt_string(payload, "zebra_mode").unwrap_or_else(|| "highlights".to_string());
+            st.log_format = opt_string(payload, "log_format").unwrap_or_else(|| "sony_slog3".to_string());
+            st.exposure = f64_or(payload, "exposure", 0.0);
+            st.contrast = f64_or(payload, "contrast", 1.0);
+            st.pivot = f64_or(payload, "pivot", 0.18);
+            st.temperature = f64_or(payload, "temperature", 0.0);
+            st.tint = f64_or(payload, "tint", 0.0);
+            st.highlights = f64_or(payload, "highlights", 0.0);
+            st.shadows = f64_or(payload, "shadows", 0.0);
+            st.cdl_slope = arr_f64(payload, "cdl_slope");
+            st.cdl_offset = arr_f64(payload, "cdl_offset");
+            st.cdl_power = arr_f64(payload, "cdl_power");
+            st.cdl_saturation = payload
+                .get("cdl_saturation")
+                .and_then(|x| if x.is_null() { None } else { x.as_f64() });
+            st.lut_path = opt_string(payload, "lut_path");
+            st.lut_mix = f64_or(payload, "lut_mix", 1.0);
+            st.curves = payload.get("curves").map(|c| c.clone());
+            if let Some(v) = payload
+                .get("sync_offset_frames")
+                .and_then(|x| x.as_f64())
+            {
+                st.sync_offset_frames = v.clamp(-30.0, 30.0);
+            }
+            st.last_known_time = start_time;
+            st.is_paused = is_paused_req;
+
+            // Samakan grade + dispatch perintah initial via UDP IPC — sama seperti
+            // fast_path. Harmless kalau engine eksternal tidak listen UDP.
+            sync_grade(&st, None, None);
+            if let Some(vp) = st.video_path.clone() {
+                let clean_vp = vp.replace('\\', "/");
+                if st.is_paused {
+                    let _ = send_udp_packet(
+                        st.udp_port,
+                        &json!({"action": "pause", "time": start_time, "video_path": clean_vp}),
+                    );
+                } else {
+                    st.play_start_offset = start_time;
+                    let loop_state = st.loop_playback;
+                    let _ = send_udp_packet(
+                        st.udp_port,
+                        &json!({"action": "play", "time": start_time, "video_path": clean_vp, "loop": loop_state}),
+                    );
+                }
+            }
+            if st.video_path.is_some() {
+                engage_transport_ctl(&mut st, start_time);
+                st.ctl_engaged = !st.is_paused;
+            }
+            transport_emit(TransportEvent::TimeUpdate(start_time));
+        } else {
+            st.video_path = None;
+            st.bgra_native = false;
+        }
+
+        // Bentuk response mengikuti response sukses di fungsi ini; sdi_enabled
+        // pakai `device_index >= 0` (bukan handshake READY — engine eksternal
+        // tidak kita spawn, sama seperti fast_path).
+        return Ok(json!({
+            "ok": true,
+            "status": "active",
+            "reused": true,
+            "mode": st.mode.clone(),
+            "is_paused": st.is_paused,
+            "device_index": device_index,
+            "display_mode": display_mode,
+            "video_path": video,
+            "fps": display_mode_to_fps(&display_mode),
+            "sdi_enabled": device_index >= 0,
+        }));
+    }
+
     drop(st);
 
     let engine_path = find_engine_path();
