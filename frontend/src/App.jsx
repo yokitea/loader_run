@@ -535,7 +535,22 @@ function App() {
     setTimeout(() => setThemeToast(null), 3000);
   };
   const pollingTimeoutsRef = useRef({})
+  // P1-9: record when each poll loop first started so a poll that never reaches a
+  // terminal state (dead sidecar, stuck job) can be stopped instead of retrying
+  // forever. The cap is a generous safety net, far beyond any real job, so it only
+  // fires on genuinely wedged polls.
+  const pollStartedAtRef = useRef({})
+  const MAX_POLL_MS = 3 * 60 * 60 * 1000
   const setTrackedTimeout = (key, fn, ms) => {
+    const startedAt = pollStartedAtRef.current[key]
+    if (startedAt === undefined) {
+      pollStartedAtRef.current[key] = Date.now()
+    } else if (Date.now() - startedAt > MAX_POLL_MS) {
+      // Stop rescheduling: this poll has been running far longer than any job.
+      delete pollingTimeoutsRef.current[key]
+      delete pollStartedAtRef.current[key]
+      return
+    }
     if (pollingTimeoutsRef.current[key]) {
       clearTimeout(pollingTimeoutsRef.current[key])
     }
@@ -546,7 +561,15 @@ function App() {
       clearTimeout(pollingTimeoutsRef.current[key])
       delete pollingTimeoutsRef.current[key]
     }
+    delete pollStartedAtRef.current[key]
   }
+  // P1-9: on unmount, clear every pending poll timer so a late pollStatus never
+  // calls setState on an unmounted component and no timer leaks across mounts.
+  useEffect(() => () => {
+    Object.values(pollingTimeoutsRef.current).forEach(clearTimeout)
+    pollingTimeoutsRef.current = {}
+    pollStartedAtRef.current = {}
+  }, [])
   const [splashText, setSplashText] = useState('Initializing workspace...')
   const [srcDir, setSrcDir] = useState(localStorage.getItem("srcDir") || "")
   const [srcDir2, setSrcDir2] = useState(localStorage.getItem("srcDir2") || "")
