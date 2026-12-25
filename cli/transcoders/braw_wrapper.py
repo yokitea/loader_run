@@ -101,18 +101,12 @@ def get_braw_spawn_env():
 
 
 def get_ffmpeg_path() -> str:
-    """Resolve bundled ffmpeg binary path. Delegates to config_manager for full cross-platform support."""
+    """Resolve the ffmpeg binary. Delegates to api.config_manager (canonical); minimal fallback."""
     try:
         from api.config_manager import get_ffmpeg_path as _get
         return _get()
     except Exception:
-        pass
-    from pathlib import Path as _Path
-    repo_root = _Path(__file__).parent.parent.parent
-    for c in [repo_root / "ffmpeg" / "bin" / "ffmpeg", repo_root / "ffmpeg" / "ffmpeg"]:
-        if c.exists():
-            return str(c)
-    return "ffmpeg.exe" if __import__('os').name == 'nt' else "ffmpeg"
+        return "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
 
 def get_braw_transcoder_path():
     try:
