@@ -1070,8 +1070,15 @@ export async function updateCdl(dir, clipId, cdl) {
 }
 
 export async function startTranscode(params) {
-  const tauriResult = await tauriInvoke('start_transcode', { transcodeParams: params });
-  if (tauriResult) return tauriResult;
+  // `start_transcode` is not registered as a native Tauri command; the invoke
+  // rejects with "command not found", so guard it and fall through to the
+  // sidecar HTTP endpoint (same pattern as cancelTranscode below).
+  try {
+    const tauriResult = await tauriInvoke('start_transcode', { transcodeParams: params });
+    if (tauriResult) return tauriResult;
+  } catch (_) {
+    // not registered natively — fall back to the sidecar
+  }
 
   try {
     const res = await apiFetch('/api/transcode', {
@@ -1108,8 +1115,15 @@ export async function cancelTranscode(jobId) {
 }
 
 export async function exportReport(dir, type, projectData = {}) {
-  const tauriResult = await tauriInvoke('export_report', { destDir: dir, reportType: type, projectData });
-  if (tauriResult) return tauriResult;
+  // `export_report` is not registered as a native Tauri command; the invoke
+  // rejects with "command not found", so guard it and fall through to the
+  // sidecar HTTP endpoint (same pattern as cancelTranscode above).
+  try {
+    const tauriResult = await tauriInvoke('export_report', { destDir: dir, reportType: type, projectData });
+    if (tauriResult) return tauriResult;
+  } catch (_) {
+    // not registered natively — fall back to the sidecar
+  }
 
   try {
     const res = await apiFetch('/api/reports/export', {
