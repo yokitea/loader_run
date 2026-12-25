@@ -3,11 +3,11 @@
 > Rencana fix runtime Linux (hulu-ke-hilir): docs/fix_plan_linux_runtime_v2.0.0.md
 
 > File ini WALI state proyek. Update tiap kali state berubah (lihat AGENTS.md).
-> Terakhir di-update: 2026-12-25 (P1-1 structured job status error + async sidecar **selesai** `1f6bb16b`+`3f35e807`; engine Makefile fix `357eb8a6`; CI PR #3 **hijau** `51786687224`; repo dibikin **publik** → Actions gratis, billing error beres).
+> Terakhir di-update: 2026-12-25 (**PR #3 MERGED** → `release/v2.0.0` merge commit `cb565c0c`: semua fix audit masuk — cluster NameError, P1-1 structured job status, soname engine noble; branch kerja baru `feat/pro-build-vf-decklink`; repo publik → Actions gratis).
 
 ## Snapshot
 
-- **Branch aktif:** `release/v2.0.0` (sync origin). Work audit-fix: `fix/sidecar-nameerror-cluster` (off `release/v2.0.0`) → **PR #3** open (mergeable, CI hijau).
+- **Branch aktif:** `release/v2.0.0` (sync origin, head `cb565c0c`). Audit-fix `fix/sidecar-nameerror-cluster` → **PR #3 MERGED** (merge commit `cb565c0c`). Work berikutnya: `feat/pro-build-vf-decklink` (off `release/v2.0.0`).
 - **Produk:** LoaderFlow **CORE** & **Pro**. Tiga platform aktif: **Mac, Windows, Linux** (AppImage + DEB).
 - **Toolchain:** di-pin **Rust 1.96** via `rust-toolchain.toml`.
 - **Verifier:** CI (`ci.yml`, `mac_build.yml`, `windows_build.yml`). Jangan andalkan build lokal untuk validasi rilis. Repo **publik** → Actions gratis (sebelumnya private → kuota menit habis → billing error).
@@ -16,7 +16,7 @@
 
 - **Audit:** kode-first (bukan dokumen), per modul satu-per-satu. Hasil lengkap di **`docs/AUDIT_REPORT.md`**. Verdict keseluruhan **PARTIAL** — app terinstal & jalan di semua platform, tapi beberapa fitur inti mati/berisiko + pipeline rilis tak bisa memverifikasi/menyegarkan artefak.
 - **Severity (dedup):** P0×6 (cluster NameError sidecar + soname engine DeckLink), P1×~16, P2×~30, P3×~35.
-- **Fix branch:** `fix/sidecar-nameerror-cluster` (off `release/v2.0.0`) → **PR #3**. Perbaikan **arsitektural** (bukan workaround), conventional commits, CI = verifier.
+- **Fix branch:** `fix/sidecar-nameerror-cluster` (off `release/v2.0.0`) → **PR #3 MERGED** `cb565c0c` (merge commit). Perbaikan **arsitektural** (bukan workaround), conventional commits, CI = verifier.
 - **Fix yang sudah ship di branch ini:**
   - NameError/undefined cluster: `ec9a7769` (api,cli), `5443e758` (delete_clip hardening), `00199f18` (metadata endpoint path), `db32c745` (cli progress_cb 6-arg + still_result), `99e73a47` (verified_log→100% + label analyzing).
   - Tauri/preset/bundle: `cf820c80` (presets resolver `resolve_project_root`), `10a631d4` (ship presets di 3 tauri conf), `70e6444d` (flatpak bin `loaderflow-studio`→`loaderflow` + bundle tools/), `3a7f234b` (bundle tools/).
@@ -73,9 +73,9 @@
 
 ## Next steps
 
-1. **PR #3** (`fix/sidecar-nameerror-cluster`): CI **hijau** (`51786687224`) → siap **merge ke `release/v2.0.0`** (merge commit, bukan force-push).
+1. ~~PR #3~~ **✅ MERGED** `cb565c0c` (merge commit, bukan force-push) → semua fix audit di `release/v2.0.0`.
 2. User retest DEB Linux: Create New Project + DeckLink SDI + banner backend-health (sidecar down harus terlihat, bukan diam).
-3. Lanjut backlog P1/P2 dari `docs/AUDIT_REPORT.md` (§3-4) di branch fix berikutnya — P1-1 sudah ship; prioritas berikutnya: supervisor sidecar, project_lock race metadata.json, Observer Portal, DLL Windows.
+3. Lanjut backlog P1/P2 dari `docs/AUDIT_REPORT.md` (§3-4) — Priority 4 (Pro build `LOADERFLOW_PRO_BUILD`/`npm run build:pro` + vf-decklink CI check) di branch `feat/pro-build-vf-decklink`; lalu supervisor sidecar, project_lock race metadata.json, Observer Portal, DLL Windows.
 4. Build Intel di Hackintosh: ikuti `docs/build_local_macos.md`.
 5. Pasca-merge: update STATUS, lalu infrastruktur jualan (Gumroad/Apple; demo & website di repo terpisah).
 6. Known gaps non-blocking: signing Windows/Apple, no auto-updater, clippy di CI, ~103 unwrap src-tauri, LICENSE+README root, Cargo.toml "MIT OR Apache" ganjil utk komersial, frontend version 0.0.0.
