@@ -32,6 +32,17 @@ jobs:
         with:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
+      - name: Verify toolchain version (P2-TOOLCHAIN-IMPLICIT)
+        run: |
+          RUSTC_VERSION=$(rustc --version | awk '{print $2}')
+          EXPECTED=$(grep 'channel' rust-toolchain.toml | cut -d'"' -f2)
+          echo "rustc version: $RUSTC_VERSION"
+          echo "expected (from rust-toolchain.toml): $EXPECTED"
+          if [ "$RUSTC_VERSION" != "$EXPECTED" ]; then
+            echo "ERROR: rustc version mismatch! Expected $EXPECTED, got $RUSTC_VERSION"
+            exit 1
+          fi
+          echo "Toolchain version OK: $RUSTC_VERSION"
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
