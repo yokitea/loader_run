@@ -58,16 +58,43 @@ impl Drop for ScopedJobObject {
     }
 }
 
+fn speedflow_bin_name() -> &'static str {
+    // The SpeedFlow Quick CDL native helper. Windows builds it as
+    // `speedflow-native.exe`; mac/linux builds it as `speedflow-native`.
+    if cfg!(windows) {
+        "speedflow-native.exe"
+    } else {
+        "speedflow-native"
+    }
+}
+
 fn resolve_speedflow_binary() -> Result<PathBuf, String> {
-    // 1. Direct path from SpeedFlow workspace build
-    let candidates = [
-        PathBuf::from(r"C:\Users\anjay\Desktop\SpeedFlow\target\release\speedflow-native.exe"),
-        PathBuf::from(r"C:\Users\anjay\Desktop\SpeedFlow\target\debug\speedflow-native.exe"),
-        PathBuf::from(r"..\SpeedFlow\target\release\speedflow-native.exe"),
-        PathBuf::from(r"..\SpeedFlow\target\debug\speedflow-native.exe"),
-        PathBuf::from(r"target\release\speedflow-native.exe"),
-        PathBuf::from(r"target\debug\speedflow-native.exe"),
-    ];
+    // 0. Explicit override via env var (full path to the binary). Lets a user
+    //    or CI point at a non-standard SpeedFlow build without recompiling.
+    if let Ok(explicit) = std::env::var("SPEEDFLOW_NATIVE") {
+        let p = PathBuf::from(&explicit);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+
+    let name = speedflow_bin_name();
+
+    // 1. SpeedFlow workspace build — derive from the user's home directory
+    //    instead of a hardcoded developer path (P2-SPEEDFLOW-EXE: was
+    //    C:\Users\anjay\Desktop\SpeedFlow\...).
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        for profile in ["release", "debug"] {
+            candidates.push(home.join("Desktop").join("SpeedFlow").join("target").join(profile).join(name));
+        }
+    }
+    for profile in ["release", "debug"] {
+        candidates.push(PathBuf::from("..").join("SpeedFlow").join("target").join(profile).join(name));
+    }
+    for profile in ["release", "debug"] {
+        candidates.push(PathBuf::from("target").join(profile).join(name));
+    }
 
     for candidate in &candidates {
         if candidate.is_file() {
@@ -78,7 +105,7 @@ fn resolve_speedflow_binary() -> Result<PathBuf, String> {
     // 2. Relative to current executable (production bundle)
     if let Ok(current_exe) = std::env::current_exe() {
         if let Some(parent) = current_exe.parent() {
-            let next_to = parent.join("speedflow-native.exe");
+            let next_to = parent.join(name);
             if next_to.is_file() {
                 return Ok(next_to);
             }
@@ -86,7 +113,7 @@ fn resolve_speedflow_binary() -> Result<PathBuf, String> {
     }
 
     // 3. Fallback to binary on PATH
-    Ok(PathBuf::from("speedflow-native.exe"))
+    Ok(PathBuf::from(name))
 }
 
 #[tauri::command]
@@ -255,7 +282,7 @@ mod tests {
         if path.is_file() {
             assert!(path.to_string_lossy().contains("speedflow-native"));
         } else {
-            assert_eq!(path.to_string_lossy(), "speedflow-native.exe");
+            assert_eq!(path.to_string_lossy(), speedflow_bin_name());
         }
     }
 
