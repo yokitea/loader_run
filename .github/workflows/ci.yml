@@ -138,3 +138,53 @@ jobs:
               sys.exit(1)
           print(f"OK: {len(depends)} DEB depends, no duplikat, single source.")
           PY
+
+  engine-bin:
+    name: Engine binaries (src-tauri/bin single source, valid platform magic)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify committed engine binaries (magic bytes, non-empty)
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          base = "src-tauri/bin"
+          ELF = b"\x7fELF"
+          PE = b"MZ"
+          FAT = (b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
+          MHO = (b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe")
+          def ok(head, allowed):
+              return any(head[:len(m)] == m for m in allowed)
+          checks = [
+              ("decklink_output_engine-x86_64-unknown-linux-gnu", (ELF,), "Linux ELF"),
+              ("decklink_output_engine.exe", (PE,), "Windows PE"),
+              ("decklink_output_engine", FAT + MHO, "macOS bare (ships mac)"),
+              ("decklink_output_engine-universal-apple-darwin", FAT + MHO, "macOS universal"),
+              ("decklink_output_engine-x86_64-apple-darwin", FAT + MHO, "macOS x86_64"),
+              ("decklink_output_engine-aarch64-apple-darwin", FAT + MHO, "macOS arm64"),
+          ]
+          fails = []
+          for name, allowed, desc in checks:
+              path = os.path.join(base, name)
+              if not os.path.isfile(path):
+                  fails.append(f"{name}: MISSING ({desc})")
+                  continue
+              size = os.path.getsize(path)
+              if size < 4096:
+                  fails.append(f"{name}: TOO SMALL {size}B ({desc})")
+                  continue
+              head = open(path, "rb").read(4)
+              if not ok(head, allowed):
+                  fails.append(f"{name}: bad magic {head.hex()} ({desc})")
+                  continue
+              print(f"OK: {name} [{desc}] {size}B")
+          if fails:
+              print("FAIL:")
+              for f in fails:
+                  print("  " + f)
+              sys.exit(1)
+          print("All committed engine binaries valid; src-tauri/bin = single source of truth.")
+          PY
