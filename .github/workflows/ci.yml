@@ -79,6 +79,8 @@ jobs:
           python-version: '3.11'
       - name: Install
         run: pip install -r requirements.txt
+      - name: Verify pyaaf2 import (P2-PYAAF2)
+        run: python3 -c "import aaf2; print('pyaaf2 OK')"
       - name: Access policy
         run: python tests/test_license_gate.py
       - name: Signed license
