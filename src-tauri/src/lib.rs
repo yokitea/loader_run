@@ -919,9 +919,6 @@ pub fn run() {
             commands::decklink::decklink_push_frame,
             commands::decklink::decklink_get_status,
             commands::decklink::open_native_quick_cdl,
-            // vf-io fast hashing & MHL commands
-            commands::io::hash_file_checksum,
-            commands::io::generate_mhl,
                         // Native Metal Viewport commands
             update_viewport_rect_command,
             get_active_telemetry_frame_command,

@@ -1286,37 +1286,6 @@ export async function decklinkGetStatus() {
   return { is_streaming: false };
 }
 
-// ─── vf-io File Checksum & MHL Bridge ───
-
-export async function hashFileChecksum(path) {
-  if (isTauri()) {
-    try {
-      return await tauriInvoke('hash_file_checksum', { path });
-    } catch (e) {
-      console.error('[Tauri] hash_file_checksum failed:', e);
-    }
-  }
-
-  try {
-    const res = await apiFetch(`/api/checksum?path=${encodeURIComponent(path)}`);
-    if (res.ok) return await res.json();
-  } catch (e) {
-    console.warn('[HTTP] hashFileChecksum failed:', e);
-  }
-  return null;
-}
-
-export async function generateMhl(entries, creatorName = 'LoaderFlow') {
-  if (isTauri()) {
-    try {
-      return await tauriInvoke('generate_mhl', { entries, creatorName });
-    } catch (e) {
-      console.error('[Tauri] generate_mhl failed:', e);
-    }
-  }
-  return null;
-}
-
 // ─── Native Metal Viewport (CAMetalLayer) Bridge ───
 
 export { syncNativeViewportRect, hideNativeViewport, getActiveTelemetryFrame } from './nativeViewportService.js';

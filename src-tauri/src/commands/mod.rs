@@ -6,7 +6,6 @@ pub mod decklink;
 #[cfg(not(feature = "decklink"))]
 #[path = "decklink_stub.rs"]
 pub mod decklink;
-pub mod io;
 pub mod backend;
 pub mod videos;
 pub mod jobs;
