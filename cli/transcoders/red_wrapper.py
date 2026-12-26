@@ -43,7 +43,7 @@ def _validate_platform_binary(bin_path: Path):
     if not os.access(str(bin_path), os.X_OK):
         return f"RED transcoder at {bin_path} is not executable"
     try:
-        from api.config_manager import _is_runnable_binary
+        from cli.binary_paths import _is_runnable_binary
         if not _is_runnable_binary(str(bin_path)):
             return (f"RED transcoder at {bin_path} is not runnable on {sys.platform} "
                     f"(wrong OS format or CPU architecture). Rebuild red_transcoder for "
@@ -82,7 +82,7 @@ def _validate_platform_binary(bin_path: Path):
 def get_ffmpeg_path() -> str:
     """Resolve the ffmpeg binary. Delegates to api.config_manager (canonical); minimal fallback."""
     try:
-        from api.config_manager import get_ffmpeg_path as _get
+        from cli.binary_paths import get_ffmpeg_path as _get
         return _get()
     except Exception:
         return "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
@@ -99,7 +99,7 @@ def get_red_transcoder_path():
 
     resolved_path = None
     try:
-        from api.config_manager import get_engine_path
+        from cli.binary_paths import get_engine_path
         engine_path = get_engine_path("red")
         if engine_path:
             resolved_path = Path(engine_path)

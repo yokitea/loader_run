@@ -7,6 +7,7 @@ import subprocess
 import time
 import queue
 import threading
+from cli.binary_paths import get_ffmpeg_path
 
 if os.name == "nt":
     _CREATE_NO_WINDOW = 0x08000000
@@ -25,13 +26,6 @@ else:
     _CREATE_NO_WINDOW = 0
     _NO_WINDOW = {}
 
-def get_ffmpeg_path() -> str:
-    """Resolve the ffmpeg binary. Delegates to api.config_manager (canonical); minimal fallback."""
-    try:
-        from api.config_manager import get_ffmpeg_path as _get
-        return _get()
-    except Exception:
-        return "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
 
 def get_font_file():
     """Detects OS and returns a path to a common TTF font file for FFmpeg drawtext."""
@@ -135,7 +129,7 @@ def get_audio_channel_and_duration(audio_path: str):
 
     # 3. Fallback to ffprobe
     try:
-        from api.config_manager import get_ffprobe_path
+        from cli.binary_paths import get_ffprobe_path
         ffprobe = get_ffprobe_path()
         probe_cmd = [ffprobe, "-v", "error", "-show_entries", "stream=channels,codec_type:format=duration", "-of", "json", audio_path]
         res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=5, **_NO_WINDOW)
@@ -310,7 +304,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
     elif is_arri:
         if not lut_path and auto_cst:
             try:
-                from api.main import find_auto_cst_lut
+                from cli.binary_paths import find_auto_cst_lut
                 lut_path = find_auto_cst_lut("ARRI", clip_info.get("log_profile") if clip_info else "LOGC4")
             except Exception:
                 pass
@@ -333,7 +327,7 @@ def transcode_video(input_path, output_path, quality="proxy", resolution="same",
             import json as _json
             # H6: resolve ffprobe properly — string-replace on ffmpeg path breaks
             # when ffmpeg path contains "ffmpeg" in directory names or arch suffixes.
-            from api.config_manager import get_ffprobe_path as _get_ffprobe
+            from cli.binary_paths import get_ffprobe_path as _get_ffprobe
             _probe_cmd = [_get_ffprobe(), "-v", "quiet", "-select_streams", "v:0",
                           "-show_entries", "stream=codec_name,pix_fmt", "-of", "json", input_path]
             _probe_result = subprocess.run(_probe_cmd, capture_output=True, text=True, timeout=5, **_NO_WINDOW)
@@ -856,4 +850,3 @@ def grab_still_from_proxy(proxy_path, still_path, duration_seconds, start_tc, fp
         return _finish_still(still_path)
     except (subprocess.CalledProcessError, FileNotFoundError):
         return None
-
