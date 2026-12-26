@@ -60,7 +60,7 @@ def _art_cmd_binary_error(bin_path):
     if not os.access(bin_path, os.X_OK):
         return f"art-cmd at {bin_path} is not executable"
     try:
-        from api.config_manager import _is_runnable_binary
+        from cli.binary_paths import _is_runnable_binary
         if not _is_runnable_binary(str(bin_path)):
             return (f"art-cmd at {bin_path} is not runnable on {sys.platform} "
                     f"(wrong OS format or CPU architecture).")
@@ -96,7 +96,7 @@ def _art_cmd_binary_error(bin_path):
 
 def get_art_cmd_path():
     try:
-        from api.config_manager import get_engine_path
+        from cli.binary_paths import get_engine_path
         path = get_engine_path("arri")
         if path and not _art_cmd_binary_error(path):
             return path

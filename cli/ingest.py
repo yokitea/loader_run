@@ -9,7 +9,7 @@ import json
 import subprocess
 import math
 import uuid
-from api.config_manager import get_ffmpeg_path
+from cli.binary_paths import get_ffmpeg_path, get_ffprobe_path
 
 if os.name == "nt":
     _CREATE_NO_WINDOW = 0x08000000
@@ -260,32 +260,6 @@ def detect_camera_info(file_path, ffprobe_data=None):
     brand, log_profile, _ = detect_camera_details(file_path, ffprobe_data)
     return brand, log_profile
 
-def get_ffprobe_path():
-    try:
-        from api.config_manager import get_ffprobe_path as _cfg_get_ffprobe, _is_runnable_binary
-        p = _cfg_get_ffprobe()
-        if p and _is_runnable_binary(p):
-            return p
-    except Exception:
-        pass
-
-    from pathlib import Path
-    import sys, os, shutil
-
-    base_dir = Path(__file__).parent.parent
-    exe_suffix = ".exe" if sys.platform.startswith("win") else ""
-    exe = f"ffprobe{exe_suffix}"
-    # H6: only accept PATH hits that pass arch/OS validation — repo-root
-    # bin/ffprobe is Linux ELF and must not be chosen on mac.
-    which_p = shutil.which(exe)
-    if which_p and os.path.exists(which_p):
-        try:
-            from api.config_manager import _is_runnable_binary as _chk
-            if _chk(which_p):
-                return which_p
-        except Exception:
-            pass
-    return "ffprobe"
 
 def extract_metadata(file_path, ingest_type="camera"):
     """Uses ffprobe / vendor SDKs to extract media metadata: duration, framerate, resolution, timecode, camera brand."""

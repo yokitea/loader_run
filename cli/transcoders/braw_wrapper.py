@@ -35,7 +35,7 @@ def _braw_binary_error(bin_path):
     if not os.access(bin_path, os.X_OK):
         return f"braw_transcoder at {bin_path} is not executable"
     try:
-        from api.config_manager import _is_runnable_binary
+        from cli.binary_paths import _is_runnable_binary
         if not _is_runnable_binary(str(bin_path)):
             return (f"braw_transcoder at {bin_path} is not runnable on {sys.platform} "
                     f"(wrong OS format or CPU architecture).")
@@ -103,14 +103,14 @@ def get_braw_spawn_env():
 def get_ffmpeg_path() -> str:
     """Resolve the ffmpeg binary. Delegates to api.config_manager (canonical); minimal fallback."""
     try:
-        from api.config_manager import get_ffmpeg_path as _get
+        from cli.binary_paths import get_ffmpeg_path as _get
         return _get()
     except Exception:
         return "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
 
 def get_braw_transcoder_path():
     try:
-        from api.config_manager import get_engine_path
+        from cli.binary_paths import get_engine_path
         path = get_engine_path("braw")
         if path and not _braw_binary_error(path):
             return path
