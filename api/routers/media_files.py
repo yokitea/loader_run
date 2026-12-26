@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.api_route("/api/file/web_video", methods=["GET", "HEAD"])
+@router.api_route("/api/file/web_video", methods=["GET", "HEAD"], operation_id="get_web_video")
 def get_web_video(path: str, dest_dir: Optional[str] = None):
     """Serve a 100% browser-playable MP4 for any video file.
 
@@ -45,7 +45,7 @@ def get_web_video(path: str, dest_dir: Optional[str] = None):
     logger.warning(f"[WebVideoCache] could not produce web-compatible proxy for {target_path}")
     raise HTTPException(status_code=415, detail="Unable to produce web-compatible proxy for this file")
 
-@router.api_route("/api/video/resolve_playable", methods=["GET", "HEAD"])
+@router.api_route("/api/video/resolve_playable", methods=["GET", "HEAD"], operation_id="resolve_playable_video")
 def resolve_playable_video(path: str, dest_dir: Optional[str] = None):
     """Returns whether a file is browser compatible, and if not, provides the local transcoded MP4 path and web streaming URL."""
     import urllib.parse
@@ -70,7 +70,7 @@ def resolve_playable_video(path: str, dest_dir: Optional[str] = None):
         "web_url": f"http://127.0.0.1:8000/api/file/web_video?path={urllib.parse.quote(target_path)}{dest_param}"
     }
 
-@router.api_route("/api/file", methods=["GET", "HEAD"])
+@router.api_route("/api/file", methods=["GET", "HEAD"], operation_id="get_file")
 def get_file(path: str, dest_dir: Optional[str] = None):
     from fastapi.responses import FileResponse
     from cli.exporters import resolve_still
