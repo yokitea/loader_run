@@ -106,8 +106,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ffmpeg/bin
+          # P2-UNPINNED-BIN: pin ffmpeg version to avoid drift (was 'latest')
+          FFMPEG_TAG="b6.1.1"
           for attempt in 1 2 3 4 5; do
-            if curl -fL --show-error --connect-timeout 30 -C - "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-linux-x64" -o ffmpeg/bin/ffmpeg; then
+            if curl -fL --show-error --connect-timeout 30 -C - "https://github.com/eugeneware/ffmpeg-static/releases/download/${FFMPEG_TAG}/ffmpeg-linux-x64" -o ffmpeg/bin/ffmpeg; then
               break
             fi
             echo "ffmpeg download attempt ${attempt} failed; retrying in 5s"
