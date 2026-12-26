@@ -64,7 +64,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ff.zip
+          # P2-UNPINNED-BIN: pin ffmpeg version to avoid drift (was 'release-essentials')
+          $FFMPEG_TAG = "ffmpeg-7.1-essentials_build"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/${FFMPEG_TAG}.zip" -OutFile ff.zip
           Expand-Archive ff.zip ff_tmp -Force
           $bin = Get-ChildItem ff_tmp -Recurse -Directory -Filter bin | Select-Object -First 1
           $ff = Get-ChildItem $bin.FullName -Filter ffmpeg.exe -Recurse | Select-Object -First 1
