@@ -242,6 +242,24 @@ import subprocess
 
 
 app = FastAPI(title=f"LoaderFlow {APP_EDITION.title()} API")
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request, exc):
+    """P2-API-HYGIENE: catch-all handler for unhandled exceptions.
+
+    Returns a consistent JSON error response instead of FastAPI's default
+    "Internal Server Error" with no detail. Logs the exception for debugging.
+    HTTPException is handled by FastAPI's built-in handler (returns status code + detail).
+    """
+    import traceback
+    logger.error(f"Unhandled exception: {exc}\n{traceback.format_exc()}")
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error", "error": str(exc)},
+    )
+
+
 app.include_router(speedflow_router)
 app.include_router(project_router)
 app.include_router(color_router)
